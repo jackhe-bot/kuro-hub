@@ -114,6 +114,12 @@ import {
   SESSION_TOOL_OPENAI_DEFS,
   executeSessionTool,
 } from '../lib/session-tools.mjs';
+import {
+  SEMANTIC_DSH_HANDOFF_SENTINEL,
+  buildSemanticHandoffDirectivePrompt,
+  detectMissingToolDeadEnd,
+  dispatchSemantics,
+} from '../lib/semantic-dispatcher.mjs';
 
 function isRoleAllowedForHubData(db, roleId) {
   if (!db) return true;
@@ -156,7 +162,7 @@ const EXPLICIT_DSH_OR_DEEP_RE =
   /(?:走\s*dsh|用\s*dsh|12\s*号机|最强模型|满血|深度(?:分析|排查|审计|复核|调研)|架构设计|完整.*(?:PRD|方案|报告)|(?:use|switch\s+to)\s+(?:the\s+)?strongest)/i;
 
 const HOST_EXECUTION_OR_OPS_RE =
-  /(?:执行命令|跑一下|重启|停止服务|启动服务|部署|发布上线|卸载|安装软件|升级系统|清理磁盘|删除文件|修改代码|改一下代码|改代码|写代码并|提交代码|推送代码|拉取代码|排查日志|查日志|查一下日志|登录.*机|ssh\s+|docker\s+|kubectl|systemctl|crontab|巡检.*(?:节点|主机|集群|服务器)|扫描.*(?:端口|漏洞)|写.*脚本并|(?:创建|新建|(?<!可以|能否|是否可以|可不可以)帮我(?:设|建|配)置?).{0,24}定时|开启.*(?:waf|规则|服务)|关闭.*(?:waf|规则|服务))/i;
+  /(?:执行命令|跑一下|重启|停止服务|启动服务|部署|发布上线|卸载|安装软件|升级系统|清理磁盘|删除文件|修改代码|改一下代码|改代码|写代码并|提交代码|推送代码|拉取代码|排查日志|查日志|查一下日志|失败日志|报错日志|构建日志|运行日志|完成修复|修复验证|直接修复|github\s*actions|gitlab\s*ci|\bgh\s+run\b|\bgit\s+(?:log|diff|show|status|pull|push|commit|checkout)\b|run\s+failed|(?:排查|定位|修复|修一下|解决|检查).{0,28}(?:\bci\b|工作流|workflow|流水线|构建|测试|仓库|提交|commit|代码|bug|故障|异常|服务)|登录.*机|ssh\s+|docker\s+|kubectl|systemctl|crontab|巡检.*(?:节点|主机|集群|服务器)|扫描.*(?:端口|漏洞)|写.*脚本并|(?:创建|新建|(?<!可以|能否|是否可以|可不可以)帮我(?:设|建|配)置?).{0,24}定时|开启.*(?:waf|规则|服务)|关闭.*(?:waf|规则|服务))/i;
 
 function isLifecycleOnlyTraceEntry(tr) {
   if (!tr || typeof tr !== 'object') return false;
@@ -188,6 +194,7 @@ export function shouldUseFastGatewayStreaming({
   hasTextAttachments = false,
   hasImages = false,
   tierPlan = null,
+  semanticDecision = null,
 } = {}) {
   if (!gatewayAvailable) return false;
   if (!liveReady) return true;
@@ -196,6 +203,15 @@ export function shouldUseFastGatewayStreaming({
   const clean = String(content || '').trim();
   if (!clean) return false;
   if (EXPLICIT_DSH_OR_DEEP_RE.test(clean)) return false;
+
+  // Unified semantic dispatcher gate when liveReady === true:
+  // If semanticDecision says dsh_agent, always route to DSH 12 (return false).
+  // Only allow fast gateway streaming when executionTarget === 'direct_chat' AND regular safety checks pass.
+  if (semanticDecision && typeof semanticDecision === 'object') {
+    const target = String(semanticDecision.executionTarget || '').trim().toLowerCase();
+    if (target === 'dsh_agent') return false;
+    if (target && target !== 'direct_chat') return false;
+  }
 
   // Real host/repo/infra execution commands go to DSH 12 (checked BEFORE CAPABILITY_INQUIRY_RE
   // so polite execution requests like "你能帮我重启一下 nginx 服务吗？" never hit text-only gateway)
@@ -794,9 +810,17 @@ export function createEscalationPrefixFilter({
   onContent = null,
   onReasoning = null,
   onSentinelDetected = null,
+  sentinels = null,
 } = {}) {
-  const SENTINEL_PREFIX = '[[MODEL_ESCALATE';
-  const SENTINEL_FULL = '[[MODEL_ESCALATE]]';
+  const sentinelList = (
+    Array.isArray(sentinels) && sentinels.length > 0 ? sentinels : [MODEL_ESCALATE_OPEN_TAG]
+  )
+    .map((s) => String(s || '').trim().toUpperCase())
+    .filter(Boolean)
+    .map((full) => ({
+      full,
+      triggerPrefix: full === '[[MODEL_ESCALATE]]' ? '[[MODEL_ESCALATE' : full,
+    }));
   let mode = 'buffering'; // 'buffering' | 'passthrough' | 'suppressing'
   let rawBuffer = '';
   let emittedLength = 0;
@@ -842,18 +866,24 @@ export function createEscalationPrefixFilter({
     }
 
     const upper = trimmed.toUpperCase();
-    const cmpLen = Math.min(upper.length, SENTINEL_FULL.length);
-    if (upper.slice(0, cmpLen) !== SENTINEL_FULL.slice(0, cmpLen)) {
-      mode = 'passthrough';
-      emitPassthrough(rawBuffer);
-      return mode;
+    let anyPrefixMatch = false;
+    for (const s of sentinelList) {
+      const cmpLen = Math.min(upper.length, s.full.length);
+      if (upper.slice(0, cmpLen) === s.full.slice(0, cmpLen)) {
+        anyPrefixMatch = true;
+        if (upper.length >= s.triggerPrefix.length && upper.startsWith(s.triggerPrefix)) {
+          mode = 'suppressing';
+          if (typeof onSentinelDetected === 'function') {
+            onSentinelDetected(s.full);
+          }
+          return mode;
+        }
+      }
     }
 
-    if (upper.length >= SENTINEL_PREFIX.length) {
-      mode = 'suppressing';
-      if (typeof onSentinelDetected === 'function') {
-        onSentinelDetected();
-      }
+    if (!anyPrefixMatch) {
+      mode = 'passthrough';
+      emitPassthrough(rawBuffer);
       return mode;
     }
 
@@ -4608,9 +4638,11 @@ export function resolveRouting({
   teamMode = false,
   didAutoDivide = false,
   pageContext = null,
+  semanticDecision = null,
   nowMs = Date.now(),
 } = {}) {
   const isAssistantRoom = (room.kind ?? 'channel') === 'assistant' || room.id === ASSISTANT_ROOM_ID;
+  const isInboxTaskRoom = String(room.origin || '').trim() === 'inbox_task';
   const isDmRoom = (room.kind ?? 'channel') === 'dm';
   const isSubagentRoom = (room.kind ?? 'channel') === 'subagent';
   const rawMemberRoleIds = room.memberRoleIds ?? room.member_role_ids;
@@ -4623,7 +4655,9 @@ export function resolveRouting({
   );
   const allEnabledRoles = roles.filter((r) => r.enabled !== false);
   const availableRoles = isAssistantRoom
-    ? allEnabledRoles.filter((r) => r.id === 'chief')
+    ? isInboxTaskRoom
+      ? allEnabledRoles
+      : allEnabledRoles.filter((r) => r.id === 'chief')
     : allEnabledRoles.filter((r) => memberSet.has(r.id));
   // Only allow @mentions targeting roles actually visible in the current room
   const mentionLookupRoles = availableRoles;
@@ -4727,6 +4761,25 @@ export function resolveRouting({
       useTeam,
       reviewMode,
     };
+  }
+
+  // Priority 1a: Tracked inbox_task session — allow direct specialist assignment without spawning an orphan #channel
+  if (isInboxTaskRoom && !isDmRoom && !isSubagentRoom && semanticDecision && typeof semanticDecision === 'object') {
+    const semPrimary = String(semanticDecision.primaryRoleId || '').trim();
+    if (semPrimary && semPrimary !== 'reviewer' && roleById.has(semPrimary)) {
+      const semRoleName = roleById.get(semPrimary)?.name || semPrimary;
+      const semReasonText = String(semanticDecision.reason || '').trim();
+      return {
+        targetRoleIds: [semPrimary],
+        primaryRoleId: semPrimary,
+        routeMode: 'steward',
+        reason: 'semantic_inbox_specialist',
+        routeReason: `追踪任务语义直派专长角色 ${semRoleName}${semReasonText ? `（${semReasonText}）` : ''}`,
+        replyQuote: null,
+        useTeam: false,
+        reviewMode: '',
+      };
+    }
   }
 
   // Priority 2: Feishu-style quote reply (replyToMsgId) — ALWAYS beats BROADCAST_ALL_RE, searches full room history including pre-divider!
@@ -4942,6 +4995,49 @@ export function resolveRouting({
       reviewMode: '',
       needsLlmJudge: true,
     };
+  }
+
+  // Priority 3-semantic: In multi-member #channel, when unified semantic LLM picked a valid non-reviewer channel member,
+  // prefer the semantic role over legacy keyword tables (except explicit continuation follow-ups within sticky window).
+  if (
+    isMultiMemberChannel &&
+    semanticDecision &&
+    typeof semanticDecision === 'object' &&
+    semanticDecision.source === 'llm'
+  ) {
+    const semPrimary = String(semanticDecision.primaryRoleId || '').trim();
+    if (semPrimary && semPrimary !== 'reviewer' && roleById.has(semPrimary)) {
+      const isShortContinuationInSticky =
+        withinContinuousWindow &&
+        (SHORT_FOLLOWUP_RE.test(cleanContent) ||
+          LEADING_CONTINUATION_RE.test(cleanContent) ||
+          INLINE_PRONOUN_CONTINUATION_RE.test(cleanContent));
+      if (!isShortContinuationInSticky) {
+        const semTargets = [semPrimary];
+        if (semanticDecision.dispatchMode === 'collab_channel' && Array.isArray(semanticDecision.supportRoleIds)) {
+          for (const sid of semanticDecision.supportRoleIds) {
+            const cleanSid = String(sid || '').trim();
+            if (cleanSid && cleanSid !== 'reviewer' && roleById.has(cleanSid) && !semTargets.includes(cleanSid)) {
+              semTargets.push(cleanSid);
+              if (semTargets.length >= 4) break;
+            }
+          }
+        }
+        const semNames = semTargets.map((id) => roleById.get(id)?.name || id).join('、');
+        const semReasonText = String(semanticDecision.reason || '').trim();
+        return {
+          targetRoleIds: semTargets,
+          primaryRoleId: semTargets[0],
+          routeMode: 'steward',
+          reason: semTargets.length > 1 ? 'semantic_collab' : 'semantic_dispatch',
+          routeReason: `语义调度分配给 ${semNames}${semReasonText ? `（${semReasonText}）` : ''}`,
+          replyQuote: null,
+          useTeam: false,
+          reviewMode: '',
+          needsLlmJudge: false,
+        };
+      }
+    }
   }
 
   if (withinContinuousWindow && fallbackRoleId) {
@@ -5658,7 +5754,9 @@ const SPECIALIST_SPAWN_DOMAIN_KEYWORDS = Object.freeze({
   developer: [
     '代码', '开发', '编程', '重构', '接口', 'api', 'sql', 'sqlite', '前端', '后端',
     '单元测试', '编写脚本', '自动化脚本', 'shell脚本', '修复脚本', '脚本', '函数',
-    'node', 'python', 'c++', 'qt', 'git', 'bug修复',
+    'node', 'python', 'c++', 'qt', 'git', 'bug修复', 'ci', 'github actions', 'gitlab ci',
+    'workflow', '工作流', '流水线', '构建', '编译', '测试', '单测', 'tests',
+    '仓库', '分支', '提交', 'commit', 'pull request', 'run failed', '报错步骤', '失败日志',
   ],
   operator: [
     '运维', 'pve', '宿主机', '虚拟机', '服务器', '主机', 'docker', '容器', 'systemd',
@@ -5881,30 +5979,33 @@ export function evaluateAssistantChannelSpawn({
   if (/审核|复核|审查|把关|egm/i.test(cleanText)) addSpecialist('reviewer');
   if (/安全|审计|加固|waf|权限|防火墙/i.test(cleanText)) addSpecialist('guardian');
   if (/部署|上线|巡检|排障|宿主机|容器|网络|pve/i.test(cleanText)) addSpecialist('operator');
-  if (/脚本|代码|开发|接口|重构/i.test(cleanText)) addSpecialist('developer');
+  if (/脚本|代码|开发|接口|重构|\bci\b|github\s*actions|gitlab\s*ci|工作流|workflow|流水线|构建|测试|仓库|分支|提交|commit|run\s+failed/i.test(cleanText)) {
+    addSpecialist('developer');
+  }
 
   const activePageView =
     pageContext && typeof pageContext === 'object' && pageContext.enabled !== false && pageContext.view
       ? String(pageContext.view).trim().toLowerCase()
       : '';
   const mappedPageRole = activePageView ? PAGE_CONTEXT_ROLE_MAP[activePageView] || '' : '';
-  if (specialistRoleIds.length < 2 && mappedPageRole && mappedPageRole !== 'chief') {
+  if (specialistRoleIds.length < 2 && mappedPageRole && mappedPageRole !== 'chief' && mappedPageRole !== 'reviewer') {
     addSpecialist(mappedPageRole);
   }
 
-  // Ensure at least 2 specialist roles (pad with operator / reviewer / developer)
+  // Ensure at least 2 specialist roles (NEVER pad reviewer into turn-1 root-cause diagnosis!)
   const padCandidates =
-    specialistRoleIds[0] === 'operator'
-      ? ['reviewer', 'guardian', 'developer']
-      : specialistRoleIds[0] === 'developer'
-        ? ['reviewer', 'operator', 'guardian']
-        : ['operator', 'reviewer', 'developer', 'guardian'];
+    specialistRoleIds[0] === 'developer'
+      ? ['operator', 'researcher', 'guardian']
+      : specialistRoleIds[0] === 'operator'
+        ? ['developer', 'guardian', 'researcher']
+        : ['developer', 'operator', 'guardian', 'researcher'];
   for (const cand of padCandidates) {
     if (specialistRoleIds.length >= 2) break;
     addSpecialist(cand);
   }
   for (const r of roleList) {
     if (specialistRoleIds.length >= 2) break;
+    if (r.id === 'reviewer') continue;
     addSpecialist(r.id);
   }
 
@@ -7124,6 +7225,7 @@ async function dispatchRoleMessagesInRoom({
   imageDataUrls = [],
   modelOverride = '',
   fromSessionTool = false,
+  semanticDecision = null,
   nowMs = Date.now(),
 }) {
   const agentMessages = [];
@@ -7508,6 +7610,7 @@ async function dispatchRoleMessagesInRoom({
       hasTextAttachments: Boolean(textAttachmentBlock),
       hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
       tierPlan,
+      semanticDecision,
     });
     let useModelGateway = fastGatewayEligible;
 
@@ -7602,6 +7705,7 @@ async function dispatchRoleMessagesInRoom({
         circuitBreaker: defaultCircuitBreaker,
         liveReady,
         gatewayAvailable: allowGatewayForRouter,
+        semanticDecision,
         nowMs,
       });
 
@@ -8054,6 +8158,26 @@ async function dispatchRoleMessagesInRoom({
       }
     }
 
+    const semanticDecisionSummary =
+      semanticDecision && typeof semanticDecision === 'object'
+        ? {
+            source: String(semanticDecision.source || ''),
+            executionTarget: String(semanticDecision.executionTarget || ''),
+            taskKind: String(semanticDecision.taskKind || ''),
+            modelTier: String(semanticDecision.modelTier || ''),
+            reason: String(semanticDecision.reason || ''),
+          }
+        : null;
+    if (semanticDecisionSummary) {
+      routingMeta = routingMeta
+        ? { ...routingMeta, semanticDecision: semanticDecisionSummary }
+        : {
+            tier: semanticDecisionSummary.modelTier || (tierPlan?.tier === 'deep' ? 'L4' : tierPlan?.tier === 'fast' ? 'L1' : 'L2'),
+            transport: useModelGateway ? 'gateway' : effectiveExecMode,
+            semanticDecision: semanticDecisionSummary,
+          };
+    }
+
     const msgMeta = isUnconfigured
       ? {
           aiNotConfigured: true,
@@ -8202,6 +8326,12 @@ async function dispatchRoleMessagesInRoom({
         isChitchat: effectiveIsChitchat,
         isSocialFastChat,
         fromSessionTool,
+        catalogModels,
+        configuredExecMode,
+        useTeam,
+        reviewMode,
+        isConcurrent: seqAlloc.isConcurrent,
+        semanticDecision,
       });
     } else if (useLocalAcp) {
       scheduleLocalAcpExecution(db, dsh, {
@@ -11727,7 +11857,10 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
               mergedState.rawEvents.length > 0 &&
               (mergedState.hasDelta || !Array.isArray(msg.traces) || msg.traces.length === 0)
             ) {
-              nextTraces = mergedState.rawEvents.map((ev, idx) => ({
+              const preservedHandoffTraces = (Array.isArray(msg.traces) ? msg.traces : []).filter(
+                (tr) => tr && tr.tool === 'dsh_handoff'
+              );
+              const syncedEventTraces = mergedState.rawEvents.map((ev, idx) => ({
                 id: `${tid}-ev-${ev.seq ?? idx}`,
                 tool: ev.status || 'event',
                 output: String(ev.detail || ev.status || ''),
@@ -11738,6 +11871,7 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
                       : String(ev.at)
                     : nowIso(),
               }));
+              nextTraces = [...preservedHandoffTraces, ...syncedEventTraces];
             }
           } else {
             if (TERMINAL_STATUSES.has(nextStatus)) {
@@ -13051,12 +13185,19 @@ function scheduleModelGatewayExecution(
     isChitchat = false,
     isSocialFastChat: explicitSocialFastChat = false,
     fromSessionTool = false,
+    catalogModels = [],
+    configuredExecMode = 'dsh_acp',
+    useTeam = false,
+    reviewMode = '',
+    isConcurrent = false,
+    semanticDecision = null,
   }
 ) {
   const speakerName = displaySenderName || resolveDisplaySenderName(role, room);
   const isGroupSocialRoute = GROUP_SOCIAL_ROUTE_MODES.has(String(routeMode || ''));
   const isSocialFastChat = Boolean(explicitSocialFastChat || isChitchat || isGroupSocialRoute);
   const isAssistantRoom = room?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
+  const dshHandoffEnabled = Boolean(dsh?.isLiveReady?.() && !isSocialFastChat && !isChitchat);
   const sessionToolsEnabled = Boolean(
     !isSocialFastChat &&
       !fromSessionTool &&
@@ -13156,6 +13297,9 @@ function scheduleModelGatewayExecution(
       sysLines.push(
         '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
       );
+      if (dshHandoffEnabled) {
+        sysLines.push(buildSemanticHandoffDirectivePrompt());
+      }
       if (sessionToolsEnabled) {
         sysLines.push(
           '[会话操控工具能力] 你已配备 5 个原生会话管理工具（session_list / session_read / session_create / session_send / session_manage），像 Codex 一样按需自主调用：可查询会话、跨会话按需读取历史、开启新空白会话并派发首条任务、向其他会话发指令、或归档/恢复/收起/取消收起/重命名/置顶/停止会话（不支持永久删除）。每次新建、读取或操作其他会话后，必须在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
@@ -13531,9 +13675,13 @@ function scheduleModelGatewayExecution(
               if (controller.signal.aborted) return;
               const passToolsThisRound = attemptUseTools && toolRound < 4;
               receivedTextChunk = false;
+              const activeSentinels = [];
+              if (canSelfEscalate && toolRound === 0) activeSentinels.push(MODEL_ESCALATE_OPEN_TAG);
+              if (dshHandoffEnabled) activeSentinels.push(SEMANTIC_DSH_HANDOFF_SENTINEL);
               const prefixFilter =
-                canSelfEscalate && toolRound === 0
+                activeSentinels.length > 0
                   ? createEscalationPrefixFilter({
+                      sentinels: activeSentinels,
                       onContent: (fullContent) => {
                         receivedTextChunk = true;
                         gwDeltaEmitter.push({ content: fullContent });
@@ -14005,6 +14153,240 @@ function scheduleModelGatewayExecution(
       const ts = nowIso();
       const latestMeta = parseJsonSafe(latest.meta_json, {});
       const existingTraces = parseJsonSafe(latest.traces_json, []);
+
+      // Rule B: Missing-tool dead-end detection -> automatic seamless handoff to DSH 12 (max 1 per message)
+      const liveReadyForHandoff = Boolean(dsh?.isLiveReady?.());
+      const alreadyHandedOffToDsh = Boolean(latestMeta?.dshHandoff?.triggered);
+      const deadEnd =
+        liveReadyForHandoff && !alreadyHandedOffToDsh
+          ? detectMissingToolDeadEnd(gwRes.content, { userPrompt: effectiveContent })
+          : { needed: false, trigger: '', reason: '', strippedText: gwRes.content };
+
+      if (deadEnd.needed) {
+        const fromGwModel = gwRes.model || usedAttempt?.model || selectedModel || '';
+        const dshRouteCandidate = routeModelRequest({
+          text: effectiveContent,
+          roleId: role?.id || '',
+          hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
+          preset: autoRoutingPreset,
+          quotaSummary: cachedQuotaSummary,
+          availableGatewayIds: new Set(),
+          availableDshIds: routerCatalogSets?.availableDshIds || null,
+          disabledIds: disabledGwSet,
+          circuitBreaker: defaultCircuitBreaker,
+          liveReady: true,
+          gatewayAvailable: false,
+          semanticDecision: {
+            ...(semanticDecision && typeof semanticDecision === 'object' ? semanticDecision : {}),
+            source: 'llm',
+            executionTarget: 'dsh_agent',
+            taskKind:
+              semanticDecision?.taskKind && !['chitchat', 'concept_qa', 'writing'].includes(semanticDecision.taskKind)
+                ? semanticDecision.taskKind
+                : 'debug_ops',
+            modelTier: 'L3',
+            minTier: 'L3',
+            intent: semanticDecision?.intent === 'coding_ui' ? 'coding_ui' : 'debug_ops',
+            reason: deadEnd.reason || '直通缺工具自动切回 DSH 12',
+          },
+        });
+        let dshModel = dshRouteCandidate?.model || '';
+        let dshThoughtLevel = dshRouteCandidate?.effort || 'high';
+        let dshScheduledEffort = dshThoughtLevel;
+        if (!dshModel && typeof dsh?.resolveAcpModel === 'function') {
+          try {
+            dshModel = await dsh.resolveAcpModel({
+              roleDefaultModel: role?.defaultModel || DEFAULT_ACP_MODEL,
+              desiredEffort: 'high',
+              disabledModelIds: disabledGwSet,
+              models: catalogModels,
+            });
+          } catch {
+            dshModel = '';
+          }
+        }
+        if (!dshModel) {
+          dshModel =
+            role?.defaultModel && !disabledGwSet.has(role.defaultModel)
+              ? role.defaultModel
+              : DEFAULT_ACP_MODEL;
+        }
+        const dshResolved = resolveDshSchedulableModelAndEffort({
+          modelId: dshModel,
+          effort: dshThoughtLevel || 'high',
+          models: catalogModels,
+          disabledModelIds: disabledGwSet,
+        });
+        if (dshResolved?.model) {
+          dshModel = dshResolved.model;
+          dshScheduledEffort = dshResolved.effort ?? null;
+          if (dshScheduledEffort === null && extractModelEffortSuffix(dshResolved.model)) {
+            dshThoughtLevel = extractModelEffortSuffix(dshResolved.model);
+          }
+        }
+        const dshExecMode =
+          configuredExecMode === 'dsh_acp' || isAcpModelId(dshModel) ? 'dsh_acp' : 'dsh_role';
+        const dshHandoffMeta = {
+          triggered: true,
+          trigger: deadEnd.trigger || 'refusal_pattern',
+          reason: deadEnd.reason || '检测到任务需要外部工具能力，已自动切换至 DSH 12 执行',
+          fromModel: fromGwModel,
+          toModel: dshModel,
+          at: ts,
+        };
+        const handoffTrace = {
+          id: generateId('tr'),
+          tool: 'dsh_handoff',
+          name: 'dsh_handoff',
+          status: 'ok',
+          output: '检测到任务需要访问仓库/日志或外部工具，已自动切换至 DSH 12 执行',
+          at: ts,
+        };
+        const transitionTraces = [...existingTraces, handoffTrace];
+        const transitionContent = '检测到任务需要访问仓库/日志或外部工具，已自动切换至 DSH 12 执行…';
+        const baseRoutingMetaForHandoff =
+          (latestMeta?.routingMeta && typeof latestMeta.routingMeta === 'object' ? latestMeta.routingMeta : null) ||
+          (routingMeta && typeof routingMeta === 'object' ? routingMeta : null) ||
+          {};
+        const handoffMeta = {
+          ...latestMeta,
+          mode: 'live',
+          executionMode: dshExecMode,
+          modelUsed: dshModel,
+          ...(dshExecMode === 'dsh_acp' ? { acpModel: dshModel } : {}),
+          thoughtLevel: dshThoughtLevel,
+          dshHandoff: dshHandoffMeta,
+          routingMeta: {
+            ...baseRoutingMetaForHandoff,
+            tier: dshRouteCandidate?.routingMeta?.tier || 'L3',
+            transport: dshExecMode,
+            dshHandoff: true,
+          },
+        };
+
+        db.db
+          .prepare(`
+            UPDATE agent_chat_messages
+            SET status = 'running', content = ?, traces_json = ?, meta_json = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(transitionContent, JSON.stringify(transitionTraces), JSON.stringify(handoffMeta), ts, messageId);
+
+        emitAgentChatEvent('message_handoff', {
+          roomId,
+          messageId,
+          dshHandoff: dshHandoffMeta,
+          modelUsed: dshModel,
+          thoughtLevel: dshThoughtLevel,
+          at: ts,
+        });
+        emitAgentChatEvent('message_delta', {
+          roomId,
+          messageId,
+          content: transitionContent,
+          thinkingText: '',
+          resetStream: true,
+          dshHandoff: dshHandoffMeta,
+          modelUsed: dshModel,
+          thoughtLevel: dshThoughtLevel,
+          at: ts,
+        });
+        emitAgentChatEvent('message_updated', {
+          roomId,
+          messageId,
+          status: 'running',
+          at: ts,
+        });
+
+        try {
+          let spec;
+          if (dshExecMode === 'dsh_acp') {
+            spec = buildAcpTaskSpec({
+              role,
+              promptContext,
+              userContent: effectiveContent,
+              acpModelId: dshModel,
+              ttl: 900,
+              effort: dshScheduledEffort,
+            });
+          } else if (useTeam) {
+            spec = {
+              role: 'chief',
+              team: true,
+              ...(reviewMode === 'egm' ? { review_mode: 'egm' } : {}),
+              prompt: buildTailPreservingPrompt(promptContext, `[当前指令]\n${effectiveContent}`, 12000),
+            };
+          } else if (role?.id === 'chief' && room?.dshConversationId && !isConcurrent) {
+            spec = {
+              role: 'chief',
+              conversation: room.dshConversationId,
+              prompt: buildTailPreservingPrompt(promptContext, `[当前指令]\n${effectiveContent}`, 12000),
+            };
+          } else {
+            spec = {
+              role: role?.id || 'developer',
+              prompt: buildTailPreservingPrompt(promptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              ttl: 900,
+            };
+          }
+          const created = await dsh.createTask(spec);
+          const handoffTaskId = String(created?.id || '');
+          const queuedAt = nowIso();
+          const queuedMeta = {
+            ...handoffMeta,
+            dshHandoff: { ...dshHandoffMeta, dshTaskId: handoffTaskId },
+          };
+          db.db
+            .prepare(`
+              UPDATE agent_chat_messages
+              SET status = 'queued', dsh_task_id = ?, meta_json = ?, updated_at = ?
+              WHERE id = ?
+            `)
+            .run(handoffTaskId, JSON.stringify(queuedMeta), queuedAt, messageId);
+          emitAgentChatEvent('message_updated', {
+            roomId,
+            messageId,
+            status: 'queued',
+            dshTaskId: handoffTaskId,
+            at: queuedAt,
+          });
+          emitAgentChatEvent('rooms_changed', { roomId, action: 'message_handoff', at: queuedAt });
+          if (handoffTaskId) {
+            scheduleLiveDshSyncPump(db, dsh);
+          }
+        } catch (handoffErr) {
+          const failAt = nowIso();
+          const failMsg = `自动切换至 DSH 12 执行失败：${handoffErr?.message || '未知错误'}`;
+          const failedMeta = {
+            ...handoffMeta,
+            error: failMsg,
+            dshHandoff: { ...dshHandoffMeta, error: String(handoffErr?.message || 'unknown error') },
+          };
+          db.db
+            .prepare(`
+              UPDATE agent_chat_messages
+              SET status = 'failed', dsh_task_id = '', content = ?, traces_json = ?, meta_json = ?, updated_at = ?
+              WHERE id = ?
+            `)
+            .run(
+              failMsg,
+              JSON.stringify([
+                ...transitionTraces,
+                { id: generateId('tr'), tool: 'dsh_handoff_error', output: failMsg, at: failAt },
+              ]),
+              JSON.stringify(failedMeta),
+              failAt,
+              messageId
+            );
+          emitAgentChatEvent('message_updated', {
+            roomId,
+            messageId,
+            status: 'failed',
+            at: failAt,
+          });
+        }
+        return;
+      }
       const snapshotTraces = snapshots.map((snap) => ({
         id: generateId('tr'),
         tool: 'mcp_read_snapshot',
@@ -19094,9 +19476,10 @@ export async function handleAgentChatRoutes(ctx) {
         });
       }
 
-      // Step 1b: In resident main assistant session, evaluate multi-role collaboration & auto-spawn #channel
+      // Step 1b: Unified Lightweight LLM Semantic Dispatch (once per incoming user turn)
       const liveReadyForSpawn = dsh.isLiveReady();
-      const gatewayReadyForSpawn = !liveReadyForSpawn && Boolean(dsh.isModelGatewayChatReady?.());
+      const gatewayAvailableForDispatch = Boolean(dsh.isModelGatewayChatReady?.());
+      const gatewayReadyForSpawn = !liveReadyForSpawn && gatewayAvailableForDispatch;
       const demoModeFlag = Boolean(ctx?.config?.demoMode);
       const configuredExecModeForSpawn = getEffectiveExecutionMode(db, dsh);
       const isUnconfiguredProdForSpawn =
@@ -19104,15 +19487,212 @@ export async function handleAgentChatRoutes(ctx) {
         !gatewayReadyForSpawn &&
         configuredExecModeForSpawn !== 'local_acp' &&
         !demoModeFlag;
+      const disableSemanticDispatch =
+        body.disableSemanticDispatch === true ||
+        parseBool(body.disableSemanticDispatch, false) ||
+        ctx?.config?.disableSemanticDispatch === true ||
+        process.env.KURO_DISABLE_SEMANTIC_DISPATCH === '1';
+      const semanticLlmCaller =
+        typeof ctx?.semanticDispatchLlmCaller === 'function'
+          ? ctx.semanticDispatchLlmCaller
+          : typeof dsh?.semanticDispatchLlmCaller === 'function'
+            ? dsh.semanticDispatchLlmCaller
+            : null;
+      const skipGatewayOnlySingleAssistantLlm =
+        !liveReadyForSpawn &&
+        !semanticLlmCaller &&
+        room.kind === 'assistant' &&
+        room.origin !== 'inbox_task' &&
+        disableAutoSpawn;
 
-      if (room.kind === 'assistant' && !disableAutoSpawn && !isUnconfiguredProdForSpawn) {
-        const spawnPlan = evaluateAssistantChannelSpawn({
-          content,
-          roles,
-          pageContext,
-          explicitRoleIds,
-          forceSpawnChannel,
-        });
+      let semanticDecision = null;
+      if (
+        !demoModeFlag &&
+        !isUnconfiguredProdForSpawn &&
+        !disableSemanticDispatch &&
+        !skipGatewayOnlySingleAssistantLlm &&
+        Boolean(String(content || '').trim())
+      ) {
+        const enabledRoleIds = roles.filter((r) => r && r.enabled !== false).map((r) => r.id);
+        const rawRoomMembers = room.memberRoleIds ?? room.member_role_ids;
+        const semanticAvailableRoleIds =
+          room.kind === 'dm' || room.kind === 'subagent'
+            ? [String(room.defaultRoleId || '').trim()].filter(Boolean)
+            : room.kind === 'channel' && Array.isArray(rawRoomMembers) && rawRoomMembers.length > 0
+              ? rawRoomMembers
+                  .map((id) => String(id || '').trim())
+                  .filter((id) => enabledRoleIds.includes(id))
+              : enabledRoleIds;
+        const semanticExplicitRoles = [
+          ...new Set([
+            ...(Array.isArray(explicitRoleIds) ? explicitRoleIds : [])
+              .map((id) => String(id || '').trim())
+              .filter(Boolean),
+            ...extractExplicitMentions(content, roles),
+          ]),
+        ];
+        const { segment: semHistSeg } = getActiveSegmentAfterLastDivider(
+          existingMessages,
+          currentDividerId
+        );
+        const semanticHistorySummary = semHistSeg
+          .filter((m) => m && m.senderType !== 'divider' && m.status !== 'cancelled' && m.status !== 'failed')
+          .slice(-4)
+          .map((m) => {
+            const who = m.senderType === 'user' ? '用户' : m.senderName || m.roleId || 'Agent';
+            const txt = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            return txt ? `${who}: ${txt}` : '';
+          })
+          .filter(Boolean)
+          .join(' | ')
+          .slice(0, 380);
+        try {
+          semanticDecision = await dispatchSemantics({
+            text: content,
+            roomKind: room.kind || 'channel',
+            roomOrigin: room.origin || '',
+            roles,
+            availableRoleIds: semanticAvailableRoleIds,
+            explicitRoleIds: semanticExplicitRoles,
+            pageContext,
+            hasImages: imageDataUrls.length > 0,
+            hasTextAttachments: Boolean(textAttachmentBlock),
+            liveReady: liveReadyForSpawn,
+            gatewayAvailable: gatewayAvailableForDispatch,
+            dsh,
+            llmCaller: semanticLlmCaller,
+            timeoutMs: Number(ctx?.config?.semanticDispatchTimeoutMs) || 4500,
+            historySummary: semanticHistorySummary,
+          });
+        } catch {
+          semanticDecision = null;
+        }
+      }
+
+      // In resident main assistant session, evaluate multi-role collaboration & auto-spawn #channel
+      if (
+        room.kind === 'assistant' &&
+        room.origin !== 'inbox_task' &&
+        room.origin !== 'inbox' &&
+        !disableAutoSpawn &&
+        !isUnconfiguredProdForSpawn
+      ) {
+        let spawnPlan;
+        if (semanticDecision && semanticDecision.source === 'llm') {
+          const enabledRoleList = roles.filter((r) => r && r.enabled !== false);
+          const enabledRoleById = new Map(enabledRoleList.map((r) => [r.id, r]));
+          const explicitMentionSet = new Set();
+          const explicitMentionIds = [];
+          for (const rawId of Array.isArray(explicitRoleIds) ? explicitRoleIds : []) {
+            const clean = String(rawId || '').trim();
+            const matched =
+              enabledRoleById.get(clean) ||
+              enabledRoleList.find(
+                (r) => String(r.name || '').trim().toLowerCase() === clean.toLowerCase()
+              );
+            if (matched && !explicitMentionSet.has(matched.id)) {
+              explicitMentionSet.add(matched.id);
+              explicitMentionIds.push(matched.id);
+            }
+          }
+          for (const id of extractExplicitMentions(content, enabledRoleList)) {
+            if (enabledRoleById.has(id) && !explicitMentionSet.has(id)) {
+              explicitMentionSet.add(id);
+              explicitMentionIds.push(id);
+            }
+          }
+
+          const shouldSpawnBySemantic =
+            semanticDecision.dispatchMode === 'collab_channel' ||
+            Boolean(forceSpawnChannel) ||
+            explicitMentionIds.length >= 2;
+
+          if (!shouldSpawnBySemantic) {
+            spawnPlan = {
+              shouldSpawn: false,
+              trigger: 'none',
+              reason: semanticDecision.reason || 'semantic_single_1v1',
+              channelName: '',
+              defaultRoleId: 'chief',
+              specialistRoleIds: [],
+              memberRoleIds: [],
+              selectedRoles: [],
+              specialistRoles: [],
+            };
+          } else {
+            const turn1SpecialistIds = [];
+            const addTurn1Specialist = (id) => {
+              const cleanId = String(id || '').trim();
+              if (!cleanId || cleanId === 'chief' || !enabledRoleById.has(cleanId)) return;
+              if (!turn1SpecialistIds.includes(cleanId) && turn1SpecialistIds.length < 4) {
+                turn1SpecialistIds.push(cleanId);
+              }
+            };
+            addTurn1Specialist(semanticDecision.primaryRoleId);
+            for (const sid of Array.isArray(semanticDecision.supportRoleIds)
+              ? semanticDecision.supportRoleIds
+              : []) {
+              addTurn1Specialist(sid);
+            }
+            for (const eid of explicitMentionIds) {
+              addTurn1Specialist(eid);
+            }
+            if (turn1SpecialistIds.length < 2) {
+              for (const cand of ['developer', 'operator', 'guardian', 'researcher']) {
+                if (turn1SpecialistIds.length >= 2) break;
+                addTurn1Specialist(cand);
+              }
+            }
+
+            const memberRoleIds = [];
+            const addMember = (id) => {
+              if (id && enabledRoleById.has(id) && !memberRoleIds.includes(id)) {
+                memberRoleIds.push(id);
+              }
+            };
+            addMember('chief');
+            for (const id of turn1SpecialistIds) addMember(id);
+            if (semanticDecision.needsPostReview && enabledRoleById.has('reviewer')) {
+              addMember('reviewer');
+            }
+
+            const nonReviewerFirst = turn1SpecialistIds.find((id) => id !== 'reviewer');
+            const defaultRoleId = nonReviewerFirst || turn1SpecialistIds[0] || 'developer';
+            const selectedRoles = memberRoleIds.map((id) => enabledRoleById.get(id)).filter(Boolean);
+            const specialistRoles = turn1SpecialistIds.map((id) => enabledRoleById.get(id)).filter(Boolean);
+            const specialistNames = specialistRoles.map((r) => r.name);
+            const trigger = forceSpawnChannel
+              ? 'force_spawn'
+              : explicitMentionIds.length >= 2
+                ? 'multi_mention'
+                : 'semantic_collab';
+            const channelName = deriveSpawnedChannelName(content, pageContext);
+            const semReasonText = String(semanticDecision.reason || '').trim();
+            const reason = semReasonText
+              ? `语义调度协同拉群（${specialistNames.join('、')}）：${semReasonText}`
+              : `语义调度识别多角色协同需求，自动编排 ${specialistNames.join('、')} 联合推进`;
+
+            spawnPlan = {
+              shouldSpawn: true,
+              trigger,
+              reason,
+              channelName,
+              defaultRoleId,
+              specialistRoleIds: turn1SpecialistIds,
+              memberRoleIds,
+              selectedRoles,
+              specialistRoles,
+            };
+          }
+        } else {
+          spawnPlan = evaluateAssistantChannelSpawn({
+            content,
+            roles,
+            pageContext,
+            explicitRoleIds,
+            forceSpawnChannel,
+          });
+        }
 
         if (spawnPlan.shouldSpawn) {
           const newChannelId = generateId('room');
@@ -19260,10 +19840,18 @@ export async function handleAgentChatRoutes(ctx) {
           maybeAutoTitleSession(db, room, content, userTs);
 
           // 4) Immediately start multi-role background execution in newChannelId!
+          // Reviewer (自动审核员) only audits post-delivery via EGM — never race in turn-1 root-cause diagnosis
           const chUserMsgId = generateId('msg');
+          const nonReviewerSpecialists = spawnPlan.specialistRoleIds.filter((id) => id !== 'reviewer');
+          const turn1TargetRoleIds =
+            nonReviewerSpecialists.length > 0 ? nonReviewerSpecialists : spawnPlan.specialistRoleIds;
+          const turn1PrimaryRoleId =
+            spawnPlan.defaultRoleId === 'reviewer' && nonReviewerSpecialists.length > 0
+              ? nonReviewerSpecialists[0]
+              : spawnPlan.defaultRoleId;
           const chRouting = {
-            targetRoleIds: spawnPlan.specialistRoleIds,
-            primaryRoleId: spawnPlan.defaultRoleId,
+            targetRoleIds: turn1TargetRoleIds,
+            primaryRoleId: turn1PrimaryRoleId,
             routeMode: 'assistant_spawn',
             reason: spawnPlan.trigger,
             routeReason: `主助理建群派单：${specialistNames.join('、')} 协同执行`,
@@ -19344,6 +19932,7 @@ export async function handleAgentChatRoutes(ctx) {
             demoMode: demoModeFlag,
             textAttachmentBlock,
             imageDataUrls,
+            semanticDecision,
             nowMs: nowMs + 3,
           });
 
@@ -19431,6 +20020,7 @@ export async function handleAgentChatRoutes(ctx) {
         teamMode,
         didAutoDivide: Boolean(dividerMessage),
         pageContext,
+        semanticDecision,
         nowMs,
       });
 
@@ -19618,6 +20208,7 @@ export async function handleAgentChatRoutes(ctx) {
           demoMode: demoModeFlag,
           textAttachmentBlock,
           imageDataUrls,
+          semanticDecision,
           nowMs,
         });
 

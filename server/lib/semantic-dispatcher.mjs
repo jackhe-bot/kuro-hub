@@ -1,0 +1,908 @@
+/**
+ * Kuro Hub 统一轻量 LLM 语义调度器（Semantic Dispatcher）
+ *
+ * 目标：
+ *   1. 用一次轻量极速 LLM JSON 语义判定取代脆弱的关键词/标签触发机制，
+ *      统一产出 executionTarget、dispatchMode、角色分派、needsPostReview 与模型语义定档。
+ *   2. 严格执行 Tool-First 偏工具保底、inbox_task 保护、reviewer 铁律与行动定档下限。
+ *   3. 为 direct_chat 注入极简哨兵接管协议，并提供无误伤的缺工具死胡同检测。
+ */
+
+import { TIER_META, TIER_ORDER, parseInlineRoutingDirective } from './model-router.mjs';
+
+export const SEMANTIC_DSH_HANDOFF_SENTINEL = '[[NEED_DSH_TOOLS]]';
+
+const VALID_TIER_SET = new Set(TIER_ORDER);
+const VALID_TASK_KINDS = Object.freeze([
+  'chitchat',
+  'concept_qa',
+  'writing',
+  'code_fix',
+  'debug_ops',
+  'repo_ci',
+  'architecture',
+  'research',
+  'office',
+  'security',
+]);
+const VALID_TASK_KIND_SET = new Set(VALID_TASK_KINDS);
+const DIRECT_CHAT_SAFE_TASK_KINDS = new Set(['chitchat', 'concept_qa', 'writing']);
+const ACTION_MIN_L3_TASK_KINDS = new Set(['code_fix', 'debug_ops', 'repo_ci', 'security']);
+const VALID_INTENTS = Object.freeze([
+  'chat_quick',
+  'coding_ui',
+  'debug_ops',
+  'architecture',
+  'writing_vision',
+]);
+const VALID_INTENT_SET = new Set(VALID_INTENTS);
+
+const LIGHTWEIGHT_MODEL_CANDIDATES = Object.freeze([
+  Object.freeze({ model: 'codex/gpt-5.6-luna', reasoningEffort: 'none' }),
+  Object.freeze({ model: 'antigravity/gemini-4-hydrogen', reasoningEffort: 'low' }),
+  Object.freeze({ model: 'deepseek-flash', reasoningEffort: '' }),
+]);
+
+const LEADING_MENTIONS_RE = /^(?:@[a-zA-Z0-9_\u4e00-\u9fa5-]+\s+)+/;
+
+// 100% 无歧义的极简寒暄/算术捷径
+const SHORTCUT_GREETING_RE =
+  /^(?:你好|您好|大家好|hi|hello|hey|哈喽|嗨|在吗|在不在|早上好|早安|晚上好|晚安|下午好|谢谢|多谢|感谢|辛苦了|拜拜|再见|ok|okay|好的|收到|明白|了解|嗯嗯|嗯|哈|哈哈|哈哈哈|测试|test|ping)[!！。.,，~～?？\s]*$/i;
+const SHORTCUT_ARITHMETIC_RE =
+  /^\s*-?\d+(?:\.\d+)?\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?)*\s*(?:等于几|是多少|=|\?|？|=\s*\?|=\s*？)?\s*$/;
+
+// 仅用于保护 /fast /free 捷径不把明显外部环境/工具排查任务误判成纯直通
+const EXTERNAL_ENV_CUE_RE =
+  /(?:仓库|代码库|源码|分支|提交|commit|\bpr\b|\bmr\b|github|gitlab|actions|\bci\b|工作流|workflow|流水线|构建失败|测试失败|宿主机|主机|服务器|容器|docker|nginx|systemd|反代|端口|日志|堆栈|报错|异常|终端|命令行|shell|脚本执行|落盘|本地文件|目录|路径|[a-z]:\\|\/(?:etc|var|opt|home|usr|srv|root)\/|挂了|报错了|启动失败|连不上|502|503|504|500)/i;
+
+// 显式审核任务词（仅在允许 reviewer 一轮介入的严格判断中使用）
+const EXPLICIT_REVIEW_TEXT_RE =
+  /(?:代码审查|代码复核|质量复核|安全复核|code\s*review|review\s*(?:一下|下|this|pr|mr|代码|改动)|帮我(?:审核|复核|审查|把关))/i;
+
+// 缺工具死胡同检测相关模式
+const CODE_FENCE_RE = /```[\s\S]*?```/g;
+const CAPABILITY_INQUIRY_RE =
+  /^(?:请问)?(?:你|助手|系统|kuro|ai|模型)?(?:到底|究竟)?(?:能|可以|支持|有权限|有没有权限|能否|能不能)(?:访问|查看|读取|执行|操作|连接|使用|看到|做)?(?:哪些|什么|本地|外部|我的)?(?:工具|权限|能力|文件|仓库|代码|命令|终端|网络|环境|东西|事|事情)?[?？吗么呢啊呀\s]*$/i;
+const CAPABILITY_INQUIRY_ALT_RE =
+  /^(?:请问)?(?:你(?:有|具备|支持)(?:哪些|什么)(?:工具|能力|权限|功能)|介绍一下(?:你自己|你的能力)|你的能力边界是什么|what\s+(?:tools|capabilities|access)\s+do\s+you\s+have|can\s+you\s+access\s+(?:my\s+)?(?:local|files?|repo|repository|internet|terminal|shell))[?？吗么呢\s]*$/i;
+
+const MISSING_TOOL_INABILITY_RE =
+  /(?:拿不到[^。\n]{0,20}(?:仓库|代码|文件|日志|运行记录|报错|CI|工作流|Actions|GitHub|GitLab|主机|服务器|容器|终端|实时)|(?:无法|不能|没办法|没法|无权|没有权限|看不到|读不到|查不到|获取不到|访问不到)(?:直接)?(?:访问|读取|查看|获取|拉取|检查|连接|打开|登录)?[^。\n]{0,20}(?:仓库|代码库|代码文件|本地文件|文件|日志|运行记录|报错日志|CI|工作流|workflow|Actions|GitHub|GitLab|主机|服务器|宿主机|容器|终端|命令行|实时状态|集群)|没有(?:权限|工具|办法|能力)(?:去|来)?(?:访问|读取|查看|执行|操作|连接|拉取)[^。\n]{0,20}(?:仓库|本地|文件|日志|终端|命令行|命令|CI|Actions|主机|服务器|网络|外部)|(?:无法|不能|没办法|没法)直接(?:执行|运行)(?:终端|shell|宿主机|本地|任何)?(?:命令|脚本|指令|测试)|(?:cannot|can't|unable\s+to|don't\s+have\s+access\s+to)\s+(?:access|read|view|inspect|fetch|run|execute)\s+[^.\n]{0,40}(?:repo|repository|files?|logs?|github|gitlab|actions|ci|workflow|terminal|shell|commands?|host|server))/i;
+
+const ASK_USER_DATA_RE =
+  /(?:(?:请|麻烦|可以|你可以|需要你|建议你|不妨|帮我|如果(?:你)?能)?(?:提供|贴出|贴一下|粘贴|发一下|发出来|发给我|发我|给我|附上|复制|上传|补充)[^。\n]{0,28}(?:链接|url|日志|报错|错误信息|堆栈|代码|文件|内容|输出|配置|workflow|actions|运行记录|run\s*log|关键片段|截图))|(?:把[^。\n]{0,24}(?:链接|url|日志|报错|错误|堆栈|代码|文件|输出|运行记录)[^。\n]{0,12}(?:贴出|贴出来|贴一下|粘贴|发出来|发给我|发我|提供|发一下))|(?:(?:please\s+)?(?:provide|paste|share|attach|upload|send)\s+[^.\n]{0,36}(?:log|logs|error|traceback|link|url|code|file|output|snippet|ci|workflow))/i;
+
+const SELF_CONTEXT_INABILITY_RE =
+  /(?:我|这边|当前(?:对话|环境|模式|上下文)?|本对话|目前|这里)[^。\n]{0,16}(?:拿不到|看不到|读不到|查不到|获取不到|访问不到|无法(?:直接)?(?:访问|读取|查看|获取|执行|运行|操作|连接)|不能(?:直接)?(?:访问|读取|查看|执行|运行)|没有(?:权限|工具|办法|能力)(?:去|来)?(?:访问|读取|查看|执行|运行))/i;
+
+const DEAD_END_GIVEUP_RE =
+  /(?:因此|所以|目前|暂时|实在)?(?:无法|没法|没办法|不能|无从)(?:直接)?(?:定位|排查|判断|确认|修复|核实|查看具体|得知|分析具体|帮你(?:查|看|修|定位|排查))|(?:unable\s+to\s+(?:diagnose|inspect|fix|investigate|check|verify))/i;
+
+function tierToIndex(tier = '') {
+  const norm = String(tier || '').trim().toUpperCase();
+  return TIER_META[norm]?.index ?? -1;
+}
+
+function normalizeTier(tier = '', fallback = 'L2') {
+  const norm = String(tier || '').trim().toUpperCase();
+  return VALID_TIER_SET.has(norm) ? norm : fallback;
+}
+
+function maxTier(a = 'L0', b = 'L0') {
+  const idxA = Math.max(0, tierToIndex(a));
+  const idxB = Math.max(0, tierToIndex(b));
+  return TIER_ORDER[Math.max(idxA, idxB)] || 'L0';
+}
+
+function defaultIntentForTaskKind(taskKind = 'concept_qa', { hasImages = false } = {}) {
+  switch (taskKind) {
+    case 'chitchat':
+    case 'concept_qa':
+      return hasImages ? 'writing_vision' : 'chat_quick';
+    case 'writing':
+    case 'office':
+      return 'writing_vision';
+    case 'code_fix':
+    case 'repo_ci':
+      return 'coding_ui';
+    case 'debug_ops':
+    case 'security':
+      return 'debug_ops';
+    case 'architecture':
+    case 'research':
+      return 'architecture';
+    default:
+      return hasImages ? 'writing_vision' : 'chat_quick';
+  }
+}
+
+function defaultTierForTaskKind(taskKind = 'concept_qa') {
+  switch (taskKind) {
+    case 'chitchat':
+      return 'L0';
+    case 'writing':
+    case 'office':
+      return 'L1';
+    case 'concept_qa':
+      return 'L2';
+    case 'code_fix':
+    case 'debug_ops':
+    case 'repo_ci':
+    case 'research':
+      return 'L3';
+    case 'architecture':
+    case 'security':
+      return 'L4';
+    default:
+      return 'L3';
+  }
+}
+
+function preferredRolesForTaskKind(taskKind = 'debug_ops') {
+  switch (taskKind) {
+    case 'code_fix':
+    case 'repo_ci':
+      return ['developer', 'operator', 'chief'];
+    case 'debug_ops':
+      return ['developer', 'operator', 'guardian', 'chief'];
+    case 'architecture':
+      return ['developer', 'architect', 'chief', 'operator'];
+    case 'security':
+      return ['guardian', 'developer', 'operator', 'chief'];
+    case 'research':
+      return ['researcher', 'chief', 'developer'];
+    case 'office':
+      return ['office', 'chief'];
+    case 'writing':
+      return ['creator', 'chief'];
+    case 'chitchat':
+    case 'concept_qa':
+    default:
+      return ['chief', 'developer', 'operator'];
+  }
+}
+
+function normalizeRolesAndWhitelist(roles = [], availableRoleIds = null) {
+  const roleEntries = [];
+  const roleMap = new Map();
+
+  if (Array.isArray(roles)) {
+    for (const item of roles) {
+      if (!item) continue;
+      if (typeof item === 'string') {
+        const id = item.trim();
+        if (id && !roleMap.has(id)) {
+          const entry = { id, name: id, desc: '' };
+          roleMap.set(id, entry);
+          roleEntries.push(entry);
+        }
+        continue;
+      }
+      if (typeof item === 'object') {
+        if (item.enabled === false) continue;
+        const id = String(item.id || '').trim();
+        if (!id || roleMap.has(id)) continue;
+        const name = String(item.name || item.title || id).trim();
+        const desc = String(item.desc || item.description || item.definition || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80);
+        const entry = { id, name, desc };
+        roleMap.set(id, entry);
+        roleEntries.push(entry);
+      }
+    }
+  }
+
+  let availableSet = null;
+  if (availableRoleIds instanceof Set) {
+    availableSet = new Set(
+      [...availableRoleIds].map((id) => String(id || '').trim()).filter(Boolean)
+    );
+  } else if (Array.isArray(availableRoleIds)) {
+    availableSet = new Set(
+      availableRoleIds.map((id) => String(id || '').trim()).filter(Boolean)
+    );
+  }
+
+  const validRoleIds = new Set();
+  const effectiveRoles = [];
+
+  if (availableSet !== null) {
+    for (const id of availableSet) {
+      validRoleIds.add(id);
+      effectiveRoles.push(roleMap.get(id) || { id, name: id, desc: '' });
+    }
+  } else {
+    for (const entry of roleEntries) {
+      validRoleIds.add(entry.id);
+      effectiveRoles.push(entry);
+    }
+  }
+
+  return { validRoleIds, effectiveRoles };
+}
+
+function pickFirstValidRole(preferredIds = [], validRoleIds = new Set(), { avoidReviewer = true } = {}) {
+  const hasWhitelist = validRoleIds.size > 0;
+  for (const id of preferredIds) {
+    const clean = String(id || '').trim();
+    if (!clean) continue;
+    if (avoidReviewer && clean === 'reviewer') continue;
+    if (!hasWhitelist || validRoleIds.has(clean)) return clean;
+  }
+  if (hasWhitelist) {
+    for (const id of validRoleIds) {
+      if (avoidReviewer && id === 'reviewer') continue;
+      return id;
+    }
+    return [...validRoleIds][0] || '';
+  }
+  return preferredIds.find((id) => id && (!avoidReviewer || id !== 'reviewer')) || 'chief';
+}
+
+function extractJsonObject(rawText = '') {
+  if (rawText && typeof rawText === 'object' && !Array.isArray(rawText)) {
+    return rawText;
+  }
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+  const stripped = text
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(stripped);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // Fall through to brace extraction
+  }
+  const match = stripped.match(/\{[\s\S]*\}/);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[0]);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function selectGatewayCandidates(dsh) {
+  let cachedIds = null;
+  try {
+    const cached = typeof dsh?.getCachedGatewayModels === 'function' ? dsh.getCachedGatewayModels() : null;
+    const rawIds = cached?.ids;
+    if (rawIds instanceof Set && rawIds.size > 0) {
+      cachedIds = rawIds;
+    } else if (Array.isArray(rawIds) && rawIds.length > 0) {
+      cachedIds = new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean));
+    }
+  } catch {
+    cachedIds = null;
+  }
+
+  if (!cachedIds) {
+    return [...LIGHTWEIGHT_MODEL_CANDIDATES];
+  }
+
+  const matched = LIGHTWEIGHT_MODEL_CANDIDATES.filter((c) => cachedIds.has(c.model));
+  if (matched.length > 0) return matched;
+  return [...LIGHTWEIGHT_MODEL_CANDIDATES];
+}
+
+function buildDispatcherMessages({
+  cleanText,
+  roomKind,
+  roomOrigin,
+  effectiveRoles,
+  explicitRoleIds,
+  pageContext,
+  hasImages,
+  hasTextAttachments,
+  historySummary,
+}) {
+  const rosterLines =
+    effectiveRoles.length > 0
+      ? effectiveRoles
+          .slice(0, 16)
+          .map((r) => `- ${r.id} | ${r.name}${r.desc ? ` | ${r.desc}` : ''}`)
+          .join('\n')
+      : '- chief | 首席助手 | 通用问答与协调\n- developer | 开发工程师 | 代码实现、测试、CI/工作流与缺陷修复\n- operator | 运维工程师 | 主机、容器、反代、网络与日志排障\n- reviewer | 自动审核员 | 交付后质量复核';
+
+  const systemPrompt = [
+    '你是 Kuro Hub 统一语义调度器，负责根据用户真实意图一次输出最准确的执行目标、角色分派与模型定档。',
+    '必须严格遵守以下 4 条铁律：',
+    '1. 执行目标(executionTarget)：只要任务可能涉及读取/修改代码仓库、查看 GitHub/GitLab CI 日志、执行命令、检查真实主机/容器/反代/网络状态或落盘文件，哪怕用户一句话里没提任何技术词，也必须设为 "dsh_agent"；只有纯闲聊、概念解释、通用写作且无需外部实时状态时才给 "direct_chat"。',
+    '2. 协作模式(dispatchMode)：单领域任务保持 "single"；仅当任务横跨 2 个以上独立专业领域或用户明确要求拉群/多角色协作时才给 "collab_channel"。',
+    '3. 审核员铁律(reviewer)：reviewer（自动审核员）只用于交付后质量复核（设置 "needsPostReview": true），严禁把 reviewer 当成第一轮排查/开发/定根因的 primaryRoleId 或 supportRoleIds（除非用户显式 @reviewer 或显式仅要求代码审查/复核）；代码、测试、CI/工作流修复主责永远是 developer。',
+    '4. 难度定档(modelTier/minTier)：按真实任务难度定档而非字数：闲聊/改写 L0-L1，常规问答 L2，凡涉及代码/排错/CI修复/命令工具执行最低 L3，系统架构/复杂排障/安全审计 L4，极限重构 L5。',
+    '严格只输出单个合法 JSON 对象，不要输出 Markdown 代码块或任何额外文字：',
+    '{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0|L1|L2|L3|L4|L5","minTier":"L0|L1|L2|L3|L4|L5","intent":"chat_quick|coding_ui|debug_ops|architecture|writing_vision","reason":"20字以内中文理由"}',
+  ].join('\n');
+
+  const metaParts = [`roomKind=${roomKind || 'assistant'}`];
+  if (roomOrigin) metaParts.push(`roomOrigin=${roomOrigin}`);
+  if (hasImages) metaParts.push('hasImages=true');
+  if (hasTextAttachments) metaParts.push('hasTextAttachments=true');
+  if (explicitRoleIds.length > 0) metaParts.push(`explicitRoles=${explicitRoleIds.join(',')}`);
+  if (pageContext) {
+    const pageSummary =
+      typeof pageContext === 'string'
+        ? pageContext.trim().slice(0, 160)
+        : JSON.stringify(pageContext).slice(0, 160);
+    if (pageSummary && pageSummary !== '{}') {
+      metaParts.push(`pageContext=${pageSummary}`);
+    }
+  }
+
+  const userParts = [
+    `[可用角色]\n${rosterLines}`,
+    `[环境与上下文]\n${metaParts.join(' | ')}`,
+  ];
+  const cleanHistory = String(historySummary || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (cleanHistory) {
+    userParts.push(`[近期摘要]\n${cleanHistory}`);
+  }
+  userParts.push(`[用户消息]\n${String(cleanText || '').trim().slice(0, 1200)}`);
+
+  return [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userParts.join('\n\n') },
+  ];
+}
+
+function sanitizeSemanticDecision(
+  raw,
+  {
+    source = 'fallback',
+    directive = '',
+    cleanText = '',
+    roomOrigin = '',
+    validRoleIds = new Set(),
+    explicitRoleIds = [],
+    explicitIncludesReviewer = false,
+    hasImages = false,
+    hasTextAttachments = false,
+    liveReady = false,
+    fallbackReason = '',
+    startedAt = Date.now(),
+  }
+) {
+  const isInboxTask = roomOrigin === 'inbox_task';
+  const obj = raw && typeof raw === 'object' ? raw : {};
+
+  // 1. TaskKind & raw review check
+  const rawTaskKind = String(obj.taskKind || '').trim().toLowerCase();
+  let taskKind = VALID_TASK_KIND_SET.has(rawTaskKind)
+    ? rawTaskKind
+    : rawTaskKind === 'review'
+      ? 'code_fix'
+      : source === 'fallback'
+        ? liveReady || isInboxTask
+          ? 'debug_ops'
+          : 'concept_qa'
+        : 'debug_ops';
+
+  // 2. Confidence
+  const parsedConfidence = Number(obj.confidence);
+  const confidence =
+    source === 'fallback'
+      ? 0
+      : Number.isFinite(parsedConfidence)
+        ? Math.max(0, Math.min(1, Math.round(parsedConfidence * 1000) / 1000))
+        : 0;
+
+  // 3. Tool-First executionTarget guardrail
+  const rawExecTarget = String(obj.executionTarget || '').trim().toLowerCase();
+  const canPassDirectChat =
+    source !== 'fallback' &&
+    rawExecTarget === 'direct_chat' &&
+    confidence >= 0.78 &&
+    DIRECT_CHAT_SAFE_TASK_KINDS.has(taskKind) &&
+    !hasImages &&
+    !hasTextAttachments &&
+    !isInboxTask;
+
+  let executionTarget = canPassDirectChat ? 'direct_chat' : liveReady ? 'dsh_agent' : 'direct_chat';
+
+  // If low confidence forced a direct_chat candidate into dsh_agent, record escalation in reason
+  const toolFirstForced =
+    source === 'llm' && rawExecTarget === 'direct_chat' && executionTarget === 'dsh_agent';
+
+  // 4. DispatchMode & inbox_task guardrail
+  let dispatchMode =
+    String(obj.dispatchMode || '').trim().toLowerCase() === 'collab_channel'
+      ? 'collab_channel'
+      : 'single';
+  if (isInboxTask) {
+    dispatchMode = 'single';
+    executionTarget = liveReady ? 'dsh_agent' : 'direct_chat';
+  }
+
+  // 5. Reviewer iron law & role whitelist validation
+  const allowTurn1Reviewer =
+    explicitIncludesReviewer || (rawTaskKind === 'review' && EXPLICIT_REVIEW_TEXT_RE.test(cleanText));
+
+  let needsPostReview = Boolean(obj.needsPostReview);
+  let primaryRoleId = String(obj.primaryRoleId || '').trim();
+  let supportRoleIds = Array.isArray(obj.supportRoleIds)
+    ? obj.supportRoleIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+
+  // Filter explicitRoleIds through whitelist
+  const validExplicitRoles = explicitRoleIds
+    .map((id) => String(id || '').trim())
+    .filter((id) => id && (validRoleIds.size === 0 || validRoleIds.has(id)));
+
+  // Enforce reviewer iron law unless explicitly allowed
+  let reviewerStrippedFromPrimary = false;
+  if (!allowTurn1Reviewer) {
+    if (primaryRoleId === 'reviewer') {
+      needsPostReview = true;
+      reviewerStrippedFromPrimary = true;
+      primaryRoleId = '';
+    }
+    if (supportRoleIds.includes('reviewer')) {
+      needsPostReview = true;
+      supportRoleIds = supportRoleIds.filter((id) => id !== 'reviewer');
+    }
+  }
+
+  // Enforce whitelist on primary & support roles
+  if (validRoleIds.size > 0) {
+    if (primaryRoleId && !validRoleIds.has(primaryRoleId)) {
+      primaryRoleId = '';
+    }
+    supportRoleIds = supportRoleIds.filter((id) => validRoleIds.has(id));
+  }
+
+  // Respect explicit @mentions when present
+  if (validExplicitRoles.length > 0) {
+    const firstExplicit = validExplicitRoles[0];
+    if (!primaryRoleId || !validExplicitRoles.includes(primaryRoleId)) {
+      if (primaryRoleId && !supportRoleIds.includes(primaryRoleId)) {
+        supportRoleIds.unshift(primaryRoleId);
+      }
+      primaryRoleId = firstExplicit;
+    }
+    for (const expId of validExplicitRoles) {
+      if (expId !== primaryRoleId && !supportRoleIds.includes(expId)) {
+        supportRoleIds.push(expId);
+      }
+    }
+    if (!isInboxTask && validExplicitRoles.length >= 2) {
+      dispatchMode = 'collab_channel';
+    }
+  }
+
+  // Re-pick primaryRoleId if empty (e.g. stripped reviewer or invalid LLM role)
+  if (!primaryRoleId) {
+    const promoted = supportRoleIds.find((id) => allowTurn1Reviewer || id !== 'reviewer');
+    if (promoted) {
+      primaryRoleId = promoted;
+      supportRoleIds = supportRoleIds.filter((id) => id !== promoted);
+    } else {
+      const preferred = reviewerStrippedFromPrimary
+        ? ['developer', 'operator', ...preferredRolesForTaskKind(taskKind)]
+        : executionTarget === 'dsh_agent' && DIRECT_CHAT_SAFE_TASK_KINDS.has(taskKind)
+          ? ['developer', 'operator', 'chief']
+          : preferredRolesForTaskKind(taskKind);
+      primaryRoleId = pickFirstValidRole(preferred, validRoleIds, {
+        avoidReviewer: !allowTurn1Reviewer,
+      });
+    }
+  }
+
+  // Deduplicate supportRoleIds & remove primaryRoleId
+  const seenSupport = new Set([primaryRoleId]);
+  supportRoleIds = supportRoleIds.filter((id) => {
+    if (!id || seenSupport.has(id)) return false;
+    seenSupport.add(id);
+    return true;
+  });
+
+  if (isInboxTask || dispatchMode === 'single') {
+    dispatchMode = 'single';
+    supportRoleIds = [];
+  } else if (supportRoleIds.length === 0) {
+    dispatchMode = 'single';
+  }
+
+  // 6. Tier floors (Action floor + Architecture floor + inbox_task + directive floor)
+  let minTier = normalizeTier(obj.minTier, 'L0');
+  let modelTier = normalizeTier(obj.modelTier, defaultTierForTaskKind(taskKind));
+
+  if (directive === 'deep') {
+    minTier = maxTier(minTier, 'L4');
+  } else if (directive === 'max') {
+    minTier = maxTier(minTier, 'L5');
+  }
+
+  if (isInboxTask) {
+    minTier = maxTier(minTier, 'L3');
+  }
+
+  if (executionTarget === 'dsh_agent' || ACTION_MIN_L3_TASK_KINDS.has(taskKind)) {
+    minTier = maxTier(minTier, 'L3');
+  }
+
+  if (taskKind === 'architecture') {
+    minTier = maxTier(minTier, 'L4');
+  }
+
+  modelTier = maxTier(modelTier, minTier);
+
+  // 7. Intent normalization
+  const rawIntent = String(obj.intent || '').trim().toLowerCase();
+  let intent = VALID_INTENT_SET.has(rawIntent)
+    ? rawIntent
+    : defaultIntentForTaskKind(taskKind, { hasImages });
+
+  // If Tool-First promoted a low-confidence chat_quick into dsh_agent, use engineering/debug intent
+  if (executionTarget === 'dsh_agent' && intent === 'chat_quick') {
+    intent = taskKind === 'code_fix' || taskKind === 'repo_ci' ? 'coding_ui' : 'debug_ops';
+  }
+
+  // 8. Reason
+  const rawReason = String(obj.reason || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  let reason = rawReason;
+  if (source === 'fallback') {
+    reason = fallbackReason || '语义判定不可用，按偏工具策略保底';
+  } else if (toolFirstForced) {
+    reason = rawReason
+      ? `${rawReason}（低置信偏工具保底）`
+      : '置信度不足，按偏工具策略交由 DSH 执行';
+  } else if (!reason) {
+    reason =
+      executionTarget === 'dsh_agent'
+        ? `语义判定需工具执行(${taskKind})`
+        : `语义判定适合直通回复(${taskKind})`;
+  }
+
+  return {
+    source,
+    executionTarget,
+    confidence,
+    taskKind,
+    dispatchMode,
+    primaryRoleId,
+    supportRoleIds,
+    needsPostReview,
+    modelTier,
+    minTier,
+    intent,
+    reason,
+    latencyMs: Math.max(0, Date.now() - startedAt),
+  };
+}
+
+/**
+ * 构建 direct_chat 模式下的极简 2 行工具接管系统提示（仅在 liveReady === true 时注入）。
+ */
+export function buildSemanticHandoffDirectivePrompt() {
+  return [
+    '[工具执行接管协议] 若回答本问题需要读取本地/远端代码仓库、查看 GitHub/GitLab CI 日志、执行宿主机命令、或查询未在上下文提供的实时文件/服务状态，请勿道歉或索要日志。',
+    `请直接在回复开头输出 ${SEMANTIC_DSH_HANDOFF_SENTINEL}（交由带完整工具链的执行引擎无缝接管），无需解释。`,
+  ].join('\n');
+}
+
+/**
+ * 检测 direct_chat 回复是否主动输出了接管哨兵，或掉入了“缺工具摆烂死胡同”。
+ */
+export function detectMissingToolDeadEnd(replyText = '', { userPrompt = '' } = {}) {
+  const raw = String(replyText ?? '');
+  if (!raw.trim()) {
+    return { needed: false, trigger: '', reason: '', strippedText: raw };
+  }
+
+  // 1. 优先识别显式哨兵 [[NEED_DSH_TOOLS]]
+  if (raw.includes(SEMANTIC_DSH_HANDOFF_SENTINEL)) {
+    const strippedText = raw.replaceAll(SEMANTIC_DSH_HANDOFF_SENTINEL, '').trim();
+    return {
+      needed: true,
+      trigger: 'sentinel',
+      reason: '模型输出工具接管哨兵 [[NEED_DSH_TOOLS]]',
+      strippedText,
+    };
+  }
+
+  // 2. 排除用户的纯能力闲聊（如“你能访问什么？”）
+  const cleanUserPrompt = String(userPrompt || '')
+    .replace(LEADING_MENTIONS_RE, '')
+    .trim();
+  if (
+    cleanUserPrompt &&
+    (CAPABILITY_INQUIRY_RE.test(cleanUserPrompt) || CAPABILITY_INQUIRY_ALT_RE.test(cleanUserPrompt))
+  ) {
+    return { needed: false, trigger: '', reason: '', strippedText: raw };
+  }
+
+  // 3. 在非代码块的自然语言正文中检测典型“缺工具摆烂死胡同”
+  const prose = raw.replace(CODE_FENCE_RE, ' ');
+  if (!MISSING_TOOL_INABILITY_RE.test(prose)) {
+    return { needed: false, trigger: '', reason: '', strippedText: raw };
+  }
+
+  const asksUserForData = ASK_USER_DATA_RE.test(prose);
+  const selfGiveUp = SELF_CONTEXT_INABILITY_RE.test(prose) && DEAD_END_GIVEUP_RE.test(prose);
+  if (asksUserForData || selfGiveUp) {
+    return {
+      needed: true,
+      trigger: 'refusal_pattern',
+      reason: asksUserForData
+        ? '检测到模型因缺工具无法访问外部环境并向用户索要日志/链接'
+        : '检测到模型声明缺少工具权限导致无法排查问题',
+      strippedText: raw,
+    };
+  }
+
+  return { needed: false, trigger: '', reason: '', strippedText: raw };
+}
+
+/**
+ * 统一轻量 LLM 语义调度入口。
+ */
+export async function dispatchSemantics({
+  text = '',
+  roomKind = 'assistant',
+  roomOrigin = '',
+  roles = [],
+  availableRoleIds = null,
+  explicitRoleIds = [],
+  pageContext = null,
+  hasImages = false,
+  hasTextAttachments = false,
+  liveReady = false,
+  gatewayAvailable = false,
+  dsh = null,
+  llmCaller = null,
+  timeoutMs = 4500,
+  historySummary = '',
+} = {}) {
+  const startedAt = Date.now();
+  const parsedDir = parseInlineRoutingDirective(text);
+  const directive = parsedDir.directive;
+  const cleanText = parsedDir.strippedText.replace(LEADING_MENTIONS_RE, '').trim();
+  const isInboxTask = roomOrigin === 'inbox_task';
+
+  const { validRoleIds, effectiveRoles } = normalizeRolesAndWhitelist(roles, availableRoleIds);
+  const normalizedExplicitRoles = (Array.isArray(explicitRoleIds) ? explicitRoleIds : [])
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  const explicitIncludesReviewer =
+    normalizedExplicitRoles.includes('reviewer') || /(?:^|\s)@reviewer\b/i.test(String(text || ''));
+
+  const validExplicitRoles = normalizedExplicitRoles.filter(
+    (id) => validRoleIds.size === 0 || validRoleIds.has(id)
+  );
+
+  // =========================================================================
+  // Stage 1: 零耗时确定性捷径（仅用于 100% 无歧义场景）
+  // =========================================================================
+  if (
+    !isInboxTask &&
+    !hasImages &&
+    !hasTextAttachments &&
+    directive !== 'deep' &&
+    directive !== 'max' &&
+    (!cleanText || SHORTCUT_GREETING_RE.test(cleanText) || SHORTCUT_ARITHMETIC_RE.test(cleanText))
+  ) {
+    const primaryRoleId =
+      validExplicitRoles[0] ||
+      pickFirstValidRole(['chief', 'developer', 'operator'], validRoleIds, {
+        avoidReviewer: !explicitIncludesReviewer,
+      });
+    const supportRoleIds = validExplicitRoles.filter((id) => id !== primaryRoleId);
+    return {
+      source: 'shortcut',
+      executionTarget: 'direct_chat',
+      confidence: 0.99,
+      taskKind: 'chitchat',
+      dispatchMode: supportRoleIds.length > 0 ? 'collab_channel' : 'single',
+      primaryRoleId,
+      supportRoleIds,
+      needsPostReview: false,
+      modelTier: 'L0',
+      minTier: 'L0',
+      intent: 'chat_quick',
+      reason: '极简寒暄/算术确定性直通',
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
+  if (
+    !isInboxTask &&
+    !hasImages &&
+    !hasTextAttachments &&
+    (directive === 'fast' || directive === 'free') &&
+    !EXTERNAL_ENV_CUE_RE.test(cleanText)
+  ) {
+    const primaryRoleId =
+      validExplicitRoles[0] ||
+      pickFirstValidRole(['chief', 'developer', 'operator'], validRoleIds, {
+        avoidReviewer: !explicitIncludesReviewer,
+      });
+    const supportRoleIds = validExplicitRoles.filter((id) => id !== primaryRoleId);
+    return {
+      source: 'shortcut',
+      executionTarget: 'direct_chat',
+      confidence: 0.95,
+      taskKind: 'concept_qa',
+      dispatchMode: supportRoleIds.length > 0 ? 'collab_channel' : 'single',
+      primaryRoleId,
+      supportRoleIds,
+      needsPostReview: false,
+      modelTier: 'L1',
+      minTier: 'L0',
+      intent: 'chat_quick',
+      reason: `显式 /${directive} 省额指令直通`,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
+  // =========================================================================
+  // Stage 2: 轻量 LLM 一次 JSON 语义判定（带 AbortController 超时保护）
+  // =========================================================================
+  const hasCustomCaller = typeof llmCaller === 'function';
+  const hasGatewayCaller =
+    gatewayAvailable === true &&
+    typeof dsh?.chatCompletionViaGateway === 'function' &&
+    (typeof dsh?.isModelGatewayChatReady === 'function' ? Boolean(dsh.isModelGatewayChatReady()) : true);
+
+  if (!hasCustomCaller && !hasGatewayCaller) {
+    return sanitizeSemanticDecision(null, {
+      source: 'fallback',
+      directive,
+      cleanText,
+      roomOrigin,
+      validRoleIds,
+      explicitRoleIds: normalizedExplicitRoles,
+      explicitIncludesReviewer,
+      hasImages,
+      hasTextAttachments,
+      liveReady,
+      fallbackReason: '轻量语义模型不可用，按偏工具策略保底',
+      startedAt,
+    });
+  }
+
+  const safeTimeoutMs = Math.max(50, Math.min(10000, Number(timeoutMs) || 4500));
+  const messages = buildDispatcherMessages({
+    cleanText,
+    roomKind,
+    roomOrigin,
+    effectiveRoles,
+    explicitRoleIds: validExplicitRoles,
+    pageContext,
+    hasImages,
+    hasTextAttachments,
+    historySummary,
+  });
+
+  const controller = new AbortController();
+  let timer = null;
+  const deadline = startedAt + safeTimeoutMs;
+
+  try {
+    const invokeTask = (async () => {
+      if (hasCustomCaller) {
+        const primary = LIGHTWEIGHT_MODEL_CANDIDATES[0];
+        return await llmCaller({
+          model: primary.model,
+          reasoningEffort: primary.reasoningEffort,
+          messages,
+          temperature: 0,
+          maxTokens: 240,
+          timeoutMs: safeTimeoutMs,
+          signal: controller.signal,
+        });
+      }
+
+      const candidates = selectGatewayCandidates(dsh);
+      let lastErr = null;
+      for (const cand of candidates) {
+        const remainingMs = deadline - Date.now();
+        if (controller.signal.aborted || remainingMs <= 80) {
+          break;
+        }
+        try {
+          return await dsh.chatCompletionViaGateway({
+            model: cand.model,
+            messages,
+            temperature: 0,
+            reasoningEffort: cand.reasoningEffort,
+            maxTokens: 240,
+            timeoutMs: Math.max(100, remainingMs),
+            totalTimeoutMs: Math.max(200, remainingMs),
+            signal: controller.signal,
+          });
+        } catch (err) {
+          lastErr = err;
+          if (controller.signal.aborted || err?.name === 'AbortError') {
+            throw err;
+          }
+          // 若剩余时间充足，静默尝试下一个备选极速模型
+          if (deadline - Date.now() < 350) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr || new Error('semantic_llm_failed');
+    })();
+    // 防止超时后延迟 reject 触发 unhandledRejection
+    invokeTask.catch(() => {});
+
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(new Error('semantic_dispatch_timeout'));
+        reject(new Error('semantic_dispatch_timeout'));
+      }, safeTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+
+    const llmRes = await Promise.race([invokeTask, timeoutPromise]);
+    const rawPayload =
+      typeof llmRes === 'string'
+        ? llmRes
+        : llmRes && typeof llmRes === 'object' && typeof llmRes.content === 'string'
+          ? llmRes.content
+          : llmRes;
+
+    const parsed = extractJsonObject(rawPayload);
+    if (!parsed) {
+      return sanitizeSemanticDecision(null, {
+        source: 'fallback',
+        directive,
+        cleanText,
+        roomOrigin,
+        validRoleIds,
+        explicitRoleIds: normalizedExplicitRoles,
+        explicitIncludesReviewer,
+        hasImages,
+        hasTextAttachments,
+        liveReady,
+        fallbackReason: '语义判定返回畸形 JSON，按偏工具策略保底',
+        startedAt,
+      });
+    }
+
+    return sanitizeSemanticDecision(parsed, {
+      source: 'llm',
+      directive,
+      cleanText,
+      roomOrigin,
+      validRoleIds,
+      explicitRoleIds: normalizedExplicitRoles,
+      explicitIncludesReviewer,
+      hasImages,
+      hasTextAttachments,
+      liveReady,
+      startedAt,
+    });
+  } catch (err) {
+    const isTimeout =
+      controller.signal.aborted ||
+      err?.name === 'AbortError' ||
+      String(err?.message || '').includes('timeout');
+    return sanitizeSemanticDecision(null, {
+      source: 'fallback',
+      directive,
+      cleanText,
+      roomOrigin,
+      validRoleIds,
+      explicitRoleIds: normalizedExplicitRoles,
+      explicitIncludesReviewer,
+      hasImages,
+      hasTextAttachments,
+      liveReady,
+      fallbackReason: isTimeout
+        ? `语义判定超时(${safeTimeoutMs}ms)，按偏工具策略保底`
+        : '语义判定调用异常，按偏工具策略保底',
+      startedAt,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

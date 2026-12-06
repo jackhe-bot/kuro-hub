@@ -325,18 +325,20 @@ const STRUCTURED_SNIPPET_RE =
   /(?:^|\n)\s*(?:@@\s*-\d+|[+-]{3}\s+\S)|\b(?:SELECT\s+.+?\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE)\b|<[a-z][a-z0-9-]*(?:\s+[^>]*)?>[\s\S]*?<\/[a-z][a-z0-9-]*>|^\s*\{[\s\S]*"[^"]+"\s*:|(?:at\s+\S+\s+\([^)]+:\d+:\d+\)|Traceback\s+\(most recent)/im;
 
 const D3_CODING_UI_RE =
-  /(?:写一个|写个|编写|实现|开发|重构|脚本|html|css|前端|页面|单页|app|组件|接口|api|爬虫|动画|预览|svg|canvas|react|vue|tailwind|按钮|弹窗|表单|样式|代码|函数|单元测试|sql|python|javascript|typescript|node\.?js|c\+\+|rust|golang|dockerfile|nginx\s*配置|移动端|网页|网站|界面)/i;
+  /(?:写一个|写个|编写|实现|开发|重构|脚本|\bhtml\b|\bcss\b|前端|单页|组件|接口|\bapi\b|爬虫|动画|\bsvg\b|\bcanvas\b|\breact\b|\bvue\b|\btailwind\b|弹窗|表单|样式|布局|代码|函数|单元测试|\bsql\b|\bpython\b|\bjavascript\b|\btypescript\b|\bnode\.?js\b|\bc\+\+|\brust\b|\bgolang\b|\bdockerfile\b|nginx\s*配置|\bci\b|github\s*actions|gitlab\s*ci|工作流|workflow|流水线|构建失败|测试失败|run\s+failed|仓库|提交\s*[0-9a-f]{6,}|commit|修复验证|页面设计|网页设计|界面设计|(?:做个|做一个|设计|构建|搭建|生成|制作|新增|添加|加上|修改|改一下|改下|调整|美化|优化)[^，,。；;、\n]{0,8}(?:页面|按钮|网站|网页|界面|移动端|\bapp\b))/i;
 
 const D4_DEBUG_OPS_RE =
-  /(?:报错|异常|堆栈|stack\s*trace|traceback|\b(?:502|503|504|404|500|429)\b|不生效|卡死|内存泄漏|泄漏|崩溃|crash|死锁|deadlock|排查|排障|根因|为什么失败|无法启动|断连|超时|timeout|\bbug\b|\bdebug\b|修复|回归定位|竞态|race\s*condition)/i;
+  /(?:报错|异常|堆栈|stack\s*trace|traceback|\b(?:502|503|504|404|500|429)\b|不生效|卡死|内存泄漏|泄漏|崩溃|crash|死锁|deadlock|排查|排障|诊断|根因|为什么失败|无法启动|断连|超时|timeout|\bbug\b|\bdebug\b|修复|回归定位|竞态|race\s*condition|(?<!(?<!有)没|(?<!有)没有|无|没啥|(?<!有)没什么|(?<!有)没有什么)(?:大的|主要|核心|什么|哪些|潜在|存在|排查|诊断|解决|分析|有什么|还有什么)[^，,。；;、\n]{0,4}(?<!(?<!有)没|(?<!有)没有|无|没啥|(?<!有)没什么|(?<!有)没有什么)问题(?!反思)|隐患|瓶颈|不稳定|风险|短板|缺陷|故障|卡顿|丢包|体检|巡检)/i;
 
 const D5_ARCHITECTURE_RE =
-  /(?:架构|系统设计|方案对比|技术选型|权衡|trade-?off|分布式|状态机|state\s*machine|安全审计|数学证明|严格证明|算法复杂度|时间复杂度|空间复杂度|详细设计|设计文档|\bprd\b|协议设计|schema\s*设计|数据库设计|多池|自动路由|熔断降级|高并发架构|并发控制|并发模型|竞态.{0,10}(?:重构|分析)|跨模块重构|微服务)/i;
+  /(?:架构|系统设计|方案对比|技术选型|权衡|trade-?off|分布式|状态机|state\s*machine|安全审计|数学证明|严格证明|算法复杂度|时间复杂度|空间复杂度|详细设计|设计文档|\bprd\b|协议设计|schema\s*设计|数据库设计|多池|自动路由|熔断降级|高并发架构|并发控制|并发模型|竞态.{0,10}(?:重构|分析)|跨模块重构|微服务|重新设计|怎么设计|如何设计|整体设计|架构设计|网络枢纽|家庭网络|拓扑|系统评估|改造方案|演进|重构方案|评估一下|整体方案|重新规划|优化方案)/i;
 
 const D6_NUMBERED_LIST_RE = /(?:^|\n)\s*1[.、)）]\s*\S[\s\S]{1,400}(?:\n|\s)2[.、)）]\s*\S/;
 const D6_MULTI_CUE_RE =
   /(?:同时支持|包含以下|以下功能|分步骤|分阶段|完整可运行|完整代码|端到端|全栈|从零开始|并且支持|还要支持|以及以下)/i;
 const D6_SUPPORT_ENUM_RE = /(?:支持|包含|具备|需要|实现)[^。\n]{2,120}[、,，][^。\n]{2,120}[、,，]/;
+const D6_MULTI_QUESTION_RE =
+  /(?:[，,；;][^，,。；;\n]{2,}(?:呢|吗|么|怎么|如何|为什么)|什么.{0,24}(?:怎么|如何)|还有什么.{0,24}应该怎么)/;
 
 const D7_DEEP_MODIFIER_RE =
   /(?:深入|彻底|详尽|详细分析|严谨|边界条件|逐步推导|严格证明|高标准|生产级|深度(?:分析|思考|排查|审计|复核|调研)|全面评估|production[- ]ready|step[- ]by[- ]step|thorough)/i;
@@ -345,9 +347,9 @@ const D8_FAST_MODIFIER_RE =
   /(?:简短|一句话|快速|直接给答案|直接给|不用展开|随便聊聊|简要|briefly|tl;?dr|in one sentence|short answer)/i;
 
 const D12_GREETING_RE =
-  /^(?:你好|您好|hi|hello|hey|哈喽|嗨|在吗|在不在|早上好|早安|晚上好|晚安|下午好|谢谢|多谢|感谢|拜拜|再见|ok|okay|好的|收到|明白|了解|测试|test)[!！。.,，~～\s]*$/i;
+  /^(?:你好|您好|大家好|hi|hello|hey|哈喽|嗨|在吗|在不在|早上好|早安|晚上好|晚安|下午好|谢谢|多谢|感谢|拜拜|再见|ok|okay|好的|收到|明白|了解|测试|test)[!！。.,，~～\s]*$/i;
 const D12_ARITHMETIC_RE = /^\s*\d+(?:\.\d+)?\s*[+\-*/×÷]\s*\d+(?:\.\d+)?\s*(?:等于几|是多少|=|\?|？)?\s*$/;
-const D12_TRANSLATE_RE = /^(?:把这(?:句话|段话|个词)?|请)?(?:帮我)?翻译成?(?:英文|中文|英语|汉语|日语|韩语|法语)/i;
+const D12_TRANSLATE_RE = /^(?:把这(?:句话|段话|个词)?|请)?(?:帮我)?翻译(?:一下|成)?(?:\s+\S+|(?:英文|中文|英语|汉语|日语|韩语|法语))/i;
 const D12_DEFINE_RE = /^[^。！？?!\n]{1,28}(?:是什么意思|是什么|啥意思|的定义|含义)[?？]?$/i;
 
 const WRITING_VISION_RE =
@@ -465,6 +467,383 @@ export function parseInlineRoutingDirective(text = '') {
   };
 }
 
+// Natural escalation intent patterns (compositional, not a single hardcoded phrase)
+const DOMAIN_MODEL_COMPOUND_RE =
+  /(?:数据|业务|领域|对象|物理|3d|三维|数学|概率|统计|神经网络|机器学习|深度学习|商业|表|视图|盒|事件|并发|内存|权限|语言|基础|多模态|训练|微调|部署|评估|开源)模型/gi;
+
+const NATURAL_UPGRADE_L5_ZH_RE =
+  /(?:换|切换|切|改用|改|用|使用|上|升|升级|升档|提档|调用|挑|选|启用|开启|直接上|直接用|帮我换|帮我用|给我换|给我上|麻烦换|麻烦用)[^，,。；;！？?!\n]{0,12}(?:最强|最好|最顶级|顶级|最高级|最高阶|旗舰|满血|顶配|终极|极限|最厉害|最聪明|最牛|最专业|\bL5\b)(?:的|一点|一些|个|款|那个|那款|级别|档位)?(?:模型|大脑|引擎|主力|档位|档|AI)/i;
+
+const NATURAL_UPGRADE_L5_NOUN_FIRST_ZH_RE =
+  /(?:模型|档位)[^，,。；;！？?!\n]{0,4}(?:换|切|升|升级|调|提)(?:成|到|为|一下|个)?[^，,。；;！？?!\n]{0,8}(?:最强|最好|最顶级|顶级|最高级|最高阶|旗舰|满血|顶配|终极|极限|\bL5\b)/i;
+
+const NATURAL_UPGRADE_L5_EN_RE =
+  /\b(?:use|switch(?:\s+to)?|upgrade(?:\s+to)?|escalate(?:\s+to)?|try|run\s+with|hand\s*(?:off|over)\s+to)\s+(?:the\s+|a\s+|an\s+|your\s+)?(?:best|strongest|top[- ]?tier|most\s+capable|highest[- ]?tier|flagship|ultimate|max(?:imum)?)\s+(?:model|llm|engine|tier|ai)\b/i;
+
+const NATURAL_UPGRADE_L4_ZH_RE =
+  /(?:换|切换|切|改用|改|用|使用|上|升|升级|升档|提档|调用|挑|选|启用|开启|直接上|直接用|帮我换|帮我用|给我换|给我上|麻烦换|麻烦用)[^，,。；;！？?!\n]{0,12}(?:更强|强一点|强一些|强点|更高级|高级|高阶|更高阶|更高|更好|更聪明|更厉害|更专业|厉害一点|厉害些|聪明一点|聪明些|靠谱一点|重型|大一点|高配|深度推理|深度思考|\bL4\b)(?:的|一点|一些|个|款|级别|档位)?(?:模型|大脑|引擎|主力|档位|档|AI)/i;
+
+const NATURAL_UPGRADE_L4_NOUN_FIRST_ZH_RE =
+  /(?:模型|档位)[^，,。；;！？?!\n]{0,4}(?:换|切|升|升级|调|提)(?:成|到|为|一下|个)?[^，,。；;！？?!\n]{0,8}(?:更强|强一点|强一些|更高级|高级|高阶|更高|更好|更聪明|更厉害|高配|\bL4\b)/i;
+
+const NATURAL_UPGRADE_DISSATISFIED_ZH_RE =
+  /(?:这个|当前|现在这个|你这个)?模型(?:太弱|不够强|不太行|回答太浅|太浅了|能力不够|搞不定)[^。\n]{0,18}(?:换|切|升|用|来个)/i;
+
+const NATURAL_UPGRADE_ACTION_MODEL_ZH_RE =
+  /(?:给?(?:我|本轮)?(?:升级|升档|提档))(?:一下|个)?(?:当前)?(?:对话|回复|思考|推理)?(?:的)?(?:模型|档位)/i;
+
+const NATURAL_UPGRADE_L4_EN_RE =
+  /\b(?:use|switch(?:\s+to)?|upgrade(?:\s+to)?|escalate(?:\s+to)?|try|run\s+with|hand\s*(?:off|over)\s+to)\s+(?:a\s+|the\s+|an\s+|your\s+)?(?:stronger|better|smarter|higher[- ]?tier|more\s+(?:capable|powerful|advanced)|advanced|deeper|heavyweight)\s+(?:model|llm|engine|tier|ai)\b/i;
+
+const NATURAL_ESCALATE_VERB_EN_RE =
+  /\b(?:escalate|upgrade)\s+(?:this\s+)?(?:to\s+(?:a\s+|the\s+)?)?(?:stronger\s+|higher\s+|better\s+|best\s+|top\s+|advanced\s+)?model\b/i;
+
+const NATURAL_DEEP_REASONING_ZH_RE =
+  /(?:深度(?:分析|思考|推演|剖析|排查|审计|复核|调研|研判)|仔细(?:推演|分析|思考|想想|研究|排查|核查)|认真(?:想想|思考|分析|推演|评估)|架构级(?:权衡|设计|分析|评估)|全面(?:剖析|推演|权衡)|深入(?:剖析|推演|探讨)|系统性(?:分析|剖析|评估)|多维度(?:对比|权衡|分析)|严格(?:推导|论证|证明))/i;
+
+const NATURAL_DEEP_REASONING_EN_RE =
+  /\b(?:deep(?:ly)?\s+(?:analyze|analysis|think|thinking|reasoning|dive|audit)|think\s+(?:deeply|carefully|hard|thoroughly)|careful(?:ly)?\s+(?:reason|analyze|evaluate)|architectural\s+trade-?offs?|rigorous(?:ly)?\s+(?:analyze|prove|derive))\b/i;
+
+export function detectNaturalEscalationIntent(text = '') {
+  const raw = String(text ?? '');
+  const parsed = parseInlineRoutingDirective(raw);
+  const directive = parsed.directive;
+  if (directive === 'max') {
+    return {
+      isExplicitUpgradeRequest: true,
+      isDeepReasoningCue: true,
+      targetTier: 'L5',
+      directive: 'max',
+      matchedCues: ['directive:/max'],
+      reason: '显式指令 /max 要求使用最高阶模型',
+    };
+  }
+  if (directive === 'deep') {
+    return {
+      isExplicitUpgradeRequest: true,
+      isDeepReasoningCue: true,
+      targetTier: 'L4',
+      directive: 'deep',
+      matchedCues: ['directive:/deep'],
+      reason: '显式指令 /deep 要求使用高阶深度模型',
+    };
+  }
+  if (directive === 'fast' || directive === 'free') {
+    return {
+      isExplicitUpgradeRequest: false,
+      isDeepReasoningCue: false,
+      targetTier: '',
+      directive,
+      matchedCues: [],
+      reason: '',
+    };
+  }
+
+  const stripped = parsed.strippedText.replace(LEADING_MENTIONS_RE, '').trim();
+  if (!stripped) {
+    return {
+      isExplicitUpgradeRequest: false,
+      isDeepReasoningCue: false,
+      targetTier: '',
+      directive: '',
+      matchedCues: [],
+      reason: '',
+    };
+  }
+
+  // Strip fenced code blocks and domain compound nouns ("数据模型", "深度学习模型" etc.) to avoid false positives
+  const proseOnly = stripped.replace(CODE_FENCE_RE, ' ');
+  const modelIntentText = proseOnly.replace(DOMAIN_MODEL_COMPOUND_RE, ' ');
+
+  const matchedCues = [];
+  let isExplicitUpgradeRequest = false;
+  let targetTier = '';
+
+  if (
+    NATURAL_UPGRADE_L5_ZH_RE.test(modelIntentText) ||
+    NATURAL_UPGRADE_L5_NOUN_FIRST_ZH_RE.test(modelIntentText) ||
+    NATURAL_UPGRADE_L5_EN_RE.test(modelIntentText)
+  ) {
+    isExplicitUpgradeRequest = true;
+    targetTier = 'L5';
+    matchedCues.push('explicit_upgrade:L5');
+  } else if (
+    NATURAL_UPGRADE_L4_ZH_RE.test(modelIntentText) ||
+    NATURAL_UPGRADE_L4_NOUN_FIRST_ZH_RE.test(modelIntentText) ||
+    NATURAL_UPGRADE_DISSATISFIED_ZH_RE.test(modelIntentText) ||
+    NATURAL_UPGRADE_ACTION_MODEL_ZH_RE.test(modelIntentText) ||
+    NATURAL_UPGRADE_L4_EN_RE.test(modelIntentText) ||
+    NATURAL_ESCALATE_VERB_EN_RE.test(modelIntentText)
+  ) {
+    isExplicitUpgradeRequest = true;
+    targetTier = /\b(?:best|strongest|top|max)\b|最强|最好|顶级/i.test(modelIntentText) ? 'L5' : 'L4';
+    matchedCues.push(`explicit_upgrade:${targetTier}`);
+  }
+
+  const isDeepReasoningCue =
+    NATURAL_DEEP_REASONING_ZH_RE.test(proseOnly) || NATURAL_DEEP_REASONING_EN_RE.test(proseOnly);
+  if (isDeepReasoningCue) {
+    matchedCues.push('deep_reasoning_cue');
+    if (!targetTier) targetTier = 'L4';
+  }
+
+  const reason = isExplicitUpgradeRequest
+    ? targetTier === 'L5'
+      ? '用户自然语言明确要求切换至最高阶模型作答'
+      : '用户自然语言明确要求使用更强/高阶模型作答'
+    : isDeepReasoningCue
+      ? '检测到深度推理/架构权衡诉求'
+      : '';
+
+  return {
+    isExplicitUpgradeRequest,
+    isDeepReasoningCue,
+    targetTier,
+    directive: '',
+    matchedCues,
+    reason,
+  };
+}
+
+const CANONICAL_MODEL_TIER_RANKS = Object.freeze({
+  'opencode/deepseek-v4.1-flash-free': 0,
+  'opencode/mimo-v2.6-flash-free': 0,
+  'opencode/hy4-flash-free': 0,
+  'opencode/nemotron-3.5-lightning-free': 0,
+  'opencode/flint-40b-free': 1,
+  'opencode/nemotron-3.5-super-vl-free': 1,
+  'opencode/seaglass-alpha-free': 1,
+  'opencode/tidepool-alpha-free': 1,
+  'opencode/tinsel-alpha-free': 1,
+  'opencode/iceman-free': 1,
+  'antigravity/gemini-4-hydrogen': 1,
+  'deepseek-flash': 1,
+  'codex/gpt-5.6-luna': 2,
+  'antigravity/claude-sonnet-5-5': 3,
+  'codex/gpt-6-luna': 4,
+  'antigravity/gemini-4-neon': 4,
+  'deepseek-v4-pro': 4,
+  'antigravity/claude-opus-5-5': 5,
+  'antigravity/gemini-4-carbon': 5,
+});
+
+export function getModelTierRank(modelId = '') {
+  const clean = String(modelId || '').trim().toLowerCase();
+  if (!clean) return 0;
+  const withoutSuffix = clean.replace(/-(?:minimal|low|medium|high|xhigh)$/i, '');
+  if (CANONICAL_MODEL_TIER_RANKS[clean] !== undefined) return CANONICAL_MODEL_TIER_RANKS[clean];
+  if (CANONICAL_MODEL_TIER_RANKS[withoutSuffix] !== undefined) return CANONICAL_MODEL_TIER_RANKS[withoutSuffix];
+  if (!withoutSuffix.includes('/') && CANONICAL_MODEL_TIER_RANKS[`codex/${withoutSuffix}`] !== undefined) {
+    return CANONICAL_MODEL_TIER_RANKS[`codex/${withoutSuffix}`];
+  }
+
+  if (/^opencode\//i.test(withoutSuffix)) {
+    return /(?:flash|lightning|mini|lite|nano)/i.test(withoutSuffix) ? 0 : 1;
+  }
+  if (/(?:opus|carbon|ultra|\bmax\b)/i.test(withoutSuffix)) return 5;
+  if (/(?:6-luna|neon|\bpro\b|o3|o4)/i.test(withoutSuffix)) return 4;
+  if (/sonnet/i.test(withoutSuffix)) return 3;
+  if (/(?:5\.6-luna|deepseek-chat)/i.test(withoutSuffix)) return 2;
+  if (/(?:hydrogen|flash|mini|haiku|nano|lite|free)/i.test(withoutSuffix)) return 1;
+  return 2;
+}
+
+export function resolveEscalationTarget({
+  fromModel = '',
+  fromTier = '',
+  targetTier = 'L4',
+  roleId = '',
+  preset = DEFAULT_ROUTING_PRESET,
+  quotaSummary = null,
+  availableGatewayIds = null,
+  availableDshIds = null,
+  disabledIds = [],
+  circuitBreaker = defaultCircuitBreaker,
+  liveReady = true,
+  gatewayAvailable = true,
+  hasImages = false,
+  nowMs = Date.now(),
+} = {}) {
+  const cleanFromModel = String(fromModel || '').trim();
+  const cleanFromBase = cleanFromModel.replace(/-(?:minimal|low|medium|high|xhigh)$/i, '');
+  const fromRank = cleanFromModel
+    ? getModelTierRank(cleanFromModel)
+    : TIER_META[String(fromTier || '').toUpperCase()]?.index ?? 0;
+
+  const rawTargetTier = String(targetTier || 'L4').trim().toUpperCase();
+  const wantL5 = rawTargetTier === 'L5' || rawTargetTier === 'MAX' || fromRank >= 4;
+  const desiredTier = wantL5 ? 'L5' : 'L4';
+
+  const disabledSet = disabledIds instanceof Set
+    ? disabledIds
+    : new Set((Array.isArray(disabledIds) ? disabledIds : []).map((x) => String(x || '').trim()));
+  const gwSet = toIdSet(availableGatewayIds);
+  const dshSet = toIdSet(availableDshIds);
+  const unrestrictedCatalog = gwSet === null && dshSet === null;
+
+  const pools = evaluatePoolStates({
+    quotaSummary,
+    availableGatewayIds: gwSet,
+    availableDshIds: dshSet,
+    disabledIds: disabledSet,
+    circuitBreaker,
+    liveReady,
+    gatewayAvailable,
+    nowMs,
+  });
+
+  // Ordered escalation blueprint favoring top-tier streaming models; deepseek_paid strictly last resort
+  const baseBlueprint = wantL5
+    ? [
+        'antigravity/claude-opus-5-5',
+        'antigravity/gemini-4-carbon',
+        'codex/gpt-6-luna',
+        'antigravity/gemini-4-neon',
+        'antigravity/claude-sonnet-5-5',
+        'deepseek-v4-pro',
+      ]
+    : [
+        'antigravity/claude-opus-5-5',
+        'codex/gpt-6-luna',
+        'antigravity/gemini-4-neon',
+        'antigravity/gemini-4-carbon',
+        'antigravity/claude-sonnet-5-5',
+        'deepseek-v4-pro',
+      ];
+
+  // Also allow any unlisted higher-rank gateway models in catalog
+  const extraIds = [];
+  if (gatewayAvailable && gwSet) {
+    for (const id of gwSet) {
+      if (!baseBlueprint.includes(id) && getModelTierRank(id) > fromRank) {
+        extraIds.push(id);
+      }
+    }
+  }
+  const rawIds = [...new Set([...baseBlueprint, ...extraIds])];
+
+  const nonPaid = [];
+  const paid = [];
+
+  for (let idx = 0; idx < rawIds.length; idx++) {
+    const candId = rawIds[idx];
+    if (!candId || disabledSet.has(candId)) continue;
+    const candBase = candId.replace(/-(?:minimal|low|medium|high|xhigh)$/i, '');
+    if (candId === cleanFromModel || (cleanFromBase && candBase === cleanFromBase)) continue;
+
+    const candRank = getModelTierRank(candId);
+    // Strict upward-only invariant (只升不降)
+    if (candRank <= fromRank) continue;
+
+    const cb = circuitBreaker?.isCoolingDown ? circuitBreaker.isCoolingDown(candId, nowMs) : { cooling: false };
+    if (cb.cooling) continue;
+
+    const capInfo = getModelCapability(candId);
+    if (hasImages && capInfo && capInfo.vision === false) continue;
+
+    const poolId = capInfo?.pool || 'codex';
+    const poolInfo = pools[poolId];
+    if (poolInfo && (poolInfo.state === 'UNAVAILABLE' || poolInfo.state === 'EXHAUSTED')) continue;
+
+    let transport = '';
+    if (unrestrictedCatalog) {
+      if (poolId === 'opencode_free') {
+        if (!liveReady) continue;
+        transport = 'dsh_acp';
+      } else if (gatewayAvailable) {
+        transport = 'gateway';
+      } else if (liveReady) {
+        transport = 'dsh_acp';
+      } else {
+        continue;
+      }
+    } else {
+      const inGw = Boolean(gatewayAvailable && gwSet && gwSet.has(candId));
+      const inDsh = Boolean(liveReady && dshSet && dshSet.has(candId));
+      if (inGw) transport = 'gateway';
+      else if (inDsh) transport = 'dsh_acp';
+      else continue;
+    }
+
+    const poolState = poolInfo?.state || 'NORMAL';
+    const stateWeight =
+      poolState === 'NORMAL'
+        ? 0
+        : poolState === 'CONSERVE'
+          ? hasImages && poolId === 'antigravity_gemini'
+            ? 0
+            : 1
+          : 2;
+    const transportWeight = gatewayAvailable && transport === 'gateway' ? 0 : 1;
+    const tierMatchWeight = wantL5 ? (candRank >= 5 ? 0 : 1) : candRank >= 4 ? 0 : 1;
+
+    const item = {
+      model: candId,
+      rank: candRank,
+      transport,
+      pool: poolId,
+      poolLabel: POOL_META[poolId]?.label || poolId,
+      poolState,
+      isPaidFallback: Boolean(capInfo?.isPaidFallback),
+      stateWeight,
+      transportWeight,
+      tierMatchWeight,
+      orderIdx: idx,
+    };
+
+    if (item.isPaidFallback) paid.push(item);
+    else nonPaid.push(item);
+  }
+
+  const cmp = (a, b) =>
+    a.transportWeight - b.transportWeight ||
+    a.stateWeight - b.stateWeight ||
+    a.tierMatchWeight - b.tierMatchWeight ||
+    b.rank - a.rank ||
+    a.orderIdx - b.orderIdx;
+
+  nonPaid.sort(cmp);
+  paid.sort(cmp);
+
+  const chosen = nonPaid[0] || paid[0] || null;
+  if (!chosen) {
+    return {
+      canEscalate: false,
+      model: '',
+      effort: '',
+      tier: '',
+      tierLabel: '',
+      pool: '',
+      poolLabel: '',
+      transport: '',
+      isPaidFallback: false,
+      fromRank,
+      toRank: fromRank,
+      reason: fromRank >= 5 ? '当前已是最高阶模型，无需升级' : '当前无更高阶可用模型',
+    };
+  }
+
+  const resolvedTier = chosen.rank >= 5 ? 'L5' : chosen.rank >= 4 ? 'L4' : 'L3';
+  const rawEffort = wantL5 || resolvedTier === 'L5' ? 'xhigh' : 'high';
+  const chosenCap = getModelCapability(chosen.model);
+  const effort = chosenCap ? clampEffortToModel(rawEffort, chosen.model) : rawEffort;
+
+  return {
+    canEscalate: true,
+    model: chosen.model,
+    effort,
+    tier: resolvedTier,
+    tierLabel: TIER_META[resolvedTier]?.label || '深度架构',
+    pool: chosen.pool,
+    poolLabel: chosen.poolLabel,
+    transport: chosen.transport,
+    isPaidFallback: chosen.isPaidFallback,
+    fromRank,
+    toRank: chosen.rank,
+    reason: `${cleanFromModel || fromTier || '当前模型'} → 升级至 ${chosen.model} (${resolvedTier}${effort ? ` · ${effort}` : ''})`,
+  };
+}
+
 function tierFromScore(score) {
   if (score <= 14) return TIER_META.L0;
   if (score <= 29) return TIER_META.L1;
@@ -567,7 +946,8 @@ export function scorePromptComplexity({
     D6_NUMBERED_LIST_RE.test(clean) ||
     questionMarks >= 2 ||
     D6_MULTI_CUE_RE.test(clean) ||
-    D6_SUPPORT_ENUM_RE.test(clean)
+    D6_SUPPORT_ENUM_RE.test(clean) ||
+    D6_MULTI_QUESTION_RE.test(clean)
       ? 14
       : 0;
 
@@ -1427,10 +1807,14 @@ function buildTierReason({
   pools,
   stickyFrom,
   waterlineShiftNote,
+  semanticTierNote = '',
 }) {
   const parts = [];
   if (primary.isPaidFallback) {
     parts.push(`${tier} ${intentLabel} (${score}分)`);
+    if (semanticTierNote) {
+      parts.push(semanticTierNote);
+    }
     parts.push('免费与订阅池全部不可用或熔断冷却 → 触发 DeepSeek 付费兜底');
     return parts.join(' · ');
   }
@@ -1438,6 +1822,8 @@ function buildTierReason({
   parts.push(`${tier} ${intentLabel} (${score}分)`);
   if (directive) {
     parts.push(`指令 /${directive}`);
+  } else if (semanticTierNote) {
+    parts.push(semanticTierNote);
   }
   if (stickyFrom) {
     parts.push(`继承上轮 ${stickyFrom} 粘性`);
@@ -1478,6 +1864,7 @@ export function routeModelRequest({
   liveReady = true,
   gatewayAvailable = true,
   nowMs = Date.now(),
+  semanticDecision = null,
 } = {}) {
   const normPreset = normalizeRoutingPreset(preset);
   const disabledSet = disabledIds instanceof Set
@@ -1502,8 +1889,30 @@ export function routeModelRequest({
   let tier = scoring.tier;
   let tierIndex = scoring.tierIndex;
   let legacyTier = scoring.legacyTier;
+  let effectiveIntent = scoring.intent;
+  let effectiveIntentLabel = scoring.intentLabel;
 
-  // Apply inline directive tier overrides
+  // Optional semantic dispatcher decision (overridden by explicit /free|/fast|/deep|/max directives & background tasks)
+  const normSemTier = (raw) => {
+    const up = String(raw || '').trim().toUpperCase();
+    return TIER_META[up] ? up : '';
+  };
+  const semObj = semanticDecision && typeof semanticDecision === 'object' ? semanticDecision : null;
+  const semModelTier = semObj ? normSemTier(semObj.modelTier) : '';
+  const semMinTier = semObj ? normSemTier(semObj.minTier) : '';
+  const semIntentRaw = semObj ? String(semObj.intent || '').trim().toLowerCase() : '';
+  const semIntent =
+    semIntentRaw && semIntentRaw !== 'background_aux' && INTENT_META[semIntentRaw] ? semIntentRaw : '';
+  const semSource = semObj ? String(semObj.source || '').trim() : '';
+  const semTaskKind = semObj ? String(semObj.taskKind || '').trim() : '';
+  const semReason = semObj ? String(semObj.reason || '').replace(/\s+/g, ' ').trim() : '';
+  const semExecutionTarget = semObj ? String(semObj.executionTarget || '').trim() : '';
+  const hasValidSemantic = Boolean(semObj && (semModelTier || semMinTier || semIntent));
+  let semanticTierNote = '';
+
+  const isBackgroundTask = taskType === 'background' || taskType === 'background_aux';
+
+  // Apply inline directive tier overrides (highest precedence)
   if (directive === 'fast') {
     tierIndex = scoring.score >= 15 ? 1 : 0;
     tier = TIER_ORDER[tierIndex];
@@ -1518,9 +1927,63 @@ export function routeModelRequest({
     tierIndex = 5;
     tier = 'L5';
     legacyTier = 'deep';
+  } else if (!directive && !isBackgroundTask && hasValidSemantic) {
+    const semBaseIdx = semModelTier ? TIER_META[semModelTier].index : -1;
+    const semMinIdx = semMinTier ? TIER_META[semMinTier].index : -1;
+    if (semSource === 'llm' || semSource === 'shortcut') {
+      const drivenIdx = semBaseIdx >= 0 ? semBaseIdx : tierIndex;
+      tierIndex = semMinIdx >= 0 ? Math.max(drivenIdx, semMinIdx) : drivenIdx;
+    } else {
+      tierIndex = Math.max(tierIndex, semBaseIdx, semMinIdx);
+    }
+    tier = TIER_ORDER[tierIndex];
+    legacyTier = TIER_META[tier].legacyTier;
+
+    if (semIntent) {
+      effectiveIntent = semIntent;
+      effectiveIntentLabel = INTENT_META[semIntent]?.label || effectiveIntentLabel;
+    }
+
+    const semTag =
+      semSource === 'llm' ? '语义定档' : semSource === 'shortcut' ? '快捷语义定档' : '语义保底定档';
+    semanticTierNote = semReason ? `${semTag}(${tier} · ${semReason})` : `${semTag}(${tier})`;
   }
 
-  const tierLabel = resolveTierLabel(tier, scoring.intent);
+  // Gently apply natural escalation intent in Auto mode (never overrides /fast, /free, or background tasks)
+  const naturalEscalation =
+    isBackgroundTask || directive === 'fast' || directive === 'free'
+      ? {
+          isExplicitUpgradeRequest: false,
+          isDeepReasoningCue: false,
+          targetTier: '',
+          directive: '',
+          matchedCues: [],
+          reason: '',
+        }
+      : detectNaturalEscalationIntent(text);
+  let naturalEscalationNote = '';
+  let effectiveEffortDirective = directive;
+  if (!directive && naturalEscalation.isExplicitUpgradeRequest) {
+    const floorIdx = naturalEscalation.targetTier === 'L5' ? 5 : 4;
+    if (tierIndex < floorIdx) {
+      tierIndex = floorIdx;
+      tier = TIER_ORDER[tierIndex];
+      legacyTier = 'deep';
+    }
+    effectiveEffortDirective = naturalEscalation.targetTier === 'L5' ? 'max' : 'deep';
+    naturalEscalationNote = naturalEscalation.targetTier === 'L5' ? '自然语言升档(L5)' : '自然语言升档(L4)';
+  } else if (!directive && naturalEscalation.isDeepReasoningCue) {
+    const cueFloorIdx =
+      scoring.dimensions.D4 > 0 || scoring.dimensions.D5 > 0 || scoring.dimensions.D3 > 0 ? 4 : 3;
+    if (tierIndex < cueFloorIdx) {
+      tierIndex = cueFloorIdx;
+      tier = TIER_ORDER[tierIndex];
+      legacyTier = tierIndex >= 4 ? 'deep' : 'balanced';
+      naturalEscalationNote = '深度推理意图提档';
+    }
+  }
+
+  const tierLabel = resolveTierLabel(tier, effectiveIntent);
 
   // Stage 3: Evaluate real-time pool waterlines
   const pools = evaluatePoolStates({
@@ -1539,7 +2002,7 @@ export function routeModelRequest({
     preset: normPreset,
     directive,
     tier,
-    intent: scoring.intent,
+    intent: effectiveIntent,
     hasImages,
     historyTokens,
     pools,
@@ -1547,7 +2010,7 @@ export function routeModelRequest({
 
   // Also include any extra enabled opencode/*-free models from dshSet in free flows
   const extraOpenCode = pools.opencode_free?.healthyModels || [];
-  const rawCandidateIds = [...new Set([...blueprintIds, ...(directive === 'free' || normPreset === 'free_first' || scoring.intent === 'background_aux' ? extraOpenCode : [])])];
+  const rawCandidateIds = [...new Set([...blueprintIds, ...(directive === 'free' || normPreset === 'free_first' || effectiveIntent === 'background_aux' ? extraOpenCode : [])])];
 
   // Resolve each candidate's transport, availability, circuit breaker & vision support
   const resolvedNonPaid = [];
@@ -1606,9 +2069,9 @@ export function routeModelRequest({
 
     const effort = computeReasoningEffort({
       tier,
-      intent: scoring.intent,
+      intent: effectiveIntent,
       text: scoring.strippedText,
-      directive,
+      directive: effectiveEffortDirective,
       poolState: poolInfo.state,
       modelId: candId,
       roleThoughtLevel,
@@ -1659,7 +2122,7 @@ export function routeModelRequest({
 
   // In speed preset (foreground), ensure gateway streaming models always precede non-streaming dsh_acp models
   const sortForSpeed = (arr) => {
-    if (normPreset !== 'speed' || scoring.intent === 'background_aux' || directive === 'free') return arr;
+    if (normPreset !== 'speed' || effectiveIntent === 'background_aux' || directive === 'free') return arr;
     const gw = arr.filter((x) => x.transport === 'gateway');
     const dsh = arr.filter((x) => x.transport !== 'gateway');
     return [...gw, ...dsh];
@@ -1696,7 +2159,7 @@ export function routeModelRequest({
     orderedNonPaid[0].pool !== 'antigravity_gemini' &&
     (conserveNonPaid.some((x) => x.pool === 'antigravity_gemini') ||
       criticalNonPaid.some((x) => x.pool === 'antigravity_gemini') ||
-      (scoring.intent === 'writing_vision' && tierIndex <= 2))
+      (effectiveIntent === 'writing_vision' && tierIndex <= 2))
   ) {
     const pct = geminiPool.weeklyPct ?? geminiPool.remainingPct;
     waterlineShiftNote = `Gemini周额${pct !== null ? `${Math.round(pct)}%` : ''}保护`;
@@ -1713,7 +2176,19 @@ export function routeModelRequest({
     isPaidFallback,
   }));
 
+  const semanticMetaFields = hasValidSemantic
+    ? {
+        semanticSource: semSource,
+        semanticTaskKind: semTaskKind,
+        semanticReason: semReason,
+        semanticExecutionTarget: semExecutionTarget,
+      }
+    : {};
+
   if (fallbackChain.length === 0) {
+    const noCandReasonParts = [`${tier} ${effectiveIntentLabel} (${scoring.score}分)`];
+    if (semanticTierNote) noCandReasonParts.push(semanticTierNote);
+    noCandReasonParts.push('当前无匹配候选模型');
     return {
       model: '',
       effort: '',
@@ -1724,24 +2199,25 @@ export function routeModelRequest({
       tierLabel,
       legacyTier,
       score: scoring.score,
-      intent: scoring.intent,
-      intentLabel: scoring.intentLabel,
+      intent: effectiveIntent,
+      intentLabel: effectiveIntentLabel,
       preset: normPreset,
       directive,
       strippedText: scoring.strippedText,
       isPaidFallback: false,
       fallbackChain: [],
       routingBadge: `✦ ${tier}`,
-      tierReason: `${tier} ${scoring.intentLabel} (${scoring.score}分) · 当前无匹配候选模型`,
+      tierReason: noCandReasonParts.join(' · '),
       routingMeta: {
         tier,
         tierLabel,
         legacyTier,
         score: scoring.score,
-        intent: scoring.intent,
-        intentLabel: scoring.intentLabel,
+        intent: effectiveIntent,
+        intentLabel: effectiveIntentLabel,
         preset: normPreset,
         directive,
+        ...semanticMetaFields,
         pool: '',
         poolLabel: '',
         transport: '',
@@ -1755,28 +2231,33 @@ export function routeModelRequest({
   }
 
   const primary = fallbackChain[0];
-  const routingBadge = buildRoutingBadge({ primary, tier, intent: scoring.intent });
-  const tierReason = buildTierReason({
+  const routingBadge = buildRoutingBadge({ primary, tier, intent: effectiveIntent });
+  const baseTierReason = buildTierReason({
     tier,
     score: scoring.score,
-    intentLabel: scoring.intentLabel,
+    intentLabel: effectiveIntentLabel,
     preset: normPreset,
     directive,
     primary,
     pools,
     stickyFrom: scoring.stickyFrom,
     waterlineShiftNote,
+    semanticTierNote,
   });
+  const tierReason = naturalEscalationNote ? `${naturalEscalationNote} · ${baseTierReason}` : baseTierReason;
 
   const routingMeta = {
     tier,
     tierLabel,
     legacyTier,
     score: scoring.score,
-    intent: scoring.intent,
-    intentLabel: scoring.intentLabel,
+    intent: effectiveIntent,
+    intentLabel: effectiveIntentLabel,
     preset: normPreset,
     directive,
+    ...semanticMetaFields,
+    ...(naturalEscalation.isExplicitUpgradeRequest ? { naturalUpgradeRequest: true } : {}),
+    ...(naturalEscalation.isDeepReasoningCue ? { naturalDeepCue: true } : {}),
     pool: primary.pool,
     poolLabel: primary.poolLabel,
     transport: primary.transport,
@@ -1801,8 +2282,8 @@ export function routeModelRequest({
     tierLabel,
     legacyTier,
     score: scoring.score,
-    intent: scoring.intent,
-    intentLabel: scoring.intentLabel,
+    intent: effectiveIntent,
+    intentLabel: effectiveIntentLabel,
     preset: normPreset,
     directive,
     strippedText: scoring.strippedText,
