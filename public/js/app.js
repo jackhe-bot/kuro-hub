@@ -47,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v58';
+} from './views/agent-chat.js?v=20261206v63';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -260,11 +260,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v58'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v56'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v56'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v56'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v56'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v63'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v62'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v62'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v62'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v62'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -4990,6 +4990,7 @@ const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
   'message_created',
   'message_updated',
   'message_delta',
+  'message_handoff',
   'message_deleted',
   'room_updated',
   'room_deleted',
@@ -5095,12 +5096,16 @@ function handleAppSseEvent(payload) {
 
   // 2. Floating Assistant Drawer (`#aiAssistantDrawer` for ASSISTANT_ROOM_ID)
   if (adOpen && payload.roomId === ASSISTANT_ROOM_ID) {
-    if (evType === 'message_delta' && payload.messageId) {
+    if ((evType === 'message_delta' || evType === 'message_handoff') && payload.messageId) {
       const target = adMessages.find((m) => m.id === payload.messageId);
       if (target && (target.status === 'queued' || target.status === 'running')) {
-        if (typeof payload.content === 'string') target.content = payload.content;
+        if (payload.resetStream) target.content = typeof payload.content === 'string' ? payload.content : '';
+        else if (typeof payload.content === 'string') target.content = payload.content;
         if (typeof payload.thinkingText === 'string') target.thinkingText = payload.thinkingText;
         if (Array.isArray(payload.traces)) target.traces = payload.traces;
+        if (payload.modelHandoff && typeof payload.modelHandoff === 'object') target.modelHandoff = payload.modelHandoff;
+        if (typeof payload.modelUsed === 'string' && payload.modelUsed) target.modelUsed = payload.modelUsed;
+        if (typeof payload.thoughtLevel === 'string') target.thoughtLevel = payload.thoughtLevel;
         target.status = 'running';
         if (payload.at) target.updatedAt = payload.at;
         if (!adEditingSpawnCardKey && !adImeComposing && adDeltaRafId === null) {

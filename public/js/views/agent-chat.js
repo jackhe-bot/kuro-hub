@@ -78,6 +78,9 @@ const AC_ICONS = Object.freeze({
   gitlab: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 13.29-3.33-10a.42.42 0 0 0-.14-.18.38.38 0 0 0-.22-.11.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18l-2.26 6.67H8.32L6.1 3.26a.42.42 0 0 0-.1-.18.38.38 0 0 0-.26-.08.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18L2 13.29a.74.74 0 0 0 .27.83L12 21l9.69-6.88a.71.71 0 0 0 .31-.83Z"/></svg>`,
   github: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>`,
   camera: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>`,
+  foldDown: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/><path d="M12 15V4"/><path d="M5 19h14"/></svg>`,
+  unfoldUp: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 14 5-5 5 5"/><path d="M12 9v11"/><path d="M5 5h14"/></svg>`,
+  settledTray: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
 });
 
 const TONE_CLASS = {
@@ -975,6 +978,20 @@ const INTERNAL_META_TRACE_TOOLS = new Set([
 ]);
 const FRIENDLY_TRACE_LABELS = {
   recall_cleared_history: '回溯已折叠/压缩历史',
+  session_list: '查询会话列表',
+  hub_session_list: '查询会话列表',
+  session_read: '读取其他会话记录',
+  hub_session_read: '读取其他会话记录',
+  session_create: '新建独立会话',
+  hub_session_create: '新建独立会话',
+  session_send: '向目标会话派发指令',
+  hub_session_send: '向目标会话派发指令',
+  session_manage: '管理会话状态',
+  hub_session_manage: '管理会话状态',
+  session_settle: '收起会话',
+  hub_session_settle: '收起会话',
+  session_unsettle: '移回活跃会话',
+  hub_session_unsettle: '移回活跃会话',
 };
 
 function getTraceDisplayLabel(tr) {
@@ -995,6 +1012,11 @@ function isPlaceholderStreamingText(raw) {
 }
 
 function resolveThinkingStageLabel(m, rawPlaceholder = '') {
+  if (m?.modelHandoff?.stage === 'transferring') {
+    const rawTo = String(m.modelHandoff.toModel || '').trim();
+    const cleanTo = rawTo ? shortModelName(rawTo).replace(/-(?:minimal|low|medium|high|xhigh)$/i, '') : '';
+    return cleanTo ? `正在交接给 ${cleanTo} 深度思考…` : '正在交接给更强模型深度思考…';
+  }
   const traces = Array.isArray(m?.traces) ? m.traces : [];
   const activeTool = traces
     .slice()
@@ -3316,7 +3338,23 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
         if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
           return `<code class="ac-inline-code">${esc(part.slice(1, -1))}</code>`;
         }
-        return esc(part)
+        const sessionPills = [];
+        const preProcessed = part.includes('kuro-session://')
+          ? part.replace(
+              /\[([^\]\n]{1,120})\]\(kuro-session:\/\/([A-Za-z0-9._:-]+)\)/g,
+              (full, rawLabel, rawRoomId) => {
+                const label = String(rawLabel || '').trim() || rawRoomId;
+                const roomId = String(rawRoomId || '').trim();
+                if (!roomId) return full;
+                const tokenIdx = sessionPills.length;
+                sessionPills.push(
+                  `<button type="button" class="ac-session-jump-pill" data-jump-session-room="${esc(roomId)}" title="点击切换到会话「${esc(label)}」"><span class="ac-sjp-ico" aria-hidden="true">↗</span><span class="ac-sjp-lbl">${esc(label)}</span></button>`
+                );
+                return `\x02KUROSESS${tokenIdx}\x03`;
+              }
+            )
+          : part;
+        let rendered = esc(preProcessed)
           .replace(
             /\[([^\]\n]{1,120})\]\((https?:\/\/[^\s)<>"]+|\/[^\s)<>"]*)\)/g,
             '<a class="ac-md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
@@ -3345,6 +3383,10 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
           .replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
           .replace(/~~([^\n~]+?)~~/g, '<del>$1</del>')
           .replace(/(^|[\s(（【\[「『，。；：])\*([^\s*\n][^*\n]*?[^\s*\n]|[^\s*\n])\*(?=$|[\s)）】\]」』，。！？；：.,;:])/g, '$1<em>$2</em>');
+        if (sessionPills.length) {
+          rendered = rendered.replace(/\x02KUROSESS(\d+)\x03/g, (_, idxStr) => sessionPills[Number(idxStr)] || '');
+        }
+        return rendered;
       })
       .join('');
   };
@@ -3656,6 +3698,7 @@ export function normalizeRoomContract(rawRoom) {
     ...(dmRoleId ? { dmRoleId } : {}),
     ...subagentExtras,
     archived: Boolean(rawRoom.archived),
+    settled: Boolean(rawRoom.settled),
     pinned: Boolean(rawRoom.pinned),
     messageCount: Math.max(0, Number(rawRoom.messageCount ?? 0)),
     lastMessagePreview: String(rawRoom.lastMessagePreview || ''),
@@ -3678,6 +3721,7 @@ export function normalizeRoomsList(rawRooms = []) {
       origin: 'system',
       sessionGroupId: ASSISTANT_SESSION_GROUP_ID,
       archived: false,
+      settled: false,
       pinned: true,
       members: ['chief'],
       memberRoleIds: ['chief'],
@@ -4122,10 +4166,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let skillMenuIdx = 0;
   let skillCandidates = [...customSkills];
   let openTraceIds = new Set();
+  const SESSION_RAIL_W_KEY = 'kuro_ac_session_rail_w';
+  const RIGHT_PANE_W_KEY = 'kuro_ac_right_pane_w';
+  const DEFAULT_SESSION_RAIL_W = 224;
+  const DEFAULT_RIGHT_PANE_W = 316;
+  const clampPaneWidth = (val, min, max, fallback) => {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+  let sessionRailWidth = DEFAULT_SESSION_RAIL_W;
+  let rightPaneWidth = DEFAULT_RIGHT_PANE_W;
+  try {
+    sessionRailWidth = clampPaneWidth(localStorage.getItem(SESSION_RAIL_W_KEY), 180, 440, DEFAULT_SESSION_RAIL_W);
+    rightPaneWidth = clampPaneWidth(localStorage.getItem(RIGHT_PANE_W_KEY), 240, 520, DEFAULT_RIGHT_PANE_W);
+  } catch {
+    // ignore storage read error
+  }
   const expandedLongMsgIds = new Set();
+  const expandedHandoffMsgIds = new Set();
+  let sessionModelPinBusyRoomId = '';
   const expandedSegmentIds = new Set();
   const visibleSegmentCountByRoom = new Map();
   let lastSegmentRevealAt = 0;
+  let suppressSegmentScrollRevealUntil = 0;
 
   function getRoomVisibleSegmentCount(roomId) {
     return Math.max(1, Number(visibleSegmentCountByRoom.get(roomId) || 1));
@@ -4193,6 +4257,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   })();
   let sessionArchivedFoldOpen = false;
+  let sessionSettledFoldOpen = false;
   const completedAlertSessionIds = new Set();
   const notifiedCompletedMsgIds = new Set();
   const runningAlertSessionIds = new Set();
@@ -5259,6 +5324,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     bubbleEl.classList.toggle('is-streaming-active', isRevealing);
 
     const msgObj = messages.find((x) => x.id === msgId);
+    if (msgObj?.modelHandoff && bubbleEl.querySelector('.ac-handoff-card.is-transferring')) {
+      patchMessageHandoffDom(msgEl, msgObj, { hasRealContent: true });
+    }
     if (msgObj) {
       const nextStyle = classifyReplyStyle(msgObj, visibleText, roleMap().get(msgObj.roleId) || null);
       const prevKind = msgEl.getAttribute('data-reply-style') || '';
@@ -8351,6 +8419,35 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     `;
   }
 
+  function renderSessionStatusIconHtml({
+    isRunning = false,
+    hasPendingApproval = false,
+    isDoneUnread = false,
+    isLastFailed = false,
+    isArchived = false,
+    isEmpty = false,
+  } = {}) {
+    if (isRunning) {
+      return `<span class="ac-sess-st-ico is-running" title="运行中" aria-label="运行中"><svg class="ac-sess-st-svg ac-sess-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.22"/><path d="M21 12a9 9 0 0 0-9-9"/></svg></span>`;
+    }
+    if (hasPendingApproval) {
+      return `<span class="ac-sess-st-ico is-approval" title="待审批" aria-label="待审批"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8.5" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>`;
+    }
+    if (isDoneUnread) {
+      return `<span class="ac-sess-st-ico is-done-unread" title="已完成 · 未读" aria-label="已完成 · 未读"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.8 12.3 2.2 2.2 4.6-4.8"/></svg></span>`;
+    }
+    if (isLastFailed) {
+      return `<span class="ac-sess-st-ico is-failed" title="上次执行失败" aria-label="上次执行失败"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>`;
+    }
+    if (isArchived) {
+      return `<span class="ac-sess-st-ico is-archived" title="已归档" aria-label="已归档"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></span>`;
+    }
+    if (isEmpty) {
+      return `<span class="ac-sess-st-ico is-empty" title="空白新对话" aria-label="空白新对话"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="3.6 3.4"/><path d="M12 8.2v7.6M8.2 12h7.6"/></svg></span>`;
+    }
+    return `<span class="ac-sess-st-ico is-idle" title="空闲" aria-label="空闲"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg></span>`;
+  }
+
   function renderSessionRowItemHtml(s) {
     const curRoom = activeRoom();
     const curInSub = isSubagentRoom(curRoom);
@@ -8363,23 +8460,35 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const rawPreview = stripMarkdownForPreview(s.lastMessagePreview || '');
     const msgCnt = Math.max(0, Number(s.messageCount || 0));
     const relTime = fmtShortRelTime(s.updatedAt || s.createdAt);
-    const isForked = s.origin === 'fork';
     const subs = isSingleChatParentRoom(s) ? getSubagentsForParent(s.id) : [];
     const hasSubs = subs.length > 0;
     const subsExpanded = hasSubs && isParentSubagentsExpanded(s.id, subs);
     const anySubRunning = subs.some((sub) => sub.subagentState === 'running');
     const anySubUnreadDone = subs.some((sub) => sub.id !== activeRoomId && unreadDoneSubagentIds.has(sub.id));
     const isRunning = Number(s.runningCount || 0) > 0 || runningAlertSessionIds.has(s.id) || (!subsExpanded && anySubRunning);
+    const hasPendingApproval = Number(s.pendingApprovalCount || 0) > 0;
     const isDoneAlert = !isCur && (completedAlertSessionIds.has(s.id) || Number(s.unreadCount || 0) > 0 || (!subsExpanded && anySubUnreadDone));
-    const statusDotHtml = isRunning
-      ? `<span class="ac-t3-dot is-running" title="运行中"></span>`
-      : isDoneAlert
-        ? `<span class="ac-t3-dot is-done" title="有新回复 / 已完成"></span>`
-        : isInbox
-          ? `<span class="ac-sess-pin-ico" title="置顶收件箱">${AC_ICONS.pin}</span>`
-          : isForked
-            ? `<span class="ac-sess-fork-ico" title="分支会话">${AC_ICONS.gitBranch}</span>`
-            : `<span class="ac-t3-dot is-idle" aria-hidden="true"></span>`;
+    const lastStatusNorm = String(s.lastMessageStatus || s.lastStatus || '').trim().toLowerCase();
+    const isLastFailed = lastStatusNorm === 'failed' || lastStatusNorm === 'error';
+    const isArchived = Boolean(s.archived);
+    const isSettled = !isArchived && Boolean(s.settled);
+    const statusIconHtml = renderSessionStatusIconHtml({
+      isRunning,
+      hasPendingApproval,
+      isDoneUnread: isDoneAlert,
+      isLastFailed,
+      isArchived,
+      isEmpty: msgCnt === 0,
+    });
+    const timeBadgeText = isRunning
+      ? '运行中'
+      : hasPendingApproval
+        ? '待审批'
+        : isDoneAlert
+          ? '已完成'
+          : isLastFailed
+            ? '失败'
+            : relTime;
 
     const subTreeHtml =
       subsExpanded
@@ -8392,7 +8501,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     return `
       <div class="ac-sess-node ${hasSubs ? 'has-subagents' : ''} ${subsExpanded ? 'is-sub-expanded' : ''}">
-        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${s.archived ? 'is-archived' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''} ${isInbox ? 'is-inbox-session' : ''}" data-sess-row-id="${esc(s.id)}">
+        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${isArchived ? 'is-archived' : ''} ${isSettled ? 'is-settled' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''} ${hasPendingApproval ? 'is-approval' : ''} ${isLastFailed ? 'is-failed' : ''} ${isInbox ? 'is-inbox-session' : ''}" data-sess-row-id="${esc(s.id)}">
           ${
             hasSubs
               ? `<button type="button" class="ac-sess-sub-fold" data-toggle-sub-tree="${esc(s.id)}" aria-expanded="${String(subsExpanded)}" title="${subsExpanded ? '收起子代理' : `展开 ${subs.length} 个子代理`}">${subsExpanded ? '▾' : '▸'}</button>`
@@ -8400,7 +8509,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           }
           <button type="button" class="ac-sess-row-main ${hasSubs ? 'has-fold' : ''}" data-select-session="${esc(s.id)}" title="${esc(title)}">
             <div class="ac-sess-row-top">
-              ${statusDotHtml}
+              ${statusIconHtml}
               <span class="ac-sess-row-title">${esc(title)}</span>
               ${isInbox ? `<span class="ac-sess-inbox-badge">收件箱</span>` : ''}
               ${
@@ -8408,7 +8517,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   ? `<span class="ac-sess-sub-badge mono ${anySubRunning ? 'is-running' : ''}" title="${subs.length} 个子代理">⑂ ${subs.length}</span>`
                   : ''
               }
-              <span class="ac-sess-row-time mono">${esc(isRunning ? '运行中' : isDoneAlert ? '已完成' : relTime)}</span>
+              <span class="ac-sess-row-time mono">${esc(timeBadgeText)}</span>
             </div>
             <div class="ac-sess-row-sub">
               <span class="ac-sess-row-preview">${esc(rawPreview || (msgCnt > 0 ? `${msgCnt} 条消息` : '空白对话'))}</span>
@@ -8417,7 +8526,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </button>
           <div class="ac-sess-row-actions">
             <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名" aria-label="重命名会话">${AC_ICONS.pencil}</button>
-            <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${s.archived ? '0' : '1'}" title="${s.archived ? '恢复到活跃会话' : '归档会话'}" aria-label="${s.archived ? '恢复为活跃会话' : '归档会话'}">${s.archived ? AC_ICONS.reply : AC_ICONS.archive}</button>
+            ${
+              !isArchived
+                ? `<button type="button" class="ac-sess-act-btn ${isSettled ? 'is-unfold' : 'is-fold'}" data-toggle-settle-session="${esc(s.id)}" data-next-settled="${isSettled ? '0' : '1'}" title="${isSettled ? '移回活跃会话' : '收起会话（保留活跃，不归档）'}" aria-label="${isSettled ? '移回活跃会话' : '收起会话（保留活跃，不归档）'}">${isSettled ? AC_ICONS.unfoldUp : AC_ICONS.foldDown}</button>`
+                : ''
+            }
+            <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${isArchived ? '0' : '1'}" title="${isArchived ? '恢复到活跃会话' : '归档会话'}" aria-label="${isArchived ? '恢复为活跃会话' : '归档会话'}">${isArchived ? AC_ICONS.reply : AC_ICONS.archive}</button>
             ${
               isMainProtected
                 ? ''
@@ -8461,14 +8575,43 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       );
     };
     const filteredActive = activeList.filter(matchFn);
+    const filteredOpenActive = filteredActive.filter((s) => !s.settled);
+    const filteredSettled = filteredActive.filter((s) => Boolean(s.settled));
+    const settledActiveAll = activeList.filter((s) => Boolean(s.settled));
     const filteredArchived = archivedList.filter(matchFn);
 
     const activeRowsHtml =
       sessionPopLoading && !activeList.length
         ? `<div class="ac-sess-empty">正在加载…</div>`
-        : filteredActive.length
-          ? filteredActive.map((s) => renderSessionRowItemHtml(s)).join('')
-          : `<div class="ac-sess-empty">${q ? '无匹配会话' : '暂无活跃会话'}</div>`;
+        : filteredOpenActive.length
+          ? filteredOpenActive.map((s) => renderSessionRowItemHtml(s)).join('')
+          : settledActiveAll.length > 0 && !q
+            ? `<div class="ac-sess-empty">当前活跃会话均已收起</div>`
+            : `<div class="ac-sess-empty">${q ? '无匹配会话' : '暂无活跃会话'}</div>`;
+
+    const showSettled = Boolean(sessionSettledFoldOpen || (q && filteredSettled.length > 0));
+    const settledSectionHtml =
+      settledActiveAll.length > 0 || (q && filteredSettled.length > 0)
+        ? `
+          <div class="ac-sess-settled-wrap ${showSettled ? 'is-open' : ''}">
+            <button type="button" class="ac-sess-settled-toggle" data-toggle-settled-fold="1" aria-expanded="${String(showSettled)}">
+              <span class="ac-sess-settled-chev" aria-hidden="true">${showSettled ? '▾' : '▸'}</span>
+              ${AC_ICONS.settledTray}
+              <span>已收起</span>
+              <span class="ac-sess-settled-cnt mono">${filteredSettled.length}</span>
+            </button>
+            ${
+              showSettled
+                ? `<div class="ac-sess-settled-list">${
+                    filteredSettled.length
+                      ? filteredSettled.map((s) => renderSessionRowItemHtml(s)).join('')
+                      : `<div class="ac-sess-empty">暂无已收起会话</div>`
+                  }</div>`
+                : ''
+            }
+          </div>
+        `
+        : '';
 
     const showArchived = Boolean(sessionArchivedFoldOpen || (q && filteredArchived.length > 0));
     const archivedSectionHtml =
@@ -8514,6 +8657,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       </div>
       <div class="ac-sess-list" id="acSessionList">
         ${activeRowsHtml}
+        ${settledSectionHtml}
         ${archivedSectionHtml}
       </div>
     `;
@@ -8534,6 +8678,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         e.stopPropagation();
         sessionPopFilter = '';
         syncSessionPopoverInPlace({ preserveFilterFocus: true });
+      });
+    });
+    popEl.querySelectorAll('[data-toggle-settled-fold]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        sessionSettledFoldOpen = !sessionSettledFoldOpen;
+        syncSessionPopoverInPlace();
       });
     });
     popEl.querySelectorAll('[data-toggle-archived-fold]').forEach((btn) => {
@@ -8577,6 +8728,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         e.stopPropagation();
         const sid = btn.getAttribute('data-rename-session') || '';
         if (sid) openRenameSessionModal(sid);
+      });
+    });
+    popEl.querySelectorAll('[data-toggle-settle-session]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-toggle-settle-session') || '';
+        const nextSettled = btn.getAttribute('data-next-settled') === '1';
+        if (sid) handleSettleSession(sid, nextSettled);
       });
     });
     popEl.querySelectorAll('[data-toggle-archive-session]').forEach((btn) => {
@@ -8721,6 +8880,42 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
   }
 
+  async function handleSettleSession(sessionId, nextSettled) {
+    if (!sessionId || sessionActionBusy) return;
+    sessionActionBusy = true;
+    try {
+      const res = await apiPatch(`/api/agent-chat/rooms/${encodeURIComponent(sessionId)}`, {
+        settled: Boolean(nextSettled),
+      });
+      if (destroyed) return;
+      const updated = res?.room ? normalizeRoomContract(res.room) : null;
+      const applySettled = (r) => {
+        if (!r || r.id !== sessionId) return r;
+        if (updated) {
+          return { ...r, ...updated, settled: Boolean(updated.settled) };
+        }
+        return { ...r, settled: Boolean(nextSettled) };
+      };
+      rooms = rooms.map(applySettled);
+      if (updated && !rooms.some((r) => r.id === updated.id)) {
+        rooms = [...rooms, updated];
+      }
+      sessionPopData = {
+        ...sessionPopData,
+        active: sessionPopData.active.map(applySettled),
+        archived: sessionPopData.archived.map(applySettled),
+        sessions: sessionPopData.sessions.map(applySettled),
+      };
+      broadcastChannelsSync('agent-chat');
+      syncSessionPopoverInPlace();
+      toast(nextSettled ? '已收起会话（保留活跃，未归档）' : '已移回活跃会话', 'ok');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || (nextSettled ? '收起会话失败' : '移回活跃会话失败'), 'danger');
+    } finally {
+      sessionActionBusy = false;
+    }
+  }
+
   async function handleArchiveSession(sessionId, nextArchived) {
     if (!sessionId || sessionActionBusy) return;
     const targetRoom =
@@ -8751,7 +8946,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           const activeFromApi = (Array.isArray(listRes?.active) ? listRes.active : [])
             .map(normalizeRoomContract)
             .filter((r) => r && !r.archived && r.id !== sessionId);
-          nextActive = activeFromApi[0] || null;
+          nextActive = activeFromApi.find((r) => !r.settled) || activeFromApi[0] || null;
         } catch {
           nextActive =
             rooms.find((r) => getRoomSessionGroupId(r) === groupId && !r.archived && r.id !== sessionId) || null;
@@ -9622,7 +9817,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             const rIdx = rooms.findIndex((r) => r.id === normUpdatedRoom.id);
             if (rIdx >= 0) rooms[rIdx] = { ...rooms[rIdx], ...normUpdatedRoom };
             else rooms = [...rooms, normUpdatedRoom];
+            const patchSentRoom = (r) => (r && r.id === normUpdatedRoom.id ? { ...r, ...normUpdatedRoom } : r);
+            sessionPopData = {
+              ...sessionPopData,
+              active: sessionPopData.active.map(patchSentRoom),
+              archived: sessionPopData.archived.map(patchSentRoom),
+              sessions: sessionPopData.sessions.map(patchSentRoom),
+            };
             broadcastChannelsSync('agent-chat');
+            refreshSessionRailDom();
           }
         }
       } else if (inSubagent && curRoom) {
@@ -11828,6 +12031,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         desc: String(roleObj.roleDesc || roleObj.desc || ''),
         definition: String(roleObj.definition || roleObj.systemPrompt || roleObj.roleDesc || roleObj.desc || ''),
         model: String(roleObj.model || roleObj.defaultModel || 'dsh-auto'),
+        autoModel: Boolean(roleObj.autoModel),
+        allowSelfEscalation: Boolean(roleObj.allowSelfEscalation),
         keywordsText: Array.isArray(roleObj.keywords) ? roleObj.keywords.join(', ') : '',
         avatar: resolveRoleLookKey(roleObj) || roleObj.avatar || 'custom',
         enabled: roleObj.enabled !== false,
@@ -11844,12 +12049,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const dEl = editorRoot.querySelector('#acRdDesc');
     const defEl = editorRoot.querySelector('#acRdDef');
     const mEl = editorRoot.querySelector('#acRdModel');
+    const escEl = editorRoot.querySelector('#acRdAllowSelfEscalation');
     const kEl = editorRoot.querySelector('#acRdKeywords');
     const enEl = editorRoot.querySelector('#acRdEnabled');
     if (nEl) roleDetailDraft.name = nEl.value;
     if (dEl) roleDetailDraft.desc = dEl.value;
     if (defEl) roleDetailDraft.definition = defEl.value;
     if (mEl) roleDetailDraft.model = mEl.value;
+    if (escEl) roleDetailDraft.allowSelfEscalation = Boolean(escEl.checked);
     if (kEl) roleDetailDraft.keywordsText = kEl.value;
     if (enEl) roleDetailDraft.enabled = Boolean(enEl.checked);
   }
@@ -12012,6 +12219,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       .filter(Boolean);
     const avatar = normalizeRoleLookKey(roleDetailDraft.avatar) || roleDetailDraft.avatar || 'custom';
     const enabled = Boolean(roleDetailDraft.enabled);
+    const allowSelfEscalation = Boolean(roleDetailDraft.allowSelfEscalation);
 
     roleDetailSaving = true;
     render({ preserveFocus: false });
@@ -12023,6 +12231,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         definition,
         model: modelVal,
         defaultModel: modelVal === 'dsh-auto' ? '' : modelVal,
+        allowSelfEscalation,
         keywords,
         avatar,
         enabled,
@@ -12040,6 +12249,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           definition,
           model: modelVal === 'dsh-auto' ? '' : modelVal,
           defaultModel: modelVal === 'dsh-auto' ? '' : modelVal,
+          allowSelfEscalation:
+            returned.allowSelfEscalation !== undefined
+              ? Boolean(returned.allowSelfEscalation)
+              : allowSelfEscalation,
           keywords,
           avatar: resolveRoleLookKey(returned) === avatar ? returned.avatar || avatar : avatar,
           enabled,
@@ -12718,6 +12931,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const delegatedCardsHtml = renderDelegatedSubagentsHtml(m, rMap, curRoom);
     const syncedSubagentBannerHtml = renderSyncedFromSubagentHtml(m);
+    const hasRealContentYet =
+      hasRenderedHtmlPreview ||
+      isStillRevealing ||
+      (Boolean(displayContent) && !isPlaceholderStreamingText(displayContent));
+    const modelHandoffHtml =
+      !isUser && !isAiUnconfigured && m.modelHandoff
+        ? renderModelHandoffHtml(m, curRoom, { isStreamingStatus, hasRealContentYet })
+        : '';
 
     return `
       <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${hasDotReport ? ' is-dot-report-msg' : ''}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
@@ -12728,17 +12949,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${subTag}
             ${
               !isUser && !isAiUnconfigured && effectiveModel
-                ? (() => {
-                    const parsed = parseModelEffortVariant(effectiveModel);
-                    const catItem = models.find((x) => x && x.id === effectiveModel) || null;
-                    const effList = parsed.effortSuffix
-                      ? [parsed.effortSuffix]
-                      : resolveModelEfforts(effectiveModel, catItem);
-                    const chosenEff = parsed.effortSuffix || effectiveThought;
-                    const effLbl = formatThoughtShort(chosenEff);
-                    const showEff = Boolean(effLbl) && effList.length > 0;
-                    return `<span class="ac-msg-model" title="${esc(effectiveModel)}">${esc(parsed.baseShort)}${showEff ? ` · ${esc(effLbl)}` : ''}</span>`;
-                  })()
+                ? `<span class="ac-msg-model" data-msg-model-pill="${esc(m.id)}" title="${esc(effectiveModel)}">${esc(formatMessageModelPillText(effectiveModel, effectiveThought))}</span>`
                 : ''
             }
             ${
@@ -12756,6 +12967,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-msg-bubble ${replyStyleCls}${hasDotReport ? ' has-dot-report' : ''}">
             ${syncedSubagentBannerHtml}
             ${quoteHtml}
+            ${modelHandoffHtml}
             ${stepsHtml}
             ${delegatedCardsHtml}
             ${
@@ -13008,6 +13220,371 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         </div>
       </span>
     `;
+  }
+
+  function formatMessageModelPillText(effectiveModel, effectiveThought = '') {
+    const raw = String(effectiveModel || '').trim();
+    if (!raw) return '';
+    const parsed = parseModelEffortVariant(raw);
+    const catItem = models.find((x) => x && x.id === raw) || null;
+    const effList = parsed.effortSuffix
+      ? [parsed.effortSuffix]
+      : resolveModelEfforts(raw, catItem);
+    const chosenEff = parsed.effortSuffix || effectiveThought;
+    const effLbl = formatThoughtShort(chosenEff);
+    const showEff = Boolean(effLbl) && (effList.length > 0 || Boolean(effectiveThought));
+    return `${parsed.baseShort}${showEff ? ` · ${effLbl}` : ''}`;
+  }
+
+  function formatHandoffModelNode(modelId, effort = '') {
+    const raw = String(modelId || '').trim();
+    if (!raw) return { short: '', effortLabel: '' };
+    const parsed = parseModelEffortVariant(raw);
+    const effLbl = formatThoughtShort(parsed.effortSuffix || effort);
+    return {
+      short: parsed.baseShort || shortModelName(raw),
+      effortLabel: effLbl,
+    };
+  }
+
+  function resolveHandoffTriggerMeta(trigger) {
+    const k = String(trigger || '').trim().toLowerCase();
+    if (k === 'explicit_request') {
+      return { liveLabel: '按需升级交接', compactLabel: '按需升级', tone: 'violet' };
+    }
+    if (k === 'implicit_intent') {
+      return { liveLabel: '深度意图升级', compactLabel: '意图升级', tone: 'blue' };
+    }
+    if (k === 'failover') {
+      return { liveLabel: '异常容灾切换', compactLabel: '容灾切换', tone: 'amber' };
+    }
+    return { liveLabel: '能力自知升级', compactLabel: '能力升级交接', tone: 'indigo' };
+  }
+
+  function renderModelHandoffHtml(m, curRoom, { isStreamingStatus = false, hasRealContentYet = false } = {}) {
+    const h = m?.modelHandoff;
+    if (!h || typeof h !== 'object') return '';
+    const fromModel = String(h.fromModel || '').trim();
+    const toModel = String(h.toModel || m.modelUsed || '').trim();
+    const fromFmt = formatHandoffModelNode(fromModel, h.fromEffort);
+    const toFmt = formatHandoffModelNode(toModel, h.toEffort || m.thoughtLevel);
+    const fromTier = String(h.fromTier || '').trim();
+    const toTier = String(h.toTier || '').trim();
+    const reason = String(h.reason || '').trim();
+    const summary = String(h.summary || '').trim();
+    const trig = resolveHandoffTriggerMeta(h.trigger);
+    const isTransferring =
+      !hasRealContentYet && (h.stage === 'transferring' || Boolean(isStreamingStatus));
+
+    if (isTransferring) {
+      const summaryExcerpt = summary.length > 56 ? `${summary.slice(0, 56)}…` : summary;
+      return `
+        <div class="ac-handoff-card is-transferring is-tone-${esc(trig.tone)}" data-handoff-card="${esc(m.id)}">
+          <div class="ac-handoff-track">
+            <div class="ac-handoff-node is-from" title="${esc(fromModel || fromFmt.short)}">
+              ${fromTier ? `<span class="ac-handoff-tier mono">${esc(fromTier)}</span>` : ''}
+              <span class="ac-handoff-model mono">${esc(fromFmt.short || '当前模型')}</span>
+              ${fromFmt.effortLabel ? `<span class="ac-handoff-effort">${esc(fromFmt.effortLabel)}</span>` : ''}
+            </div>
+            <div class="ac-handoff-bridge" aria-hidden="true">
+              <span class="ac-handoff-conduit">
+                <span class="ac-handoff-beam"></span>
+              </span>
+              <span class="ac-handoff-relay">${AC_ICONS.zap}</span>
+              <span class="ac-handoff-conduit is-after">
+                <span class="ac-handoff-beam"></span>
+              </span>
+            </div>
+            <div class="ac-handoff-node is-to" title="${esc(toModel || toFmt.short)}">
+              ${toTier ? `<span class="ac-handoff-tier is-elevated mono">${esc(toTier)}</span>` : ''}
+              <span class="ac-handoff-model mono">${esc(toFmt.short || '更强模型')}</span>
+              ${toFmt.effortLabel ? `<span class="ac-handoff-effort">${esc(toFmt.effortLabel)}</span>` : ''}
+            </div>
+          </div>
+          <div class="ac-handoff-meta">
+            <span class="ac-handoff-trig-badge is-${esc(trig.tone)}">${esc(trig.liveLabel)}</span>
+            <span class="ac-handoff-reason">${esc(reason || '正在整理上下文线索并无缝交接给更强模型深度推演…')}</span>
+          </div>
+          ${
+            summary
+              ? `
+                <details class="ac-handoff-summary-fold">
+                  <summary class="ac-handoff-summary-toggle">交接线索：${esc(summaryExcerpt)}</summary>
+                  <div class="ac-handoff-summary-full">${esc(summary)}</div>
+                </details>
+              `
+              : ''
+          }
+        </div>
+      `;
+    }
+
+    const canPin = Boolean(curRoom && curRoom.id && !isSubagentRoom(curRoom) && toModel);
+    const isPinned = Boolean(canPin && String(curRoom.modelOverride || '').trim() === toModel);
+    const isBusy = Boolean(curRoom?.id && sessionModelPinBusyRoomId === curRoom.id);
+    const hasDetails = Boolean(reason || summary);
+    const isExp = hasDetails && expandedHandoffMsgIds.has(m.id);
+
+    return `
+      <div class="ac-handoff-trail is-tone-${esc(trig.tone)} ${isExp ? 'is-expanded' : ''}" data-handoff-trail="${esc(m.id)}">
+        <div class="ac-handoff-trail-bar">
+          <button
+            type="button"
+            class="ac-handoff-trail-main ${hasDetails ? 'is-clickable' : ''}"
+            ${hasDetails ? `data-toggle-handoff-detail="${esc(m.id)}" aria-expanded="${String(isExp)}"` : 'disabled'}
+            title="${esc(reason || `${fromFmt.short || '原模型'} → ${toFmt.short || '目标模型'}`)}"
+          >
+            <span class="ac-handoff-trail-ico" aria-hidden="true">${AC_ICONS.zap}</span>
+            <span class="ac-handoff-trail-route mono">
+              <span class="ac-handoff-trail-from">${esc(fromFmt.short || '原模型')}</span>
+              <span class="ac-handoff-trail-arrow" aria-hidden="true">→</span>
+              <span class="ac-handoff-trail-to">${esc(toFmt.short || '目标模型')}${toFmt.effortLabel ? ` · ${esc(toFmt.effortLabel)}` : ''}</span>
+            </span>
+            <span class="ac-handoff-trail-tag is-${esc(trig.tone)}">${esc(trig.compactLabel)}</span>
+            ${hasDetails ? `<span class="ac-handoff-trail-caret" aria-hidden="true">${isExp ? '▾' : '▸'}</span>` : ''}
+          </button>
+          ${
+            canPin
+              ? isPinned
+                ? `
+                  <button
+                    type="button"
+                    class="ac-handoff-pin-btn is-pinned"
+                    data-unpin-session-model="1"
+                    data-pin-room-id="${esc(curRoom.id)}"
+                    ${isBusy ? 'disabled' : ''}
+                    title="点击解除本会话模型锁定，恢复自动选型/角色默认"
+                  ><span>📌 本会话已保持 · 恢复</span></button>
+                `
+                : `
+                  <button
+                    type="button"
+                    class="ac-handoff-pin-btn"
+                    data-pin-session-model="${esc(toModel)}"
+                    data-pin-room-id="${esc(curRoom.id)}"
+                    ${isBusy ? 'disabled' : ''}
+                    title="本会话后续消息保持使用 ${esc(toFmt.short || toModel)}"
+                  ><span>本会话保持</span></button>
+                `
+              : ''
+          }
+        </div>
+        ${
+          hasDetails
+            ? `
+              <div class="ac-handoff-trail-detail" ${isExp ? '' : 'hidden'}>
+                ${reason ? `<div class="ac-handoff-detail-row"><span class="ac-handoff-detail-k">升级原因</span><span class="ac-handoff-detail-v">${esc(reason)}</span></div>` : ''}
+                ${summary ? `<div class="ac-handoff-detail-row"><span class="ac-handoff-detail-k">交接线索</span><span class="ac-handoff-detail-v">${esc(summary)}</span></div>` : ''}
+              </div>
+            `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function renderRoomModelPinPillHtml(roomObj) {
+    if (!roomObj || isSubagentRoom(roomObj)) return '';
+    const override = String(roomObj.modelOverride || '').trim();
+    if (!override) return '';
+    const fmt = formatHandoffModelNode(override, '');
+    const disp = `${fmt.short || shortModelName(override)}${fmt.effortLabel ? ` · ${fmt.effortLabel}` : ''}`;
+    const isBusy = sessionModelPinBusyRoomId === roomObj.id;
+    return `
+      <span class="ac-session-pin-pill" title="本会话已临时锁定模型：${esc(override)}（点击 × 恢复 Auto / 角色默认）">
+        <span class="ac-session-pin-ico" aria-hidden="true">📌</span>
+        <span class="ac-session-pin-txt">本会话锁定：<strong class="mono">${esc(disp)}</strong></span>
+        <button
+          type="button"
+          class="ac-session-pin-clear"
+          data-unpin-session-model="1"
+          data-pin-room-id="${esc(roomObj.id)}"
+          ${isBusy ? 'disabled' : ''}
+          title="解除本会话模型锁定，恢复默认选型"
+          aria-label="解除本会话模型锁定"
+        >×</button>
+      </span>
+    `;
+  }
+
+  function syncRoomModelPinUiInPlace() {
+    if (destroyed || pageMode !== 'chat') return;
+    const curRoom = activeRoom();
+    const pinSlot = hostEl.querySelector('#acSessionPinSlot');
+    if (pinSlot) {
+      pinSlot.innerHTML = renderRoomModelPinPillHtml(curRoom);
+      bindHandoffEvents(pinSlot);
+    }
+    if (hostEl.querySelector('#acStream') && lastRenderedRoomId === activeRoomId) {
+      updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+    }
+  }
+
+  async function handleSetRoomModelOverride(roomId, modelOverride = '') {
+    const rid = String(roomId || activeRoomId || '').trim();
+    if (!rid || sessionModelPinBusyRoomId === rid) return;
+    const nextModel = String(modelOverride || '').trim();
+    sessionModelPinBusyRoomId = rid;
+    syncRoomModelPinUiInPlace();
+    try {
+      const res = await apiPatch(`/api/agent-chat/rooms/${encodeURIComponent(rid)}/model-override`, {
+        modelOverride: nextModel,
+      });
+      if (destroyed) return;
+      const serverRoom = res?.room && typeof res.room === 'object' ? normalizeRoomContract(res.room) : null;
+      const resolvedOverride =
+        serverRoom !== null
+          ? String(serverRoom.modelOverride || '').trim()
+          : res?.modelOverride !== undefined
+            ? String(res.modelOverride || '').trim()
+            : nextModel;
+      const idx = rooms.findIndex((r) => r.id === rid);
+      if (idx >= 0) {
+        rooms[idx] = {
+          ...rooms[idx],
+          ...(serverRoom || {}),
+          modelOverride: resolvedOverride,
+        };
+      }
+      broadcastChannelsSync('agent-chat');
+      if (resolvedOverride) {
+        const fmt = formatHandoffModelNode(resolvedOverride, '');
+        toast(`本会话已保持使用 ${fmt.short || shortModelName(resolvedOverride)}`, 'ok');
+      } else {
+        toast('已解除本会话模型锁定，恢复默认选型', 'ok');
+      }
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '更新本会话模型锁定失败', 'danger');
+    } finally {
+      sessionModelPinBusyRoomId = '';
+      if (!destroyed) syncRoomModelPinUiInPlace();
+    }
+  }
+
+  function bindHandoffEvents(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-toggle-handoff-detail]').forEach((btn) => {
+      if (btn.dataset.handoffToggleBound) return;
+      btn.dataset.handoffToggleBound = '1';
+      btn.addEventListener('click', () => {
+        const msgId = btn.getAttribute('data-toggle-handoff-detail') || '';
+        if (!msgId) return;
+        const willExpand = !expandedHandoffMsgIds.has(msgId);
+        if (willExpand) expandedHandoffMsgIds.add(msgId);
+        else expandedHandoffMsgIds.delete(msgId);
+        const trailEl = btn.closest('.ac-handoff-trail');
+        if (trailEl) {
+          trailEl.classList.toggle('is-expanded', willExpand);
+          const detailEl = trailEl.querySelector('.ac-handoff-trail-detail');
+          if (detailEl) detailEl.hidden = !willExpand;
+        }
+        btn.setAttribute('aria-expanded', String(willExpand));
+        const caret = btn.querySelector('.ac-handoff-trail-caret');
+        if (caret) caret.textContent = willExpand ? '▾' : '▸';
+      });
+    });
+
+    scopeEl.querySelectorAll('[data-pin-session-model]').forEach((btn) => {
+      if (btn.dataset.handoffPinBound) return;
+      btn.dataset.handoffPinBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const modelId = btn.getAttribute('data-pin-session-model') || '';
+        const rid = btn.getAttribute('data-pin-room-id') || activeRoomId;
+        if (modelId && rid) handleSetRoomModelOverride(rid, modelId);
+      });
+    });
+
+    scopeEl.querySelectorAll('[data-unpin-session-model]').forEach((btn) => {
+      if (btn.dataset.handoffUnpinBound) return;
+      btn.dataset.handoffUnpinBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rid = btn.getAttribute('data-pin-room-id') || activeRoomId;
+        if (rid) handleSetRoomModelOverride(rid, '');
+      });
+    });
+  }
+
+  function patchMessageHandoffDom(msgEl, msgObj, { animateModelFlip = false, hasRealContent = false } = {}) {
+    if (!msgEl || !msgObj) return;
+    const effectiveModel = msgObj.modelUsed || msgObj.modelHandoff?.toModel || msgObj.meta?.acpModel || '';
+    const effectiveThought = msgObj.thoughtLevel || msgObj.modelHandoff?.toEffort || msgObj.meta?.thoughtLevel || '';
+
+    // 1. Live-flip header .ac-msg-model pill
+    if (effectiveModel) {
+      const nextText = formatMessageModelPillText(effectiveModel, effectiveThought);
+      let pillEl = msgEl.querySelector(`[data-msg-model-pill="${CSS.escape(msgObj.id)}"]`);
+      if (!pillEl) {
+        const metaEl = msgEl.querySelector('.ac-msg-meta');
+        if (metaEl) {
+          pillEl = document.createElement('span');
+          pillEl.className = 'ac-msg-model';
+          pillEl.setAttribute('data-msg-model-pill', msgObj.id);
+          const nameEl = metaEl.querySelector('.ac-msg-name');
+          if (nameEl && nameEl.nextSibling) {
+            metaEl.insertBefore(pillEl, nameEl.nextSibling);
+          } else {
+            metaEl.appendChild(pillEl);
+          }
+        }
+      }
+      if (pillEl) {
+        const changed = pillEl.textContent !== nextText;
+        pillEl.textContent = nextText;
+        pillEl.setAttribute('title', effectiveModel);
+        if (animateModelFlip || changed) {
+          pillEl.classList.remove('is-model-flip');
+          void pillEl.offsetWidth;
+          pillEl.classList.add('is-model-flip');
+          const clearFlip = () => pillEl.classList.remove('is-model-flip');
+          pillEl.addEventListener('animationend', clearFlip, { once: true });
+          setTimeout(clearFlip, 720);
+        }
+      }
+    }
+
+    // 2. Inject or smoothly transition .ac-handoff-card / .ac-handoff-trail inside .ac-msg-bubble
+    const bubbleEl = msgEl.querySelector('.ac-msg-bubble');
+    if (bubbleEl && msgObj.modelHandoff) {
+      const isStreaming = msgObj.status === 'running' || msgObj.status === 'queued';
+      const html = renderModelHandoffHtml(msgObj, activeRoom(), {
+        isStreamingStatus: isStreaming,
+        hasRealContentYet: hasRealContent,
+      });
+      if (html) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = html.trim();
+        const nextNode = tpl.content.firstElementChild;
+        const existingNode = bubbleEl.querySelector('.ac-handoff-card, .ac-handoff-trail');
+        if (nextNode) {
+          if (existingNode) {
+            const wasTransferring = existingNode.classList.contains('is-transferring');
+            const isNowTrail = nextNode.classList.contains('ac-handoff-trail');
+            if (wasTransferring && isNowTrail) {
+              nextNode.classList.add('is-just-completed');
+            }
+            existingNode.replaceWith(nextNode);
+          } else {
+            const anchorAfter =
+              bubbleEl.querySelector('.ac-quote-ref') ||
+              bubbleEl.querySelector('.ac-sub-sync-banner');
+            if (anchorAfter) {
+              anchorAfter.insertAdjacentElement('afterend', nextNode);
+            } else {
+              bubbleEl.insertAdjacentElement('afterbegin', nextNode);
+            }
+          }
+          bindHandoffEvents(nextNode);
+        }
+      }
+    }
+
+    // 3. Update live thinking stage label if visible
+    const labelEl = msgEl.querySelector('.ac-thinking-stage .ac-thinking-label');
+    if (labelEl) {
+      labelEl.textContent = resolveThinkingStageLabel(msgObj, msgObj.content || '');
+    }
   }
 
   const VALID_EFFORT_KEYS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -13665,14 +14242,82 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     };
 
+    const renderEscalationSectionInner = () => {
+      const roleNow = getRole();
+      const curInfo = resolveRoleDisplayModel(roleNow);
+      if (curInfo.isAuto) return '';
+      const allowed = Boolean(roleNow?.allowSelfEscalation);
+      return `
+        <label
+          class="ac-mp-escalation-opt"
+          title="默认关闭以严格锁死固定模型；开启后仅在模型自知能力不足时自动向上交接给更强模型，只升不降"
+        >
+          <input
+            type="checkbox"
+            class="ac-mp-escalation-chk"
+            id="acMpAllowSelfEscalation"
+            ${allowed ? 'checked' : ''}
+          />
+          <span class="ac-mp-escalation-txt">允许能力不足时向上升级交接</span>
+        </label>
+      `;
+    };
+
+    const bindEscalationEvents = () => {
+      const escSec = pop.querySelector('#acMpEscalationSection');
+      if (!escSec) return;
+      const chk = escSec.querySelector('#acMpAllowSelfEscalation');
+      if (!chk) return;
+      chk.addEventListener('change', async () => {
+        const nextAllowed = Boolean(chk.checked);
+        chk.disabled = true;
+        try {
+          const res = await patchRoleQuickSettings(roleId, { allowSelfEscalation: nextAllowed });
+          if (destroyed) return;
+          const serverRole = res?.role || null;
+          const finalAllowed =
+            serverRole?.allowSelfEscalation !== undefined
+              ? Boolean(serverRole.allowSelfEscalation)
+              : nextAllowed;
+          roles = roles.map((r) =>
+            r.id === roleId ? { ...r, ...(serverRole || {}), allowSelfEscalation: finalAllowed } : r
+          );
+          if (roleDetailDraft && roleDetailDraft.roleId === roleId) {
+            roleDetailDraft.allowSelfEscalation = finalAllowed;
+          }
+          chk.checked = finalAllowed;
+          broadcastChannelsSync('agent-chat');
+          toast(
+            finalAllowed
+              ? `已允许「${roleName}」在能力不足时向上升级交接`
+              : `已关闭「${roleName}」自动升级交接，严格锁死固定模型`,
+            'ok'
+          );
+        } catch (err) {
+          chk.checked = !nextAllowed;
+          if (!destroyed) toast(err?.message || '更新升级交接策略失败', 'danger');
+        } finally {
+          chk.disabled = false;
+        }
+      });
+    };
+
     const refreshThoughtSectionInPlace = () => {
       const sec = pop.querySelector('#acMpThoughtSection');
-      if (!sec) return;
-      sec.innerHTML = renderThoughtSectionInner();
-      sec.classList.remove('is-refresh');
-      void sec.offsetWidth;
-      sec.classList.add('is-refresh');
-      bindThoughtEvents();
+      if (sec) {
+        sec.innerHTML = renderThoughtSectionInner();
+        sec.classList.remove('is-refresh');
+        void sec.offsetWidth;
+        sec.classList.add('is-refresh');
+        bindThoughtEvents();
+      }
+      const escSec = pop.querySelector('#acMpEscalationSection');
+      if (escSec) {
+        const inner = renderEscalationSectionInner();
+        escSec.innerHTML = inner;
+        escSec.hidden = !inner;
+        bindEscalationEvents();
+      }
       requestAnimationFrame(repositionPop);
     };
 
@@ -13805,12 +14450,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       <div class="ac-mp-thought-sec" id="acMpThoughtSection">
         ${renderThoughtSectionInner()}
       </div>
+      <div class="ac-mp-escalation-sec" id="acMpEscalationSection" ${curInfoInit.isAuto ? 'hidden' : ''}>
+        ${renderEscalationSectionInner()}
+      </div>
     `;
 
     document.body.appendChild(pop);
     anchorBtn.setAttribute('aria-expanded', 'true');
     repositionPop();
     bindThoughtEvents();
+    bindEscalationEvents();
 
     pop.querySelector('#acMpDoneBtn')?.addEventListener('click', () => closeModelPickerPopover());
 
@@ -14065,6 +14714,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               .join(';')
           : '';
         const syncSubPart = m.meta?.syncedFromSubagent?.subagentId || '';
+        const mh = m.modelHandoff && typeof m.modelHandoff === 'object' ? m.modelHandoff : null;
+        const mhPart = mh
+          ? `${mh.stage || ''}:${mh.trigger || ''}:${mh.fromModel || ''}:${mh.toModel || ''}:${mh.toEffort || ''}:${String(mh.reason || '').length}:${String(mh.summary || '').length}`
+          : '';
         const qLen = Array.isArray(m.replyToSnapshots) ? m.replyToSnapshots.length : m.replyToSnapshot || m.replyQuote ? 1 : 0;
         return [
           m.id,
@@ -14075,6 +14728,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           String(m.error || m.meta?.error || ''),
           m.modelUsed || m.meta?.acpModel || '',
           m.thoughtLevel || '',
+          mhPart,
           Array.isArray(m.traces) ? m.traces.length : 0,
           Array.isArray(m.traces) ? m.traces.map((t) => `${t.status || ''}:${String(t.output || '').length}`).join(',') : '',
           m.approval?.state || '',
@@ -14090,9 +14744,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       .join('~');
     const traceOpenSig = Array.from(openTraceIds).sort().join(',');
     const segOpenSig = Array.from(expandedSegmentIds).sort().join(',');
+    const handoffOpenSig = Array.from(expandedHandoffMsgIds).sort().join(',');
+    const pinSig = String(activeRoom()?.modelOverride || '').trim();
     const visSegCount = getRoomVisibleSegmentCount(activeRoomId);
     const visLim = getRoomVisibleHistoryLimit(activeRoomId);
-    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
+    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -15603,6 +16259,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     };
 
     const subagentBreadcrumbHtml = renderSubagentBreadcrumbHtml();
+    const sessionPinHtml = renderRoomModelPinPillHtml(room);
 
     if (stagePartsOnly) {
       return {
@@ -15611,38 +16268,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         activityBannerHtml,
         stageCtxStripHtml,
         subagentBreadcrumbHtml,
+        sessionPinHtml,
       };
     }
 
     const chiefRoleObj = rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' };
-    const sessionDispTitle = getSessionDisplayTitle(room);
-    const sessionSwitcherBtnHtml =
-      inAssistant || inDm
-        ? `
-          <button
-            type="button"
-            class="ac-sess-switch-btn ${sessionPopOpen ? 'is-open' : ''}"
-            id="acBtnSessionSwitch"
-            aria-expanded="${String(sessionPopOpen)}"
-            title="切换历史会话或查看归档箱"
-          >
-            <span class="ac-sess-switch-name">${esc(sessionDispTitle)}</span>
-            ${room?.archived ? '<span class="ac-pill warn ac-sess-arch-pill">已归档</span>' : ''}
-            <span class="ac-sess-switch-caret" aria-hidden="true">▾</span>
-          </button>
-        `
+    const sessionArchivedPillHtml =
+      (inAssistant || inDm) && room?.archived
+        ? '<span class="ac-pill warn ac-sess-arch-pill">已归档</span>'
         : '';
 
     const sessionActionBtnsHtml =
       inAssistant || inDm
         ? `
-          <button
-            type="button"
-            class="ac-btn subtle sm ac-stage-sess-btn"
-            data-new-session="1"
-            title="保留当前对话并新建一个空白会话"
-            ${sessionActionBusy ? 'disabled' : ''}
-          ><span>＋ 新会话</span></button>
           <button
             type="button"
             class="ac-btn subtle sm ac-stage-sess-btn"
@@ -15660,8 +16298,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             type="button"
             class="ac-btn subtle sm ac-stage-ico-btn ac-session-rail-toggle ${sessionRailCollapsed ? 'is-collapsed' : 'is-open'}"
             id="acBtnToggleSessionRail"
-            title="${sessionRailCollapsed ? '展开左侧会话列表' : '收起左侧会话列表'}"
-            aria-label="${sessionRailCollapsed ? '展开左侧会话列表' : '收起左侧会话列表'}"
+            title="展开左侧会话列表"
+            aria-label="展开左侧会话列表"
+            aria-hidden="${sessionRailCollapsed ? 'false' : 'true'}"
+            ${sessionRailCollapsed ? '' : 'hidden'}
           >${AC_ICONS.panelLeft}</button>
         `
         : '';
@@ -15695,8 +16335,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
             <div class="ac-pane-title">
               <span class="ac-stage-role-lbl">✦ 小黑</span>
-              ${sessionSwitcherBtnHtml}
+              ${sessionArchivedPillHtml}
               ${renderRoleModelPillHtml(chiefRoleObj)}
+              <span class="ac-session-pin-slot" id="acSessionPinSlot">${sessionPinHtml}</span>
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
@@ -15715,8 +16356,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderRoleAvatar(dmRole, '')}
             <div class="ac-pane-title">
               <span class="ac-stage-role-lbl">${esc(dmRole?.name || room?.name || '角色')}</span>
-              ${sessionSwitcherBtnHtml}
+              ${sessionArchivedPillHtml}
               ${renderRoleModelPillHtml(dmRole)}
+              <span class="ac-session-pin-slot" id="acSessionPinSlot">${sessionPinHtml}</span>
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
@@ -15757,6 +16399,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 `
               }
               ${room?.archived ? '<span class="ac-pill warn">已归档</span>' : ''}
+              <span class="ac-session-pin-slot" id="acSessionPinSlot">${sessionPinHtml}</span>
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
@@ -15826,7 +16469,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const isSubagentRunning = Boolean(inSubagent && room?.subagentState === 'running');
 
     return `
-      <div class="ac-workbench ac-workbench-2col ${showSessionRail ? 'has-session-rail' : ''} ${showSessionRail && sessionRailCollapsed ? 'is-session-rail-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed is-right-collapsed' : ''}">
+      <div
+        class="ac-workbench ac-workbench-2col ${showSessionRail ? 'has-session-rail' : ''} ${showSessionRail && sessionRailCollapsed ? 'is-session-rail-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed is-right-collapsed' : ''}"
+        style="--ac-session-rail-w:${sessionRailWidth}px;--ac-right-pane-w:${rightPaneWidth}px;"
+      >
         ${sessionRailHtml}
         <!-- Main Conversation Stage -->
         <section class="ac-pane ac-pane-chat ${inSubagent ? 'is-subagent-stage' : ''}">
@@ -15981,6 +16627,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
           <div class="ac-right-body ${rightPaneAnimCls}">${rightHtml}</div>
         </aside>
+        ${
+          showSessionRail
+            ? '<div class="ac-pane-resizer is-left" id="acSessionRailResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调节左侧会话栏宽度" tabindex="0" title="左右拖拽调节会话栏宽度（双击恢复默认）"></div>'
+            : ''
+        }
+        <div class="ac-pane-resizer is-right" id="acRightPaneResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调节右侧栏宽度" tabindex="0" title="左右拖拽调节右侧栏宽度（双击恢复默认）"></div>
       </div>
     `;
   }
@@ -17951,6 +18603,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     )
                     .join('')}
                 </select>
+                ${
+                  !draft.autoModel
+                    ? `
+                      <label
+                        class="ac-re-escalation-opt"
+                        for="acRdAllowSelfEscalation"
+                        title="默认关闭以严格锁死固定模型；开启后仅在模型自知能力不足时自动向上交接给更强模型，只升不降"
+                      >
+                        <input
+                          type="checkbox"
+                          id="acRdAllowSelfEscalation"
+                          class="ac-re-escalation-chk"
+                          ${draft.allowSelfEscalation ? 'checked' : ''}
+                        />
+                        <span class="ac-re-escalation-txt">允许能力不足时向上升级交接</span>
+                      </label>
+                    `
+                    : ''
+                }
               </div>
             </div>
 
@@ -20127,6 +20798,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function toggleArchivedSegmentInPlace(dividerId) {
     if (!dividerId) return;
+    suppressSegmentScrollRevealUntil = Date.now() + 650;
     const streamEl = hostEl.querySelector('#acStream');
     const prevBar = streamEl?.querySelector(`.ac-clear-divider-bar[data-msg-id="${CSS.escape(dividerId)}"]`);
     const prevTop = prevBar ? prevBar.getBoundingClientRect().top : null;
@@ -20140,6 +20812,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const nextBar = streamEl.querySelector(`.ac-clear-divider-bar[data-msg-id="${CSS.escape(dividerId)}"]`);
       if (nextBar) {
         const delta = nextBar.getBoundingClientRect().top - prevTop;
+        suppressSegmentScrollRevealUntil = Date.now() + 650;
         streamEl.scrollTop = Math.max(0, streamEl.scrollTop + delta);
       }
     }
@@ -21122,6 +21795,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     }
 
+    bindHandoffEvents(streamEl);
     ensureThinkingClockRunning();
     syncScrollBottomPill();
   }
@@ -21158,6 +21832,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (bcSlot && typeof parts.subagentBreadcrumbHtml === 'string' && bcSlot.innerHTML !== parts.subagentBreadcrumbHtml) {
       bcSlot.innerHTML = parts.subagentBreadcrumbHtml;
       bindSubagentBreadcrumbEvents(bcSlot);
+    }
+
+    const pinSlot = hostEl.querySelector('#acSessionPinSlot');
+    if (pinSlot && typeof parts.sessionPinHtml === 'string' && pinSlot.innerHTML !== parts.sessionPinHtml) {
+      pinSlot.innerHTML = parts.sessionPinHtml;
+      bindHandoffEvents(pinSlot);
     }
 
     const subSlot = hostEl.querySelector('#acSubagentSlot');
@@ -21472,6 +22152,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelector('#acRdModel')?.addEventListener('change', (e) => {
       if (roleDetailDraft) roleDetailDraft.model = e.target.value;
+    });
+
+    hostEl.querySelector('#acRdAllowSelfEscalation')?.addEventListener('change', (e) => {
+      if (roleDetailDraft) roleDetailDraft.allowSelfEscalation = Boolean(e.target?.checked);
     });
 
     hostEl.querySelector('#acRdEnabled')?.addEventListener('change', (e) => {
@@ -22660,6 +23344,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    bindHandoffEvents(hostEl.querySelector('#acSessionPinSlot'));
+
     bindQuoteBarEvents(hostEl.querySelector('#acQuoteSlot'));
     bindComposerAttachTrayEvents(hostEl.querySelector('#acComposerAttachSlot'));
 
@@ -22769,11 +23455,112 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (btn) {
         btn.classList.toggle('is-collapsed', sessionRailCollapsed);
         btn.classList.toggle('is-open', !sessionRailCollapsed);
-        btn.title = sessionRailCollapsed ? '展开左侧会话列表' : '收起左侧会话列表';
+        btn.hidden = !sessionRailCollapsed;
+        btn.setAttribute('aria-hidden', String(!sessionRailCollapsed));
+        btn.title = '展开左侧会话列表';
+        btn.setAttribute('aria-label', '展开左侧会话列表');
       }
     };
     hostEl.querySelector('#acBtnToggleSessionRail')?.addEventListener('click', toggleSessionRail);
     hostEl.querySelector('#acBtnCollapseSessionRail')?.addEventListener('click', toggleSessionRail);
+
+    // Drag-resizable splitters for left session rail & right inspector pane
+    const bindPaneResizer = (el, side) => {
+      if (!el || el.dataset.acResizerBound === '1') return;
+      el.dataset.acResizerBound = '1';
+      const isLeft = side === 'left';
+      const minW = isLeft ? 180 : 240;
+      const absMaxW = isLeft ? 440 : 520;
+      const defaultW = isLeft ? DEFAULT_SESSION_RAIL_W : DEFAULT_RIGHT_PANE_W;
+      const storageKey = isLeft ? SESSION_RAIL_W_KEY : RIGHT_PANE_W_KEY;
+      const cssVar = isLeft ? '--ac-session-rail-w' : '--ac-right-pane-w';
+
+      const applyWidth = (nextW, persist = false) => {
+        const wb = hostEl.querySelector('.ac-workbench');
+        const wbW = wb ? wb.getBoundingClientRect().width : 0;
+        const otherW = isLeft
+          ? inspectorCollapsed
+            ? 0
+            : rightPaneWidth
+          : !wb || !wb.classList.contains('has-session-rail') || sessionRailCollapsed
+            ? 0
+            : sessionRailWidth;
+        const dynamicMax = wbW > 0 ? Math.max(minW, Math.min(absMaxW, Math.floor(wbW - otherW - 360 - 24))) : absMaxW;
+        const clamped = clampPaneWidth(nextW, minW, dynamicMax, defaultW);
+        if (isLeft) sessionRailWidth = clamped;
+        else rightPaneWidth = clamped;
+        if (wb) wb.style.setProperty(cssVar, `${clamped}px`);
+        if (persist) {
+          try {
+            localStorage.setItem(storageKey, String(clamped));
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      el.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        applyWidth(defaultW, true);
+      });
+
+      el.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home') return;
+        e.preventDefault();
+        if (e.key === 'Home') {
+          applyWidth(defaultW, true);
+          return;
+        }
+        const delta = e.key === 'ArrowRight' ? (isLeft ? 16 : -16) : isLeft ? -16 : 16;
+        applyWidth((isLeft ? sessionRailWidth : rightPaneWidth) + delta, true);
+      });
+
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        const wb = hostEl.querySelector('.ac-workbench');
+        if (!wb) return;
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = isLeft ? sessionRailWidth : rightPaneWidth;
+        const pointerId = e.pointerId;
+        wb.classList.add('is-resizing');
+        el.classList.add('is-dragging');
+        document.body.classList.add('ac-pane-resizing-body');
+        try {
+          el.setPointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+
+        const onMove = (ev) => {
+          const dx = ev.clientX - startX;
+          applyWidth(isLeft ? startW + dx : startW - dx, false);
+        };
+
+        const finish = () => {
+          el.removeEventListener('pointermove', onMove);
+          el.removeEventListener('pointerup', finish);
+          el.removeEventListener('pointercancel', finish);
+          el.removeEventListener('lostpointercapture', finish);
+          wb.classList.remove('is-resizing');
+          el.classList.remove('is-dragging');
+          document.body.classList.remove('ac-pane-resizing-body');
+          applyWidth(isLeft ? sessionRailWidth : rightPaneWidth, true);
+          try {
+            if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId);
+          } catch {
+            // ignore
+          }
+        };
+
+        el.addEventListener('pointermove', onMove);
+        el.addEventListener('pointerup', finish);
+        el.addEventListener('pointercancel', finish);
+        el.addEventListener('lostpointercapture', finish);
+      });
+    };
+    bindPaneResizer(hostEl.querySelector('#acSessionRailResizer'), 'left');
+    bindPaneResizer(hostEl.querySelector('#acRightPaneResizer'), 'right');
     hostEl.querySelector('#acBtnRailNewSession')?.addEventListener('click', (e) => {
       e.stopPropagation();
       handleCreateNewSession({});
@@ -22915,16 +23702,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (!acStreamEl.dataset.segScrollBound) {
         acStreamEl.dataset.segScrollBound = '1';
         let prevScrollTop = acStreamEl.scrollTop;
+        let prevScrollHeight = acStreamEl.scrollHeight;
         let touchStartY = 0;
         acStreamEl.addEventListener(
           'scroll',
           () => {
             const curTop = acStreamEl.scrollTop;
-            // User scrolled up from below and hit the top edge -> reveal 1 older collapsed segment
-            if (prevScrollTop > 18 && curTop <= 6) {
+            const curHeight = acStreamEl.scrollHeight;
+            // Ignore programmatic scrollTop clamps caused by expanding/collapsing segments or height shrinks
+            if (Date.now() < suppressSegmentScrollRevealUntil || curHeight < prevScrollHeight - 12) {
+              prevScrollTop = curTop;
+              prevScrollHeight = curHeight;
+              return;
+            }
+            // User genuinely scrolled up from below and hit the top edge -> reveal 1 older collapsed segment
+            if (prevScrollTop > 18 && curTop <= 6 && curHeight > acStreamEl.clientHeight + 24) {
               revealNextOlderSegmentInPlace();
             }
             prevScrollTop = curTop;
+            prevScrollHeight = curHeight;
           },
           { passive: true }
         );
@@ -23428,8 +24224,67 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   const onCompEnd = () => {
     isImeComposing = false;
   };
+  const onHostSessionJumpClick = async (e) => {
+    const btn = e.target?.closest?.('[data-jump-session-room]');
+    if (!btn || !hostEl.contains(btn)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const targetRoomId = String(btn.getAttribute('data-jump-session-room') || '').trim();
+    if (!targetRoomId || destroyed) return;
+    if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId)) {
+      try {
+        const res = await apiGet('/api/agent-chat/rooms?includeArchived=1&includeSubagents=1').catch(() => null);
+        if (destroyed) return;
+        if (res?.subagentsByParent && typeof res.subagentsByParent === 'object') {
+          hydrateSubagentsByParent(res.subagentsByParent);
+        }
+        const incomingRaw = Array.isArray(res?.rooms) ? res.rooms : Array.isArray(res) ? res : null;
+        if (incomingRaw) {
+          let merged = false;
+          for (const rawItem of incomingRaw) {
+            const norm = normalizeRoomContract(rawItem);
+            if (!norm) continue;
+            if (isSubagentRoom(norm)) {
+              upsertSubagentRoom(norm);
+              merged = true;
+            } else {
+              const idx = rooms.findIndex((r) => r.id === norm.id);
+              if (idx >= 0) rooms[idx] = { ...rooms[idx], ...norm };
+              else rooms = [...rooms, norm];
+              merged = true;
+            }
+          }
+          if (merged) {
+            broadcastChannelsSync('agent-chat');
+          }
+        }
+        if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId)) {
+          const boot = await apiGet('/api/agent-chat/bootstrap').catch(() => null);
+          if (destroyed) return;
+          if (boot?.subagentsByParent) {
+            hydrateSubagentsByParent(boot.subagentsByParent);
+          }
+          if (Array.isArray(boot?.rooms)) {
+            const bootList = normalizeRoomsList(boot.rooms);
+            const bootIds = new Set(bootList.map((r) => r.id));
+            const extraCached = rooms.filter((r) => !bootIds.has(r.id) && !isSubagentRoom(r));
+            rooms = [...bootList, ...extraCached];
+            broadcastChannelsSync('agent-chat');
+          }
+        }
+      } catch {
+        // selectChannelInPlace will also attempt bootstrap refresh if needed
+      }
+    }
+    if (destroyed) return;
+    await selectChannelInPlace(targetRoomId, { focusComposer: true });
+    if (!destroyed) {
+      fetchSessionsForCurrentGroup({ silent: true }).catch(() => {});
+    }
+  };
   hostEl.addEventListener('compositionstart', onCompStart);
   hostEl.addEventListener('compositionend', onCompEnd);
+  hostEl.addEventListener('click', onHostSessionJumpClick);
 
   const onDocClick = (e) => {
     if (ctxPopoverOpen && !e.target?.closest?.('.ac-ctx-wrap')) {
@@ -23643,11 +24498,77 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const ev = e?.detail;
     if (!ev || typeof ev !== 'object') return;
 
+    if (ev.type === 'message_handoff' && ev.roomId === activeRoomId && ev.messageId) {
+      const target = messages.find((m) => m.id === ev.messageId);
+      if (target) {
+        sessionRunningMsgIds.add(ev.messageId);
+        if (ev.modelHandoff && typeof ev.modelHandoff === 'object') {
+          target.modelHandoff = ev.modelHandoff;
+        }
+        if (ev.modelUsed) target.modelUsed = ev.modelUsed;
+        if (ev.thoughtLevel !== undefined && ev.thoughtLevel !== null) target.thoughtLevel = ev.thoughtLevel;
+        if (ev.routingMeta && typeof ev.routingMeta === 'object') target.routingMeta = ev.routingMeta;
+        if (ev.at) target.updatedAt = ev.at;
+        if (target.status === 'queued') target.status = 'running';
+
+        revealStates.delete(ev.messageId);
+
+        const streamElNow = hostEl.querySelector('#acStream');
+        const msgElNow = streamElNow
+          ? streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
+          : null;
+
+        if (msgElNow && !hasSilentStreamRenderBlocker()) {
+          const hasRealContentNow =
+            target.modelHandoff?.stage === 'completed' &&
+            Boolean(target.content) &&
+            !isPlaceholderStreamingText(target.content);
+          patchMessageHandoffDom(msgElNow, target, {
+            animateModelFlip: true,
+            hasRealContent: hasRealContentNow,
+          });
+          if (!userDetachedScroll && streamElNow) {
+            const dist = streamElNow.scrollHeight - streamElNow.scrollTop - streamElNow.clientHeight;
+            if (dist < 180) {
+              streamElNow.scrollTop = streamElNow.scrollHeight;
+            }
+          }
+          syncScrollBottomPill();
+        } else {
+          scheduleSseRoomRefetch();
+        }
+      } else {
+        scheduleSseRoomRefetch();
+      }
+      return;
+    }
+
     if (ev.type === 'message_delta' && ev.roomId === activeRoomId && ev.messageId) {
       const target = messages.find((m) => m.id === ev.messageId);
       if (target && (target.status === 'queued' || target.status === 'running')) {
         sessionRunningMsgIds.add(ev.messageId);
-        if (typeof ev.content === 'string') target.content = ev.content;
+        const prevHandoffStage = target.modelHandoff?.stage || '';
+        const prevModel = target.modelUsed || '';
+
+        if (ev.resetStream) {
+          revealStates.delete(ev.messageId);
+          target.content = typeof ev.content === 'string' ? ev.content : '';
+          const streamElReset = hostEl.querySelector('#acStream');
+          const msgElReset = streamElReset
+            ? streamElReset.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
+            : null;
+          const staleTextEl = msgElReset?.querySelector('.ac-msg-bubble .ac-msg-text');
+          if (staleTextEl) staleTextEl.remove();
+        } else if (typeof ev.content === 'string') {
+          target.content = ev.content;
+        }
+
+        if (ev.modelHandoff && typeof ev.modelHandoff === 'object') {
+          target.modelHandoff = ev.modelHandoff;
+        }
+        if (ev.modelUsed) target.modelUsed = ev.modelUsed;
+        if (ev.thoughtLevel !== undefined && ev.thoughtLevel !== null) target.thoughtLevel = ev.thoughtLevel;
+        if (ev.routingMeta && typeof ev.routingMeta === 'object') target.routingMeta = ev.routingMeta;
         if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
         if (Array.isArray(ev.traces)) target.traces = ev.traces;
         target.status = 'running';
@@ -23660,6 +24581,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const bubbleExists = Boolean(msgElNow);
         const hasRealStreamingContent =
           typeof ev.content === 'string' && ev.content.trim() && !isPlaceholderStreamingText(ev.content);
+
+        if (bubbleExists && target.modelHandoff && !hasSilentStreamRenderBlocker()) {
+          const nextStage = target.modelHandoff.stage || '';
+          const modelChanged = Boolean(ev.modelUsed && ev.modelUsed !== prevModel);
+          const shouldTransitionToTrail =
+            hasRealStreamingContent && Boolean(msgElNow.querySelector('.ac-handoff-card.is-transferring'));
+          if (modelChanged || nextStage !== prevHandoffStage || shouldTransitionToTrail) {
+            patchMessageHandoffDom(msgElNow, target, {
+              animateModelFlip: modelChanged,
+              hasRealContent: hasRealStreamingContent,
+            });
+          }
+        }
+
         if (hasRealStreamingContent && bubbleExists && !hasSilentStreamRenderBlocker()) {
           feedStreamReveal(ev.messageId, ev.content, { isServerStreaming: true });
         } else {
@@ -23801,10 +24736,70 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return;
     }
 
-    if (ev.type === 'message_created' && ev.roomId && (ev.status === 'running' || ev.status === 'queued')) {
-      if (!getSubagentById(ev.roomId)) {
-        runningAlertSessionIds.add(ev.roomId);
+    if (ev.type === 'room_updated' && ev.roomId) {
+      const hasRoomObj = Boolean(ev.room && typeof ev.room === 'object');
+      const normIncoming = hasRoomObj ? normalizeRoomContract({ ...ev.room, id: ev.roomId }) : null;
+      const hasSettledFlag = typeof ev.settled === 'boolean' || typeof ev.room?.settled === 'boolean';
+      const nextSettledVal = typeof ev.room?.settled === 'boolean' ? Boolean(ev.room.settled) : Boolean(ev.settled);
+      const hasArchivedFlag = typeof ev.archived === 'boolean' || typeof ev.room?.archived === 'boolean';
+      const nextArchivedVal = typeof ev.room?.archived === 'boolean' ? Boolean(ev.room.archived) : Boolean(ev.archived);
+      if (normIncoming || hasSettledFlag || hasArchivedFlag || ev.name) {
+        const patchRoomItem = (r) => {
+          if (!r || r.id !== ev.roomId) return r;
+          return {
+            ...r,
+            ...(normIncoming || {}),
+            ...(hasSettledFlag ? { settled: nextSettledVal } : {}),
+            ...(hasArchivedFlag ? { archived: nextArchivedVal } : {}),
+            ...(typeof ev.name === 'string' && ev.name.trim() ? { name: ev.name.trim() } : {}),
+          };
+        };
+        let foundInRooms = false;
+        rooms = rooms.map((r) => {
+          if (r.id === ev.roomId) {
+            foundInRooms = true;
+            return patchRoomItem(r);
+          }
+          return r;
+        });
+        if (!foundInRooms && normIncoming && !isSubagentRoom(normIncoming)) {
+          rooms = [...rooms, normIncoming];
+        }
+        const updateSessionList = (list) => list.map(patchRoomItem);
+        sessionPopData = {
+          ...sessionPopData,
+          active: updateSessionList(sessionPopData.active),
+          archived: updateSessionList(sessionPopData.archived),
+          sessions: updateSessionList(sessionPopData.sessions),
+        };
+        broadcastChannelsSync('agent-chat');
+        refreshSessionRailDom();
+      }
+      if (ev.action === 'created' || ev.action === 'settled' || ev.action === 'unsettled' || hasSettledFlag || hasArchivedFlag) {
+        fetchSessionsForCurrentGroup({ silent: true });
+      }
+    }
+
+    if (ev.type === 'message_created' && ev.roomId) {
+      const existingSettled =
+        rooms.some((r) => r.id === ev.roomId && r.settled) ||
+        sessionPopData.active.some((s) => s.id === ev.roomId && s.settled);
+      if (existingSettled) {
+        const unsettleRoom = (r) => (r && r.id === ev.roomId ? { ...r, settled: false } : r);
+        rooms = rooms.map(unsettleRoom);
+        sessionPopData = {
+          ...sessionPopData,
+          active: sessionPopData.active.map(unsettleRoom),
+          sessions: sessionPopData.sessions.map(unsettleRoom),
+        };
+        broadcastChannelsSync('agent-chat');
         syncSessionPopoverInPlace();
+      }
+      if (ev.status === 'running' || ev.status === 'queued') {
+        if (!getSubagentById(ev.roomId)) {
+          runningAlertSessionIds.add(ev.roomId);
+          syncSessionPopoverInPlace();
+        }
       }
     }
 
@@ -23909,6 +24904,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (typeof unsubStore === 'function') unsubStore();
     hostEl.removeEventListener('compositionstart', onCompStart);
     hostEl.removeEventListener('compositionend', onCompEnd);
+    hostEl.removeEventListener('click', onHostSessionJumpClick);
     document.removeEventListener('click', onDocClick);
     document.removeEventListener('keydown', onDocKeydown);
     document.removeEventListener('visibilitychange', onVisChange);
