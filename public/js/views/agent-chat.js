@@ -4546,12 +4546,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     runningAlertSessionIds.delete(roomId);
+    const isOtherRoom = roomId !== activeRoomId;
     const patchFinishedRoom = (r) =>
       r && r.id === roomId
         ? {
             ...r,
             runningCount: 0,
             lastMessageStatus: status,
+            ...(isOtherRoom && (status === 'completed' || status === 'failed')
+              ? { unreadCount: Math.max(1, Number(r.unreadCount || 0) + 1) }
+              : {}),
             updatedAt: new Date().toISOString(),
           }
         : r;
@@ -4567,7 +4571,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       rooms.find((r) => r.id === roomId) ||
       sessionPopData.sessions.find((s) => s.id === roomId) ||
       null;
-    const isOtherRoom = roomId !== activeRoomId;
     const isTabHidden = typeof document !== 'undefined' && document.hidden;
 
     if (isOtherRoom) {
@@ -4583,6 +4586,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     syncSessionPopoverInPlace();
+    broadcastChannelsSync('agent-chat');
 
     if (isTabHidden && typeof Notification !== 'undefined' && Notification.permission === 'granted' && targetRoom) {
       try {
@@ -8482,24 +8486,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     isEmpty = false,
   } = {}) {
     if (isRunning) {
-      return `<span class="ac-sess-st-ico is-running" title="运行中" aria-label="运行中"><svg class="ac-sess-st-svg ac-sess-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.22"/><path d="M21 12a9 9 0 0 0-9-9"/></svg></span>`;
+      return `<span class="ac-sess-st-ico is-running" title="正在执行" aria-label="正在执行"><svg class="ac-sess-st-svg ac-sess-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" opacity="0.26"/><path d="M20.5 12a8.5 8.5 0 0 0-8.5-8.5"/></svg></span>`;
     }
     if (hasPendingApproval) {
-      return `<span class="ac-sess-st-ico is-approval" title="待审批" aria-label="待审批"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8.5" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>`;
+      return `<span class="ac-sess-st-ico is-approval" title="待审批" aria-label="待审批"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8.5" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>`;
     }
     if (isDoneUnread) {
-      return `<span class="ac-sess-st-ico is-done-unread" title="已完成 · 未读" aria-label="已完成 · 未读"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.8 12.3 2.2 2.2 4.6-4.8"/></svg></span>`;
+      return `<span class="ac-sess-st-ico is-done-unread" title="已完成 · 未阅读" aria-label="已完成 · 未阅读"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 10 17.5 19.5 7.5"/></svg></span>`;
     }
     if (isLastFailed) {
-      return `<span class="ac-sess-st-ico is-failed" title="上次执行失败" aria-label="上次执行失败"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>`;
+      return `<span class="ac-sess-st-ico is-failed" title="上次执行失败" aria-label="上次执行失败"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="7" x2="12" y2="13.5"/><line x1="12" y1="17.5" x2="12.01" y2="17.5"/></svg></span>`;
     }
     if (isArchived) {
-      return `<span class="ac-sess-st-ico is-archived" title="已归档" aria-label="已归档"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></span>`;
+      return `<span class="ac-sess-st-ico is-archived" title="已归档" aria-label="已归档"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></span>`;
     }
     if (isEmpty) {
-      return `<span class="ac-sess-st-ico is-empty" title="空白新对话" aria-label="空白新对话"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="3.6 3.4"/><path d="M12 8.2v7.6M8.2 12h7.6"/></svg></span>`;
+      return `<span class="ac-sess-st-ico is-empty" title="空白新对话" aria-label="空白新对话"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5v11M6.5 12h11"/></svg></span>`;
     }
-    return `<span class="ac-sess-st-ico is-idle" title="空闲" aria-label="空闲"><svg class="ac-sess-st-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg></span>`;
+    return `<span class="ac-sess-st-ico is-idle" title="默认会话" aria-label="默认会话"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 14.5a2 2 0 0 1-2 2H8.5L4 20.5V5.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg></span>`;
   }
 
   function renderSessionRowItemHtml(s) {
@@ -24852,6 +24856,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (ev.status === 'running' || ev.status === 'queued') {
         if (!getSubagentById(ev.roomId)) {
           runningAlertSessionIds.add(ev.roomId);
+          const markRunning = (r) =>
+            r && r.id === ev.roomId
+              ? { ...r, runningCount: Math.max(1, Number(r.runningCount || 0) + 1) }
+              : r;
+          rooms = rooms.map(markRunning);
+          sessionPopData = {
+            ...sessionPopData,
+            sessions: (sessionPopData.sessions || []).map(markRunning),
+            active: (sessionPopData.active || []).map(markRunning),
+            archived: (sessionPopData.archived || []).map(markRunning),
+          };
+          broadcastChannelsSync('agent-chat');
           syncSessionPopoverInPlace();
         }
       }
@@ -24895,6 +24911,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       } else if (wasRunning) {
         syncSessionPopoverInPlace();
       }
+      broadcastChannelsSync('agent-chat');
       syncSessionPopoverInPlace();
     }
 

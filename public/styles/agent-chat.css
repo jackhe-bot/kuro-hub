@@ -12626,11 +12626,25 @@ select.ac-input option {
 /* 4. Silky macOS Motion System (Right Inspector Slide, View/Tab/Room Transitions, Tactile Press) */
 .ac-workbench,
 .ac-workbench.ac-workbench-2col {
-  grid-template-columns: minmax(0, 1fr) 316px;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) var(--ac-right-pane-w, 316px);
   gap: 12px;
   transition:
     grid-template-columns 300ms cubic-bezier(0.22, 1, 0.36, 1),
     gap 300ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.ac-workbench.is-resizing,
+.ac-workbench.is-resizing .ac-pane-sessions,
+.ac-workbench.is-resizing .ac-pane-right {
+  transition: none !important;
+}
+
+body.ac-pane-resizing-body,
+body.ac-pane-resizing-body * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 .ac-workbench.inspector-collapsed,
@@ -20475,13 +20489,13 @@ select.ac-input option {
  * Dedicated Collapsible Left Session Rail inside Chat Workbench (DM & Assistant)
  * ============================================================================ */
 .ac-workbench.ac-workbench-2col.has-session-rail {
-  grid-template-columns: 224px minmax(0, 1fr) 316px !important;
+  grid-template-columns: var(--ac-session-rail-w, 224px) minmax(0, 1fr) var(--ac-right-pane-w, 316px) !important;
   gap: 12px !important;
 }
 
 .ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed,
 .ac-workbench.ac-workbench-2col.has-session-rail.is-right-collapsed {
-  grid-template-columns: 224px minmax(0, 1fr) 0px !important;
+  grid-template-columns: var(--ac-session-rail-w, 224px) minmax(0, 1fr) 0px !important;
   gap: 12px !important;
 }
 
@@ -20491,8 +20505,80 @@ select.ac-input option {
 }
 
 .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr) 316px !important;
+  grid-template-columns: 0px minmax(0, 1fr) var(--ac-right-pane-w, 316px) !important;
   gap: 12px !important;
+}
+
+/* Tactile Drag-Resize Splitters positioned cleanly over the 12px card gutters */
+.ac-pane-resizer {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 12px;
+  z-index: 20;
+  cursor: col-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  outline: none;
+}
+
+.ac-pane-resizer.is-left {
+  left: var(--ac-session-rail-w, 224px);
+}
+
+.ac-pane-resizer.is-right {
+  right: var(--ac-right-pane-w, 316px);
+}
+
+.ac-pane-resizer::after {
+  content: '';
+  width: 3px;
+  height: 44px;
+  border-radius: 999px;
+  background: transparent;
+  transition:
+    background-color 160ms ease,
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease;
+}
+
+.ac-pane-resizer:hover::after,
+.ac-pane-resizer:focus-visible::after {
+  height: 58px;
+  background: color-mix(in srgb, var(--accent, #2563eb) 52%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent, #2563eb) 28%, transparent);
+}
+
+.ac-pane-resizer.is-dragging::after {
+  height: 76px;
+  background: var(--accent, #2563eb);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent, #2563eb) 45%, transparent);
+}
+
+[data-theme='dark'] .ac-pane-resizer:hover::after,
+[data-theme='dark'] .ac-pane-resizer:focus-visible::after {
+  background: rgba(129, 140, 248, 0.62);
+  box-shadow: 0 0 12px rgba(129, 140, 248, 0.34);
+}
+
+[data-theme='dark'] .ac-pane-resizer.is-dragging::after {
+  background: #818cf8;
+  box-shadow: 0 0 16px rgba(129, 140, 248, 0.56);
+}
+
+.ac-workbench:not(.has-session-rail) .ac-pane-resizer.is-left,
+.ac-workbench.is-session-rail-collapsed .ac-pane-resizer.is-left,
+.ac-workbench.inspector-collapsed .ac-pane-resizer.is-right,
+.ac-workbench.is-right-collapsed .ac-pane-resizer.is-right {
+  display: none !important;
+}
+
+@media (max-width: 960px) {
+  .ac-pane-resizer {
+    display: none !important;
+  }
 }
 
 .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed,
@@ -23585,4 +23671,1559 @@ select.ac-input option {
   .ac-dot-rpt-wb-btn {
     height: 29px;
   }
+}
+
+/* ============================================================================
+   Model Self-Awareness & Dynamic Escalation Handoff UI + Animations
+   ============================================================================ */
+
+/* 1. Bubble Header Model Pill 3D Flip Transition */
+.ac-msg-model {
+  display: inline-flex;
+  align-items: center;
+  transform-origin: center;
+  will-change: transform, box-shadow, background-color;
+}
+
+.ac-msg-model.is-model-flip {
+  animation: acModelFlip 640ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acModelFlip {
+  0% {
+    transform: perspective(420px) rotateX(0deg) scale(1);
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+  }
+  38% {
+    transform: perspective(420px) rotateX(88deg) scale(0.94);
+    background: rgba(99, 102, 241, 0.16);
+    border-color: rgba(99, 102, 241, 0.45);
+    color: var(--indigo, #6366f1);
+  }
+  72% {
+    transform: perspective(420px) rotateX(-12deg) scale(1.06);
+    background: rgba(99, 102, 241, 0.18);
+    border-color: rgba(99, 102, 241, 0.52);
+    color: var(--indigo, #4f46e5);
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.14), 0 4px 14px -4px rgba(99, 102, 241, 0.38);
+  }
+  100% {
+    transform: perspective(420px) rotateX(0deg) scale(1);
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+  }
+}
+
+/* 2. Live Handoff Animation Card (.ac-handoff-card.is-transferring) */
+.ac-handoff-card {
+  --ho-accent: #6366f1;
+  --ho-accent-2: #8b5cf6;
+  --ho-soft: rgba(99, 102, 241, 0.08);
+  --ho-border: rgba(99, 102, 241, 0.24);
+  --ho-glow: rgba(99, 102, 241, 0.22);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--ho-border);
+  background:
+    radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--ho-accent) 11%, transparent), transparent 60%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.86), rgba(248, 250, 252, 0.92));
+  box-shadow:
+    0 6px 20px -12px var(--ho-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  overflow: hidden;
+  animation: acHandoffCardEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ac-handoff-card.is-tone-violet {
+  --ho-accent: #7c3aed;
+  --ho-accent-2: #a855f7;
+  --ho-soft: rgba(124, 58, 237, 0.08);
+  --ho-border: rgba(124, 58, 237, 0.25);
+  --ho-glow: rgba(124, 58, 237, 0.24);
+}
+
+.ac-handoff-card.is-tone-blue {
+  --ho-accent: #2563eb;
+  --ho-accent-2: #0ea5e9;
+  --ho-soft: rgba(37, 99, 235, 0.08);
+  --ho-border: rgba(37, 99, 235, 0.24);
+  --ho-glow: rgba(37, 99, 235, 0.22);
+}
+
+.ac-handoff-card.is-tone-amber {
+  --ho-accent: #d97706;
+  --ho-accent-2: #f59e0b;
+  --ho-soft: rgba(217, 119, 6, 0.09);
+  --ho-border: rgba(217, 119, 6, 0.28);
+  --ho-glow: rgba(217, 119, 6, 0.22);
+}
+
+@keyframes acHandoffCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ac-handoff-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ac-handoff-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 44%;
+  padding: 5px 9px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.ac-handoff-node.is-from {
+  background: color-mix(in srgb, var(--ios-surface-low, #f1f5f9) 88%, transparent);
+  border: 1px solid var(--ios-divider, rgba(15, 23, 42, 0.1));
+  color: var(--text-secondary);
+  animation: acHandoffDepart 2.2s ease-in-out infinite;
+}
+
+@keyframes acHandoffDepart {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.985);
+  }
+  50% {
+    opacity: 0.54;
+    transform: scale(0.97);
+  }
+}
+
+.ac-handoff-node.is-to {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ho-accent) 12%, #ffffff), color-mix(in srgb, var(--ho-accent-2) 10%, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--ho-accent) 48%, transparent);
+  color: var(--text-primary);
+  font-weight: 650;
+  box-shadow:
+    0 3px 12px -4px var(--ho-glow),
+    0 0 0 1px color-mix(in srgb, var(--ho-accent) 14%, transparent);
+  animation: acHandoffArrive 560ms cubic-bezier(0.22, 1, 0.36, 1) both, acHandoffToGlow 2.2s ease-in-out 560ms infinite;
+}
+
+@keyframes acHandoffArrive {
+  0% {
+    opacity: 0;
+    transform: perspective(500px) rotateY(-22deg) translateX(-6px) scale(0.92);
+    filter: brightness(1.15);
+  }
+  65% {
+    opacity: 1;
+    transform: perspective(500px) rotateY(4deg) translateX(1px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(500px) rotateY(0deg) translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes acHandoffToGlow {
+  0%, 100% {
+    box-shadow:
+      0 3px 12px -4px var(--ho-glow),
+      0 0 0 1px color-mix(in srgb, var(--ho-accent) 16%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 4px 16px -3px color-mix(in srgb, var(--ho-accent) 40%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--ho-accent) 16%, transparent);
+  }
+}
+
+.ac-handoff-tier {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.ac-handoff-tier.is-elevated {
+  background: linear-gradient(135deg, var(--ho-accent), var(--ho-accent-2));
+  color: #ffffff;
+}
+
+.ac-handoff-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ac-handoff-effort {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.ac-handoff-node.is-to .ac-handoff-effort {
+  background: color-mix(in srgb, var(--ho-accent) 14%, transparent);
+  color: var(--ho-accent);
+}
+
+.ac-handoff-bridge {
+  display: flex;
+  align-items: center;
+  flex: 1 1 58px;
+  min-width: 44px;
+  gap: 0;
+  position: relative;
+}
+
+.ac-handoff-conduit {
+  position: relative;
+  flex: 1;
+  height: 2.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ho-accent) 18%, var(--ios-divider, rgba(15, 23, 42, 0.1)));
+  overflow: hidden;
+}
+
+.ac-handoff-beam {
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--ho-accent), var(--ho-accent-2), transparent);
+  box-shadow: 0 0 8px var(--ho-accent);
+  animation: acHandoffBeam 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ac-handoff-conduit.is-after .ac-handoff-beam {
+  animation-delay: 220ms;
+}
+
+@keyframes acHandoffBeam {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0.25;
+  }
+  45% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(220%);
+    opacity: 0.25;
+  }
+}
+
+.ac-handoff-relay {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--ho-accent), var(--ho-accent-2));
+  color: #ffffff;
+  flex-shrink: 0;
+  box-shadow: 0 2px 10px -2px var(--ho-glow);
+  animation: acHandoffRelayPulse 1.6s ease-in-out infinite;
+}
+
+.ac-handoff-relay .ac-ico {
+  width: 12px;
+  height: 12px;
+}
+
+@keyframes acHandoffRelayPulse {
+  0%, 100% {
+    transform: scale(0.94);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ho-accent) 36%, transparent);
+  }
+  50% {
+    transform: scale(1.08);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--ho-accent) 0%, transparent);
+  }
+}
+
+.ac-handoff-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 12px;
+  line-height: 1.48;
+}
+
+.ac-handoff-trig-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: rgba(99, 102, 241, 0.13);
+  color: #4338ca;
+  flex-shrink: 0;
+}
+
+.ac-handoff-trig-badge.is-violet {
+  background: rgba(124, 58, 237, 0.13);
+  color: #6d28d9;
+}
+
+.ac-handoff-trig-badge.is-blue {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+.ac-handoff-trig-badge.is-amber {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+
+.ac-handoff-reason {
+  color: var(--text-primary);
+  font-size: 12px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.ac-handoff-summary-fold {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  border-top: 1px dashed color-mix(in srgb, var(--ho-border) 75%, transparent);
+  padding-top: 6px;
+}
+
+.ac-handoff-summary-toggle {
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-secondary);
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ac-handoff-summary-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.ac-handoff-summary-toggle::before {
+  content: '▸';
+  font-size: 10px;
+  color: var(--ho-accent);
+  transition: transform 160ms ease;
+}
+
+.ac-handoff-summary-fold[open] .ac-handoff-summary-toggle::before {
+  transform: rotate(90deg);
+}
+
+.ac-handoff-summary-full {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.035);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* 3. Completed Compact Handoff Trail Pill (.ac-handoff-trail) */
+.ac-handoff-trail {
+  --ho-accent: #6366f1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ho-accent) 18%, var(--ios-divider, rgba(15, 23, 42, 0.08)));
+  background: color-mix(in srgb, var(--ho-accent) 4.5%, var(--ios-surface-low, rgba(248, 250, 252, 0.9)));
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.ac-handoff-trail.is-tone-violet { --ho-accent: #7c3aed; }
+.ac-handoff-trail.is-tone-blue { --ho-accent: #2563eb; }
+.ac-handoff-trail.is-tone-amber { --ho-accent: #d97706; }
+
+.ac-handoff-trail.is-just-completed {
+  animation: acHandoffSettle 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acHandoffSettle {
+  from {
+    opacity: 0.45;
+    transform: translateY(-2px) scale(0.99);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ho-accent) 18%, transparent);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.ac-handoff-trail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ac-handoff-trail-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 2px 4px 2px 2px;
+  margin: -2px 0 -2px -2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: left;
+  border-radius: 7px;
+  cursor: default;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ac-handoff-trail-main.is-clickable {
+  cursor: pointer;
+}
+
+.ac-handoff-trail-main.is-clickable:hover {
+  background: color-mix(in srgb, var(--ho-accent) 8%, transparent);
+  color: var(--text-primary);
+}
+
+.ac-handoff-trail-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ho-accent) 14%, transparent);
+  color: var(--ho-accent);
+  flex-shrink: 0;
+}
+
+.ac-handoff-trail-ico .ac-ico {
+  width: 10.5px;
+  height: 10.5px;
+}
+
+.ac-handoff-trail-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.ac-handoff-trail-from {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+.ac-handoff-trail-arrow {
+  color: var(--ho-accent);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.ac-handoff-trail-to {
+  color: var(--text-primary);
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
+}
+
+.ac-handoff-trail-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--ho-accent) 12%, transparent);
+  color: var(--ho-accent);
+  flex-shrink: 0;
+}
+
+.ac-handoff-trail-caret {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ac-handoff-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ho-accent) 26%, var(--ios-divider, rgba(15, 23, 42, 0.12)));
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 620;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.ac-handoff-pin-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ho-accent) 52%, transparent);
+  background: color-mix(in srgb, var(--ho-accent) 10%, #ffffff);
+  color: var(--ho-accent);
+}
+
+.ac-handoff-pin-btn.is-pinned {
+  border-color: color-mix(in srgb, var(--ho-accent) 44%, transparent);
+  background: color-mix(in srgb, var(--ho-accent) 13%, #ffffff);
+  color: var(--ho-accent);
+}
+
+.ac-handoff-pin-btn.is-pinned:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+}
+
+.ac-handoff-pin-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ac-handoff-trail-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 4px;
+  border-top: 1px dashed color-mix(in srgb, var(--ho-accent) 20%, var(--ios-divider, rgba(15, 23, 42, 0.08)));
+  font-size: 11.5px;
+  line-height: 1.48;
+}
+
+.ac-handoff-trail-detail[hidden] {
+  display: none;
+}
+
+.ac-handoff-detail-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ac-handoff-detail-k {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  min-width: 48px;
+}
+
+.ac-handoff-detail-v {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 4. Room Header Session Pin Indicator (.ac-session-pin-pill) */
+.ac-session-pin-slot {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.ac-session-pin-slot:empty {
+  display: none;
+}
+
+.ac-session-pin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 102, 241, 0.34);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.11), rgba(139, 92, 246, 0.09));
+  color: #4338ca;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 230px;
+  white-space: nowrap;
+  animation: acHandoffSettle 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ac-session-pin-ico {
+  font-size: 10.5px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.ac-session-pin-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ac-session-pin-txt strong {
+  font-weight: 700;
+}
+
+.ac-session-pin-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(99, 102, 241, 0.14);
+  color: #4338ca;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ac-session-pin-clear:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18);
+  color: #dc2626;
+}
+
+.ac-session-pin-clear:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+/* 5. Role Editor & Model Picker Optional Self-Escalation Toggle */
+.ac-re-escalation-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 4px 2px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  line-height: 1.35;
+}
+
+.ac-re-escalation-opt:hover {
+  color: var(--text-primary);
+}
+
+.ac-re-escalation-chk,
+.ac-mp-escalation-chk {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent, #6366f1);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ac-mp-escalation-sec {
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface-low) 55%, transparent);
+}
+
+.ac-mp-escalation-sec[hidden] {
+  display: none;
+}
+
+.ac-mp-escalation-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ac-mp-escalation-opt:hover {
+  color: var(--text-primary);
+}
+
+/* 6. Dark Theme Support */
+[data-theme='dark'] .ac-handoff-card {
+  background:
+    radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--ho-accent) 18%, transparent), transparent 62%),
+    linear-gradient(135deg, rgba(15, 23, 42, 0.84), rgba(30, 41, 59, 0.76));
+  border-color: color-mix(in srgb, var(--ho-accent) 36%, rgba(255, 255, 255, 0.08));
+  box-shadow:
+    0 8px 24px -12px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-theme='dark'] .ac-handoff-node.is-from {
+  background: rgba(15, 23, 42, 0.56);
+  border-color: rgba(255, 255, 255, 0.09);
+  color: #94a3b8;
+}
+
+[data-theme='dark'] .ac-handoff-node.is-to {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ho-accent) 24%, rgba(15, 23, 42, 0.9)), color-mix(in srgb, var(--ho-accent-2) 18%, rgba(30, 41, 59, 0.9)));
+  border-color: color-mix(in srgb, var(--ho-accent) 58%, rgba(255, 255, 255, 0.14));
+  color: #f8fafc;
+}
+
+[data-theme='dark'] .ac-handoff-effort {
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+
+[data-theme='dark'] .ac-handoff-node.is-to .ac-handoff-effort {
+  background: color-mix(in srgb, var(--ho-accent) 28%, transparent);
+  color: #e0e7ff;
+}
+
+[data-theme='dark'] .ac-handoff-trig-badge {
+  background: rgba(99, 102, 241, 0.24);
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-handoff-trig-badge.is-violet {
+  background: rgba(139, 92, 246, 0.24);
+  color: #ddd6fe;
+}
+
+[data-theme='dark'] .ac-handoff-trig-badge.is-blue {
+  background: rgba(59, 130, 246, 0.24);
+  color: #bfdbfe;
+}
+
+[data-theme='dark'] .ac-handoff-trig-badge.is-amber {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+}
+
+[data-theme='dark'] .ac-handoff-summary-full {
+  background: rgba(15, 23, 42, 0.55);
+  color: #cbd5e1;
+}
+
+[data-theme='dark'] .ac-handoff-trail {
+  background: color-mix(in srgb, var(--ho-accent) 9%, rgba(15, 23, 42, 0.62));
+  border-color: color-mix(in srgb, var(--ho-accent) 26%, rgba(255, 255, 255, 0.08));
+}
+
+[data-theme='dark'] .ac-handoff-trail-tag {
+  background: color-mix(in srgb, var(--ho-accent) 24%, transparent);
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-handoff-trail-to {
+  color: #f1f5f9;
+}
+
+[data-theme='dark'] .ac-handoff-pin-btn {
+  background: rgba(30, 41, 59, 0.78);
+  border-color: color-mix(in srgb, var(--ho-accent) 32%, rgba(255, 255, 255, 0.12));
+  color: #cbd5e1;
+}
+
+[data-theme='dark'] .ac-handoff-pin-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ho-accent) 24%, rgba(30, 41, 59, 0.92));
+  border-color: color-mix(in srgb, var(--ho-accent) 60%, transparent);
+  color: #e0e7ff;
+}
+
+[data-theme='dark'] .ac-handoff-pin-btn.is-pinned {
+  background: color-mix(in srgb, var(--ho-accent) 26%, rgba(15, 23, 42, 0.85));
+  border-color: color-mix(in srgb, var(--ho-accent) 55%, transparent);
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-handoff-pin-btn.is-pinned:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+[data-theme='dark'] .ac-session-pin-pill {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.22), rgba(139, 92, 246, 0.18));
+  border-color: rgba(129, 140, 248, 0.42);
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-session-pin-clear {
+  background: rgba(129, 140, 248, 0.22);
+  color: #e0e7ff;
+}
+
+[data-theme='dark'] .ac-session-pin-clear:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.3);
+  color: #fecaca;
+}
+
+/* 7. Reduced Motion Fallback */
+@media (prefers-reduced-motion: reduce) {
+  .ac-msg-model.is-model-flip,
+  .ac-handoff-card,
+  .ac-handoff-node.is-from,
+  .ac-handoff-node.is-to,
+  .ac-handoff-beam,
+  .ac-handoff-relay,
+  .ac-handoff-trail.is-just-completed,
+  .ac-session-pin-pill {
+    animation: none !important;
+  }
+
+  .ac-handoff-beam {
+    width: 100%;
+    opacity: 0.65;
+  }
+}
+
+/* 8. Mobile & Narrow-Width Responsiveness */
+@media (max-width: 640px) {
+  .ac-handoff-track {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ac-handoff-node {
+    max-width: 100%;
+  }
+
+  .ac-handoff-bridge {
+    flex: 1 0 54px;
+  }
+
+  .ac-handoff-trail-from {
+    max-width: 96px;
+  }
+
+  .ac-handoff-trail-to {
+    max-width: 124px;
+  }
+
+  .ac-session-pin-pill {
+    max-width: 175px;
+  }
+}
+
+/* ============================================================================
+ * T3-Style In-Chat Clickable Session Jump Pill, Semantic Rail Icons,
+ * Single Rail Toggle Deduplication & Collapsible "Settled (已收起)" Group
+ * ============================================================================ */
+
+/* 1. Clickable In-Chat Session Jump Pill ([label](kuro-session://<roomId>)) */
+.ac-session-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: -1px;
+  max-width: 100%;
+  padding: 1.5px 9px 1.5px 7px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.10);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  color: #4338ca;
+  font-family: inherit;
+  font-size: 0.88em;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  box-sizing: border-box;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 150ms ease;
+}
+
+.ac-session-jump-pill:hover {
+  background: rgba(99, 102, 241, 0.17);
+  border-color: rgba(99, 102, 241, 0.48);
+  color: #3730a3;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.18);
+  transform: translateY(-0.5px);
+}
+
+.ac-session-jump-pill:active {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+.ac-session-jump-pill:focus-visible {
+  outline: 2px solid rgba(99, 102, 241, 0.55);
+  outline-offset: 2px;
+}
+
+.ac-sjp-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.92em;
+  line-height: 1;
+  opacity: 0.85;
+  flex-shrink: 0;
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+
+.ac-session-jump-pill:hover .ac-sjp-ico {
+  transform: translate(1px, -1px);
+  opacity: 1;
+}
+
+.ac-sjp-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.ac-msg.user .ac-session-jump-pill {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.38);
+  color: #ffffff;
+}
+
+.ac-msg.user .ac-session-jump-pill:hover {
+  background: rgba(255, 255, 255, 0.28);
+  border-color: rgba(255, 255, 255, 0.58);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+}
+
+[data-theme='dark'] .ac-session-jump-pill {
+  background: rgba(129, 140, 248, 0.16);
+  border-color: rgba(129, 140, 248, 0.34);
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-session-jump-pill:hover {
+  background: rgba(129, 140, 248, 0.25);
+  border-color: rgba(165, 180, 252, 0.54);
+  color: #e0e7ff;
+  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.28);
+}
+
+/* 2. Eliminate Duplicate [◧] Rail Toggle on Main Chat Stage When Rail Is Open */
+.ac-workbench.has-session-rail:not(.is-session-rail-collapsed) .ac-session-rail-toggle {
+  display: none !important;
+}
+
+/* 3. Left Session Rail: High-Contrast 20px Badge Status Icons (Running / Done-Unread / Default / Approval / Failed) */
+.ac-sess-st-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  color: #475569;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.ac-sess-st-svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.ac-sess-spin {
+  width: 13px;
+  height: 13px;
+  animation: acSessSpin 0.9s linear infinite;
+  transform-origin: center;
+}
+
+@keyframes acSessSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes acSessRunHalo {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22); }
+  50% { box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.08); }
+}
+
+/* 正在开发 / 运行中: vivid circular blue spinner badge + subtle left indicator */
+.ac-sess-st-ico.is-running {
+  border-radius: 50%;
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.36);
+  animation: acSessRunHalo 1.6s ease-in-out infinite;
+}
+
+.ac-session-rail-body .ac-sess-row.is-running {
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+
+.ac-session-rail-body .ac-sess-row.is-running .ac-sess-row-time {
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 10px;
+}
+
+/* 待审批: solid amber shield badge */
+.ac-sess-st-ico.is-approval {
+  border-radius: 50%;
+  color: #ffffff;
+  background: #f59e0b;
+  border-color: rgba(217, 119, 6, 0.55);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.22);
+}
+
+.ac-session-rail-body .ac-sess-row.is-approval {
+  box-shadow: inset 3px 0 0 #f59e0b;
+}
+
+.ac-session-rail-body .ac-sess-row.is-approval .ac-sess-row-time {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.15);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 10px;
+}
+
+/* 已完成未阅读: unmistakable solid emerald checkmark badge + green left accent */
+.ac-sess-st-ico.is-done-unread {
+  border-radius: 50%;
+  color: #ffffff;
+  background: #10b981;
+  border-color: rgba(5, 150, 105, 0.55);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.24);
+}
+
+.ac-session-rail-body .ac-sess-row.is-done-unread {
+  box-shadow: inset 3px 0 0 #10b981;
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.ac-session-rail-body .ac-sess-row.is-done-unread .ac-sess-row-title {
+  font-weight: 680;
+}
+
+.ac-session-rail-body .ac-sess-row.is-done-unread .ac-sess-row-time {
+  color: #059669;
+  background: rgba(16, 185, 129, 0.15);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 10px;
+}
+
+/* 失败: solid rose-red exclamation badge */
+.ac-sess-st-ico.is-failed {
+  border-radius: 50%;
+  color: #ffffff;
+  background: #ef4444;
+  border-color: rgba(220, 38, 38, 0.55);
+  box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.22);
+}
+
+.ac-session-rail-body .ac-sess-row.is-failed {
+  box-shadow: inset 3px 0 0 #ef4444;
+}
+
+.ac-session-rail-body .ac-sess-row.is-failed .ac-sess-row-time {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.13);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 10px;
+}
+
+/* 已归档 */
+.ac-sess-st-ico.is-archived {
+  color: #64748b;
+  background: rgba(100, 116, 139, 0.09);
+  border-color: rgba(100, 116, 139, 0.16);
+  opacity: 0.85;
+}
+
+/* 空白新对话 */
+.ac-sess-st-ico.is-empty {
+  color: #64748b;
+  background: transparent;
+  border: 1px dashed rgba(100, 116, 139, 0.42);
+}
+
+/* 默认 / 已读待命 */
+.ac-sess-st-ico.is-idle {
+  color: #475569;
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.ac-session-rail-body .ac-sess-row.is-current .ac-sess-st-ico.is-idle,
+.ac-session-rail-body .ac-sess-row.is-current .ac-sess-st-ico.is-empty {
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.13);
+  border: 1px solid rgba(37, 99, 235, 0.32);
+}
+
+.ac-session-rail-body .ac-sess-row-sub {
+  padding-left: 26px;
+}
+
+[data-theme='dark'] .ac-sess-st-ico {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-running {
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(96, 165, 250, 0.5);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-running .ac-sess-row-time {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.22);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-approval {
+  color: #0f172a;
+  background: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.65);
+  box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.24);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-approval .ac-sess-row-time {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-done-unread {
+  color: #052e16;
+  background: #34d399;
+  border-color: rgba(52, 211, 153, 0.7);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.26);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-done-unread {
+  background: rgba(16, 185, 129, 0.11);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-done-unread .ac-sess-row-time {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.22);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-failed {
+  color: #ffffff;
+  background: #f43f5e;
+  border-color: rgba(251, 113, 133, 0.65);
+  box-shadow: 0 0 0 2.5px rgba(244, 63, 94, 0.26);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-failed .ac-sess-row-time {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.2);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-archived {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.18);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-empty {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.06);
+  border: 1px dashed rgba(148, 163, 184, 0.42);
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-idle {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.15);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-current .ac-sess-st-ico.is-idle,
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-current .ac-sess-st-ico.is-empty {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.24);
+  border: 1px solid rgba(96, 165, 250, 0.46);
+}
+
+/* 4. T3-Style Collapsible "Settled (已收起)" Group (Airy & Distinct from Archived) */
+.ac-sess-settled-wrap {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(99, 102, 241, 0.2);
+}
+
+.ac-sess-settled-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.045);
+  color: #4f46e5;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ac-sess-settled-toggle:hover {
+  background: rgba(99, 102, 241, 0.095);
+  border-color: rgba(99, 102, 241, 0.18);
+  color: #3730a3;
+}
+
+.ac-sess-settled-toggle .ac-ico {
+  width: 12.5px;
+  height: 12.5px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.ac-sess-settled-chev {
+  font-size: 10px;
+  width: 10px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.ac-sess-settled-cnt {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.1);
+  color: #4f46e5;
+  line-height: 1.35;
+}
+
+.ac-sess-settled-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.ac-session-rail-body .ac-sess-row.is-settled {
+  opacity: 0.88;
+}
+
+.ac-session-rail-body .ac-sess-row.is-settled:hover,
+.ac-session-rail-body .ac-sess-row.is-settled.is-current {
+  opacity: 1;
+}
+
+.ac-session-rail-body .ac-sess-act-btn.is-fold:hover,
+.ac-session-rail-body .ac-sess-act-btn.is-unfold:hover {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
+
+[data-theme='dark'] .ac-sess-settled-wrap {
+  border-top-color: rgba(129, 140, 248, 0.22);
+}
+
+[data-theme='dark'] .ac-sess-settled-toggle {
+  background: rgba(129, 140, 248, 0.09);
+  color: #a5b4fc;
+}
+
+[data-theme='dark'] .ac-sess-settled-toggle:hover {
+  background: rgba(129, 140, 248, 0.16);
+  border-color: rgba(129, 140, 248, 0.28);
+  color: #e0e7ff;
+}
+
+[data-theme='dark'] .ac-sess-settled-cnt {
+  background: rgba(129, 140, 248, 0.18);
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-act-btn.is-fold:hover,
+[data-theme='dark'] .ac-session-rail-body .ac-sess-act-btn.is-unfold:hover {
+  background: rgba(129, 140, 248, 0.2);
+  color: #c7d2fe;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ac-sess-spin,
+  .sidebar-running-spin,
+  .sidebar-dm-role-row.is-running .sidebar-dm-role-av::after,
+  .chat-sb-hero-assistant.is-running .chat-hero-avatar-wrap::after,
+  .sidebar-dm-role-row.is-running .sidebar-dm-role-dot,
+  .chat-sb-hero-assistant.is-running .chat-hero-online-dot {
+    animation: none !important;
+  }
+  .ac-session-jump-pill,
+  .ac-sjp-ico {
+    transition: none !important;
+  }
+}
+
+/* 5. Global Left Sidebar: Distinct Running (正在开发) & Done-Unread (已完成未读) Role/Hero Card Styles */
+@keyframes sidebarAvRunRing {
+  0%, 100% {
+    opacity: 0.92;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.55), 0 0 10px rgba(56, 189, 248, 0.35);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 3.5px rgba(56, 189, 248, 0.25), 0 0 14px rgba(59, 130, 246, 0.16);
+  }
+}
+
+@keyframes sidebarRunDotPing {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.72);
+  }
+  65% {
+    box-shadow: 0 0 0 5px rgba(56, 189, 248, 0);
+  }
+}
+
+.sidebar-dm-role-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sidebar-running-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 680;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.13);
+  border: 1px solid rgba(37, 99, 235, 0.34);
+  box-shadow: 0 2px 8px -3px rgba(37, 99, 235, 0.35);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sidebar-running-spin {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  animation: acSessSpin 0.85s linear infinite;
+  transform-origin: center;
+}
+
+.sidebar-dm-role-row.is-running {
+  background: linear-gradient(
+    115deg,
+    rgba(37, 99, 235, 0.11) 0%,
+    rgba(56, 189, 248, 0.07) 55%,
+    color-mix(in srgb, var(--ios-surface) 78%, transparent) 100%
+  );
+  border-color: rgba(37, 99, 235, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 6px 16px -8px rgba(37, 99, 235, 0.32);
+}
+
+.sidebar-dm-role-row.is-running::before {
+  opacity: 1;
+  transform: scaleY(1);
+  background: linear-gradient(180deg, #38bdf8 0%, #2563eb 100%);
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.55);
+}
+
+.sidebar-dm-role-row.is-running .sidebar-dm-role-av::after,
+.chat-sb-hero-assistant.is-running .chat-hero-avatar-wrap::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 11px;
+  pointer-events: none;
+  animation: sidebarAvRunRing 1.6s ease-in-out infinite;
+}
+
+.chat-sb-hero-assistant.is-running .chat-hero-avatar-wrap::after {
+  border-radius: 13px;
+}
+
+.sidebar-dm-role-row.is-running .sidebar-dm-role-dot,
+.chat-sb-hero-assistant.is-running .chat-hero-online-dot {
+  background: #38bdf8 !important;
+  animation: sidebarRunDotPing 1.5s ease-out infinite;
+}
+
+.sidebar-dm-role-row.is-running .sidebar-dm-role-name {
+  color: #1d4ed8;
+  font-weight: 680;
+}
+
+/* Done-Unread on Role DM Cards (when idle, not running) */
+.sidebar-dm-role-row.has-unread:not(.is-running) {
+  background: linear-gradient(
+    115deg,
+    rgba(16, 185, 129, 0.1) 0%,
+    color-mix(in srgb, var(--ios-surface) 74%, transparent) 100%
+  );
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.sidebar-dm-role-row.has-unread:not(.is-running)::before {
+  opacity: 1;
+  transform: scaleY(1);
+  background: #10b981;
+}
+
+.sidebar-dm-role-row.has-unread:not(.is-running) .chat-sb-unread,
+.chat-sb-hero-assistant.has-unread:not(.is-running) .chat-sb-unread {
+  background: #10b981;
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.24);
+}
+
+/* Pending approval accent on Role DM Cards */
+.sidebar-dm-role-row.has-approval:not(.is-running):not(.has-unread)::before {
+  opacity: 1;
+  transform: scaleY(1);
+  background: #f59e0b;
+}
+
+/* Running state on Hero Main Assistant Card */
+.chat-sb-hero-assistant.is-running {
+  border-color: rgba(37, 99, 235, 0.56);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 78%, transparent),
+    0 0 0 2px rgba(59, 130, 246, 0.16),
+    0 10px 24px -10px rgba(37, 99, 235, 0.42);
+}
+
+.chat-sb-hero-assistant.has-unread:not(.is-running) {
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+/* Running state on Group Channel Rows */
+.sidebar-channel-row.is-running:not(.sidebar-dm-role-row) {
+  background: rgba(37, 99, 235, 0.08);
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+
+/* Collapsed sidebar: hide text pill, keep pulsing avatar ring + corner dot */
+.app-shell.sidebar-collapsed .sidebar-running-pill {
+  display: none !important;
+}
+
+/* Dark Theme Overrides */
+[data-theme='dark'] .sidebar-running-pill {
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(96, 165, 250, 0.56);
+  box-shadow: 0 0 12px -2px rgba(56, 189, 248, 0.45);
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.is-running {
+  background: linear-gradient(
+    115deg,
+    rgba(37, 99, 235, 0.26) 0%,
+    rgba(14, 165, 233, 0.16) 58%,
+    rgba(18, 25, 38, 0.84) 100%
+  );
+  border-color: rgba(96, 165, 250, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.18),
+    0 8px 20px -10px rgba(56, 189, 248, 0.45);
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.is-running .sidebar-dm-role-name {
+  color: #93c5fd;
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.has-unread:not(.is-running) {
+  background: linear-gradient(
+    115deg,
+    rgba(16, 185, 129, 0.18) 0%,
+    rgba(18, 26, 36, 0.8) 100%
+  );
+  border-color: rgba(52, 211, 153, 0.46);
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.has-unread:not(.is-running) .chat-sb-unread,
+[data-theme='dark'] .chat-sb-hero-assistant.has-unread:not(.is-running) .chat-sb-unread {
+  background: #34d399;
+  color: #052e16;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.28);
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant.is-running {
+  border-color: rgba(96, 165, 250, 0.68);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.22),
+    0 0 0 2px rgba(56, 189, 248, 0.22),
+    0 12px 26px -10px rgba(56, 189, 248, 0.48);
+}
+
+[data-theme='dark'] .sidebar-channel-row.is-running:not(.sidebar-dm-role-row) {
+  background: rgba(59, 130, 246, 0.16);
+  box-shadow: inset 3px 0 0 #60a5fa;
 }

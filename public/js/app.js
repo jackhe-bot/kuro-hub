@@ -47,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v64';
+} from './views/agent-chat.js?v=20261206v65';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -260,7 +260,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v64'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v65'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v62'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v62'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261206v62'),
@@ -490,7 +490,7 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
 
   return `
     <div
-      class="sidebar-channel-row ${isActive ? 'active' : ''} ${spawned ? 'is-spawned' : ''} ${room.archived ? 'is-archived' : ''} ${unreadCount > 0 ? 'has-unread' : ''}"
+      class="sidebar-channel-row ${isActive ? 'active' : ''} ${spawned ? 'is-spawned' : ''} ${room.archived ? 'is-archived' : ''} ${unreadCount > 0 ? 'has-unread' : ''} ${runningCount > 0 ? 'is-running' : ''} ${pendingCount > 0 ? 'has-approval' : ''}"
       data-channel-row="${esc(room.id)}"
     >
       <button
@@ -505,10 +505,10 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
         </span>
         <span class="ch-name" data-sidebar-ch-dbl="${esc(room.id)}" data-cur-name="${esc(room.name || '')}">${esc(room.name || '未命名频道')}</span>
         ${
-          unreadBadgeHtml
-            ? unreadBadgeHtml
-            : runningCount > 0
-              ? `<span class="ch-live-pill" title="${runningCount} 个角色运行中"><span class="space-pulse-dot"></span><span>${runningCount}</span></span>`
+          runningCount > 0
+            ? `${renderSidebarRunningPillHtml(runningCount, `${runningCount} 个角色运行中`)}${unreadBadgeHtml}`
+            : unreadBadgeHtml
+              ? unreadBadgeHtml
               : pendingCount > 0
                 ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
                 : ''
@@ -989,6 +989,12 @@ async function handleSidebarOpenRoleDm(roleId) {
   }
 }
 
+function renderSidebarRunningPillHtml(count = 1, titleText = '') {
+  const n = Math.max(1, Number(count || 1));
+  const tip = titleText || (n > 1 ? `${n} 个会话正在开发 / 运行中` : '正在开发 / 运行中');
+  return `<span class="sidebar-running-pill" title="${esc(tip)}"><svg class="sidebar-running-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"></circle><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg><span class="sidebar-running-pill-txt">${n > 1 ? `运行中 ${n}` : '运行中'}</span></span>`;
+}
+
 function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
   const isChatView = state.currentView === 'agent-chat';
   const sessions = Array.isArray(dmSessions) ? dmSessions : dmSessions ? [dmSessions] : [];
@@ -1013,33 +1019,37 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
   const rawColor = String(role?.color || '').trim();
   const dotColor = /^#[0-9a-f]{3,8}$/i.test(rawColor) ? rawColor : '#10b981';
 
+  const statusBadgesHtml = [
+    runningCount > 0 ? renderSidebarRunningPillHtml(runningCount) : '',
+    unreadCount > 0
+      ? `<span class="chat-sb-unread mono" title="${unreadCount} 条已完成未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+      : '',
+    runningCount === 0 && unreadCount === 0 && pendingCount > 0
+      ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
   return `
     <div
-      class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''} ${runningCount > 0 ? 'is-running' : ''}"
+      class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''} ${runningCount > 0 ? 'is-running' : ''} ${pendingCount > 0 ? 'has-approval' : ''}"
       data-dm-role-row="${esc(role.id)}"
     >
       <button
         type="button"
         class="sidebar-channel-main"
         data-sidebar-dm-role="${esc(role.id)}"
-        title="${esc(`${dispName}${subText ? ' · ' + subText : ''}`)}"
+        title="${esc(`${dispName}${runningCount > 0 ? ' · 运行中' : ''}${subText ? ' · ' + subText : ''}`)}"
       >
         <span class="sidebar-dm-role-av">
           ${renderRoleAvatar(role, 'xs')}
-          <span class="sidebar-dm-role-dot" style="background:${dotColor};" aria-hidden="true"></span>
+          <span class="sidebar-dm-role-dot" style="background:${runningCount > 0 ? '#38bdf8' : dotColor};" aria-hidden="true"></span>
         </span>
         <span class="sidebar-dm-role-meta">
           <span class="sidebar-dm-role-top">
             <span class="sidebar-dm-role-name">${esc(dispName)}</span>
-            ${
-              unreadCount > 0
-                ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
-                : runningCount > 0
-                  ? `<span class="ch-live-pill" title="${runningCount} 个会话运行中"><span class="space-pulse-dot"></span>${runningCount > 1 ? `<span>${runningCount}</span>` : ''}</span>`
-                  : pendingCount > 0
-                    ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
-                    : ''
-            }
+            ${statusBadgesHtml ? `<span class="sidebar-dm-role-badges">${statusBadgesHtml}</span>` : ''}
           </span>
           <span class="sidebar-dm-role-sub">${esc(subText)}</span>
         </span>
@@ -4272,6 +4282,12 @@ function updateShellChrome(state) {
     return acc + (isCur ? 0 : Math.max(0, Number(r.unreadCount || 0)));
   }, 0);
 
+  if (asstNavBtn) {
+    asstNavBtn.classList.toggle('is-running', arRun > 0);
+    asstNavBtn.classList.toggle('has-unread', arRun === 0 && asstUnread > 0);
+    asstNavBtn.classList.toggle('has-approval', arRun === 0 && arPend > 0);
+  }
+
   if (asstUnreadEl) {
     if (asstUnread > 0) {
       asstUnreadEl.textContent = formatUnreadBadge(asstUnread);
@@ -4286,8 +4302,8 @@ function updateShellChrome(state) {
   }
   if (asstBadge) {
     if (arRun > 0) {
-      asstBadge.className = 'ch-live-pill sidebar-asst-live-pill';
-      asstBadge.innerHTML = `<span class="space-pulse-dot"></span><span>${arRun}</span>`;
+      asstBadge.className = 'sidebar-running-pill sidebar-asst-running-pill';
+      asstBadge.innerHTML = `<svg class="sidebar-running-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"></circle><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg><span class="sidebar-running-pill-txt">${arRun > 1 ? `运行中 ${arRun}` : '运行中'}</span>`;
       asstBadge.title = `${arRun} 个小黑会话运行中`;
       asstBadge.style.display = 'inline-flex';
     } else if (asstUnread > 0) {
