@@ -927,6 +927,142 @@ export function pickPreferredAcpModel(models = [], opts = {}) {
   return availableAcp[0]?.id || availableSchedulable[0].id;
 }
 
+export function resolveDshSchedulableModelAndEffort({
+  modelId = '',
+  effort = '',
+  models = [],
+  disabledModelIds = null,
+} = {}) {
+  const cleanId = String(modelId || '').trim();
+  const rawEff = String(effort || '').trim().toLowerCase();
+  const list = Array.isArray(models) ? models.filter((m) => m && typeof m === 'object' && m.id) : [];
+  const disabledSet =
+    disabledModelIds instanceof Set
+      ? disabledModelIds
+      : Array.isArray(disabledModelIds)
+        ? new Set(disabledModelIds.map((x) => String(x || '').trim()).filter(Boolean))
+        : new Set();
+
+  const schedulable = list.filter(
+    (m) => m.available !== false && !m.blocked && m.isDshSchedulable === true && !disabledSet.has(m.id)
+  );
+
+  const EFFORT_SUFFIX_RE = /-(none|minimal|low|medium|high|xhigh)$/i;
+  const pickDshEffortForEntry = (entry, desiredEff) => {
+    if (!entry) return desiredEff || null;
+    const bakedSuffix = EFFORT_SUFFIX_RE.exec(String(entry.id || ''));
+    if (bakedSuffix) return null;
+    if (Array.isArray(entry.efforts) && entry.efforts.length === 0) return null;
+    if (Array.isArray(entry.efforts) && entry.efforts.length > 0) {
+      const supported = entry.efforts.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean);
+      if (supported.length === 0) return null;
+      if (desiredEff && supported.includes(desiredEff)) return desiredEff;
+      if ((desiredEff === 'none' || desiredEff === 'minimal') && supported.includes('low')) return 'low';
+      if (desiredEff === 'xhigh' && supported.includes('high')) return 'high';
+      if (supported.includes('medium')) return 'medium';
+      return supported[0];
+    }
+    return desiredEff || null;
+  };
+
+  if (schedulable.length === 0) {
+    // No DSH plan-models catalog available (e.g., offline / minimal mock): preserve caller model, strip effort if baked-in suffix
+    const baked = EFFORT_SUFFIX_RE.test(cleanId);
+    return {
+      model: cleanId,
+      effort: baked ? null : rawEff || null,
+      matched: null,
+      remapped: false,
+    };
+  }
+
+  const byId = new Map(schedulable.map((m) => [m.id, m]));
+  const byLower = new Map(schedulable.map((m) => [m.id.toLowerCase(), m]));
+  const lookup = (cand) => {
+    const k = String(cand || '').trim();
+    if (!k) return null;
+    return byId.get(k) || byLower.get(k.toLowerCase()) || null;
+  };
+
+  // 1) Direct schedulable match
+  const direct = lookup(cleanId);
+  if (direct) {
+    return {
+      model: direct.id,
+      effort: pickDshEffortForEntry(direct, rawEff),
+      matched: direct,
+      remapped: direct.id !== cleanId,
+    };
+  }
+
+  // 2) Normalize effort preference order
+  const inlineEff = EFFORT_SUFFIX_RE.exec(cleanId)?.[1]?.toLowerCase() || '';
+  const targetEff = rawEff || inlineEff || 'medium';
+  const effortOrder =
+    targetEff === 'none' || targetEff === 'minimal' || targetEff === 'low'
+      ? ['low', 'medium', 'high', 'xhigh']
+      : targetEff === 'high'
+        ? ['high', 'medium', 'xhigh', 'low']
+        : targetEff === 'xhigh'
+          ? ['xhigh', 'high', 'medium', 'low']
+          : ['medium', 'low', 'high', 'xhigh'];
+
+  const baseId = cleanId.replace(EFFORT_SUFFIX_RE, '').trim();
+  const baseCandidates = [baseId];
+  if (/^codex\//i.test(baseId)) {
+    baseCandidates.push(baseId.replace(/^codex\//i, ''));
+  } else if (/^antigravity\//i.test(baseId)) {
+    baseCandidates.push(baseId.replace(/^antigravity\//i, ''));
+  } else if (/^opencode\//i.test(baseId)) {
+    baseCandidates.push(baseId.replace(/^opencode\//i, ''));
+  } else if (/^deepseek\/deepseek-chat$/i.test(baseId) || /^deepseek-chat$/i.test(baseId)) {
+    baseCandidates.push('deepseek-flash');
+  } else if (/^deepseek\/deepseek-reasoner$/i.test(baseId) || /^deepseek-reasoner$/i.test(baseId)) {
+    baseCandidates.push('deepseek-v4-pro');
+  } else if (/^(?:gemini-|claude-)/i.test(baseId)) {
+    baseCandidates.push(`antigravity/${baseId}`);
+  }
+
+  // Try exact alias match without effort suffix first (e.g. codex/gpt-5.6-luna -> gpt-5.6-luna, deepseek/deepseek-chat -> deepseek-flash)
+  for (const cand of baseCandidates) {
+    const m = lookup(cand);
+    if (m) {
+      return {
+        model: m.id,
+        effort: pickDshEffortForEntry(m, targetEff),
+        matched: m,
+        remapped: m.id !== cleanId,
+      };
+    }
+  }
+
+  // Try effort-suffixed DSH IDs (e.g. antigravity/gemini-4-hydrogen + low -> antigravity/gemini-4-hydrogen-low)
+  for (const cand of baseCandidates) {
+    for (const eff of effortOrder) {
+      const m = lookup(`${cand}-${eff}`);
+      if (m) {
+        return {
+          model: m.id,
+          effort: pickDshEffortForEntry(m, eff),
+          matched: m,
+          remapped: m.id !== cleanId,
+        };
+      }
+    }
+  }
+
+  // 3) Same-subfamily fallback among schedulable DSH models
+  const family = extractModelSubfamily(cleanId);
+  const pickedFallback = pickPreferredAcpModel(schedulable, { preferredFamily: family, disabledSet });
+  const fallbackEntry = lookup(pickedFallback) || schedulable[0];
+  return {
+    model: fallbackEntry.id,
+    effort: pickDshEffortForEntry(fallbackEntry, targetEff),
+    matched: fallbackEntry,
+    remapped: fallbackEntry.id !== cleanId,
+  };
+}
+
 export function buildAcpTaskSpec({
   role = null,
   promptContext = '',
@@ -3947,6 +4083,7 @@ export class DshAdapter {
           ? new Set(disabledModelIds.map((x) => String(x || '').trim()).filter(Boolean))
           : this._readDisabledModelSet();
 
+    const hasAnyDshSchedulable = models.some((m) => m && m.available !== false && m.isDshSchedulable === true);
     const isUsableAcp = (candidate) =>
       Boolean(
         candidate &&
@@ -3956,7 +4093,9 @@ export class DshAdapter {
             (m) =>
               m.id === candidate &&
               m.available !== false &&
-              (m.isDshSchedulable === true || m.isAcp || isAcpModelEntry(m))
+              (hasAnyDshSchedulable
+                ? m.isDshSchedulable === true
+                : m.isDshSchedulable === true || m.isAcp || isAcpModelEntry(m))
           )
       );
 

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { HubDatabase } from '../server/db.mjs';
-import { DshAdapter } from '../server/adapters/dsh.mjs';
+import { DshAdapter, resolveDshSchedulableModelAndEffort } from '../server/adapters/dsh.mjs';
 import {
   cleanupAgentChatTimers,
   ensureAgentChatSchema,
@@ -364,4 +364,69 @@ test('P0-5: syncLiveRoomTasks uses incremental after=<lastSeq> cursor and coales
     await new Promise((r) => appServer.close(r));
     cleanup();
   }
+});
+
+test('P0-6: resolveDshSchedulableModelAndEffort maps canonical gateway/router IDs to concrete DSH plan-models IDs and valid effort', () => {
+  const mixedCatalog = [
+    // Gateway-only unsuffixed entries (isDshSchedulable: false)
+    { id: 'antigravity/gemini-4-hydrogen', available: true, isDshSchedulable: false, efforts: ['low', 'medium', 'high'] },
+    { id: 'antigravity/claude-sonnet-5-5', available: true, isDshSchedulable: false, efforts: ['low', 'medium', 'high'] },
+    { id: 'codex/gpt-5.6-luna', available: false, isDshSchedulable: false, efforts: [] },
+    // Real DSH plan-models entries (isDshSchedulable: true)
+    { id: 'antigravity/gemini-4-hydrogen-low', available: true, isDshSchedulable: true, efforts: [] },
+    { id: 'antigravity/gemini-4-hydrogen-medium', available: true, isDshSchedulable: true, efforts: [] },
+    { id: 'antigravity/gemini-4-hydrogen-high', available: true, isDshSchedulable: true, efforts: [] },
+    { id: 'antigravity/claude-sonnet-5-5-high', available: true, isDshSchedulable: true, efforts: [] },
+    { id: 'gpt-5.6-luna', available: true, isDshSchedulable: true, efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'deepseek-flash', available: true, isDshSchedulable: true, efforts: [] },
+    { id: 'deepseek-v4-pro', available: true, isDshSchedulable: true, efforts: [] },
+  ];
+
+  const r1 = resolveDshSchedulableModelAndEffort({
+    modelId: 'antigravity/gemini-4-hydrogen',
+    effort: 'low',
+    models: mixedCatalog,
+  });
+  assert.equal(r1.model, 'antigravity/gemini-4-hydrogen-low');
+  assert.equal(r1.effort, null);
+
+  const r2 = resolveDshSchedulableModelAndEffort({
+    modelId: 'antigravity/claude-sonnet-5-5',
+    effort: 'high',
+    models: mixedCatalog,
+  });
+  assert.equal(r2.model, 'antigravity/claude-sonnet-5-5-high');
+  assert.equal(r2.effort, null);
+
+  const r3 = resolveDshSchedulableModelAndEffort({
+    modelId: 'codex/gpt-5.6-luna',
+    effort: 'medium',
+    models: mixedCatalog,
+  });
+  assert.equal(r3.model, 'gpt-5.6-luna');
+  assert.equal(r3.effort, 'medium');
+
+  const r4 = resolveDshSchedulableModelAndEffort({
+    modelId: 'codex/gpt-5.6-luna',
+    effort: 'none',
+    models: mixedCatalog,
+  });
+  assert.equal(r4.model, 'gpt-5.6-luna');
+  assert.equal(r4.effort, 'low');
+
+  const r5 = resolveDshSchedulableModelAndEffort({
+    modelId: 'deepseek/deepseek-chat',
+    effort: 'medium',
+    models: mixedCatalog,
+  });
+  assert.equal(r5.model, 'deepseek-flash');
+  assert.equal(r5.effort, null);
+
+  const r6 = resolveDshSchedulableModelAndEffort({
+    modelId: 'deepseek/deepseek-reasoner',
+    effort: 'high',
+    models: mixedCatalog,
+  });
+  assert.equal(r6.model, 'deepseek-v4-pro');
+  assert.equal(r6.effort, null);
 });

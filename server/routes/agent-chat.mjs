@@ -50,6 +50,7 @@ import {
   BUILTIN_DSH_ROLES,
   DEFAULT_ACP_MODEL,
   buildAcpTaskSpec,
+  resolveDshSchedulableModelAndEffort,
   classifyModelFamily,
   decoratePlanModels,
   extractModelEffortSuffix,
@@ -7902,6 +7903,22 @@ async function dispatchRoleMessagesInRoom({
         dshScheduledEffort = effectiveThoughtLevel || null;
       }
     }
+    if (!isUnconfigured && effectiveExecMode === 'dsh_acp' && (selectedAcpModel || effectiveModelUsed)) {
+      const dshResolved = resolveDshSchedulableModelAndEffort({
+        modelId: selectedAcpModel || effectiveModelUsed,
+        effort: effectiveThoughtLevel || dshScheduledEffort || '',
+        models: catalogModels,
+        disabledModelIds: disabledModelSet,
+      });
+      if (dshResolved?.model) {
+        selectedAcpModel = dshResolved.model;
+        effectiveModelUsed = dshResolved.model;
+        dshScheduledEffort = dshResolved.effort ?? null;
+        if (dshScheduledEffort === null && extractModelEffortSuffix(dshResolved.model)) {
+          effectiveThoughtLevel = extractModelEffortSuffix(dshResolved.model);
+        }
+      }
+    }
     const acpRunId = useLocalAcp ? `acp-${agentMsgId}` : '';
     const acpSessionKey = useLocalAcp
       ? buildAcpSessionKey({
@@ -14769,13 +14786,20 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             prompt: String(schedule.goal || '').slice(0, 12000),
           };
         } else if (targetType === 'dsh_acp') {
-          const acpModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+          const rawAcpModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+          const schedModels = await dsh.fetchModels({ forceRefresh: false }).catch(() => []);
+          const dshResolved = resolveDshSchedulableModelAndEffort({
+            modelId: rawAcpModel,
+            effort: schedule.effort || 'medium',
+            models: schedModels,
+          });
+          const acpModel = dshResolved.model || rawAcpModel;
           usedModel = acpModel;
           spec = buildAcpTaskSpec({
             userContent: schedule.goal,
             acpModelId: acpModel,
             ttl: 900,
-            effort: schedule.effort || 'medium',
+            effort: dshResolved.effort ?? null,
           });
         } else {
           spec = {
@@ -14936,7 +14960,21 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         summary = agentContent.slice(0, 500);
       }
     } else if (liveReady) {
-      const effModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+      const rawEffModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+      let effModel = rawEffModel;
+      let effDshEffort = effort;
+      if (isAcpModelId(rawEffModel)) {
+        const schedModels = await dsh.fetchModels({ forceRefresh: false }).catch(() => []);
+        const dshResolved = resolveDshSchedulableModelAndEffort({
+          modelId: rawEffModel,
+          effort,
+          models: schedModels,
+        });
+        if (dshResolved.model) {
+          effModel = dshResolved.model;
+          effDshEffort = dshResolved.effort ?? null;
+        }
+      }
       usedModel = effModel;
       const spec = isAcpModelId(effModel)
         ? buildAcpTaskSpec({
@@ -14945,7 +14983,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             userContent: schedule.goal,
             acpModelId: effModel,
             ttl: 900,
-            effort,
+            effort: effDshEffort,
           })
         : {
             role: roleObj.id,
