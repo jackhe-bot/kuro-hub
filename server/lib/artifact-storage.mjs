@@ -1,11 +1,38 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { isValidHttpUrl } from '../http-utils.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export const ARCHIVE_CATEGORY_PRESETS = Object.freeze({
+  role_room_date: '{role}/{room}/{YYYY-MM-DD}/{title}-{shortId}.{ext}',
+  room_date: '{room}/{YYYY-MM-DD}/{title}-{shortId}.{ext}',
+  category_date: '{category}/{YYYY-MM-DD}/{title}-{shortId}.{ext}',
+  date_role: '{YYYY-MM-DD}/{role}/{title}-{shortId}.{ext}',
+});
+
+export function resolveArchivePresetKey(pathTemplate = '') {
+  const normalized = String(pathTemplate || '').trim();
+  if (normalized) {
+    for (const [key, tpl] of Object.entries(ARCHIVE_CATEGORY_PRESETS)) {
+      if (tpl === normalized) return key;
+    }
+    if (Object.prototype.hasOwnProperty.call(ARCHIVE_CATEGORY_PRESETS, normalized)) {
+      return normalized;
+    }
+  }
+  return 'role_room_date';
+}
 
 export const DEFAULT_ARTIFACT_RULES = Object.freeze({
   defaultTargetId: 'target-local-default',
-  pathTemplate: '{role}/{room}/{YYYY-MM-DD}/{title}-{shortId}.{ext}',
+  archivePreset: 'role_room_date',
+  pathTemplate: ARCHIVE_CATEGORY_PRESETS.role_room_date,
+  mirrorTargetIds: Object.freeze([]),
   autoArchiveGenerated: true,
   autoArchiveUploads: true,
   keepLocalMirror: true,
@@ -17,7 +44,7 @@ export const DEFAULT_ARTIFACT_RULES = Object.freeze({
   retentionLastSummary: null,
 });
 
-export const VALID_PROTOCOLS = new Set(['local', 'webdav', 's3', 'http']);
+export const VALID_PROTOCOLS = new Set(['local', 'smb', 'webdav', 'openlist', 's3', 'http']);
 export const VALID_ARTIFACT_CATEGORIES = new Set(['image', 'file', 'report', 'code', 'config', 'html']);
 export const VALID_ARTIFACT_SOURCES = new Set(['upload', 'generated']);
 export const VALID_RETENTION_DELETE_MODES = new Set(['file_and_record', 'file_only']);
@@ -994,8 +1021,577 @@ function createHttpAdapter(config = {}) {
 }
 
 // =============================================================================
+// Protocol 5: OpenList / AList v3 Native HTTP API Adapter
+// =============================================================================
+
+function normalizeOpenListPath(rawPath, { fallback = '/kuro-artifacts', label = 'OpenList 路径' } = {}) {
+  const raw = String(rawPath ?? '').trim();
+  const effective = raw || fallback;
+  const cleaned = effective.replace(/\\/g, '/');
+  if (/[\x00-\x1f\x7f]/.test(cleaned)) {
+    throw makeStorageError(400, `${label}包含非法控制字符`);
+  }
+  const parts = cleaned.split('/').filter(Boolean);
+  if (parts.some((seg) => seg === '..' || seg === '.')) {
+    throw makeStorageError(400, `${label}包含非法路径穿越片段`);
+  }
+  return parts.length > 0 ? `/${parts.join('/')}` : '/';
+}
+
+async function safeReadJson(res) {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function createOpenListAdapter(config = {}) {
+  const baseUrl = String(config.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!baseUrl || !isValidHttpUrl(baseUrl, { allowEmpty: false })) {
+    throw makeStorageError(400, 'OpenList baseUrl 无效，需以 http:// 或 https:// 开头');
+  }
+  const rootPath = normalizeOpenListPath(config.rootPath, {
+    fallback: '/kuro-artifacts',
+    label: 'OpenList rootPath',
+  });
+  const authMode = String(config.authMode || '').trim().toLowerCase() === 'password' ? 'password' : 'token';
+  const bearerToken = String(config.bearerToken || '').trim();
+  const username = String(config.username || '').trim();
+  const password = String(config.password ?? '');
+  const timeoutMs = Number(config.timeoutMs) > 1000 ? Number(config.timeoutMs) : 20000;
+
+  let cachedLoginToken = '';
+
+  const buildRemotePath = (relPath = '') => {
+    const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel) return rootPath;
+    if (/[\x00-\x1f\x7f]/.test(cleanRel)) {
+      throw makeStorageError(400, 'OpenList 产物路径包含非法控制字符');
+    }
+    const parts = cleanRel.split('/').filter(Boolean);
+    if (parts.some((seg) => seg === '..' || seg === '.')) {
+      throw makeStorageError(400, 'OpenList 产物路径包含非法路径穿越片段');
+    }
+    if (parts.length === 0) return rootPath;
+    return rootPath === '/' ? `/${parts.join('/')}` : `${rootPath}/${parts.join('/')}`;
+  };
+
+  async function getAuthToken({ forceRefresh = false } = {}) {
+    if (authMode !== 'password' && bearerToken) {
+      return bearerToken;
+    }
+    if (!forceRefresh && cachedLoginToken) {
+      return cachedLoginToken;
+    }
+    if (username || authMode === 'password') {
+      if (!username) {
+        throw makeStorageError(400, 'OpenList 账号密码认证需要填写 username');
+      }
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const json = await safeReadJson(res);
+      if (!res.ok || json?.code !== 200 || !json?.data?.token) {
+        throw makeStorageError(
+          401,
+          `OpenList 登录鉴权失败：${json?.message || `HTTP ${res.status}`}`
+        );
+      }
+      cachedLoginToken = String(json.data.token).trim();
+      return cachedLoginToken;
+    }
+    return '';
+  }
+
+  function buildAuthHeaders(token, extra = {}) {
+    return {
+      ...(token ? { Authorization: token } : {}),
+      ...extra,
+    };
+  }
+
+  async function ensureDir(remoteDir, token) {
+    const targetDir = normalizeOpenListPath(remoteDir, { fallback: rootPath, label: 'OpenList 目录' });
+    if (targetDir === '/') return;
+    const rootParts = rootPath === '/' ? [] : rootPath.split('/').filter(Boolean);
+    const targetParts = targetDir.split('/').filter(Boolean);
+    const dirsToEnsure = [];
+    if (rootPath !== '/') {
+      dirsToEnsure.push(rootPath);
+    }
+    let startIdx = rootParts.length;
+    // If targetDir is somehow not under rootPath, fall back to full segment walk
+    for (let i = 0; i < rootParts.length; i++) {
+      if (targetParts[i] !== rootParts[i]) {
+        startIdx = 0;
+        dirsToEnsure.length = 0;
+        break;
+      }
+    }
+    for (let i = startIdx; i < targetParts.length; i++) {
+      dirsToEnsure.push(`/${targetParts.slice(0, i + 1).join('/')}`);
+    }
+
+    for (const dirPath of dirsToEnsure) {
+      const res = await fetch(`${baseUrl}/api/fs/mkdir`, {
+        method: 'POST',
+        headers: buildAuthHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ path: dirPath }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const json = await safeReadJson(res);
+      const code = Number(json?.code ?? res.status);
+      const msg = String(json?.message || '');
+      const alreadyExists =
+        res.status === 409 || /exist|already|已存在/i.test(msg);
+      if (code !== 200 && !alreadyExists) {
+        throw makeStorageError(
+          502,
+          `OpenList 创建目录失败（${dirPath}）：${msg || `HTTP ${res.status}`}`
+        );
+      }
+    }
+  }
+
+  return {
+    protocol: 'openlist',
+    async putObject({ storagePath, buffer, contentType = 'application/octet-stream' }) {
+      const fullRemotePath = buildRemotePath(storagePath);
+      const parentDir = path.posix.dirname(fullRemotePath);
+      const token = await getAuthToken();
+      await ensureDir(parentDir, token);
+      const res = await fetch(`${baseUrl}/api/fs/put`, {
+        method: 'PUT',
+        headers: buildAuthHeaders(token, {
+          'File-Path': encodeURIComponent(fullRemotePath),
+          'Content-Type': contentType || 'application/octet-stream',
+          'Content-Length': String(buffer.length),
+          'As-Task': 'false',
+        }),
+        body: buffer,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const json = await safeReadJson(res);
+      if (!res.ok || json?.code !== 200) {
+        throw makeStorageError(
+          502,
+          `OpenList 上传失败：${json?.message || `HTTP ${res.status}`}`
+        );
+      }
+      return {
+        storagePath,
+        absolutePath: fullRemotePath,
+        sizeBytes: buffer.length,
+      };
+    },
+    async getObject({ storagePath }) {
+      const fullRemotePath = buildRemotePath(storagePath);
+      const token = await getAuthToken();
+      const metaRes = await fetch(`${baseUrl}/api/fs/get`, {
+        method: 'POST',
+        headers: buildAuthHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ path: fullRemotePath }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const metaJson = await safeReadJson(metaRes);
+      if (
+        metaRes.status === 404 ||
+        (metaJson?.code && metaJson.code !== 200 && /not found|no such|不存在/i.test(String(metaJson.message || '')))
+      ) {
+        throw makeStorageError(404, 'OpenList 远端产物不存在');
+      }
+      if (!metaRes.ok || metaJson?.code !== 200) {
+        throw makeStorageError(
+          502,
+          `OpenList 读取元数据失败：${metaJson?.message || `HTTP ${metaRes.status}`}`
+        );
+      }
+      const rawUrl = String(metaJson?.data?.raw_url || '').trim();
+      const downloadUrl = rawUrl || `${baseUrl}/d${encodeURI(fullRemotePath)}`;
+      const needsAuth = !rawUrl || downloadUrl.startsWith(baseUrl);
+      const dlRes = await fetch(downloadUrl, {
+        method: 'GET',
+        headers: needsAuth ? buildAuthHeaders(token) : {},
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (dlRes.status === 404) {
+        throw makeStorageError(404, 'OpenList 远端产物不存在');
+      }
+      if (!dlRes.ok) {
+        throw makeStorageError(502, `OpenList 下载失败（HTTP ${dlRes.status}）`);
+      }
+      return Buffer.from(await dlRes.arrayBuffer());
+    },
+    async deleteObject({ storagePath }) {
+      const fullRemotePath = buildRemotePath(storagePath);
+      const parentDir = path.posix.dirname(fullRemotePath);
+      const fileName = path.posix.basename(fullRemotePath);
+      const token = await getAuthToken();
+      const res = await fetch(`${baseUrl}/api/fs/remove`, {
+        method: 'POST',
+        headers: buildAuthHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ dir: parentDir, names: [fileName] }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const json = await safeReadJson(res);
+      if (res.ok && json?.code === 200) {
+        return { deleted: true };
+      }
+      if (res.status === 404 || /not found|no such|不存在/i.test(String(json?.message || ''))) {
+        return { deleted: false };
+      }
+      throw makeStorageError(
+        502,
+        `OpenList 删除失败：${json?.message || `HTTP ${res.status}`}`
+      );
+    },
+    async testConnection() {
+      const start = Date.now();
+      let token = '';
+      try {
+        token = await getAuthToken({ forceRefresh: true });
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          statusCode: err?.statusCode || 401,
+          message: String(err?.message || 'OpenList 鉴权失败'),
+        };
+      }
+      const probe = async () => {
+        const res = await fetch(`${baseUrl}/api/fs/get`, {
+          method: 'POST',
+          headers: buildAuthHeaders(token, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ path: rootPath }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const json = await safeReadJson(res);
+        return { res, json };
+      };
+
+      const first = await probe();
+      const firstCode = Number(first.json?.code ?? first.res.status);
+      if (first.res.status === 401 || first.res.status === 403 || firstCode === 401 || firstCode === 403) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          statusCode: firstCode,
+          message: `OpenList 鉴权失败：${first.json?.message || `HTTP ${first.res.status}`}`,
+        };
+      }
+      if (first.res.ok && firstCode === 200) {
+        return {
+          ok: true,
+          latencyMs: Date.now() - start,
+          statusCode: 200,
+          message: 'OpenList 连接正常，目录可读写',
+        };
+      }
+
+      // Directory may not exist yet; attempt to create rootPath and re-check
+      if (rootPath !== '/') {
+        await fetch(`${baseUrl}/api/fs/mkdir`, {
+          method: 'POST',
+          headers: buildAuthHeaders(token, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ path: rootPath }),
+          signal: AbortSignal.timeout(timeoutMs),
+        }).catch(() => {});
+        const second = await probe();
+        const secondCode = Number(second.json?.code ?? second.res.status);
+        if (second.res.ok && secondCode === 200) {
+          return {
+            ok: true,
+            latencyMs: Date.now() - start,
+            statusCode: 200,
+            message: 'OpenList 连接正常，目录可读写',
+          };
+        }
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          statusCode: secondCode,
+          message: `OpenList 目录检查失败：${second.json?.message || `HTTP ${second.res.status}`}`,
+        };
+      }
+
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        statusCode: firstCode,
+        message: `OpenList 响应异常：${first.json?.message || `HTTP ${first.res.status}`}`,
+      };
+    },
+  };
+}
+
+// =============================================================================
+// Protocol 6: SMB 2/3 Native Adapter (via smbclient + 0600 temp auth file)
+// =============================================================================
+
+const SMB_HOST_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+const SMB_SHARE_RE = /^[a-zA-Z0-9._\-\u4e00-\u9fa5 ]{1,80}$/;
+const SMB_DOMAIN_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const SMB_UNSAFE_PATH_RE = /["';`\r\n\0\x01-\x1f\x7f]/;
+const SMB_MISSING_BINARY_MSG = '当前运行环境未安装 smbclient（部署到 Docker 镜像后原生支持 SMB 2/3）';
+
+function sanitizeSmbPath(rawPath, { allowEmpty = false, label = 'SMB 路径' } = {}) {
+  const raw = String(rawPath ?? '').trim();
+  if (!raw) {
+    if (allowEmpty) return '';
+    throw makeStorageError(400, `${label}不能为空`);
+  }
+  if (SMB_UNSAFE_PATH_RE.test(raw)) {
+    throw makeStorageError(400, `${label}包含非法字符`);
+  }
+  const normalized = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normalized) {
+    if (allowEmpty) return '';
+    throw makeStorageError(400, `${label}不能为空`);
+  }
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.some((seg) => seg === '..' || seg === '.')) {
+    throw makeStorageError(400, `${label}包含非法路径穿越片段`);
+  }
+  return parts.join('/');
+}
+
+function sanitizeSmbCredLine(value, label) {
+  const str = String(value ?? '');
+  if (/[\r\n\0]/.test(str)) {
+    throw makeStorageError(400, `SMB ${label} 包含非法换行或空字符`);
+  }
+  return str;
+}
+
+function extractSmbErrorSummary(err) {
+  const combined = [err?.stderr, err?.stdout, err?.message]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join(' | ');
+  if (/NT_STATUS_LOGON_FAILURE|NT_STATUS_ACCESS_DENIED/i.test(combined)) {
+    return '认证或访问权限被拒绝（请检查账号、密码或共享权限）';
+  }
+  if (/NT_STATUS_BAD_NETWORK_NAME/i.test(combined)) {
+    return '共享名不存在或不可访问';
+  }
+  if (/NT_STATUS_HOST_UNREACHABLE|NT_STATUS_CONNECTION_REFUSED|NT_STATUS_IO_TIMEOUT/i.test(combined)) {
+    return '无法连接到 SMB 主机或端口超时';
+  }
+  return combined.slice(0, 220) || '未知 SMB 错误';
+}
+
+function createSmbAdapter(config = {}) {
+  const host = String(config.host || '').trim();
+  if (!host || host.startsWith('-') || !SMB_HOST_RE.test(host)) {
+    throw makeStorageError(400, 'SMB host 无效，仅允许合法主机名或 IP 地址');
+  }
+  const share = String(config.share || '').trim();
+  if (!share || share === '.' || share.includes('..') || !SMB_SHARE_RE.test(share)) {
+    throw makeStorageError(400, 'SMB share 共享名无效，不可包含斜杠或特殊符号');
+  }
+  let port = 445;
+  if (config.port !== undefined && config.port !== null && String(config.port).trim() !== '') {
+    const parsedPort = Number.parseInt(String(config.port).trim(), 10);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      throw makeStorageError(400, 'SMB port 必须为 1-65535 之间的整数');
+    }
+    port = parsedPort;
+  }
+  const rootPath = sanitizeSmbPath(config.rootPath || '', {
+    allowEmpty: true,
+    label: 'SMB rootPath',
+  });
+  const username = sanitizeSmbCredLine(String(config.username || '').trim(), 'username');
+  const password = sanitizeSmbCredLine(String(config.password ?? ''), 'password');
+  const domain = sanitizeSmbCredLine(String(config.domain || '').trim(), 'domain');
+  if (domain && !SMB_DOMAIN_RE.test(domain)) {
+    throw makeStorageError(400, 'SMB domain 格式无效');
+  }
+  const timeoutMs = Number(config.timeoutMs) > 1000 ? Number(config.timeoutMs) : 30000;
+  const shareUnc = `//${host}/${share}`;
+
+  const buildRemotePath = (relPath) => {
+    const cleanRel = sanitizeSmbPath(relPath, { allowEmpty: false, label: 'SMB 产物路径' });
+    return rootPath ? `${rootPath}/${cleanRel}` : cleanRel;
+  };
+
+  async function runSmbCommand(cmdString) {
+    const authFile = path.join(
+      os.tmpdir(),
+      `kuro-smb-auth-${crypto.randomBytes(8).toString('hex')}.cred`
+    );
+    const credLines = [`username=${username}`, `password=${password}`];
+    if (domain) credLines.push(`domain=${domain}`);
+    await fs.writeFile(authFile, `${credLines.join('\n')}\n`, { mode: 0o600 });
+    await fs.chmod(authFile, 0o600).catch(() => {});
+
+    try {
+      return await execFileAsync(
+        'smbclient',
+        [shareUnc, '-p', String(port), '-m', 'SMB3', '-A', authFile, '-c', cmdString],
+        {
+          timeout: timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        }
+      );
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        throw makeStorageError(503, SMB_MISSING_BINARY_MSG);
+      }
+      throw err;
+    } finally {
+      await fs.unlink(authFile).catch(() => {});
+    }
+  }
+
+  return {
+    protocol: 'smb',
+    async putObject({ storagePath, buffer }) {
+      const remotePath = buildRemotePath(storagePath);
+      const tmpFile = path.join(
+        os.tmpdir(),
+        `kuro-smb-put-${crypto.randomBytes(8).toString('hex')}.bin`
+      );
+      await fs.writeFile(tmpFile, buffer, { mode: 0o600 });
+      try {
+        const parts = remotePath.split('/').filter(Boolean);
+        const cmds = [];
+        let cur = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          cur = cur ? `${cur}/${parts[i]}` : parts[i];
+          cmds.push(`mkdir "${cur}"`);
+        }
+        const safeTmp = tmpFile.replace(/\\/g, '/');
+        cmds.push(`put "${safeTmp}" "${remotePath}"`);
+        await runSmbCommand(cmds.join('; '));
+        return {
+          storagePath,
+          absolutePath: `smb://${host}:${port}/${share}/${remotePath}`,
+          sizeBytes: buffer.length,
+        };
+      } catch (err) {
+        if (err?.statusCode === 503) throw err;
+        throw makeStorageError(502, `SMB 上传失败：${extractSmbErrorSummary(err)}`);
+      } finally {
+        await fs.unlink(tmpFile).catch(() => {});
+      }
+    },
+    async getObject({ storagePath }) {
+      const remotePath = buildRemotePath(storagePath);
+      const tmpFile = path.join(
+        os.tmpdir(),
+        `kuro-smb-get-${crypto.randomBytes(8).toString('hex')}.bin`
+      );
+      try {
+        const safeTmp = tmpFile.replace(/\\/g, '/');
+        await runSmbCommand(`get "${remotePath}" "${safeTmp}"`);
+        return await fs.readFile(tmpFile);
+      } catch (err) {
+        if (err?.statusCode === 503) throw err;
+        const combined = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`;
+        if (/NT_STATUS_OBJECT_NAME_NOT_FOUND|NT_STATUS_NO_SUCH_FILE/i.test(combined)) {
+          throw makeStorageError(404, 'SMB 远端产物不存在');
+        }
+        throw makeStorageError(502, `SMB 读取失败：${extractSmbErrorSummary(err)}`);
+      } finally {
+        await fs.unlink(tmpFile).catch(() => {});
+      }
+    },
+    async deleteObject({ storagePath }) {
+      const remotePath = buildRemotePath(storagePath);
+      try {
+        await runSmbCommand(`del "${remotePath}"`);
+        return { deleted: true };
+      } catch (err) {
+        if (err?.statusCode === 503) throw err;
+        const combined = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`;
+        if (/NT_STATUS_OBJECT_NAME_NOT_FOUND|NT_STATUS_NO_SUCH_FILE/i.test(combined)) {
+          return { deleted: false };
+        }
+        throw makeStorageError(502, `SMB 删除失败：${extractSmbErrorSummary(err)}`);
+      }
+    },
+    async testConnection() {
+      const start = Date.now();
+      try {
+        let cmd = 'ls';
+        if (rootPath) {
+          const parts = rootPath.split('/').filter(Boolean);
+          const cmds = [];
+          let cur = '';
+          for (const seg of parts) {
+            cur = cur ? `${cur}/${seg}` : seg;
+            cmds.push(`mkdir "${cur}"`);
+          }
+          cmds.push(`ls "${rootPath}"`);
+          cmd = cmds.join('; ');
+        }
+        await runSmbCommand(cmd);
+        return {
+          ok: true,
+          latencyMs: Date.now() - start,
+          message: 'SMB 共享连接成功',
+        };
+      } catch (err) {
+        const latencyMs = Date.now() - start;
+        if (err?.statusCode === 503) {
+          return { ok: false, latencyMs, message: err.message };
+        }
+        return {
+          ok: false,
+          latencyMs,
+          message: `SMB 连接失败：${extractSmbErrorSummary(err)}`,
+        };
+      }
+    },
+  };
+}
+
+// =============================================================================
 // Adapter Factory
 // =============================================================================
+
+function attachAdapterAliases(adapter) {
+  return {
+    ...adapter,
+    test() {
+      return adapter.testConnection();
+    },
+    put(storagePathOrOpts, buffer, opts = {}) {
+      if (
+        storagePathOrOpts &&
+        typeof storagePathOrOpts === 'object' &&
+        !Buffer.isBuffer(storagePathOrOpts)
+      ) {
+        return adapter.putObject(storagePathOrOpts);
+      }
+      return adapter.putObject({
+        storagePath: storagePathOrOpts,
+        buffer,
+        contentType: opts?.mimeType || opts?.contentType || 'application/octet-stream',
+        id: opts?.id || '',
+        filename: opts?.filename || '',
+      });
+    },
+    get(storagePathOrOpts, opts = {}) {
+      if (storagePathOrOpts && typeof storagePathOrOpts === 'object') {
+        return adapter.getObject(storagePathOrOpts);
+      }
+      return adapter.getObject({ storagePath: storagePathOrOpts, ...(opts || {}) });
+    },
+    delete(storagePathOrOpts, opts = {}) {
+      if (storagePathOrOpts && typeof storagePathOrOpts === 'object') {
+        return adapter.deleteObject(storagePathOrOpts);
+      }
+      return adapter.deleteObject({ storagePath: storagePathOrOpts, ...(opts || {}) });
+    },
+  };
+}
 
 export function createStorageAdapter(target, { defaultRootDir } = {}) {
   const protocol = String(target?.protocol || 'local').trim().toLowerCase();
@@ -1012,9 +1608,11 @@ export function createStorageAdapter(target, { defaultRootDir } = {}) {
           })()
         : {};
 
-  if (protocol === 'local') return createLocalAdapter(config, { defaultRootDir });
-  if (protocol === 'webdav') return createWebdavAdapter(config);
-  if (protocol === 's3') return createS3Adapter(config);
-  if (protocol === 'http') return createHttpAdapter(config);
+  if (protocol === 'local') return attachAdapterAliases(createLocalAdapter(config, { defaultRootDir }));
+  if (protocol === 'smb') return attachAdapterAliases(createSmbAdapter(config));
+  if (protocol === 'webdav') return attachAdapterAliases(createWebdavAdapter(config));
+  if (protocol === 'openlist') return attachAdapterAliases(createOpenListAdapter(config));
+  if (protocol === 's3') return attachAdapterAliases(createS3Adapter(config));
+  if (protocol === 'http') return attachAdapterAliases(createHttpAdapter(config));
   throw makeStorageError(400, `不支持的存储协议：${protocol}`);
 }

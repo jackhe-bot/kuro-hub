@@ -44,7 +44,8 @@ const EXT_TO_MIME = {
 
 export const BUILTIN_ICONS = [
   { slug: 'emby', name: 'Emby', category: '常用应用', file: 'icon-01.png' },
-  { slug: 'fnos', name: '飞牛影视 / NAS', category: '常用应用', file: 'icon-02.png' },
+  { slug: 'fnos', name: '飞牛 NAS', category: '常用应用', file: 'icon-02.png' },
+  { slug: '飞牛影视', name: '飞牛影视', category: '常用应用', file: 'icon-32.png' },
   { slug: '飞牛相册', name: '飞牛相册', category: '常用应用', file: 'icon-03.png' },
   { slug: '飞牛音乐', name: '飞牛音乐', category: '常用应用', file: 'icon-04.png' },
   { slug: 'blinko', name: 'Blinko', category: '常用应用', file: 'icon-05.png' },

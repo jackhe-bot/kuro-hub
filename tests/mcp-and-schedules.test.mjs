@@ -488,7 +488,7 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
 
   test('verifies tool catalog names <= 32 chars and manages MCP tokens storing SHA-256 hash only', async () => {
     const catalog = getMcpToolsCatalog();
-    assert.equal(catalog.length, 42);
+    assert.equal(catalog.length, 47);
     for (const tool of catalog) {
       assert.ok(
         tool.name.length <= 32,
@@ -584,15 +584,18 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     });
     assert.equal(sseProbe.status, 405);
 
-    // tools/list for read-only token ONLY exposes the 18 read tools
+    // tools/list for read-only token ONLY exposes the 20 read tools (incl. hub_session_list & hub_session_read)
     const listRead = await postMcpRpc(baseUrl, readOnlyRawToken, {
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/list',
     });
-    assert.equal(listRead.body.result.tools.length, 18);
+    assert.equal(listRead.body.result.tools.length, 20);
     const exposedNames = new Set(listRead.body.result.tools.map((t) => t.name));
     assert.equal(exposedNames.has('overview_get'), true);
+    assert.equal(exposedNames.has('hub_session_list'), true);
+    assert.equal(exposedNames.has('hub_session_read'), true);
+    assert.equal(exposedNames.has('hub_session_create'), false);
     assert.equal(exposedNames.has('portal_upsert_item'), false);
     assert.equal(exposedNames.has('pve_power_admin'), false);
     assert.equal(exposedNames.has('personal_ledger_manage'), false);
@@ -859,7 +862,7 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     assert.equal(lines[0].id, 101);
     assert.equal(lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(lines[1].id, 102);
-    assert.equal(lines[1].result.tools.length, 18);
+    assert.equal(lines[1].result.tools.length, 20);
     assert.equal(lines[2].id, 103);
     assert.equal(lines[2].result.isError, false);
     const healthPayload = JSON.parse(lines[2].result.content[0].text);

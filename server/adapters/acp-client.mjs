@@ -79,16 +79,19 @@ export function selectAcpTier(promptText, { isAuxTask = false, roleId = '' } = {
     return { tier: 'fast', model: HERMES_TIER_MODELS.fast, thoughtLevel: 'low' };
   }
   const isDeepPrompt =
-    /架构|评审|根因|深度分析|重构|迁移|设计方案|系统设计|完整.{0,12}(?:架构|系统|方案|应用|项目)|性能调优|安全审计|死锁|内存泄漏|算法证明|多模块|复杂.{0,8}(?:分析|设计|排查|重构)|audit|architecture|refactor|root\s*cause/i.test(
+    /架构|评审|根因|深度分析|重构|迁移|设计方案|系统设计|完整.{0,12}(?:架构|系统|方案|应用|项目)|性能调优|安全审计|死锁|内存泄漏|算法证明|多模块|复杂.{0,8}(?:分析|设计|排查|重构)|重新设计|怎么设计|如何设计|整体设计|架构设计|系统评估|改造方案|拓扑.*(?:设计|重构|问题)|网络枢纽.*(?:问题|设计)|全面排查|深度诊断|audit|architecture|refactor|root\s*cause/i.test(
       text
     ) || text.length >= 900;
   const isStandardBuildOrAnalysis =
-    /写一个|写个|设计一个|设计个|做一个|做个|生成.{0,12}(?:页面|前端|网页|代码|html|app|应用|组件|脚本|程序|界面|原型|图表)|开发|实现|前端|后端|页面|网页|html|css|javascript|typescript|react|vue|python|c\+\+|rust|golang|sql|app|组件|界面|原型|交互|脚本|代码|函数|接口|api|docker|nginx|bug|报错|异常|修复|排查|调试|优化|对比|总结|分析|方案|规划|如何|怎么(?:写|做|实现|修|配|查)/i.test(
+    /写一个|写个|设计一个|设计个|做一个|做个|生成.{0,12}(?:页面|前端|网页|代码|html|app|应用|组件|脚本|程序|界面|原型|图表)|开发|实现|前端|后端|页面|网页|html|css|javascript|typescript|react|vue|python|c\+\+|rust|golang|sql|app|组件|界面|原型|交互|脚本|代码|函数|接口|api|docker|nginx|bug|报错|异常|修复|排查|诊断|调试|优化|对比|总结|分析|方案|规划|如何|怎么(?:写|做|实现|修|配|查)|有什么.*问题|隐患|瓶颈|评估|拓扑|枢纽|架构|设计/i.test(
       text
     );
+  const hasAnalyticalOrDesignIntent =
+    /设计|(?<!没|无)问题|方案|评估|优化|拓扑|枢纽|网络|架构|排查|分析|对比|建议/.test(text);
   const isPureFastQuery =
     !isDeepPrompt &&
     !isStandardBuildOrAnalysis &&
+    !hasAnalyticalOrDesignIntent &&
     (text.length <= 35 ||
       /^(?:你好|嗨|hi|hello|在吗|你是谁|谢谢|收到|好的|ok|你可以帮我|能帮我.{0,16}吗|介绍一下|简单说说|一句话)/i.test(
         text

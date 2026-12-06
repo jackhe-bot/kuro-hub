@@ -8,7 +8,7 @@ ENV NODE_ENV=production \
     DATA_DIR=/app/data
 
 RUN sed -i 's|https://dl-cdn.alpinelinux.org|https://mirrors.aliyun.com|g' /etc/apk/repositories \
-    && apk add --no-cache openssh-client \
+    && apk add --no-cache openssh-client samba-client \
     && mkdir -p /app/data \
     && chown -R node:node /app
 

@@ -18183,7 +18183,7 @@ export async function handleAgentChatRoutes(ctx) {
 
     if (method === 'DELETE') {
       if (roomId === ASSISTANT_ROOM_ID) {
-        return sendError(res, 400, '主助理默认会话不可删除，可使用 /clear 清空或新建会话');
+        return sendError(res, 409, '主助理默认会话不可删除，可使用 /clear 清空或新建会话');
       }
 
       // Preserve all artifacts & disk files when deleting any #channel or secondary session

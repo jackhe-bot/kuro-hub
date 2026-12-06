@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword, verifyPassword } from '../auth.mjs';
 import { generateId } from '../db.mjs';
+import { enqueueProactiveEvent } from '../lib/proactive-assistant.mjs';
 import {
   API_CSP,
   SECURITY_HEADERS,
@@ -752,6 +753,20 @@ export async function handlePersonalRoutes(ctx) {
   if (method === 'POST' && pathname === '/api/personal/notes') {
     const body = await readJsonBody(req);
     const note = db.createPersonalNote(body);
+    try {
+      const noteText = String(note?.content || '');
+      enqueueProactiveEvent(db, {
+        source: 'notes',
+        entityId: String(note?.id || ''),
+        title: String(note?.title || '新随手记'),
+        summary: noteText.replace(/\s+/g, ' ').trim().slice(0, 260),
+        rawText: noteText,
+        tags: Array.isArray(note?.tags) ? note.tags : [],
+        dedupeKey: `note:${note?.id || ''}`,
+      }).catch(() => {});
+    } catch {
+      // non-blocking proactive hook
+    }
     return sendJson(res, 201, { ok: true, note });
   }
 
@@ -1019,6 +1034,24 @@ export async function handlePersonalRoutes(ctx) {
     if (method === 'POST' && pathname === '/api/personal/ledger/entries') {
       const body = await readJsonBody(req);
       const entry = db.createPersonalLedgerEntry(body);
+      try {
+        const cents = Number(entry?.amountCents ?? entry?.amount_cents ?? 0);
+        const amountYuan = Number.isFinite(cents) && cents !== 0 ? Math.abs(cents) / 100 : Number(body?.amount || 0);
+        const kindLabel = KIND_LABELS[entry?.kind] || String(entry?.kind || '记账');
+        const counterparty = String(entry?.counterparty || entry?.categoryName || '').trim();
+        const noteStr = String(entry?.note || '').trim();
+        enqueueProactiveEvent(db, {
+          source: 'ledger',
+          entityId: String(entry?.id || ''),
+          title: `${kindLabel}${counterparty ? ` · ${counterparty}` : ''} ¥${amountYuan.toFixed(2)}`,
+          summary: `${kindLabel} ¥${amountYuan.toFixed(2)}${counterparty ? `（${counterparty}）` : ''}${noteStr ? `：${noteStr}` : ''}`.slice(0, 260),
+          rawText: noteStr,
+          amount: amountYuan,
+          dedupeKey: `ledger:${entry?.id || ''}`,
+        }).catch(() => {});
+      } catch {
+        // non-blocking proactive hook
+      }
       return sendJson(res, 201, { ok: true, entry });
     }
 

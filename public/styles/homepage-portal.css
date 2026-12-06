@@ -1611,6 +1611,8 @@
 }
 
 .hp-domain-pop-search .hp-search-icon {
+  position: static;
+  left: auto;
   width: 14px;
   height: 14px;
   color: var(--text-muted);
@@ -1620,11 +1622,23 @@
 .hp-domain-pop-search input {
   width: 100%;
   min-width: 0;
-  border: 0;
-  background: transparent;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
   color: var(--text-primary);
   font-size: 12.5px;
-  outline: none;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.hp-domain-pop-search input:hover,
+.hp-domain-pop-search input:focus,
+.hp-domain-pop-search input:focus-visible {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
 }
 
 .hp-domain-filter-pill {
@@ -1900,6 +1914,8 @@
 }
 
 .hp-icon-modal-search .hp-search-icon {
+  position: static;
+  left: auto;
   width: 15px;
   height: 15px;
   color: var(--text-muted);
@@ -1909,11 +1925,23 @@
 .hp-icon-modal-search input {
   width: 100%;
   min-width: 0;
-  border: 0;
-  background: transparent;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
   color: var(--text-primary);
   font-size: 13px;
-  outline: none;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.hp-icon-modal-search input:hover,
+.hp-icon-modal-search input:focus,
+.hp-icon-modal-search input:focus-visible {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
 }
 
 .hp-icon-modal-count {

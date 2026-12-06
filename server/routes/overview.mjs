@@ -2,6 +2,36 @@ import path from 'node:path';
 import { maskSecret } from '../db.mjs';
 import { API_CSP, SECURITY_HEADERS, readJsonBody, sendJson } from '../http-utils.mjs';
 
+function sanitizeCustomMcpServerEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const { authToken, ...rest } = entry;
+  const rawTok = typeof authToken === 'string' ? authToken.trim() : '';
+  return {
+    ...rest,
+    hasAuthToken: Boolean(rawTok),
+    authTokenMask: rawTok ? maskSecret(rawTok) : '',
+  };
+}
+
+function sanitizeSettingsForOutput(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  const out = { ...settings };
+  if (Object.prototype.hasOwnProperty.call(out, 'mcp_custom_servers')) {
+    let list = out.mcp_custom_servers;
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list);
+      } catch {
+        list = [];
+      }
+    }
+    if (Array.isArray(list)) {
+      out.mcp_custom_servers = list.map(sanitizeCustomMcpServerEntry);
+    }
+  }
+  return out;
+}
+
 export async function handleOverviewRoutes(ctx) {
   const { req, res, pathname, url, config, db, auth, headscale, openlucky, pve, user, startedAt } = ctx;
   const method = req.method;
@@ -352,7 +382,7 @@ export async function handleOverviewRoutes(ctx) {
       pve ? pve.getOverview().catch(() => ({ status: 'error', mode: 'live', publicUrl: '', hosts: [] })) : Promise.resolve(null),
     ]);
     return sendJson(res, 200, {
-      settings: db.getSettings(),
+      settings: sanitizeSettingsForOutput(db.getSettings()),
       integrations: {
         headscale: {
           status: meshOv.status,
@@ -429,7 +459,7 @@ export async function handleOverviewRoutes(ctx) {
       detail: `Updated keys: ${Object.keys(body).join(', ')}`,
       status: 'ok',
     });
-    return sendJson(res, 200, { settings: updated });
+    return sendJson(res, 200, { settings: sanitizeSettingsForOutput(updated) });
   }
 
   // GET /api/audit-logs
@@ -444,7 +474,7 @@ export async function handleOverviewRoutes(ctx) {
 
   // GET /api/export-config (sanitized backup export)
   if (method === 'GET' && pathname === '/api/export-config') {
-    const settings = db.getSettings();
+    const settings = sanitizeSettingsForOutput(db.getSettings());
     const nodes = db.listNodes();
     const subscriptions = db.listSubscriptions().map((sub) => ({
       ...sub,

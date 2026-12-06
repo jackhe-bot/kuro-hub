@@ -789,6 +789,7 @@ test('Multimodal attachmentIds injection, auto-archived AI report, auto-extracte
     '- 上游节点 192.168.31.12:4400 在高峰时段出现连接池排队超时，具体表现为短时间内大量并发请求耗尽默认 keepalive 连接配额，导致 Nginx 反代层频繁返回 502 Bad Gateway 错误，需要调整 keepalive 与上游超时阈值。',
     '- 证书链路完整且签名正常，当前剩余有效期大于 60 天，无中间证书缺失或即将过期风险，OpenLucky TLS 握手耗时保持在 18ms 以内。',
     '- PVE 宿主机磁盘 SMART 指标及内存水位均处于安全区间，建议立即应用限流规则与连接池调优脚本，并在 10 分钟后持续复核 502 错误率是否归零，确保家庭网络核心入口稳定可用。',
+    '- 针对代理上游连接复用策略，建议在 OpenLucky 与反代配置中同时启用 HTTP/1.1 Keep-Alive、设置合理的最大空闲连接数并增加 502 瞬断自动重试，同时保留 5xx 告警阈值监控以便第一时间捕捉后续异常波动。',
     '',
     '## 后续执行清单',
     '- [x] 完成 Nginx 错误日志归因分析',
@@ -843,7 +844,7 @@ test('Multimodal attachmentIds injection, auto-archived AI report, auto-extracte
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
       headers: authHeaders,
       body: {
-        content: '请结合这张图和日志帮我排查 502 原因',
+        content: '请结合这张图和日志帮我排查 502 原因并生成完整排查报告',
         attachmentIds: [upPng.json.artifact.id, upLog.json.artifact.id],
         disableAutoSpawn: true,
       },

@@ -99,10 +99,15 @@ test('Auth lifecycle: setupRequired -> 401 gate -> setup -> duplicate 403 -> pas
     assert.equal(health.json.setupRequired, true);
 
     // Stable asset names must not retain an older UI after a deployment.
-    for (const asset of ['/', '/js/app.js', '/js/components.js', '/styles/app.css']) {
+    for (const [asset, expectedCache] of [
+      ['/', 'no-store, no-cache, must-revalidate'],
+      ['/js/app.js', 'no-cache'],
+      ['/js/components.js', 'no-cache'],
+      ['/styles/app.css', 'no-cache'],
+    ]) {
       const response = await fetch(`${baseUrl}${asset}`);
       assert.equal(response.status, 200);
-      assert.equal(response.headers.get('cache-control'), 'no-cache', asset);
+      assert.equal(response.headers.get('cache-control'), expectedCache, asset);
       await response.arrayBuffer();
     }
 

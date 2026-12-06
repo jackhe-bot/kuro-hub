@@ -35,6 +35,12 @@ import { handleGatewayRoutes } from './routes/gateway.mjs';
 import { createPersonalLockManager, handlePersonalRoutes } from './routes/personal.mjs';
 import { cleanupAgentChatTimers, handleAgentChatRoutes } from './routes/agent-chat.mjs';
 import { handleMcpAdminRoutes, handleMcpProtocolRoutes } from './routes/mcp.mjs';
+import { handleProactiveRoutes } from './routes/proactive.mjs';
+import { clearProactiveTimers, startProactiveEngine } from './lib/proactive-assistant.mjs';
+import { handleBackupRoutes } from './routes/backup.mjs';
+import { handleClientActionRoutes } from './routes/client-actions.mjs';
+import { startBackupScheduler } from './lib/backup-manager.mjs';
+import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
 
 const PUBLIC_API_PREFIXES = [
   '/healthz',
@@ -84,6 +90,21 @@ export function createApp(configOverrides = {}) {
   const dsh = new DshAdapter(config, db);
   const vncProxy = new VncProxyManager(config);
   const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh });
+  const proactiveEngine = startProactiveEngine(db, {
+    onProactiveMessage: (msg) => {
+      try {
+        emitAgentChatEvent('message_created', { roomId: msg.roomId, messageId: msg.id });
+        emitAgentChatEvent('rooms_changed', {
+          roomId: msg.roomId,
+          action: 'updated',
+          at: msg.createdAt || new Date().toISOString(),
+        });
+      } catch {
+        // ignore SSE emit errors
+      }
+    },
+  });
+  const backupScheduler = startBackupScheduler(db);
   const personalLock = createPersonalLockManager(db);
   const startedAt = Date.now();
 
@@ -264,6 +285,28 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
+        if (
+          pathname === '/api/assistant' ||
+          pathname.startsWith('/api/assistant/') ||
+          pathname === '/api/proactive' ||
+          pathname.startsWith('/api/proactive/') ||
+          pathname === '/api/inbox' ||
+          pathname.startsWith('/api/inbox/')
+        ) {
+          const handled = await handleProactiveRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/backup' || pathname.startsWith('/api/backup/')) {
+          const handled = await handleBackupRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/client-actions' || pathname.startsWith('/api/client-actions/')) {
+          const handled = await handleClientActionRoutes(ctx);
+          if (handled !== false) return;
+        }
+
         return sendError(res, 404, `API endpoint not found: ${req.method} ${pathname}`);
       }
 
@@ -347,6 +390,7 @@ export function createApp(configOverrides = {}) {
     dsh,
     vncProxy,
     scheduler,
+    backupScheduler,
     personalLock,
     start() {
       scheduler.start();
@@ -362,6 +406,9 @@ export function createApp(configOverrides = {}) {
     },
     stop() {
       scheduler.stop();
+      backupScheduler.stop();
+      proactiveEngine.stop();
+      clearProactiveTimers();
       vncProxy.stop();
       cleanupAgentChatTimers();
       return new Promise((resolve) => {

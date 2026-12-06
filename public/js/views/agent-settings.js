@@ -3,7 +3,7 @@
  * 轻量入口模块：集中管理 12 号机 DSH 连接、角色池（动漫头像）与全站 42 项 MCP 分级授权令牌 & 在线调试台
  */
 
-import { renderAgentHubView } from './agent-chat.js?v=20261206v46';
+import { renderAgentHubView } from './agent-chat.js?v=20261206v69';
 
 export async function renderView(hostEl, ctx) {
   return renderAgentHubView(hostEl, ctx, { mode: 'settings' });

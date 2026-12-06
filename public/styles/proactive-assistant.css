@@ -2716,6 +2716,13 @@
   box-shadow: var(--shadow-xs);
 }
 
+.ac-re-memory-host > .kp-role-mem-panel {
+  gap: 16px;
+  padding: 18px 20px;
+  box-shadow: none;
+  background: color-mix(in srgb, var(--ios-surface) 92%, var(--ios-surface-low));
+}
+
 .kp-role-mem-head {
   display: flex;
   align-items: flex-start;

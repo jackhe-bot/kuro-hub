@@ -1,13 +1,20 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { generateId } from '../db.mjs';
 import { emitAgentChatEvent } from './agent-chat-events.mjs';
 import {
   buildDotReportPayload,
+  buildNextStepSuggestions,
   cleanDotTitle,
   cleanHumanSummary,
+  extractInfraGroupInfo,
   formatDotReportMarkdown,
+  formatEmailNarrative,
+  parseSenderInfo,
+  sanitizeNextStepSuggestions,
 } from './dot-report.mjs';
+import { hasDeliveredClientAction } from './gen-ui.mjs';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 export const ASSISTANT_INBOX_ROOM_ID = 'room-chief-inbox';
@@ -454,6 +461,7 @@ export function ensureProactiveSchema(db) {
       status TEXT NOT NULL DEFAULT 'pending',
       reason TEXT NOT NULL DEFAULT '',
       model_used TEXT NOT NULL DEFAULT '',
+      meta_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       processed_at TEXT NOT NULL DEFAULT ''
     );
@@ -464,6 +472,26 @@ export function ensureProactiveSchema(db) {
       ON assistant_events(source, dedupe_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_assistant_events_status
       ON assistant_events(status, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS assistant_ignored_emails (
+      id TEXT PRIMARY KEY,
+      item_key TEXT NOT NULL DEFAULT '',
+      gmail_message_id TEXT NOT NULL DEFAULT '',
+      gmail_uid TEXT NOT NULL DEFAULT '',
+      dedupe_key TEXT NOT NULL DEFAULT '',
+      fingerprint TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT 'user_ignore_delete',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_assistant_ignored_emails_msg
+      ON assistant_ignored_emails(gmail_message_id);
+    CREATE INDEX IF NOT EXISTS idx_assistant_ignored_emails_uid
+      ON assistant_ignored_emails(gmail_uid);
+    CREATE INDEX IF NOT EXISTS idx_assistant_ignored_emails_dedupe
+      ON assistant_ignored_emails(dedupe_key);
+    CREATE INDEX IF NOT EXISTS idx_assistant_ignored_emails_fp
+      ON assistant_ignored_emails(fingerprint);
 
     CREATE TABLE IF NOT EXISTS assistant_briefings (
       id TEXT PRIMARY KEY,
@@ -524,6 +552,14 @@ export function ensureProactiveSchema(db) {
   );
   if (!loopCols.has('triage_level')) {
     db.db.exec("ALTER TABLE assistant_open_loops ADD COLUMN triage_level TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Smooth online SQLite migration for assistant_events.meta_json
+  const evtCols = new Set(
+    db.db.prepare('PRAGMA table_info(assistant_events)').all().map((col) => String(col.name || ''))
+  );
+  if (!evtCols.has('meta_json')) {
+    db.db.exec("ALTER TABLE assistant_events ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
   }
 
   initializedProactiveDbs.add(db.db);
@@ -2407,6 +2443,226 @@ export function checkOverdueOpenLoops(db, nowDate = new Date()) {
 // C4. Host 12 Gmail Control Plane & Low-Cost Triage Model
 // =============================================================================
 
+// Confirmed tools on Host 12 Gmail Control Plane (do NOT blindly guess unverified write tools)
+export const VERIFIED_GMAIL_CONTROL_PLANE_TOOLS = Object.freeze([
+  'gmail_search',
+  'gmail_send_email',
+  'gmail_create_draft',
+]);
+
+export function computeEmailFingerprint({ from = '', sender = '', subject = '', date = '' } = {}) {
+  const info = parseSenderInfo(from || sender);
+  const normSender = String(info.email || info.domain || info.readableName || '')
+    .trim()
+    .toLowerCase();
+  const normSubj = String(subject || '')
+    .replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const normDate = String(date || '').trim().slice(0, 16);
+  const seed = `${normSender}|${normSubj}|${normDate}`;
+  return crypto.createHash('sha1').update(seed).digest('hex').slice(0, 16);
+}
+
+export function recordIgnoredEmail(
+  db,
+  {
+    itemKey = '',
+    gmailMessageId = '',
+    gmailUid = '',
+    dedupeKey = '',
+    fingerprint = '',
+    reason = 'user_ignore_delete',
+  } = {}
+) {
+  ensureProactiveSchema(db);
+  if (!db?.db) return null;
+  const cleanItemKey = String(itemKey || '').trim();
+  const cleanMsgId = String(gmailMessageId || '').trim();
+  const cleanUid = String(gmailUid || '').trim();
+  const cleanDedupe = String(dedupeKey || '').trim();
+  const cleanFp = String(fingerprint || '').trim();
+  if (!cleanItemKey && !cleanMsgId && !cleanUid && !cleanDedupe && !cleanFp) return null;
+  const id = generateId('ignm');
+  const ts = nowIso();
+  db.db
+    .prepare(
+      `INSERT INTO assistant_ignored_emails (
+        id, item_key, gmail_message_id, gmail_uid, dedupe_key, fingerprint, reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(id, cleanItemKey, cleanMsgId, cleanUid, cleanDedupe, cleanFp, String(reason || 'user_ignore_delete'), ts);
+  return { id, itemKey: cleanItemKey, gmailMessageId: cleanMsgId, gmailUid: cleanUid, dedupeKey: cleanDedupe, fingerprint: cleanFp, createdAt: ts };
+}
+
+export function isEmailIgnored(db, msgOrMeta = {}) {
+  ensureProactiveSchema(db);
+  if (!db?.db || !msgOrMeta || typeof msgOrMeta !== 'object') return false;
+  const msgId = String(msgOrMeta.gmailMessageId || msgOrMeta.messageId || msgOrMeta.id || '').trim();
+  const uid = String(msgOrMeta.gmailUid || msgOrMeta.uid || msgOrMeta.imapUid || '').trim();
+  const uidKey = uid || msgId || `${msgOrMeta.subject || ''}:${msgOrMeta.date || ''}`;
+  const dedupeKey = String(msgOrMeta.dedupeKey || (uidKey ? `gmail:${uidKey}` : '')).trim();
+  const itemKey = String(msgOrMeta.itemKey || '').trim();
+  const fp =
+    String(msgOrMeta.fingerprint || '').trim() ||
+    (msgOrMeta.subject || msgOrMeta.from || msgOrMeta.sender
+      ? computeEmailFingerprint({
+          from: msgOrMeta.from || msgOrMeta.sender || '',
+          subject: msgOrMeta.subject || '',
+          date: msgOrMeta.date || msgOrMeta.receivedAt || '',
+        })
+      : '');
+
+  const checks = [];
+  const params = [];
+  if (msgId) {
+    checks.push('gmail_message_id = ?');
+    params.push(msgId);
+  }
+  if (uid) {
+    checks.push('gmail_uid = ?');
+    params.push(uid);
+  }
+  if (dedupeKey) {
+    checks.push('dedupe_key = ?');
+    params.push(dedupeKey);
+  }
+  if (itemKey) {
+    checks.push('item_key = ?');
+    params.push(itemKey);
+  }
+  if (fp) {
+    checks.push('fingerprint = ?');
+    params.push(fp);
+  }
+  if (checks.length === 0) return false;
+
+  try {
+    const row = db.db
+      .prepare(`SELECT id FROM assistant_ignored_emails WHERE ${checks.join(' OR ')} LIMIT 1`)
+      .get(...params);
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+export async function syncGmailInboxItemAction(
+  db,
+  {
+    action = 'mark_read',
+    gmailMessageId = '',
+    gmailUid = '',
+    gmailCaller = null,
+    gmailCapabilities = null,
+  } = {}
+) {
+  const cleanAction = String(action || '').trim().toLowerCase() === 'trash' ? 'ignore_delete' : String(action || '').trim().toLowerCase();
+  const cleanId = String(gmailMessageId || gmailUid || '').trim();
+  if (!cleanId) {
+    return {
+      attempted: false,
+      ok: false,
+      skipped: true,
+      degraded: false,
+      action: cleanAction,
+      messageId: '',
+      reason: '该条目未关联 Gmail 邮件 ID，仅更新本地收件箱状态',
+    };
+  }
+
+  // Only invoke a remote Gmail write tool when explicitly confirmed via capabilities or adapter method.
+  // Never guess unverified Host 12 MCP tool names.
+  const caps = gmailCapabilities || gmailCaller?.capabilities || null;
+  const declaredTool =
+    cleanAction === 'mark_read'
+      ? (caps && typeof caps === 'object' ? String(caps.markReadTool || caps.mark_read || '').trim() : '')
+      : cleanAction === 'ignore_delete'
+        ? (caps && typeof caps === 'object' ? String(caps.trashTool || caps.trash || caps.ignore_delete || '').trim() : '')
+        : '';
+
+  const directFn =
+    cleanAction === 'mark_read'
+      ? typeof gmailCaller?.markRead === 'function'
+        ? gmailCaller.markRead
+        : null
+      : cleanAction === 'ignore_delete'
+        ? typeof gmailCaller?.trashMessage === 'function'
+          ? gmailCaller.trashMessage
+          : typeof gmailCaller?.trash === 'function'
+            ? gmailCaller.trash
+            : null
+        : null;
+
+  if (!declaredTool && !directFn) {
+    return {
+      attempted: false,
+      ok: false,
+      degraded: true,
+      action: cleanAction,
+      messageId: cleanId,
+      supportedTools: [...VERIFIED_GMAIL_CONTROL_PLANE_TOOLS],
+      reason:
+        cleanAction === 'ignore_delete'
+          ? '当前 Gmail 控制面仅确认支持搜索/草稿/发信接口，尚未提供远端移入回收站能力；已在本地忽略删除并屏蔽后续重复抓回'
+          : '当前 Gmail 控制面仅确认支持搜索/草稿/发信接口，尚未提供远端标为已读能力；已在本地收件箱标为已读',
+    };
+  }
+
+  try {
+    let res;
+    if (directFn) {
+      res = await directFn(cleanId, { db, action: cleanAction, gmailUid });
+    } else {
+      const callGmail = typeof gmailCaller === 'function' ? gmailCaller : callHost12GmailControlPlane;
+      res = await callGmail(db, {
+        tool: declaredTool,
+        arguments: {
+          messageId: cleanId,
+          id: cleanId,
+          ...(gmailUid ? { uid: gmailUid } : {}),
+          ...(cleanAction === 'mark_read' ? { removeLabelIds: ['UNREAD'] } : {}),
+        },
+        timeoutMs: 12000,
+      });
+    }
+
+    if (res && res.ok === false) {
+      return {
+        attempted: true,
+        ok: false,
+        degraded: true,
+        action: cleanAction,
+        messageId: cleanId,
+        tool: declaredTool || undefined,
+        reason: String(res.error || 'Gmail 远端同步失败，已在本地完成处理'),
+      };
+    }
+
+    return {
+      attempted: true,
+      ok: true,
+      degraded: false,
+      action: cleanAction,
+      messageId: cleanId,
+      tool: declaredTool || undefined,
+      reason: cleanAction === 'ignore_delete' ? '已同步移入 Gmail 回收站' : '已同步标记 Gmail 为已读',
+      result: res?.data ?? res ?? { ok: true },
+    };
+  } catch (err) {
+    return {
+      attempted: true,
+      ok: false,
+      degraded: true,
+      action: cleanAction,
+      messageId: cleanId,
+      tool: declaredTool || undefined,
+      reason: `Gmail 远端同步异常（${err?.message || '未知错误'}），已在本地完成处理`,
+    };
+  }
+}
+
 export async function callHost12GmailControlPlane(db, { tool, arguments: args = {}, timeoutMs = 15000, endpointUrl = '' } = {}) {
   if (!tool || typeof tool !== 'string') {
     return { ok: false, error: '缺少 Gmail 工具名称', status: 0, isTimeout: false };
@@ -3070,6 +3326,7 @@ function formatEventRow(row) {
     status: row.status,
     reason: row.reason || '',
     modelUsed: row.model_used || '',
+    meta: parseJsonSafe(row.meta_json, {}),
     createdAt: row.created_at,
     processedAt: row.processed_at || '',
   };
@@ -3398,15 +3655,26 @@ export function scoreEventHeuristically({ source, title, summary, rawText, amoun
       reasons.push('基础设施警告事件');
     }
   } else if (source === 'gmail') {
-    if (
-      /续费|到期|账单|发票|安全告警|安全提醒|异地登录|异常登录|账户安全|验证码异常|overdue|invoice|renewal|security alert|personal access token/i.test(
-        eventText
-      )
-    ) {
-      baseScore = Math.max(baseScore, matchedConcerns.length > 0 ? 85 : 68);
-      reasons.push('命中账单/续费/安全类高信号邮件特征');
-    } else if (matchedConcerns.length === 0) {
-      baseScore = Math.max(baseScore, 35);
+    const emailEval = evaluateGmailSignal(
+      {
+        from: meta?.from || meta?.sender || '',
+        subject: meta?.subject || title || '',
+        snippet: meta?.snippet || summary || '',
+        body: rawText || '',
+        labels: meta?.labels || [],
+        headers: meta?.headers || {},
+      },
+      { concerns, cfg, matchedConcerns, customFocused: Boolean(matchedFocusLine) }
+    );
+    if (emailEval.ignore) {
+      baseScore = Math.min(baseScore, 15);
+      reasons.push(emailEval.reason || '营销/周报/低信号邮件，静默忽略');
+    } else if (emailEval.highSignal) {
+      baseScore = Math.max(baseScore, matchedConcerns.length > 0 ? 85 : 70);
+      reasons.push(emailEval.reason || '命中重要邮件高信号特征');
+    } else if (matchedConcerns.length === 0 && !matchedFocusLine) {
+      baseScore = Math.min(baseScore, 25);
+      reasons.push('未命中高信号或关注规则的常规邮件，静默归档');
     }
   } else if (source === 'notes') {
     if (/提醒|待办|记得|明天|下周|截止|续费|重要|紧急/i.test(eventText)) {
@@ -3448,6 +3716,101 @@ function parseJsonObjectFromLlm(rawText) {
       }
     }
     return null;
+  }
+}
+
+export async function generateNextStepSuggestionsForEvent(
+  db,
+  itemPayload = {},
+  { llmCaller = null, cfg = null, timeoutMs = 8000 } = {}
+) {
+  const fallback = buildNextStepSuggestions(itemPayload);
+  const fallbackCategory = fallback[0]?.category || 'general_mail';
+
+  try {
+    if (
+      isSensitiveNote({
+        title: itemPayload?.title || itemPayload?.subject || '',
+        content:
+          itemPayload?.rawText ||
+          itemPayload?.summary ||
+          itemPayload?.snippet ||
+          itemPayload?.bodyExcerpt ||
+          '',
+      })
+    ) {
+      return fallback;
+    }
+
+    const hasInjectedCaller = typeof llmCaller === 'function';
+    const runtimeCfg = hasInjectedCaller ? null : resolveRuntimeGatewayConfig(db);
+    if (!hasInjectedCaller && !runtimeCfg?.modelGatewayKey) {
+      return fallback;
+    }
+
+    const emailMeta =
+      (itemPayload?.emailMeta && typeof itemPayload.emailMeta === 'object' ? itemPayload.emailMeta : null) ||
+      (itemPayload?.meta && typeof itemPayload.meta === 'object' ? itemPayload.meta : null) ||
+      {};
+    const forbidReply = fallbackCategory !== 'human_email';
+    const systemPrompt = [
+      '你是 Kuro Hub 收件箱的下一步行动建议生成器。',
+      '请根据收件上下文生成 2～3 条高度贴合当前场景的下一步建议，仅输出严格 JSON 数组（不要解释文字）。',
+      '每项必须包含字段：id(短英文下划线ID), mode("task"表示转入独立任务会话执行，"ask"表示留在卡片内快速问答), category(固定使用输入给定的场景分类), icon("wrench"|"search"|"shield"|"refresh"|"mail"|"credit-card"|"sparkles"|"check"), title(<=16字直截了当), reason(<=45字且必须带上真实仓库/分支/commit/域名/HTTP状态码/发件人等实体), prompt(给小黑执行的完整明确中文指令)。',
+      forbidReply
+        ? '严禁推荐“草拟回复/起草回复/回复邮件”类动作，也不要使用 mail 图标。'
+        : '这是人工沟通邮件，合理区分快问(ask)与起草回复/拆解任务(task)。',
+    ].join('\n');
+
+    const contextLines = [
+      `场景分类：${fallbackCategory}`,
+      `来源：${String(itemPayload?.source || 'gmail')}`,
+      `标题：${String(itemPayload?.title || '')}`,
+      emailMeta.from || itemPayload?.from ? `发件人：${String(emailMeta.from || itemPayload?.from)}` : '',
+      emailMeta.subject || itemPayload?.subject ? `主题：${String(emailMeta.subject || itemPayload?.subject)}` : '',
+      itemPayload?.summary ? `摘要：${String(itemPayload.summary).slice(0, 260)}` : '',
+      emailMeta.snippet || itemPayload?.snippet
+        ? `正文片段：${String(emailMeta.snippet || itemPayload?.snippet).slice(0, 260)}`
+        : '',
+    ].filter(Boolean);
+
+    const safeTimeoutMs = Math.min(12000, Math.max(1000, Number(timeoutMs) || 8000));
+    let timer = null;
+    const llmPromise = callLowCostTriageModel(db, {
+      cfg,
+      llmCaller,
+      systemPrompt,
+      userPrompt: contextLines.join('\n'),
+      maxTokens: 520,
+      temperature: 0.2,
+      timeoutMs: safeTimeoutMs,
+    });
+    const timeoutPromise = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        resolve({ ok: false, content: '', modelUsed: '', error: 'next_actions_timeout' });
+      }, safeTimeoutMs);
+      timer.unref?.();
+    });
+
+    let llmRes;
+    try {
+      llmRes = await Promise.race([llmPromise, timeoutPromise]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (!llmRes?.ok || !String(llmRes.content || '').trim()) {
+      return fallback;
+    }
+
+    return sanitizeNextStepSuggestions(llmRes.content, fallback, {
+      category: fallbackCategory,
+      allowReply: !forbidReply,
+      defaultSource: 'ai',
+      forceSource: 'ai',
+    });
+  } catch {
+    return fallback;
   }
 }
 
@@ -3571,14 +3934,30 @@ export async function enqueueProactiveEvent(
 
   // Insert evaluating event row
   const eventId = generateId('aevt');
+  const effectiveMeta = meta && typeof meta === 'object' ? { ...meta } : {};
+  const ruleNextActionsFallback =
+    cleanSource === 'gmail' || cleanSource === 'infra'
+      ? buildNextStepSuggestions({
+          source: cleanSource,
+          title,
+          summary: safeSummary,
+          rawText,
+          meta: effectiveMeta,
+          emailMeta: cleanSource === 'gmail' ? effectiveMeta : null,
+        })
+      : null;
+  if (cleanSource === 'gmail' && !Array.isArray(effectiveMeta.nextActions) && ruleNextActionsFallback) {
+    effectiveMeta.nextActions = ruleNextActionsFallback;
+  }
+  const serializedMeta = JSON.stringify(effectiveMeta);
   db.db
     .prepare(
       `INSERT INTO assistant_events (
         id, source, entity_id, dedupe_key, summary, score, matched_concern_ids_json,
-        status, reason, model_used, created_at, processed_at
-      ) VALUES (?, ?, ?, ?, ?, 0, '[]', 'evaluating', '', '', ?, '')`
+        status, reason, model_used, meta_json, created_at, processed_at
+      ) VALUES (?, ?, ?, ?, ?, 0, '[]', 'evaluating', '', '', ?, ?, '')`
     )
-    .run(eventId, cleanSource, String(entityId || ''), cleanDedupeKey, safeSummary, ts);
+    .run(eventId, cleanSource, String(entityId || ''), cleanDedupeKey, safeSummary, serializedMeta, ts);
 
   // Load active concerns matching this source
   const allActiveConcerns = listConcerns(db).filter((c) => c.enabled && c.sources.includes(cleanSource));
@@ -3645,6 +4024,13 @@ export async function enqueueProactiveEvent(
         if (typeof parsed.reason === 'string' && parsed.reason.trim()) {
           reason = parsed.reason.trim().slice(0, 300);
         }
+        if (Array.isArray(parsed.nextActions) && ruleNextActionsFallback) {
+          effectiveMeta.nextActions = sanitizeNextStepSuggestions(parsed.nextActions, ruleNextActionsFallback, {
+            category: ruleNextActionsFallback[0]?.category || '',
+            defaultSource: 'ai',
+            forceSource: 'ai',
+          });
+        }
       }
     } else {
       modelUsed = 'rule_fallback';
@@ -3703,10 +4089,10 @@ export async function enqueueProactiveEvent(
       }
     }
 
-    // Check overnight DND window
+    // Check overnight DND window — mute realtime push only; item still lands individually in inbox
     if (!downgraded && isInDndWindow(cfg, nowDate)) {
       status = 'deferred_dnd';
-      reason = `${reason}（夜间免打扰暂存，次日解除后送达）`;
+      reason = `${reason}（免打扰时段静音收录，不实时打扰）`;
       downgraded = true;
     }
 
@@ -3777,6 +4163,9 @@ export async function enqueueProactiveEvent(
           matchedConcernIds: matchedIds,
           proposalId: proposal?.id || '',
           dotReport,
+          ...(Array.isArray(effectiveMeta.nextActions) && effectiveMeta.nextActions.length > 0
+            ? { nextActions: effectiveMeta.nextActions }
+            : {}),
         },
       });
 
@@ -3792,10 +4181,10 @@ export async function enqueueProactiveEvent(
   db.db
     .prepare(
       `UPDATE assistant_events
-       SET score = ?, matched_concern_ids_json = ?, status = ?, reason = ?, model_used = ?, processed_at = ?
+       SET score = ?, matched_concern_ids_json = ?, status = ?, reason = ?, model_used = ?, meta_json = ?, processed_at = ?
        WHERE id = ?`
     )
-    .run(score, JSON.stringify(matchedIds), status, reason, modelUsed, ts, eventId);
+    .run(score, JSON.stringify(matchedIds), status, reason, modelUsed, JSON.stringify(effectiveMeta), ts, eventId);
 
   return {
     ok: true,
@@ -3806,30 +4195,192 @@ export async function enqueueProactiveEvent(
   };
 }
 
-export function flushDeferredDndEvents(db, { nowDate = new Date() } = {}) {
+function buildDeferredEventGroupKey(row) {
+  const source = String(row.source || 'chat').trim().toLowerCase();
+  const meta = parseJsonSafe(row.meta_json, {});
+  if (source === 'infra') {
+    const info = extractInfraGroupInfo(row.summary || '', {
+      hostHint: meta?.host || '',
+      entityId: row.entity_id || '',
+      dedupeKey: row.dedupe_key || '',
+      id: row.id || '',
+    });
+    return {
+      groupKey: `infra:${info.groupSlug}`,
+      source,
+      title: info.title,
+      summary: info.summary,
+    };
+  }
+  if (source === 'gmail') {
+    const narrative = formatEmailNarrative({
+      from: meta?.from || meta?.sender || '',
+      subject: meta?.subject || '',
+      snippet: meta?.snippet || '',
+      body: meta?.bodyExcerpt || '',
+      rawSummary: row.summary || '',
+      date: meta?.receivedAt || row.created_at || '',
+    });
+    const uniqueKey =
+      String(meta?.threadId || meta?.gmailMessageId || row.entity_id || row.dedupe_key || '').trim() ||
+      `${narrative.senderDomain || narrative.senderReadable}|${narrative.subject.toLowerCase()}`;
+    return {
+      groupKey: `gmail:${uniqueKey}`,
+      source,
+      title: narrative.title,
+      summary: narrative.whatHappened,
+    };
+  }
+  const seed = String(row.entity_id || row.dedupe_key || row.id || '').trim();
+  const title = cleanDotTitle(String(row.summary || '').split(/\r?\n/)[0] || row.summary) || '重要动态';
+  return {
+    groupKey: `${source}:${seed}`,
+    source,
+    title,
+    summary: cleanHumanSummary(row.summary || '') || title,
+  };
+}
+
+export function releaseDeferredDndEvents(db, { nowDate = new Date() } = {}) {
+  return flushDeferredDndEvents(db, { nowDate, bundle: false });
+}
+
+export function flushDeferredDndEvents(db, { nowDate = new Date(), bundle = true } = {}) {
   ensureProactiveSchema(db);
   const cfg = getProactiveConfig(db);
   if (!cfg.enabled || isInDndWindow(cfg, nowDate)) {
-    return { flushed: 0, message: null, eventIds: [] };
+    return { flushed: 0, message: null, messages: [], eventIds: [] };
   }
 
   const rows = db.db
-    .prepare("SELECT * FROM assistant_events WHERE status = 'deferred_dnd' ORDER BY created_at ASC LIMIT 20")
+    .prepare("SELECT * FROM assistant_events WHERE status = 'deferred_dnd' ORDER BY created_at ASC LIMIT 50")
     .all();
   if (rows.length === 0) {
-    return { flushed: 0, message: null, eventIds: [] };
+    return { flushed: 0, message: null, messages: [], eventIds: [] };
   }
 
   const ts = nowIso(toTimestampMs(nowDate));
-  const flushItems = rows.map((r) => ({
-    id: r.id,
-    source: String(r.source || 'chat').trim().toLowerCase(),
-    summary: String(r.summary || '').trim(),
-    reason: String(r.reason || '').trim(),
-    score: Number(r.score) || 0,
-    severity: (Number(r.score) || 0) >= 75 ? 'high' : (Number(r.score) || 0) >= 50 ? 'medium' : 'info',
-    occurredAt: String(r.created_at || ''),
-  }));
+  const upd = db.db.prepare(
+    "UPDATE assistant_events SET status = 'notified', processed_at = ? WHERE id = ? AND status = 'deferred_dnd'"
+  );
+
+  // New DND semantics (used by runProactiveTick): NEVER bundle unrelated issues into one giant dnd_wakeup_flush card.
+  // Release each distinct issue independently (deduped only by same target+errorType or single email/thread).
+  if (!bundle) {
+    const sourceLabelMap = {
+      notes: '随手记',
+      ledger: '记账动态',
+      gmail: '重要邮件',
+      infra: '基础设施',
+    };
+    /** @type {Map<string, any>} */
+    const groups = new Map();
+    const flushedIds = [];
+
+    for (const r of rows) {
+      if (upd.run(ts, r.id).changes > 0) {
+        flushedIds.push(r.id);
+      }
+      const src = String(r.source || '').trim().toLowerCase();
+      if (src === 'chat' || src === 'briefing' || src === 'dnd') continue;
+
+      const info = buildDeferredEventGroupKey(r);
+      const existing = groups.get(info.groupKey);
+      const score = Number(r.score) || 0;
+      const rawLine = r.created_at ? `[${r.created_at}] ${String(r.summary || '').trim()}` : String(r.summary || '').trim();
+      if (!existing) {
+        groups.set(info.groupKey, {
+          source: info.source,
+          title: info.title,
+          summary: info.summary,
+          reason: String(r.reason || '').trim(),
+          maxScore: score,
+          latestCreatedAt: String(r.created_at || ts),
+          latestEventId: r.id,
+          eventIds: [r.id],
+          rawLines: [rawLine],
+        });
+      } else {
+        existing.eventIds.push(r.id);
+        existing.rawLines.push(rawLine);
+        if (score > existing.maxScore) existing.maxScore = score;
+        if (String(r.created_at || '') >= existing.latestCreatedAt) {
+          existing.latestCreatedAt = String(r.created_at || ts);
+          existing.latestEventId = r.id;
+          existing.title = info.title;
+          existing.summary = info.summary;
+          if (r.reason) existing.reason = String(r.reason).trim();
+        }
+      }
+    }
+
+    const messages = [];
+    for (const g of groups.values()) {
+      const severity = g.maxScore >= 75 ? 'high' : g.maxScore >= 50 ? 'medium' : 'info';
+      const dotReport = buildDotReportPayload({
+        kind: 'proactive_alert',
+        title: g.title,
+        source: g.source,
+        sourceLabel: sourceLabelMap[g.source] || g.source,
+        severity,
+        reason: g.reason || '免打扰时段静音收录',
+        summary: g.summary,
+        rawDetail: g.rawLines.slice(-5).join('\n'),
+        occurrenceCount: g.eventIds.length,
+        occurredAt: g.latestCreatedAt,
+      });
+      const msg = postProactiveAssistantMessage(db, {
+        content: formatDotReportMarkdown(dotReport),
+        meta: {
+          proactive: true,
+          kind: 'proactive_alert',
+          eventId: g.latestEventId,
+          eventIds: g.eventIds,
+          source: g.source,
+          score: g.maxScore,
+          dndDeferred: true,
+          dotReport,
+        },
+      });
+      messages.push(msg);
+    }
+
+    return { flushed: flushedIds.length, message: messages[0] || null, messages, eventIds: flushedIds };
+  }
+
+  // Legacy bundled mode kept strictly for backward compatibility with direct legacy callers
+  const flushItems = rows.map((r) => {
+    const src = String(r.source || 'chat').trim().toLowerCase();
+    const meta = parseJsonSafe(r.meta_json, {});
+    if (src === 'gmail') {
+      const narrative = formatEmailNarrative({
+        from: meta?.from || meta?.sender || '',
+        subject: meta?.subject || '',
+        snippet: meta?.snippet || '',
+        rawSummary: r.summary || '',
+        date: meta?.receivedAt || r.created_at || '',
+      });
+      return {
+        id: r.id,
+        source: src,
+        title: narrative.title,
+        summary: narrative.whatHappened,
+        reason: String(r.reason || '').trim(),
+        score: Number(r.score) || 0,
+        severity: (Number(r.score) || 0) >= 75 ? 'high' : (Number(r.score) || 0) >= 50 ? 'medium' : 'info',
+        occurredAt: String(r.created_at || ''),
+      };
+    }
+    return {
+      id: r.id,
+      source: src,
+      summary: String(r.summary || '').trim(),
+      reason: String(r.reason || '').trim(),
+      score: Number(r.score) || 0,
+      severity: (Number(r.score) || 0) >= 75 ? 'high' : (Number(r.score) || 0) >= 50 ? 'medium' : 'info',
+      occurredAt: String(r.created_at || ''),
+    };
+  });
   const dotReport = buildDotReportPayload({
     kind: 'dnd_wakeup_flush',
     title: `早安补送 · 夜间免打扰期间暂存 ${rows.length} 条重要动态`,
@@ -3853,7 +4404,6 @@ export function flushDeferredDndEvents(db, { nowDate = new Date() } = {}) {
     },
   });
 
-  const upd = db.db.prepare("UPDATE assistant_events SET status = 'notified', processed_at = ? WHERE id = ? AND status = 'deferred_dnd'");
   const flushedIds = [];
   for (const r of rows) {
     if (upd.run(ts, r.id).changes > 0) {
@@ -3861,7 +4411,7 @@ export function flushDeferredDndEvents(db, { nowDate = new Date() } = {}) {
     }
   }
 
-  return { flushed: flushedIds.length, message, eventIds: flushedIds };
+  return { flushed: flushedIds.length, message, messages: message ? [message] : [], eventIds: flushedIds };
 }
 
 // =============================================================================
@@ -3954,6 +4504,76 @@ function buildAutoFoldSummary(bucketMsgs = []) {
   return picked.join('；').slice(0, 180);
 }
 
+const PSEUDO_CLIENT_ACTION_OPEN_LOOP_RE =
+  /(?:确认是否需要.{0,16}(?:打开|进入|跳转|连接|访问)|(?:打开|进入|访问|连接).{0,24}(?:控制台|vnc|novnc|终端|terminal|页面|面板)|页面跳转|跳转至.{0,16}页面)/i;
+
+function extractMessageGenUiBlocks(msg) {
+  if (!msg || typeof msg !== 'object') return [];
+  const candidates = [];
+  const pushBlocks = (val) => {
+    if (!val) return;
+    const parsed = typeof val === 'string' ? parseJsonSafe(val, null) : val;
+    if (Array.isArray(parsed)) {
+      candidates.push(...parsed);
+    } else if (parsed && typeof parsed === 'object') {
+      if (Array.isArray(parsed.uiBlocks)) candidates.push(...parsed.uiBlocks);
+      else if (Array.isArray(parsed.blocks)) candidates.push(...parsed.blocks);
+      else candidates.push(parsed);
+    }
+  };
+  pushBlocks(msg.uiBlocks);
+  pushBlocks(msg.genUiBlocks);
+  pushBlocks(msg.genUi);
+  const meta =
+    msg.meta && typeof msg.meta === 'object'
+      ? msg.meta
+      : parseJsonSafe(msg.meta_json, null);
+  if (meta && typeof meta === 'object') {
+    pushBlocks(meta.uiBlocks);
+    pushBlocks(meta.genUiBlocks);
+    pushBlocks(meta.genUi);
+  }
+  return candidates;
+}
+
+function detectClientActionDelivery(messages = [], { actionDelivered = false, genUiBlocks = null } = {}) {
+  if (actionDelivered === true || hasDeliveredClientAction(genUiBlocks)) {
+    return { latestTurnDelivered: true, anyTurnDelivered: true };
+  }
+  const list = Array.isArray(messages) ? messages : [];
+  let anyTurnDelivered = false;
+  let lastUserIdx = -1;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const st = m?.sender_type ?? m?.senderType;
+    if (st === 'user') {
+      lastUserIdx = i;
+    } else if (st === 'agent' && !anyTurnDelivered) {
+      if (hasDeliveredClientAction(extractMessageGenUiBlocks(m))) {
+        anyTurnDelivered = true;
+      }
+    }
+  }
+  let latestTurnDelivered = false;
+  for (let i = lastUserIdx + 1; i < list.length; i++) {
+    const m = list[i];
+    const st = m?.sender_type ?? m?.senderType;
+    if (st === 'agent' && hasDeliveredClientAction(extractMessageGenUiBlocks(m))) {
+      latestTurnDelivered = true;
+      anyTurnDelivered = true;
+      break;
+    }
+  }
+  return { latestTurnDelivered, anyTurnDelivered };
+}
+
+function isPseudoClientActionOpenLoop(item) {
+  if (!item || typeof item !== 'object') return false;
+  const combined = `${String(item.title || '')} ${String(item.detail || '')}`.trim();
+  if (!combined) return false;
+  return PSEUDO_CLIENT_ACTION_OPEN_LOOP_RE.test(combined);
+}
+
 async function extractMemoriesFromMessageList(
   db,
   {
@@ -3962,6 +4582,8 @@ async function extractMemoriesFromMessageList(
     roleId = 'chief',
     sourceId = '',
     cfg = null,
+    actionDelivered = false,
+    genUiBlocks = null,
     llmCaller = null,
     fallbackOnLlmError = false,
   } = {}
@@ -3989,6 +4611,11 @@ async function extractMemoriesFromMessageList(
       openLoopsAdded: 0,
     };
   }
+
+  const { latestTurnDelivered, anyTurnDelivered } = detectClientActionDelivery(safeMsgs, {
+    actionDelivered,
+    genUiBlocks,
+  });
 
   const transcript = safeMsgs
     .map((m) => {
@@ -4032,6 +4659,7 @@ async function extractMemoriesFromMessageList(
           `你是 Kuro Hub 的长期记忆维护器（Mem0 模式）。请对照“已有记忆”和“最近对话”，判断需要执行哪些记忆变更操作（memoryOps）及待跟进事项（openLoops）。\n` +
           `作用域规则：跨角色通用个人偏好/作息/身份事实用 scope="global"（roleId=""）；仅属于当前角色「${activeRoleId}」的专业规范/技术栈/工作流/项目约定用 scope="role" 且 roleId="${activeRoleId}"。\n` +
           `操作类型：ADD（新增不重复记忆）、UPDATE（覆盖更新已有记忆，必须填写 targetId）、DELETE（废止不再成立的已有记忆，必须填写 targetId）、NOOP（无变更）。标记为 pinned 的记忆不可被覆盖或删除。\n` +
+          `伪待办抑制：若助理已通过前端直达动作完成打开 VNC/控制台/终端或页面跳转，不要生成“确认是否需要进入控制台/打开页面”等伪待跟进事项。\n` +
           `仅输出严格 JSON：{"memoryOps":[{"op":"ADD|UPDATE|DELETE|NOOP","targetId":"","scope":"global|role","roleId":"${activeRoleId}","category":"preference|fact|project|routine","content":"...","confidence":0.85}],"openLoops":[{"title":"...","detail":"...","priority":"high|normal|low","dueAt":""}]}。若无有效变更则返回空数组。`,
         userPrompt: `【当前活跃角色】${activeRoleId}\n【已有记忆（最多 25 条）】\n${existingMemoryContext}\n\n【最近对话】\n${transcript}`,
       });
@@ -4136,8 +4764,13 @@ async function extractMemoriesFromMessageList(
   }
 
   let openLoopsAdded = 0;
-  const existingOpenLoops = listOpenLoops(db, { status: 'active' });
-  for (const item of extractedLoops.slice(0, 5)) {
+  const candidateLoops = latestTurnDelivered
+    ? []
+    : anyTurnDelivered
+      ? extractedLoops.filter((item) => !isPseudoClientActionOpenLoop(item))
+      : extractedLoops;
+  const existingOpenLoops = candidateLoops.length > 0 ? listOpenLoops(db, { status: 'active' }) : [];
+  for (const item of candidateLoops.slice(0, 5)) {
     const loopTitle = String(item.title || '').trim();
     if (loopTitle.length < 2) continue;
     const isDup = existingOpenLoops.some((l) => memorySimilarity(l.title, loopTitle) >= 0.7);
@@ -4172,7 +4805,15 @@ async function extractMemoriesFromMessageList(
 
 export async function runChatMemoryExtractionNow(
   db,
-  { roomId = ASSISTANT_ROOM_ID, messageId = '', roleId = '', targetRoleIds = [], llmCaller = null } = {}
+  {
+    roomId = ASSISTANT_ROOM_ID,
+    messageId = '',
+    roleId = '',
+    targetRoleIds = [],
+    actionDelivered = false,
+    genUiBlocks = null,
+    llmCaller = null,
+  } = {}
 ) {
   ensureProactiveSchema(db);
   ensureMinimalAgentChatTables(db);
@@ -4194,7 +4835,7 @@ export async function runChatMemoryExtractionNow(
   const targetRoomId = String(roomId || ASSISTANT_ROOM_ID).trim() || ASSISTANT_ROOM_ID;
   let recentMsgs = db.db
     .prepare(
-      `SELECT id, sender_type, sender_name, role_id, content, created_at
+      `SELECT id, sender_type, sender_name, role_id, content, meta_json, created_at
        FROM agent_chat_messages
        WHERE room_id = ? AND sender_type IN ('user', 'agent')
        ORDER BY created_at DESC LIMIT 12`
@@ -4205,7 +4846,7 @@ export async function runChatMemoryExtractionNow(
   if (recentMsgs.length === 0 && targetRoomId === ASSISTANT_ROOM_ID) {
     recentMsgs = db.db
       .prepare(
-        `SELECT id, sender_type, sender_name, role_id, content, created_at
+        `SELECT id, sender_type, sender_name, role_id, content, meta_json, created_at
          FROM agent_chat_messages
          WHERE room_id = ? AND sender_type IN ('user', 'agent')
          ORDER BY created_at DESC LIMIT 12`
@@ -4227,6 +4868,8 @@ export async function runChatMemoryExtractionNow(
     roleId: activeRoleId,
     sourceId: messageId || targetRoomId,
     cfg,
+    actionDelivered,
+    genUiBlocks,
     llmCaller,
     fallbackOnLlmError: false,
   });
@@ -4470,6 +5113,8 @@ export function scheduleChatMemoryExtraction(
     messageId = '',
     roleId = '',
     targetRoleIds = [],
+    actionDelivered = false,
+    genUiBlocks = null,
     delayMs = DEFAULT_CHAT_EXTRACT_DEBOUNCE_MS,
     llmCaller = null,
   } = {}
@@ -4490,6 +5135,8 @@ export function scheduleChatMemoryExtraction(
       messageId,
       roleId,
       targetRoleIds: cleanTargetRoles,
+      actionDelivered: Boolean(actionDelivered),
+      genUiBlocks,
       llmCaller,
     }).catch(() => {
       // Non-fatal background extraction
@@ -4539,15 +5186,126 @@ function extractGmailMessagesFromResponse(data) {
   return [];
 }
 
-function isBulkNewsletterEmail(msg) {
-  const hay = `${msg.from || ''} ${msg.sender || ''} ${msg.subject || ''} ${msg.snippet || ''}`.toLowerCase();
-  if (/unsubscribe|newsletter|promotion|广告|退订|营销推广|优惠券/.test(hay)) {
-    // Keep if it also mentions billing/security/invoice
-    if (!/invoice|receipt|billing|renewal|security|alert|账单|发票|续费|安全/.test(hay)) {
-      return true;
+const GMAIL_NOISE_SENDER_RE =
+  /(?:freecodecamp\.org|quincy@freecodecamp\.org|substack\.com|beehiiv\.com|convertkit\.com|mailchimp\.com|sendgrid\.net|klaviyo\.com|hubspotemail\.net|marketo\.org|constantcontact\.com|campaign-archive\.com|^(?:newsletter|news|digest|marketing|promo|promotions|offers|deals|campaign|weekly|daily|editorial|editor|community|updates|hello-newsletter|noreply-marketing)@)/i;
+
+const GMAIL_NOISE_CONTENT_RE =
+  /(?:unsubscribe|opt-?out|manage (?:your )?(?:email )?preferences|view (?:this email )?in (?:your )?browser|newsletter|weekly digest|daily digest|monthly digest|weekly roundup|top stories|curated for you|recommended for you|promotional|promotion|discount|coupon|limited[- ]time offer|flash sale|black friday|cyber monday|webinar|sponsored|advertisement|退订|取消订阅|营销推广|优惠券|限时优惠|促销活动|精选周刊|每周精选|社区周报|技术周刊|每日资讯|产品周报|免费课程|广告)/i;
+
+const GMAIL_NOISE_LABEL_RE = /^(?:CATEGORY_PROMOTIONS|CATEGORY_SOCIAL|CATEGORY_FORUMS|SPAM|TRASH)$/i;
+
+const GMAIL_CI_FAILURE_RE =
+  /(?:run failed|workflow failed|build failed|ci failed|deployment failed|action failed|pipeline failed|test(?:s)? failed|构建失败|流水线失败|部署失败|集成失败)/i;
+
+const GMAIL_SECURITY_RE =
+  /(?:security alert|critical security|new sign-?in|unusual sign-?in|suspicious (?:sign-?in|login)|password (?:changed|reset)|2-?step verification|two-?factor|passkey|personal access token|ssh key|gpg key|oauth|recovery email|account suspended|vulnerability|dependabot alert|安全提醒|安全告警|异常登录|异地登录|新设备登录|密码变更|重置密码|权限变更|账号异常|验证码异常|登录提醒)/i;
+
+const GMAIL_BILLING_RE =
+  /(?:invoice|receipt|billing|payment (?:failed|declined|due|overdue)|overdue|past due|renewal|auto-?renew|expir(?:ing|ed) soon|domain expiring|subscription expir|quota exceeded|charge failed|账单|发票|扣款|续费|到期|欠费|余额不足|付款失败|配额超限)/i;
+
+const GMAIL_SERVICE_ALERT_RE =
+  /(?:service outage|incident report|downtime|server down|service disrupted|certificate expir|ssl expir|disk full|\[alert\]|服务中断|故障告警|宕机|节点离线|证书即将过期)/i;
+
+const GMAIL_URGENT_DIRECT_RE =
+  /(?:urgent|action required|please reply|contract|offer letter|interview|approval required|合同|面试|报价单|请回复|审批|紧急)/i;
+
+export function evaluateGmailSignal(
+  msg = {},
+  { concerns = [], cfg = DEFAULT_PROACTIVE_CONFIG, matchedConcerns = null, customFocused = null } = {}
+) {
+  const from = String(msg.from || msg.sender || '').trim();
+  const subject = String(msg.subject || '').trim();
+  const snippet = String(msg.snippet || msg.summary || '').trim();
+  const body = String(msg.body || msg.bodyExcerpt || '').trim();
+  const fullText = `${from} ${subject} ${snippet} ${body}`.trim();
+  const senderInfo = parseSenderInfo(from);
+  const labels = Array.isArray(msg.labels) ? msg.labels.map((l) => String(l || '').trim()) : [];
+  const hasListUnsubscribe = Boolean(
+    msg.listUnsubscribe ||
+      msg.headers?.['List-Unsubscribe'] ||
+      msg.headers?.['list-unsubscribe']
+  );
+
+  // Check explicit user focus instructions
+  const parsedFocus = parseFocusInstructions(cfg?.focusInstructions || '');
+  const isCustomFocus =
+    customFocused !== null
+      ? Boolean(customFocused)
+      : Boolean(findMatchingFocusEntry(parsedFocus.focusLines, fullText));
+
+  // Check explicit user concerns (gmail source)
+  let concernHits = Array.isArray(matchedConcerns) ? matchedConcerns : null;
+  if (concernHits === null) {
+    concernHits = [];
+    const tokens = extractKeywords(fullText);
+    for (const c of concerns) {
+      if (!c?.enabled || (Array.isArray(c.sources) && !c.sources.includes('gmail'))) continue;
+      const cTokens = extractKeywords(`${c.title} ${c.criteria}`);
+      let hits = 0;
+      for (const t of cTokens) {
+        if (tokens.has(t)) hits++;
+      }
+      const ratio = cTokens.size > 0 ? hits / Math.min(cTokens.size, 8) : 0;
+      if (hits >= 2 || ratio >= 0.28) {
+        concernHits.push(c);
+      }
     }
   }
-  return false;
+
+  const hasExplicitRule = isCustomFocus || concernHits.length > 0;
+  const hasHighPriorityConcern = concernHits.some((c) => c.priority === 'high');
+  if (!hasHighPriorityConcern && findMatchingFocusEntry(parsedFocus.ignoreLines, fullText)) {
+    return { ignore: true, highSignal: false, category: 'custom_ignored', reason: '命中用户自定义忽略规则' };
+  }
+
+  // Classify high-signal event categories
+  const isCiFailure = GMAIL_CI_FAILURE_RE.test(`${subject} ${snippet}`);
+  const isSecurity = GMAIL_SECURITY_RE.test(`${subject} ${snippet}`);
+  const isBilling = GMAIL_BILLING_RE.test(`${subject} ${snippet}`);
+  const isServiceAlert = GMAIL_SERVICE_ALERT_RE.test(`${subject} ${snippet}`);
+  const isUrgentDirect = !senderInfo.isAutomated && GMAIL_URGENT_DIRECT_RE.test(`${subject} ${snippet}`);
+
+  if (isCiFailure) {
+    return { ignore: false, highSignal: true, category: 'ci_failure', reason: '命中 CI / 构建失败高信号事件' };
+  }
+  if (isSecurity) {
+    return { ignore: false, highSignal: true, category: 'security', reason: '命中账号安全/登录/权限高信号提醒' };
+  }
+  if (isBilling) {
+    return { ignore: false, highSignal: true, category: 'billing', reason: '命中账单/续费/扣款异常高信号通知' };
+  }
+  if (isServiceAlert) {
+    return { ignore: false, highSignal: true, category: 'service_alert', reason: '命中关键服务故障/告警通知' };
+  }
+  if (hasExplicitRule) {
+    return { ignore: false, highSignal: true, category: 'concern_match', reason: '命中用户明确关注规则' };
+  }
+
+  // Routine non-failure GitHub / GitLab notifications without concern match -> noise
+  const isGithubOrGitlabNotif =
+    /notifications@github\.com|noreply@github\.com|gitlab@/i.test(senderInfo.email || from);
+  if (isGithubOrGitlabNotif) {
+    return { ignore: true, highSignal: false, category: 'routine_github', reason: '常规非故障类 GitHub 通知，静默忽略' };
+  }
+
+  // Bulk newsletters / marketing / digests / promotional labels -> noise
+  const hasNoiseLabel = labels.some((l) => GMAIL_NOISE_LABEL_RE.test(l));
+  const isNoiseSender = GMAIL_NOISE_SENDER_RE.test(senderInfo.email || from);
+  const isNoiseContent = GMAIL_NOISE_CONTENT_RE.test(`${subject} ${snippet} ${body}`);
+  if (hasNoiseLabel || isNoiseSender || isNoiseContent || hasListUnsubscribe) {
+    return { ignore: true, highSignal: false, category: 'newsletter_noise', reason: '新闻通讯/营销推广/社区周报噪音，静默忽略' };
+  }
+
+  if (isUrgentDirect) {
+    return { ignore: false, highSignal: true, category: 'urgent_direct', reason: '命中重要个人/工作跟进邮件特征' };
+  }
+
+  // Everything else that matches neither concerns nor high-signal criteria -> silently ignore
+  return { ignore: true, highSignal: false, category: 'low_signal', reason: '非高信号且未命中关注项的普通邮件，静默忽略' };
+}
+
+function isBulkNewsletterEmail(msg, opts = {}) {
+  return evaluateGmailSignal(msg, opts).ignore;
 }
 
 export async function runProactiveScan(
@@ -4749,22 +5507,106 @@ export async function runProactiveScan(
         });
 
         let processedCount = 0;
+        let filteredNoiseCount = 0;
+        let skippedIgnoredCount = 0;
+        const activeGmailConcerns = listConcerns(db).filter((c) => c.enabled && c.sources.includes('gmail'));
+
         // Zero new emails -> skip LLM completely (0 tokens)
         for (const msg of freshMessages) {
-          if (isBulkNewsletterEmail(msg)) continue;
-          scanned++;
-          processedCount++;
-          const uidKey = msg.uid || msg.id || msg.messageId || `${msg.subject}:${msg.date}`;
+          const gmailMessageId = String(msg.id || msg.messageId || '').trim();
+          const gmailUid = String(msg.uid ?? msg.imapUid ?? '').trim();
+          const uidKey = gmailUid || gmailMessageId || `${msg.subject}:${msg.date}`;
           const from = String(msg.from || msg.sender || '').trim();
           const subject = String(msg.subject || '(无主题)').trim();
           const snippet = String(msg.snippet || msg.summary || '').trim();
+          const bodyExcerpt = String(msg.body || msg.text || '').trim().slice(0, 600);
+          const receivedAt = String(msg.date || msg.receivedAt || msg.internalDate || '').trim();
+          const fingerprint = computeEmailFingerprint({ from, subject, date: receivedAt });
+
+          // Respect user's previous ignore_delete permanently
+          if (
+            isEmailIgnored(db, {
+              gmailMessageId,
+              gmailUid,
+              dedupeKey: `gmail:${uidKey}`,
+              fingerprint,
+              from,
+              subject,
+              date: receivedAt,
+            })
+          ) {
+            skippedIgnoredCount++;
+            continue;
+          }
+
+          // Strictly filter noise/newsletter/unimportant emails before enqueueing
+          const evalRes = evaluateGmailSignal(msg, { concerns: activeGmailConcerns, cfg });
+          if (evalRes.ignore) {
+            filteredNoiseCount++;
+            continue;
+          }
+
+          scanned++;
+          processedCount++;
+          const narrative = formatEmailNarrative({
+            from,
+            subject,
+            snippet,
+            body: bodyExcerpt,
+            date: receivedAt,
+          });
+          const emailItemPayload = {
+            source: 'gmail',
+            title: narrative.title,
+            summary: narrative.whatHappened,
+            from,
+            subject: narrative.subject,
+            snippet: narrative.snippet,
+            bodyExcerpt,
+            category: narrative.category || evalRes.category,
+            emailMeta: {
+              from,
+              senderName: narrative.senderName,
+              senderEmail: narrative.senderEmail,
+              senderReadable: narrative.senderReadable,
+              subject: narrative.subject,
+              snippet: narrative.snippet,
+              bodyExcerpt,
+              receivedAt: receivedAt || ts,
+              whatHappened: narrative.whatHappened,
+              category: narrative.category || evalRes.category,
+            },
+          };
+          const willRunTriageLlm =
+            (activeGmailConcerns.length > 0 || String(cfg.focusInstructions || '').trim().length > 0) &&
+            (typeof llmCaller === 'function' || Boolean(resolveRuntimeGatewayConfig(db).modelGatewayKey));
+          const nextActions = willRunTriageLlm
+            ? buildNextStepSuggestions(emailItemPayload)
+            : await generateNextStepSuggestionsForEvent(db, emailItemPayload, { llmCaller, cfg });
           const ev = await enqueueProactiveEvent(db, {
             source: 'gmail',
-            entityId: String(msg.id || msg.uid || ''),
-            title: subject,
-            summary: `${from ? `${from}：` : ''}${subject}${snippet ? ` — ${snippet.slice(0, 100)}` : ''}`,
-            rawText: `${from}\n${subject}\n${snippet}`,
+            entityId: gmailMessageId || gmailUid || '',
+            title: narrative.title,
+            summary: narrative.whatHappened,
+            rawText: `${from}\n${subject}\n${snippet}${bodyExcerpt && bodyExcerpt !== snippet ? `\n${bodyExcerpt}` : ''}`,
             dedupeKey: `gmail:${uidKey}`,
+            meta: {
+              gmailMessageId,
+              gmailUid,
+              threadId: String(msg.threadId || '').trim(),
+              from,
+              senderName: narrative.senderName,
+              senderEmail: narrative.senderEmail,
+              senderReadable: narrative.senderReadable,
+              subject: narrative.subject,
+              snippet: narrative.snippet,
+              bodyExcerpt,
+              receivedAt: receivedAt || ts,
+              whatHappened: narrative.whatHappened,
+              category: narrative.category || evalRes.category,
+              fingerprint,
+              nextActions,
+            },
             nowDate,
             llmCaller,
           });
@@ -4776,6 +5618,8 @@ export async function runProactiveScan(
           totalUnread: messages.length,
           newCount: freshMessages.length,
           processedCount,
+          filteredNoiseCount,
+          skippedIgnoredCount,
           lastGmailSeenUid: maxUid,
         };
       }
@@ -4794,6 +5638,7 @@ export async function runProactiveScan(
       let reminded = 0;
 
       for (const loop of dueLoops) {
+        if (String(loop.sourceType || '').trim().toLowerCase() === 'chat') continue;
         const lastRemMs = loop.lastRemindedAt ? Date.parse(loop.lastRemindedAt) : 0;
         if (Number.isFinite(lastRemMs) && lastRemMs > remindCutoff) continue;
         scanned++;
@@ -5002,19 +5847,29 @@ export async function generateDailyBriefing(
         });
       } else {
         const parsedFocus = parseFocusInstructions(cfg.focusInstructions || '');
-        const rawMails = extractGmailMessagesFromResponse(gmailRes.data).filter((m) => !isBulkNewsletterEmail(m));
+        const activeGmailConcerns = listConcerns(db).filter((c) => c.enabled && c.sources.includes('gmail'));
+        const rawMails = extractGmailMessagesFromResponse(gmailRes.data).filter(
+          (m) => !isEmailIgnored(db, m) && !isBulkNewsletterEmail(m, { concerns: activeGmailConcerns, cfg })
+        );
         const scoredMails = [];
         for (const m of rawMails) {
           const mailText = `${m.from || m.sender || ''} ${m.subject || ''} ${m.snippet || ''}`;
           const isFocusMatch = Boolean(findMatchingFocusEntry(parsedFocus.focusLines, mailText));
           const isIgnoreMatch = !isFocusMatch && Boolean(findMatchingFocusEntry(parsedFocus.ignoreLines, mailText));
           if (isIgnoreMatch) continue;
+          const narrative = formatEmailNarrative({
+            from: m.from || m.sender || '',
+            subject: m.subject || '',
+            snippet: m.snippet || m.summary || '',
+            body: m.body || '',
+            date: m.date || '',
+          });
           const isHighSignal =
             isFocusMatch ||
-            /安全|安全提醒|账单|续费|异常登录|账户安全|invoice|alert|personal access token/i.test(
-              `${m.subject || ''} ${m.snippet || ''}`
-            );
-          scoredMails.push({ mail: m, isFocusMatch, isHighSignal });
+            narrative.category === 'ci_failure' ||
+            narrative.category === 'security' ||
+            narrative.category === 'billing';
+          scoredMails.push({ mail: m, narrative, isFocusMatch, isHighSignal });
         }
         scoredMails.sort(
           (a, b) => Number(b.isFocusMatch) - Number(a.isFocusMatch) || Number(b.isHighSignal) - Number(a.isHighSignal)
@@ -5026,9 +5881,9 @@ export async function generateDailyBriefing(
             key: 'gmail',
             title: '重要邮件',
             icon: 'mail',
-            items: scoredMails.slice(0, 6).map(({ mail: m, isFocusMatch, isHighSignal }) => ({
-              label: String(m.subject || '(无主题)'),
-              detail: `${m.from || m.sender || '未知发件人'}${m.snippet ? ` · ${String(m.snippet).slice(0, 80)}` : ''}`,
+            items: scoredMails.slice(0, 6).map(({ narrative, isFocusMatch, isHighSignal }) => ({
+              label: narrative.title,
+              detail: narrative.whatHappened,
               severity: isFocusMatch ? 'high' : isHighSignal ? 'warn' : 'normal',
             })),
           });
@@ -5152,12 +6007,35 @@ export async function generateDailyBriefing(
           entityId: n.id,
         });
       }
-      for (const s of secAlerts.slice(0, 5)) {
+      const groupedInfra = new Map();
+      for (const s of secAlerts) {
+        const info = extractInfraGroupInfo(`${s.host ? `${s.host} ` : ''}${s.title || ''}`, {
+          hostHint: s.host || '',
+          entityId: s.id || '',
+          id: s.id || '',
+        });
+        const sev = s.severity === 'danger' || s.severity === 'critical' ? 'high' : 'warn';
+        const existing = groupedInfra.get(info.groupSlug);
+        if (!existing) {
+          groupedInfra.set(info.groupSlug, {
+            title: info.title,
+            host: info.host || s.host || '',
+            detailTag: info.detailTag,
+            severity: sev,
+            count: 1,
+            entityId: s.id,
+          });
+        } else {
+          existing.count += 1;
+          if (sev === 'high') existing.severity = 'high';
+        }
+      }
+      for (const g of [...groupedInfra.values()].slice(0, 5)) {
         infraItems.push({
-          label: cleanDotTitle(s.title) || s.title,
-          detail: `${s.source}${s.host ? ` · ${s.host}` : ''}`,
-          severity: s.severity === 'danger' || s.severity === 'critical' ? 'high' : 'warn',
-          entityId: s.id,
+          label: g.title,
+          detail: `${g.host ? `${g.host} ` : ''}出现${g.detailTag}，累计触发 ${g.count} 次`,
+          severity: g.severity,
+          entityId: g.entityId,
         });
       }
       if (infraItems.length > 0) {
@@ -5477,42 +6355,18 @@ export async function runProactiveTick(db, { nowDate = new Date(), gmailCaller =
   const expiredCount = expireStaleProposals(db, nowDate);
   if (expiredCount > 0) actions.push(`proposals_expired:${expiredCount}`);
 
-  // 2. Wake-up flush of deferred_dnd events once outside quiet hours
+  // 2. Release deferred_dnd events individually once outside quiet hours (no giant dnd_wakeup_flush bundle)
   if (!inDnd) {
-    const flushed = flushDeferredDndEvents(db, { nowDate });
+    const flushed = flushDeferredDndEvents(db, { nowDate, bundle: false });
     if (flushed.flushed > 0) {
       actions.push(`dnd_flushed:${flushed.flushed}`);
     }
   }
 
-  // 3. Scheduled Morning Briefing (Asia/Shanghai)
+  // 3. Scheduled automatic daily briefings are disabled per user preference.
+  //    Keep time calculation for nightly memory consolidation (step 4b).
   const curMin = parseHmToMinutes(timeStr);
-  const morningMin = parseHmToMinutes(cfg.morningBriefTime);
   const eveningMin = parseHmToMinutes(cfg.eveningBriefTime);
-
-  if (
-    curMin !== null &&
-    morningMin !== null &&
-    cfg.lastMorningDate !== dateStr &&
-    curMin >= morningMin &&
-    (eveningMin === null || curMin < eveningMin)
-  ) {
-    await generateDailyBriefing(db, { kind: 'morning', force: true, gmailCaller, llmCaller, nowDate });
-    saveProactiveConfig(db, { lastMorningDate: dateStr });
-    actions.push('morning_briefing');
-  }
-
-  // 4. Scheduled Evening Briefing (Asia/Shanghai)
-  if (
-    curMin !== null &&
-    eveningMin !== null &&
-    cfg.lastEveningDate !== dateStr &&
-    curMin >= eveningMin
-  ) {
-    await generateDailyBriefing(db, { kind: 'evening', force: true, gmailCaller, llmCaller, nowDate });
-    saveProactiveConfig(db, { lastEveningDate: dateStr });
-    actions.push('evening_briefing');
-  }
 
   // 4b. Scheduled Nightly Memory Consolidation (once per day after eveningBriefTime, Asia/Shanghai)
   if (
@@ -5546,8 +6400,8 @@ export async function runProactiveTick(db, { nowDate = new Date(), gmailCaller =
     }
   }
 
-  // 5. Periodic Gmail poll (outside DND, respecting gmailPollMinutes)
-  if (cfg.sources.gmail && !inDnd) {
+  // 5. Periodic Gmail poll (respecting gmailPollMinutes; during DND important emails are captured silently without push)
+  if (cfg.sources.gmail) {
     const lastPollMs = cfg.lastGmailPollAt ? Date.parse(cfg.lastGmailPollAt) : 0;
     const pollIntervalMs = (Number(cfg.gmailPollMinutes) || 60) * 60_000;
     if (!Number.isFinite(lastPollMs) || lastPollMs <= 0 || nowMs - lastPollMs >= pollIntervalMs) {

@@ -29,6 +29,10 @@ import { validateRuleSources } from '../rule-source-validation.mjs';
 import { describeSite } from '../site-access.mjs';
 import { emitAgentChatEvent } from '../lib/agent-chat-events.mjs';
 import {
+  SESSION_TOOL_MCP_DEFS,
+  executeSessionTool,
+} from '../lib/session-tools.mjs';
+import {
   getUsageAccounting,
   invalidateSharedUsageSources,
   resetUsagePeriod,
@@ -52,7 +56,9 @@ import {
 import {
   DEFAULT_ROOM_ID,
   buildProviderQuotas,
+  dispatchSessionMessageFromTool,
   ensureAgentChatSchema,
+  stopRoomInFlightTasks,
 } from './agent-chat.mjs';
 import { BUILTIN_ICONS, iconUrlForSlug } from './iconhub.mjs';
 import { createPersonalLockManager } from './personal.mjs';
@@ -751,8 +757,103 @@ function renderLedgerCsvExport(overview) {
 }
 
 // =============================================================================
-// Full 42-Tool Catalog Across All 10 HomeNet Hub Domains (All Names <= 24 chars)
+// Full Tool Catalog Across All HomeNet Hub Domains (All Names <= 32 chars)
 // =============================================================================
+
+const READ_ONLY_SESSION_TOOLS = new Set(['hub_session_list', 'hub_session_read']);
+
+async function invokeHubSessionTool(toolName, args, ctx, principal) {
+  const db = ctx.db;
+  const dsh = ctx.dsh || null;
+  ensureAgentChatSchema(db);
+  const copilotCtx = {
+    config: ctx.config,
+    db,
+    pve: ctx.pve,
+    openlucky: ctx.openlucky,
+    waf: ctx.waf,
+    headscale: ctx.headscale,
+    headscaleDns: ctx.headscaleDns,
+    dsh,
+    scheduler: ctx.scheduler,
+    personalLock: getPersonalLock(ctx),
+    user: ctx.user || null,
+    actor: principal?.auditActor || 'mcp',
+  };
+  return executeSessionTool({
+    db,
+    dsh,
+    callerRoom: null,
+    callerRole: { id: 'chief', name: '小黑' },
+    callerScope: 'global',
+    toolName,
+    args: args || {},
+    emitEvent: emitAgentChatEvent,
+    dispatchMessage: (p) =>
+      dispatchSessionMessageFromTool({
+        db,
+        dsh,
+        copilotCtx,
+        ...(p && typeof p === 'object' ? p : {}),
+      }),
+    stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
+  });
+}
+
+function buildSessionMcpTools() {
+  return (Array.isArray(SESSION_TOOL_MCP_DEFS) ? SESSION_TOOL_MCP_DEFS : []).map((def) => {
+    const toolName = String(def?.name || '').trim();
+    const isReadOnly = READ_ONLY_SESSION_TOOLS.has(toolName);
+    const scope =
+      def?.scope && MCP_SCOPE_SET.has(def.scope) ? def.scope : isReadOnly ? 'read' : 'write';
+    let description = String(def?.description || '');
+    const inputSchema =
+      def?.inputSchema && typeof def.inputSchema === 'object'
+        ? structuredClone(def.inputSchema)
+        : { type: 'object', properties: {} };
+
+    if (toolName === 'hub_session_manage') {
+      if (!inputSchema.properties || typeof inputSchema.properties !== 'object') {
+        inputSchema.properties = {};
+      }
+      const actionProp = inputSchema.properties.action;
+      if (actionProp && typeof actionProp === 'object') {
+        if (Array.isArray(actionProp.enum)) {
+          for (const extraAction of ['settle', 'unsettle']) {
+            if (!actionProp.enum.includes(extraAction)) {
+              actionProp.enum.push(extraAction);
+            }
+          }
+        }
+        if (
+          typeof actionProp.description === 'string' &&
+          !actionProp.description.includes('settle')
+        ) {
+          actionProp.description = `${actionProp.description}；支持 settle（收起，不归档）/ unsettle（取消收起）`;
+        }
+      }
+      if (description && !description.includes('settle')) {
+        description = `${description} 支持 settle（收起，不归档）与 unsettle（取消收起）。`;
+      }
+    }
+
+    return {
+      name: toolName,
+      scope,
+      domain: def?.domain || 'agent_chat',
+      description,
+      inputSchema,
+      ...(def?.annotations
+        ? { annotations: def.annotations }
+        : isReadOnly
+          ? { annotations: { readOnlyHint: true } }
+          : {}),
+      async handler(args, ctx, principal) {
+        return invokeHubSessionTool(toolName, args, ctx, principal);
+      },
+    };
+  });
+}
 
 const MCP_TOOLS = [
   // -------------------- 1. READ SCOPE (18 Tools) --------------------
@@ -2851,6 +2952,8 @@ const MCP_TOOLS = [
       );
     },
   },
+  // -------------------- 6. AGENT CHAT SESSION MANAGEMENT TOOLS --------------------
+  ...buildSessionMcpTools(),
 ];
 
 // Sanity check at module load: every tool name MUST be <= 32 chars
@@ -2958,14 +3061,20 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
   try {
     const result = await tool.handler(args, ctx, principal);
     const durationMs = Date.now() - startMs;
+    const isSessionTool = tool.name.startsWith('hub_session_');
+    const resultIsError = isSessionTool ? !result?.ok : false;
+    const resultErrorMsg = resultIsError
+      ? String(result?.error || result?.message || '会话工具执行失败')
+      : '';
     recordMcpCallLog(ctx.db, {
       tokenId: principal.tokenId,
       tokenName: principal.tokenName,
       toolName: tool.name,
       scopeRequired: tool.scope,
-      status: 'ok',
+      status: resultIsError ? 'error' : 'ok',
       durationMs,
       argsSummary,
+      ...(resultIsError ? { error: resultErrorMsg } : {}),
     });
 
     if (isMutatingToolCall(tool, args)) {
@@ -2973,15 +3082,23 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
         actor: principal.auditActor,
         module: 'mcp',
         action: tool.name,
-        target: String(args.id || args.domain || args.node || args.action || tool.domain),
-        detail: argsSummary,
-        status: 'ok',
+        target: String(
+          args.id ||
+            args.roomId ||
+            args.sessionId ||
+            args.domain ||
+            args.node ||
+            args.action ||
+            tool.domain
+        ),
+        detail: resultIsError ? `${argsSummary} -> ERROR: ${resultErrorMsg}` : argsSummary,
+        status: resultIsError ? 'error' : 'ok',
       });
     }
 
     return {
       unknownTool: false,
-      isError: false,
+      isError: resultIsError,
       durationMs,
       payload: result,
     };
@@ -3061,12 +3178,15 @@ async function readMcpResource(uri, ctx, principal) {
     };
   }
   if (uri === 'homenet://Architecture-Capabilities') {
+    const readCount = MCP_TOOLS.filter((t) => t.scope === 'read').length;
+    const writeCount = MCP_TOOLS.filter((t) => t.scope === 'write').length;
+    const highRiskCount = MCP_TOOLS.filter((t) => t.scope === 'high_risk').length;
     const md = [
       '# HomeNet Hub MCP 架构与权限分级',
       '',
-      '- **read**: 18 个全栈只读巡检工具（总览、门户、网关、IconHub、VPS、订阅、组网、OpenLucky/WAF、日志、PVE、聊天室、定时任务）',
-      '- **write**: 13 个常规运维操作（门户乐观锁单卡编辑、VPS 探针/维护、OpenLucky 自动备份保存、PVE 快照/备份、聊天室与定时调度）',
-      '- **high_risk**: 8 个高危控制面操作（系统设置、网关路由、流量清零/删节点、组网路由审批、WAF 零停机切换、PVE 电源/扩容/销毁——受保护 VM 强制双重确认）',
+      `- **read**: ${readCount} 个全栈只读巡检工具（总览、门户、网关、IconHub、VPS、订阅、组网、OpenLucky/WAF、日志、PVE、聊天室/会话、定时任务）`,
+      `- **write**: ${writeCount} 个常规运维操作（门户乐观锁单卡编辑、VPS 探针/维护、OpenLucky 自动备份保存、PVE 快照/备份、聊天室/会话管理与定时调度）`,
+      `- **high_risk**: ${highRiskCount} 个高危控制面操作（系统设置、网关路由、流量清零/删节点、组网路由审批、WAF 零停机切换、PVE 电源/扩容/销毁——受保护 VM 强制双重确认）`,
       '- **personal_notes**: 个人随手记独立授权域',
       '- **personal_ledger**: 个人往来账独立授权域（强制二级 PIN 锁 `personal_ledger_lock`，10 次防爆破）',
     ].join('\n');

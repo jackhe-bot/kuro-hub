@@ -28,6 +28,12 @@ const ICONS = {
     '<svg class="gui-ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>',
   trendDown:
     '<svg class="gui-ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>',
+  monitor:
+    '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2.2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  terminal:
+    '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+  power:
+    '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
 };
 
 const VALID_TONES = new Set(['accent', 'ok', 'warn', 'danger', 'indigo', 'teal', 'neutral']);
@@ -133,7 +139,50 @@ function normalizeAction(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const label = String(raw.label || raw.text || raw.title || '').trim();
   if (!label) return null;
-  const kindRaw = String(raw.action || raw.type || raw.kind || '').trim().toLowerCase();
+  const kindRaw = String(raw.kind || raw.action || raw.type || '').trim().toLowerCase();
+  const actionId = String(raw.actionId || raw.clientActionId || '').trim().toLowerCase();
+
+  if (kindRaw === 'client_action' || kindRaw === 'client-action' || actionId) {
+    if (!actionId) return null;
+    const rawRisk = String(raw.riskLevel || raw.risk || (actionId === 'pve.guest_power' ? 'high' : 'low'))
+      .trim()
+      .toLowerCase();
+    const riskLevel = actionId === 'pve.guest_power'
+      ? 'high'
+      : ['low', 'medium', 'high'].includes(rawRisk)
+        ? rawRisk
+        : 'low';
+    const requiresConfirm = Boolean(raw.requiresConfirm) || riskLevel === 'high';
+    const autoRun = Boolean(raw.autoRun) && riskLevel === 'low' && !requiresConfirm;
+    const params = raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params) ? { ...raw.params } : {};
+    const fallbackParamKeys = ['hostId', 'node', 'type', 'vmid', 'name', 'view', 'tab', 'targetId', 'query', 'powerAction'];
+    for (const k of fallbackParamKeys) {
+      if (params[k] === undefined && raw[k] !== undefined && raw[k] !== null && raw[k] !== '') {
+        params[k] = raw[k];
+      }
+    }
+    const explicitVariant = String(raw.variant || raw.style || raw.tone || '').trim().toLowerCase();
+    const variant = requiresConfirm
+      ? explicitVariant === 'ghost'
+        ? 'danger'
+        : explicitVariant || 'danger'
+      : explicitVariant === 'blue' || explicitVariant === 'accent' || explicitVariant === 'primary'
+        ? 'primary'
+        : explicitVariant || (actionId === 'pve.open_vnc' || actionId === 'pve.open_terminal' ? 'primary' : 'tonal');
+
+    return {
+      label,
+      type: 'client_action',
+      actionId,
+      params,
+      riskLevel,
+      requiresConfirm,
+      autoRun,
+      confirmText: String(raw.confirmText || raw.impact || raw.description || '').trim(),
+      variant,
+    };
+  }
+
   const view = String(raw.view || raw.target || raw.route || '').trim();
   const prompt = String(raw.prompt || raw.message || raw.query || '').trim();
   const value = String(raw.value ?? raw.copy ?? raw.textToCopy ?? '').trim();
@@ -158,17 +207,52 @@ function normalizeAction(raw) {
   };
 }
 
+function clientActionIcon(actionId) {
+  if (actionId === 'pve.open_vnc') return ICONS.monitor;
+  if (actionId === 'pve.open_terminal') return ICONS.terminal;
+  if (actionId === 'pve.guest_power') return ICONS.power;
+  if (actionId === 'view.navigate_target') return ICONS.arrowUpRight;
+  return ICONS.sparkles;
+}
+
 function renderActionButtonHtml(rawAction, { small = false } = {}) {
   const act = normalizeAction(rawAction);
   if (!act) return '';
   const variantCls =
-    act.variant === 'primary' || act.variant === 'accent'
+    act.variant === 'primary' || act.variant === 'accent' || act.variant === 'blue'
       ? 'is-primary'
       : act.variant === 'danger'
         ? 'is-danger'
         : act.variant === 'ghost'
           ? 'is-ghost'
           : 'is-tonal';
+
+  if (act.type === 'client_action') {
+    const isHighRisk = act.riskLevel === 'high' || act.requiresConfirm;
+    const payload = {
+      kind: 'client_action',
+      actionId: act.actionId,
+      label: act.label,
+      params: act.params || {},
+      riskLevel: act.riskLevel,
+      requiresConfirm: act.requiresConfirm,
+      autoRun: act.autoRun,
+      ...(act.confirmText ? { confirmText: act.confirmText } : {}),
+    };
+    const attrs = [
+      'type="button"',
+      `class="gui-action-btn ${variantCls}${small ? ' is-sm' : ''} is-client-action${isHighRisk ? ' is-high-risk' : ''}"`,
+      'data-genui-action="client_action"',
+      `data-genui-action-id="${esc(act.actionId)}"`,
+      `data-genui-risk="${esc(act.riskLevel)}"`,
+      `data-genui-autorun="${act.autoRun ? '1' : '0'}"`,
+      `data-genui-label="${esc(act.label)}"`,
+      `data-genui-client-action="${esc(JSON.stringify(payload))}"`,
+    ];
+    const riskBadge = isHighRisk ? '<span class="gui-action-risk-badge">需确认</span>' : '';
+    return `<button ${attrs.join(' ')}>${clientActionIcon(act.actionId)}<span class="gui-action-label">${esc(act.label)}</span>${riskBadge}</button>`;
+  }
+
   const icon =
     act.type === 'navigate'
       ? ICONS.arrowUpRight
@@ -1025,17 +1109,17 @@ async function copyTextSafe(value) {
 
 const boundRoots = new WeakMap();
 
-export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy } = {}) {
+export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy, onClientAction } = {}) {
   if (!rootEl || typeof rootEl.addEventListener !== 'function') return () => {};
 
   const existing = boundRoots.get(rootEl);
   if (existing) {
-    existing.handlers = { onNavigate, onSendPrompt, onCopy };
+    existing.handlers = { onNavigate, onSendPrompt, onCopy, onClientAction };
     return existing.cleanup;
   }
 
   const record = {
-    handlers: { onNavigate, onSendPrompt, onCopy },
+    handlers: { onNavigate, onSendPrompt, onCopy, onClientAction },
     cleanup: () => {},
   };
 
@@ -1045,7 +1129,61 @@ export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy
 
     const action = String(btn.getAttribute('data-genui-action') || '').trim().toLowerCase();
     const label = btn.getAttribute('data-genui-label') || '';
-    const { onNavigate: navCb, onSendPrompt: promptCb, onCopy: copyCb } = record.handlers;
+    const {
+      onNavigate: navCb,
+      onSendPrompt: promptCb,
+      onCopy: copyCb,
+      onClientAction: clientActionCb,
+    } = record.handlers;
+
+    if (action === 'client_action') {
+      if (btn.dataset.clientActionBusy === '1') return;
+      const rawJson = btn.getAttribute('data-genui-client-action') || '';
+      let parsed = null;
+      try {
+        parsed = rawJson ? JSON.parse(rawJson) : null;
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || typeof parsed !== 'object') return;
+      const messageId = btn.closest?.('[data-msg-id]')?.getAttribute('data-msg-id') || '';
+      if (typeof clientActionCb === 'function') {
+        await clientActionCb(parsed, { label, el: btn, messageId });
+        return;
+      }
+      // Fallback when host (e.g. assistant drawer) did not supply custom callback
+      btn.dataset.clientActionBusy = '1';
+      btn.classList.add('is-loading');
+      btn.disabled = true;
+      const lblEl = btn.querySelector('.gui-action-label');
+      const prevLabel = lblEl ? lblEl.textContent : label;
+      if (lblEl) lblEl.textContent = '执行中…';
+      try {
+        const mod = await import('./client-action-bridge.js');
+        const res = await mod.executeClientAction(parsed, {
+          triggerSource: 'click',
+          messageId,
+          buttonEl: btn,
+          navigate: navCb,
+        });
+        if (res?.ok && lblEl) {
+          btn.classList.add('is-executed');
+          lblEl.textContent =
+            parsed.actionId === 'pve.open_vnc' || parsed.actionId === 'pve.open_terminal'
+              ? '已打开 · 重新打开'
+              : prevLabel;
+        } else if (lblEl) {
+          lblEl.textContent = prevLabel;
+        }
+      } catch {
+        if (lblEl) lblEl.textContent = prevLabel;
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+        delete btn.dataset.clientActionBusy;
+      }
+      return;
+    }
 
     if (action === 'navigate') {
       const view = btn.getAttribute('data-genui-view') || '';

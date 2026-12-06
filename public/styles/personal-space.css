@@ -21,7 +21,7 @@
 .home-page-stack {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .home-notes-card {
@@ -70,7 +70,7 @@
 .home-top-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 324px;
-  gap: 14px;
+  gap: 12px;
   align-items: stretch;
 }
 

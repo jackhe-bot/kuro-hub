@@ -897,6 +897,7 @@ test('20. E2E Backend Integration: autoRoutingPreset config, routingStatus in bo
       body: {
         content: '设计一个移动端内容收集App前端页面，支持实时搜索、分类筛选、星标收藏、点击+弹窗新增',
         disableAutoSpawn: true,
+        disableSemanticDispatch: true,
       },
     });
     assert.equal(l3Res.status, 201);

@@ -9,11 +9,11 @@ import { esc, safeUrl, fmtBytes, fmtRelative, toast } from '../components.js';
 import { auditPresentation } from '../audit-format.js';
 import { createPollingLoop } from '../pve-refresh-loop.mjs';
 import { normalizeDomainHost } from '../hub-linkage.js';
-import { openImageLightbox, uploadPersonalImage } from '../personal-utils.js';
+import { uploadPersonalImage } from '../personal-utils.js';
+import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261205v14';
 
 const HOME_SVC_PAGE_SIZE = 6;
 const HOME_PVE_PAGE_SIZE = 6;
-const HOME_QUICK_MAX_IMAGES = 9;
 const HOME_SVG_IMAGE = '<svg class="home-svg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
 const HOME_SVG_SHIELD = '<svg class="home-svg-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
 const HOME_SVG_PIN = '<svg class="home-svg-ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
@@ -256,16 +256,47 @@ export async function renderView(hostEl, ctx) {
   let pveFilter = 'all'; // all | running | stopped
 
   // Home cover-reveal quick-note state (never exposes private note content on default state)
+  let shellMounted = false;
+  let quickEditor = null;
   let quickBody = '';
-  let quickImages = [];
-  let quickUploading = false;
+  let quickUploadingCount = 0;
   let quickSaving = false;
 
-  const isQuickDraftActive = () => Boolean(quickBody.trim() || quickImages.length > 0 || quickUploading || quickSaving);
+  const isQuickDraftActive = () => {
+    if (quickUploadingCount > 0 || quickSaving) return true;
+    if (quickBody.trim()) return true;
+    if (quickEditor && typeof quickEditor.isEmpty === 'function') {
+      try {
+        return !quickEditor.isEmpty();
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
 
   function syncQuickDraftClass() {
     const card = hostEl.querySelector('#homeNotesCard');
     if (card) card.classList.toggle('is-draft-active', isQuickDraftActive());
+  }
+
+  function syncNotesCountUi() {
+    const cntEl = hostEl.querySelector('#homeNotesCoverCnt');
+    if (cntEl) cntEl.textContent = String(notesTotal);
+  }
+
+  function syncQuickComposerUi() {
+    const pickBtn = hostEl.querySelector('#btnHomeQuickPickImg');
+    const saveBtn = hostEl.querySelector('#btnHomeSaveQuickNote');
+    const uploading = quickUploadingCount > 0;
+    if (pickBtn) {
+      pickBtn.disabled = uploading || quickSaving;
+      pickBtn.innerHTML = uploading ? '上传中…' : `${HOME_SVG_IMAGE}<span>图片</span>`;
+    }
+    if (saveBtn) {
+      saveBtn.disabled = quickSaving || uploading;
+      saveBtn.textContent = quickSaving ? '发布中…' : '发布';
+    }
   }
 
   async function refreshHomeNotesCount() {
@@ -274,41 +305,109 @@ export async function renderView(hostEl, ctx) {
       if (destroyed || !res) return;
       notesTotal = Number(res.total || 0);
       ctx.store.set({ personalNotesSummary: { total: notesTotal } });
+      syncNotesCountUi();
     } catch {
       // silent refresh error
     }
   }
 
-  async function uploadQuickFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) => f && f.size > 0 && (!f.type || f.type.startsWith('image/')));
-    if (!files.length) return;
-    const remain = HOME_QUICK_MAX_IMAGES - quickImages.length;
-    if (remain <= 0) {
-      toast(`单条随手记最多附带 ${HOME_QUICK_MAX_IMAGES} 张图片`, 'warn');
-      return;
-    }
-    const picked = files.slice(0, remain);
-    if (files.length > remain) {
-      toast(`最多只能再添加 ${remain} 张图片，已截取前 ${remain} 张`, 'warn');
-    }
-    quickUploading = true;
-    render();
-    let okCount = 0;
-    for (const file of picked) {
-      try {
-        const url = await uploadPersonalImage(file, 'notes');
-        if (destroyed) return;
-        quickImages.push(url);
-        okCount++;
-      } catch (err) {
-        toast(err?.message || `上传 ${file.name} 失败`, 'danger');
+  async function uploadQuickImage(file) {
+    if (!file) throw new Error('未选择图片');
+    quickUploadingCount += 1;
+    syncQuickComposerUi();
+    syncQuickDraftClass();
+    try {
+      const url = await uploadPersonalImage(file, 'notes');
+      const alt = (file.name || '').replace(/\.[^.]+$/, '') || '图片';
+      return { url, alt };
+    } catch (err) {
+      toast(err?.message || `上传 ${file.name || '图片'} 失败`, 'danger');
+      throw err;
+    } finally {
+      quickUploadingCount = Math.max(0, quickUploadingCount - 1);
+      if (!destroyed) {
+        syncQuickComposerUi();
+        syncQuickDraftClass();
       }
     }
-    quickUploading = false;
-    if (okCount > 0) {
-      toast(`已上传 ${okCount} 张图片`, 'ok');
+  }
+
+  function insertQuickImageIntoEditor(url, alt = '图片') {
+    if (!quickEditor || !url) return;
+    if (typeof quickEditor.insertImage === 'function') {
+      quickEditor.insertImage(url, alt);
+    } else if (typeof quickEditor.setMarkdown === 'function') {
+      const cur = String(quickEditor.getMarkdown?.() || '');
+      const mdImg = `![${alt}](${url})`;
+      const nextMd = cur ? `${cur}${cur.endsWith('\n') ? '' : '\n'}${mdImg}` : mdImg;
+      quickEditor.setMarkdown(nextMd);
+      quickBody = nextMd;
     }
-    if (!destroyed) render();
+    quickEditor.focus?.();
+    syncQuickDraftClass();
+  }
+
+  async function uploadAndInsertQuickFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.size > 0 && (!f.type || f.type.startsWith('image/')));
+    if (!files.length) return;
+    let okCount = 0;
+    for (const file of files) {
+      if (destroyed) return;
+      try {
+        const res = await uploadQuickImage(file);
+        if (destroyed || !res?.url) continue;
+        insertQuickImageIntoEditor(res.url, res.alt);
+        okCount++;
+      } catch {
+        // uploadQuickImage already reported the error toast
+      }
+    }
+    if (okCount > 0 && !destroyed) {
+      toast(`已插入 ${okCount} 张图片`, 'ok');
+    }
+  }
+
+  async function submitQuickNote() {
+    if (destroyed || quickSaving || quickUploadingCount > 0) return;
+    const rawMd = quickEditor && typeof quickEditor.getMarkdown === 'function' ? String(quickEditor.getMarkdown() || '') : quickBody;
+    const bodyText = rawMd.trim();
+    if (!bodyText) {
+      toast('请输入随手记内容或粘贴图片', 'warn');
+      quickEditor?.focus?.();
+      return;
+    }
+    quickSaving = true;
+    syncQuickComposerUi();
+    syncQuickDraftClass();
+    try {
+      await apiPost('/api/personal/notes', {
+        body: bodyText,
+        images: [],
+      });
+      quickBody = '';
+      if (quickEditor && typeof quickEditor.setMarkdown === 'function') {
+        quickEditor.setMarkdown('');
+      }
+      toast('已记入随手记', 'ok');
+      await refreshHomeNotesCount();
+    } catch (err) {
+      toast(err?.message || '保存随手记失败', 'danger');
+    } finally {
+      quickSaving = false;
+      if (!destroyed) {
+        const notesCard = hostEl.querySelector('#homeNotesCard');
+        if (notesCard && document.activeElement && notesCard.contains(document.activeElement)) {
+          try {
+            document.activeElement.blur();
+          } catch {
+            // ignore blur errors
+          }
+        }
+        syncQuickComposerUi();
+        syncQuickDraftClass();
+        syncNotesCountUi();
+      }
+    }
   }
 
   function getHomeStatusMeta(serviceId) {
@@ -410,553 +509,122 @@ export async function renderView(hostEl, ctx) {
     return vms;
   }
 
-  function render() {
-    if (destroyed) return;
-    const clk = formatClock();
-    const s = overview?.summary || {};
-    const alerts = Array.isArray(overview?.alerts) ? overview.alerts.slice(0, 3) : [];
-    const audits = Array.isArray(overview?.recentAudits) ? overview.recentAudits.slice(0, 2) : [];
-    const traffic24h = Array.isArray(overview?.trafficSeries?.h24)
-      ? overview.trafficSeries.h24
-      : Array.isArray(overview?.trafficSeries?.hours24)
-        ? overview.trafficSeries.hours24
-        : Array.isArray(overview?.traffic24h)
-          ? overview.traffic24h
-          : [];
-    const total24hDown = traffic24h.reduce((acc, p) => acc + Number(p.downloadBytes || p.downBytes || p.rxBytes || p.bytes || 0), 0);
-    const total24hUp = traffic24h.reduce((acc, p) => acc + Number(p.uploadBytes || p.upBytes || p.txBytes || 0), 0);
-
-    // Portal services (pinned only on Homepage — fixed-height paged grid, no category tabs)
-    const allPinned = (Array.isArray(portal?.services) ? portal.services : []).filter((item) => item.pinned !== false);
-    const filteredSvcs = allPinned;
-    const svcPages = Math.max(1, Math.ceil(filteredSvcs.length / HOME_SVC_PAGE_SIZE));
-    svcPage = Math.max(1, Math.min(svcPages, svcPage));
-    const pageSvcs = filteredSvcs.slice((svcPage - 1) * HOME_SVC_PAGE_SIZE, svcPage * HOME_SVC_PAGE_SIZE);
-
-    // PVE guests
-    const allVms = getAllVms();
-    const runningCount = allVms.filter((v) => v.status === 'running').length;
-    const filteredVms =
-      pveFilter === 'running'
-        ? allVms.filter((v) => v.status === 'running')
-        : pveFilter === 'stopped'
-          ? allVms.filter((v) => v.status !== 'running')
-          : allVms;
-    const pvePages = Math.max(1, Math.ceil(filteredVms.length / HOME_PVE_PAGE_SIZE));
-    pvePage = Math.max(1, Math.min(pvePages, pvePage));
-    const pageVms = filteredVms.slice((pvePage - 1) * HOME_PVE_PAGE_SIZE, pvePage * HOME_PVE_PAGE_SIZE);
-
-    const anomalyHits = Number(s.anomalyHits24h || 0);
-    const attackHits = Number(s.attackHits24h || 0);
-    const vpsOfflineCount =
-      Number.isFinite(Number(s.vpsTotal)) && Number.isFinite(Number(s.vpsOnline))
-        ? Math.max(0, Number(s.vpsTotal) - Number(s.vpsOnline))
-        : 0;
-    const hasDangerAlert = (Array.isArray(overview?.alerts) ? overview.alerts : []).some(
-      (a) => (a.severity || a.level) === 'danger' || (a.severity || a.level) === 'error'
-    );
-    const overallStatus =
-      vpsOfflineCount > 0 || hasDangerAlert
-        ? { label: vpsOfflineCount > 0 ? `离线 ${vpsOfflineCount} 节点` : '部分异常', dot: 'danger' }
-        : { label: '全网在线', dot: 'ok ping' };
-
-    const activeEl = document.activeElement;
-    const focusedQuickId =
-      activeEl && activeEl.id === 'homeQuickNoteBody' ? activeEl.id : null;
-    const selStart = focusedQuickId ? activeEl.selectionStart : null;
-    const selEnd = focusedQuickId ? activeEl.selectionEnd : null;
-
-    hostEl.innerHTML = `
-      <div class="home-page-stack">
-      <div class="home-bento">
-        <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards -->
-        <div class="home-col-left">
-          <!-- Card 1: Mascot Artwork + Frosted Clock Bar -->
-          <section class="home-art-card" aria-label="欢迎与时钟">
-            <img src="/portal-icons/mascot.webp" alt="Kuro Hub" />
-            <div class="home-art-bar">
-              <div>
-                <div class="home-art-clock" id="homeLiveClock">${esc(clk.time)}</div>
-                <div class="home-art-date" id="homeLiveDate">${esc(clk.date)}</div>
-              </div>
-              <div class="home-art-status">
-                <div style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">
-                  <span class="pulse-dot ${overallStatus.dot}"></span>
-                  <span>${esc(overallStatus.label)}</span>
-                </div>
-                <div class="mono" style="opacity:0.84;font-size:10.5px;">
-                  PVE ${runningCount}/${allVms.length} · 服务 ${allPinned.length}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Card 2: Network & Security Health (2x2 Pastel KPIs + 24h Sparkline) -->
-          <section class="bento-card home-health-card">
-            <div class="home-card-head">
-              <h2 class="home-card-title">网络与安全健康</h2>
-              <button type="button" class="btn btn-ghost btn-sm" data-home-nav="overview">总览 ›</button>
-            </div>
-            <div class="hw-grid">
-              <button type="button" class="hw-cell blue" data-home-nav="vps-sub">
-                <div class="hw-k">VPS 代理节点</div>
-                <div class="hw-v mono">${s.vpsOnline ?? '—'}/${s.vpsTotal ?? '—'}</div>
-              </button>
-              <button type="button" class="hw-cell purple" data-home-nav="mesh">
-                <div class="hw-k">私有组网 Mesh</div>
-                <div class="hw-v mono">${s.meshOnline ?? '—'}/${s.meshTotal ?? '—'}</div>
-                <div class="hw-s">${Number(s.meshPendingRoutes ?? s.pendingRoutes ?? 0) > 0 ? `${s.meshPendingRoutes ?? s.pendingRoutes} 条待审批` : '路由已同步'}</div>
-              </button>
-              <button type="button" class="hw-cell green" data-home-nav="openlucky">
-                <div class="hw-k">反代与证书</div>
-                <div class="hw-v mono">${s.proxyTotal ?? '—'}</div>
-                <div class="hw-s">TLS ${s.certTotal ?? s.certsTotal ?? 0} 张</div>
-              </button>
-              <button type="button" class="hw-cell amber" data-home-nav="logs">
-                <div class="hw-k">24h 安全与异常</div>
-                <div class="hw-v mono">${anomalyHits}</div>
-                <div class="hw-s">${attackHits > 0 ? `拦截攻击 ${attackHits} 次` : '运行平稳'}</div>
-              </button>
-            </div>
-            <div class="spark-strip">
-              <div style="min-width:0;">
-                <div style="font-size:11px;font-weight:600;color:var(--text-secondary);">24h 代理流量趋势</div>
-                <div class="mono muted home-traffic-vals" style="font-size:11px;margin-top:2px;">
-                  <span>↓ ${esc(fmtBytes(total24hDown))}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>↑ ${esc(fmtBytes(total24hUp))}</span>
-                </div>
-              </div>
-              ${renderDualSparkline(traffic24h)}
-            </div>
-          </section>
-
-          <!-- Card 3: Pending Alerts & Recent Activity -->
-          <section class="bento-card home-alerts-card">
-            <div class="home-card-head">
-              <h2 class="home-card-title">待处理与动态</h2>
-              <button type="button" class="btn btn-ghost btn-sm" data-home-nav="logs">全部 ›</button>
-            </div>
-            ${
-              alerts.length
-                ? alerts
-                    .map((al) => {
-                      const sev = al.severity || al.level || 'info';
-                      const tone = sev === 'danger' || sev === 'error' ? 'danger' : sev === 'warn' ? 'warn' : 'info';
-                      const targetView =
-                        al.targetView ||
-                        (al.module === 'vps' || al.module === 'vps-sub' || al.module === 'sub'
-                          ? 'vps-sub'
-                          : al.module === 'mesh'
-                            ? 'mesh'
-                            : al.module === 'openlucky'
-                              ? 'openlucky'
-                              : al.module === 'pve'
-                                ? 'pve'
-                                : 'logs');
-                      return `
-                        <button type="button" class="home-al-row" data-home-nav="${targetView}">
-                          <span class="pulse-dot ${tone}" style="margin-top:5px;"></span>
-                          <div style="min-width:0;flex:1;">
-                            <div style="font-size:12.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(al.title || al.message || '系统告警')}</div>
-                            <div class="muted" style="font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(al.detail || al.source || '')}</div>
-                          </div>
-                        </button>
-                      `;
-                    })
-                    .join('')
-                : `<div class="tonal-panel" style="padding:11px 12px;border-radius:13px;background:var(--ios-surface-low);border:1px solid var(--ios-divider);font-size:12px;color:var(--ok-text);display:flex;align-items:center;gap:8px;">
-                     <span class="pulse-dot ok"></span>
-                     <span>当前暂无待处理告警，各链路运行正常</span>
-                   </div>`
-            }
-            ${
-              audits.length
-                ? `<div style="margin-top:2px;display:flex;flex-direction:column;gap:6px;">
-                    ${audits
-                      .map((row) => {
-                        const pres = auditPresentation(row);
-                        return `
-                          <button type="button" class="home-al-row" data-home-nav="logs">
-                            <span class="badge badge-neutral" style="font-size:10px;padding:1px 7px;">动态</span>
-                            <div style="min-width:0;flex:1;">
-                              <div style="font-size:12px;font-weight:550;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pres.action)} · ${esc(pres.target)}</div>
-                              <div class="muted" style="font-size:10.5px;">${esc(fmtRelative(row.createdAt))}</div>
-                            </div>
-                          </button>
-                        `;
-                      })
-                      .join('')}
-                  </div>`
-                : ''
-            }
-          </section>
-        </div>
-
-        <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + Larger 6-Card PVE Monitor -->
-        <div class="home-col-right">
-          <div class="home-top-row">
-          <!-- Top Card Left: Pinned Services Grid (Fixed Height + Clean Pagination) -->
-          <section class="bento-card home-svc-card">
-            <div class="home-svc-head-row">
-              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                <h2 class="home-card-title">常用服务</h2>
-                <span class="badge badge-indigo mono">${allPinned.length}</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                <button type="button" class="btn btn-tonal btn-sm" data-home-nav="homepage">管理服务</button>
-              </div>
-            </div>
-
-            <div class="home-svc-body">
-            ${
-              pageSvcs.length
-                ? `<div class="home-svc-grid">
-                    ${pageSvcs
-                      .map((svc) => {
-                        const href = safeUrl(svc.href);
-                        const icon = safeUrl(svc.icon, { allowRelative: true });
-                        const host = normalizeDomainHost(svc.href);
-                        const gw = host ? gwByDomain.get(host) : null;
-                        const isGatewayProtected = Boolean(gw && gw.authMode === 'gateway' && gw.enabled);
-                        const stMeta = getHomeStatusMeta(svc.id);
-                        return `
-                          <a class="home-svc-tile" href="${esc(href || '#')}" target="_blank" rel="noopener noreferrer" title="${esc(svc.name)} · ${esc(svc.href)}${isGatewayProtected ? ' · 面板登录代理保护' : ''}">
-                            <span class="home-svc-icon-wrap">
-                              ${
-                                icon
-                                  ? `<img src="${esc(icon)}" alt="${esc(svc.name)}" loading="lazy" />`
-                                  : `<span class="home-svc-fallback">${esc((svc.name || '?').slice(0, 2))}</span>`
-                              }
-                              <span class="hp-status-dot is-home ${stMeta.cls}" data-home-status-dot="${esc(svc.id)}" title="${esc(stMeta.title)}" aria-label="${esc(stMeta.title)}"></span>
-                            </span>
-                            <div class="home-svc-meta">
-                              <div class="home-svc-name" style="display:flex;align-items:center;gap:4px;">
-                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(svc.name)}</span>
-                                ${isGatewayProtected ? `<span style="display:inline-flex;color:var(--ok-text);flex-shrink:0;" title="受 Kuro Hub 面板登录代理保护">${HOME_SVG_SHIELD}</span>` : ''}
-                              </div>
-                              <div class="home-svc-host mono">${esc(svc.description || extractHostLabel(svc.href))}</div>
-                            </div>
-                          </a>
-                        `;
-                      })
-                      .join('')}
-                  </div>`
-                : `<div class="empty-state" style="padding:20px 12px;">
-                    <div class="empty-state-title">暂无首页常用服务</div>
-                    <div class="empty-state-desc">前往「Homepage 管理」添加或从 OpenLucky 一键导入服务入口</div>
-                    <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px;" data-home-nav="homepage">前往管理</button>
-                  </div>`
-            }
-            </div>
-            <div class="home-svc-pager">
-              ${
-                svcPages > 1
-                  ? `<button type="button" class="home-pager-btn" data-svc-page="${svcPage - 1}" ${svcPage <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>
-                     <div class="home-pager-dots" role="tablist" aria-label="常用服务分页">
-                       ${Array.from({ length: svcPages }, (_, i) => {
-                         const p = i + 1;
-                         return `<button type="button" class="home-pager-dot ${p === svcPage ? 'active' : ''}" data-svc-page="${p}" aria-label="第 ${p} 页" title="第 ${p} 页"></button>`;
-                       }).join('')}
-                     </div>
-                     <span class="mono muted home-pager-num">${svcPage} / ${svcPages}</span>
-                     <button type="button" class="home-pager-btn" data-svc-page="${svcPage + 1}" ${svcPage >= svcPages ? 'disabled' : ''} aria-label="下一页">›</button>`
-                  : `<span class="mono muted home-pager-num">共 ${allPinned.length} 项服务</span>`
-              }
-            </div>
-          </section>
-
-          <!-- Top Card Right: 快速随手记（默认全幅罗小黑隐私封面，Hover / 聚焦 / 有草稿丝滑切换录入层） -->
-          <section
-            id="homeNotesCard"
-            class="bento-card home-notes-card is-cover-mode${isQuickDraftActive() ? ' is-draft-active' : ''}"
-            aria-label="快速随手记"
-          >
-            <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
-            <div class="home-notes-cover">
-              <img
-                src="/assets/bg-xiaohei-notes.jpg?v=20261205v9"
-                alt="快速随手记"
-                class="home-notes-cover-img"
-                loading="eager"
-              />
-              <div class="home-notes-cover-bar">
-                <div class="home-notes-cover-left">
-                  <span class="pulse-dot ok"></span>
-                  <span class="home-notes-cover-title">快速随手记</span>
-                  <span class="home-notes-cover-cnt mono">${notesTotal}</span>
-                </div>
-                <div class="home-notes-cover-right">
-                  <span class="home-notes-cover-hint">悬停记录</span>
-                  <button type="button" class="home-notes-cover-all" data-home-nav="notes">全部 ↗</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Composer Layer: Smoothly revealed on hover / focus-within / draft-active -->
-            <div class="home-notes-composer-layer">
-              <div class="home-notes-comp-head">
-                <div class="home-notes-head-left">
-                  <span class="pulse-dot ok"></span>
-                  <h2 class="home-card-title">随手记一笔</h2>
-                </div>
-                <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
-              </div>
-
-              <form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
-                <textarea
-                  id="homeQuickNoteBody"
-                  placeholder="输入文字或直接 Ctrl+V 粘贴文本 / 截图，支持 #标签…"
-                  autocomplete="off"
-                >${esc(quickBody)}</textarea>
-                ${
-                  quickImages.length
-                    ? `<div class="home-quick-thumbs">
-                        ${quickImages
-                          .map((rawUrl, idx) => {
-                            const src = safeUrl(rawUrl, { allowRelative: true });
-                            return `
-                              <div class="home-quick-thumb-chip">
-                                <img src="${esc(src)}" alt="已上传图片 ${idx + 1}" data-home-quick-preview="${idx}" />
-                                <button type="button" class="home-quick-thumb-remove" data-home-quick-remove="${idx}" aria-label="移除图片">×</button>
-                              </div>
-                            `;
-                          })
-                          .join('')}
-                      </div>`
-                    : ''
-                }
-                <div class="home-notes-compact-foot">
-                  <input id="homeQuickImgInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
-                  <button type="button" class="btn btn-tonal btn-sm" id="btnHomeQuickPickImg" ${quickUploading ? 'disabled' : ''}>
-                    ${quickUploading ? '上传中…' : `${HOME_SVG_IMAGE}<span>图片${quickImages.length ? ` (${quickImages.length})` : ''}</span>`}
-                  </button>
-                  <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote" ${quickSaving || quickUploading ? 'disabled' : ''}>
-                    ${quickSaving ? '发布中…' : '发布'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </section>
-          </div>
-
-          <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
-          <section class="bento-card home-pve-card">
-            <div class="home-card-head">
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <h2 class="home-card-title">PVE 虚拟机与容器</h2>
-                <span class="badge badge-ok mono">运行中 ${runningCount} / ${allVms.length}</span>
-                <div class="ios-segmented" role="tablist" aria-label="PVE 状态筛选">
-                  <button type="button" class="ios-seg-btn ${pveFilter === 'all' ? 'active' : ''}" data-pve-filter="all">全部 (${allVms.length})</button>
-                  <button type="button" class="ios-seg-btn ${pveFilter === 'running' ? 'active' : ''}" data-pve-filter="running">运行中 (${runningCount})</button>
-                  <button type="button" class="ios-seg-btn ${pveFilter === 'stopped' ? 'active' : ''}" data-pve-filter="stopped">已关机 (${allVms.length - runningCount})</button>
-                </div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;">
-                ${
-                  pvePages > 1
-                    ? `<div class="list-page-btns">
-                        <button type="button" class="list-page-btn" data-pve-page="${pvePage - 1}" ${pvePage <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>
-                        <span class="mono muted" style="font-size:11.5px;padding:0 5px;">${pvePage} / ${pvePages}</span>
-                        <button type="button" class="list-page-btn" data-pve-page="${pvePage + 1}" ${pvePage >= pvePages ? 'disabled' : ''} aria-label="下一页">›</button>
-                      </div>`
-                    : ''
-                }
-                <button type="button" class="btn btn-tonal btn-sm" data-home-nav="pve">全部控制 ›</button>
-              </div>
-            </div>
-
-            ${
-              pageVms.length
-                ? `<div class="home-pve-grid">
-                    ${pageVms
-                      .map((vm) => {
-                        const m = extractVmMetrics(vm);
-                        const isLxc = String(vm.type || '').toLowerCase() === 'lxc';
-                        const ip = (Array.isArray(vm.ips) && vm.ips.length ? vm.ips[0] : '') || vm.ipHint || vm.ip || '—';
-                        const uptimeSec = vm.uptimeSec ?? vm.uptime ?? 0;
-                        return `
-                          <article class="home-vm-box" data-open-pve-vm="${esc(vm.vmid)}">
-                            <div class="home-vm-head">
-                              <div class="home-vm-ident">
-                                <span class="vm-os-pill ${isLxc ? 'lxc' : 'qemu'} mono">${isLxc ? 'LXC' : 'VM'}</span>
-                                <div style="min-width:0;">
-                                  <div style="font-size:13px;font-weight:650;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(vm.name || `VM ${vm.vmid}`)}</div>
-                                  <div class="hn-hash-group" style="margin-top:3px;">
-                                    <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
-                                    <span class="hn-hash-label is-node is-sm">${esc(vm.node || vm._hostName || 'pve')}</span>
-                                  </div>
-                                </div>
-                              </div>
-                              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                                ${vm.protected ? `<span class="vm-prot-tag">保护</span>` : ''}
-                                <span class="pulse-dot ${m.running ? 'ok' : ''}" title="${m.running ? '运行中' : '已关机'}"></span>
-                              </div>
-                            </div>
-
-                            <div class="vm-rings-3">
-                              ${renderMiniRing(m.cpuPct, 'CPU', m.cpuSub)}
-                              ${renderMiniRing(m.memPct, '内存', m.memSub, m.memPct !== null && m.memPct >= 80 ? 'var(--warn)' : 'var(--indigo)', m.memTitle)}
-                              ${renderMiniRing(m.diskPct, m.diskLabel, m.diskSub, m.diskPct !== null && m.diskPct >= 85 ? 'var(--danger)' : 'var(--ok)', m.diskTitle)}
-                            </div>
-
-                            <div class="home-vm-foot">
-                              <span class="mono muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ip)} · ${esc(fmtUptimeCompact(uptimeSec))}</span>
-                              <button type="button" class="vm-quick-btn" data-pve-console="${esc(vm.vmid)}">${isLxc ? 'Shell' : 'VNC'}</button>
-                            </div>
-                          </article>
-                        `;
-                      })
-                      .join('')}
-                  </div>`
-                : `<div class="empty-state" style="padding:36px 16px;">
-                    <div class="empty-state-title">暂无匹配的 PVE 实例</div>
-                    <div class="empty-state-desc">前往「虚拟机 PVE」配置主机连接或切换筛选条件</div>
-                  </div>`
-            }
-          </section>
-        </div>
-      </div>
-      </div>
-    `;
-
-    if (focusedQuickId) {
-      const targetInput = hostEl.querySelector(`#${focusedQuickId}`);
-      if (targetInput) {
-        targetInput.focus({ preventScroll: true });
-        if (typeof selStart === 'number' && typeof selEnd === 'number') {
-          try {
-            targetInput.setSelectionRange(selStart, selEnd);
-          } catch {
-            // ignore selection errors
-          }
-        }
-      }
-    }
-
-    // Bind all interactions strictly via addEventListener (CSP-safe)
-    hostEl.querySelectorAll('[data-home-nav]').forEach((el) => {
+  function bindNavButtons(root) {
+    if (!root) return;
+    root.querySelectorAll('[data-home-nav]').forEach((el) => {
       el.addEventListener('click', () => {
         ctx.navigate(el.getAttribute('data-home-nav'));
       });
     });
+  }
 
-    hostEl.querySelectorAll('[data-svc-group]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeGroupId = btn.getAttribute('data-svc-group') || 'all';
-        svcPage = 1;
-        render();
-      });
-    });
+  function ensureShell() {
+    if (shellMounted || destroyed) return;
+    hostEl.innerHTML = `
+      <div class="home-page-stack">
+      <div class="home-bento">
+        <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards -->
+        <div class="home-col-left" id="homeColLeft"></div>
 
-    hostEl.querySelectorAll('[data-svc-page]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        svcPage = Number(btn.getAttribute('data-svc-page')) || 1;
-        render();
-      });
-    });
+        <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + Larger 6-Card PVE Monitor -->
+        <div class="home-col-right">
+          <div class="home-top-row">
+            <!-- Top Card Left: Pinned Services Grid (Fixed Height + Clean Pagination) -->
+            <section class="bento-card home-svc-card" id="homeSvcCard"></section>
 
-    hostEl.querySelectorAll('[data-pve-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        pveFilter = btn.getAttribute('data-pve-filter') || 'all';
-        pvePage = 1;
-        render();
-      });
-    });
+            <!-- Top Card Right: 快速随手记（默认全幅罗小黑隐私封面，Hover / 聚焦 / 有草稿丝滑切换录入层） -->
+            <section
+              id="homeNotesCard"
+              class="bento-card home-notes-card is-cover-mode${isQuickDraftActive() ? ' is-draft-active' : ''}"
+              aria-label="快速随手记"
+            >
+              <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
+              <div class="home-notes-cover">
+                <img
+                  src="/assets/bg-xiaohei-notes.jpg?v=20261205v9"
+                  alt="快速随手记"
+                  class="home-notes-cover-img"
+                  loading="eager"
+                />
+                <div class="home-notes-cover-bar">
+                  <div class="home-notes-cover-left">
+                    <span class="pulse-dot ok"></span>
+                    <span class="home-notes-cover-title">快速随手记</span>
+                    <span class="home-notes-cover-cnt mono" id="homeNotesCoverCnt">${notesTotal}</span>
+                  </div>
+                  <div class="home-notes-cover-right">
+                    <span class="home-notes-cover-hint">悬停记录</span>
+                    <button type="button" class="home-notes-cover-all" data-home-nav="notes">全部 ↗</button>
+                  </div>
+                </div>
+              </div>
 
-    hostEl.querySelectorAll('[data-pve-page]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        pvePage = Number(btn.getAttribute('data-pve-page')) || 1;
-        render();
-      });
-    });
+              <!-- Composer Layer: Smoothly revealed on hover / focus-within / draft-active -->
+              <div class="home-notes-composer-layer">
+                <div class="home-notes-comp-head">
+                  <div class="home-notes-head-left">
+                    <span class="pulse-dot ok"></span>
+                    <h2 class="home-card-title">随手记一笔</h2>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
+                </div>
 
-    hostEl.querySelectorAll('[data-pve-console]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const vmid = btn.getAttribute('data-pve-console');
-        try {
-          sessionStorage.setItem('homenet.pveIntent', JSON.stringify({ action: 'console', vmid: Number(vmid) || vmid, ts: Date.now() }));
-        } catch {}
-        ctx.navigate('pve', { vmid, openConsole: true });
-      });
-    });
+                <form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
+                  <div class="home-note-rich-host" id="homeNoteRichHost"></div>
+                  <div class="home-notes-compact-foot">
+                    <button type="button" class="btn btn-tonal btn-sm" id="btnHomeQuickPickImg">
+                      ${HOME_SVG_IMAGE}<span>图片</span>
+                    </button>
+                    <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote">
+                      发布
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </section>
+          </div>
 
-    hostEl.querySelectorAll('.home-svc-tile img').forEach((img) => {
-      img.addEventListener('error', () => {
-        const fb = document.createElement('span');
-        fb.className = 'home-svc-fallback';
-        fb.textContent = (img.alt || '?').slice(0, 2);
-        img.replaceWith(fb);
-      });
-    });
+          <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
+          <section class="bento-card home-pve-card" id="homePveCard"></section>
+        </div>
+      </div>
+      </div>
+    `;
+    shellMounted = true;
 
-    hostEl.querySelectorAll('[data-open-pve-vm]').forEach((card) => {
-      card.addEventListener('click', () => {
-        const vmid = card.getAttribute('data-open-pve-vm');
-        try {
-          sessionStorage.setItem('homenet.pveIntent', JSON.stringify({ action: 'detail', vmid: Number(vmid) || vmid, ts: Date.now() }));
-        } catch {}
-        ctx.navigate('pve', { vmid });
-      });
-    });
-
-    // Home cover-reveal quick-note interactions (text & image paste, drag-drop, zero-blur input)
     const notesCard = hostEl.querySelector('#homeNotesCard');
     const quickForm = hostEl.querySelector('#homeNotesQuickForm');
-    const quickTa = hostEl.querySelector('#homeQuickNoteBody');
-    const quickImgInput = hostEl.querySelector('#homeQuickImgInput');
+    const richHost = hostEl.querySelector('#homeNoteRichHost');
 
-    const extractClipboardImages = (clipboardData) => {
-      if (!clipboardData) return [];
-      const seen = new Set();
-      const out = [];
-      const pushUnique = (file) => {
-        if (!file || !file.size || (file.type && !file.type.startsWith('image/'))) return;
-        const key = `${file.name || ''}:${file.size}:${file.type || ''}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        out.push(file);
-      };
-      for (const it of Array.from(clipboardData.items || [])) {
-        if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
-          pushUnique(it.getAsFile());
-        }
-      }
-      for (const f of Array.from(clipboardData.files || [])) {
-        if (f && f.type && f.type.startsWith('image/')) {
-          pushUnique(f);
-        }
-      }
-      return out;
-    };
+    bindNavButtons(notesCard);
 
-    quickTa?.addEventListener('input', (e) => {
-      quickBody = e.target.value;
-      syncQuickDraftClass();
-    });
-    quickTa?.addEventListener('keydown', (e) => {
-      const isIme = e.isComposing || e.keyCode === 229;
-      if (isIme) return;
-      if (((e.ctrlKey || e.metaKey) && e.key === 'Enter') || (e.key === 'Enter' && !e.shiftKey)) {
-        e.preventDefault();
-        quickForm?.requestSubmit?.();
-      } else if (e.key === 'Escape' && !isQuickDraftActive()) {
-        quickTa.blur();
-      }
+    if (richHost) {
+      quickEditor = createKuroRichEditor(richHost, {
+        compact: true,
+        initialMarkdown: quickBody,
+        placeholder: '输入文字、键入 / 插入标题/表格/待办/代码，或直接 Ctrl+V 粘贴截图，支持 #标签…',
+        onChange: (md) => {
+          quickBody = String(md || '');
+          syncQuickDraftClass();
+        },
+        onSubmit: () => {
+          submitQuickNote();
+        },
+        onUploadImage: (file) => uploadQuickImage(file),
+      });
+    }
+
+    hostEl.querySelector('#btnHomeQuickPickImg')?.addEventListener('click', () => {
+      if (quickUploadingCount > 0 || quickSaving) return;
+      quickEditor?.triggerImagePick?.();
     });
 
-    // Single paste listener on the whole card handles focused textarea paste (text + images)
-    notesCard?.addEventListener('paste', (e) => {
-      const imgFiles = extractClipboardImages(e.clipboardData);
-      if (!imgFiles.length) return; // Keep native plain-text paste 100% untouched
-      const plainText = String(e.clipboardData?.getData?.('text/plain') || '');
-      if (!plainText) {
-        e.preventDefault();
-      }
-      uploadQuickFiles(imgFiles);
+    quickForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitQuickNote();
     });
 
+    // Cover-reveal dragover highlight + fallback drop handler when dropped outside the rich editor
     let dragDepth = 0;
     notesCard?.addEventListener('dragenter', (e) => {
       if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
@@ -973,78 +641,435 @@ export async function renderView(hostEl, ctx) {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) notesCard.classList.remove('is-dragover');
     });
+    notesCard?.addEventListener(
+      'drop',
+      () => {
+        dragDepth = 0;
+        notesCard.classList.remove('is-dragover');
+      },
+      true
+    );
     notesCard?.addEventListener('drop', (e) => {
+      if (e.defaultPrevented || (richHost && richHost.contains(e.target))) return;
+      if (!e.dataTransfer?.files?.length) return;
       e.preventDefault();
-      dragDepth = 0;
-      notesCard.classList.remove('is-dragover');
-      if (e.dataTransfer?.files?.length) {
-        uploadQuickFiles(e.dataTransfer.files);
+      uploadAndInsertQuickFiles(e.dataTransfer.files);
+    });
+
+    syncQuickComposerUi();
+    syncNotesCountUi();
+    syncQuickDraftClass();
+  }
+
+  function renderLeftCol() {
+    if (destroyed) return;
+    const colLeft = hostEl.querySelector('#homeColLeft');
+    if (!colLeft) return;
+
+    const clk = formatClock();
+    const s = overview?.summary || {};
+    const alerts = Array.isArray(overview?.alerts) ? overview.alerts.slice(0, 3) : [];
+    const audits = Array.isArray(overview?.recentAudits) ? overview.recentAudits.slice(0, 2) : [];
+    const traffic24h = Array.isArray(overview?.trafficSeries?.h24)
+      ? overview.trafficSeries.h24
+      : Array.isArray(overview?.trafficSeries?.hours24)
+        ? overview.trafficSeries.hours24
+        : Array.isArray(overview?.traffic24h)
+          ? overview.traffic24h
+          : [];
+    const total24hDown = traffic24h.reduce((acc, p) => acc + Number(p.downloadBytes || p.downBytes || p.rxBytes || p.bytes || 0), 0);
+    const total24hUp = traffic24h.reduce((acc, p) => acc + Number(p.uploadBytes || p.upBytes || p.txBytes || 0), 0);
+
+    const allPinned = (Array.isArray(portal?.services) ? portal.services : []).filter((item) => item.pinned !== false);
+    const allVms = getAllVms();
+    const runningCount = allVms.filter((v) => v.status === 'running').length;
+
+    const anomalyHits = Number(s.anomalyHits24h || 0);
+    const attackHits = Number(s.attackHits24h || 0);
+    const vpsOfflineCount =
+      Number.isFinite(Number(s.vpsTotal)) && Number.isFinite(Number(s.vpsOnline))
+        ? Math.max(0, Number(s.vpsTotal) - Number(s.vpsOnline))
+        : 0;
+    const hasDangerAlert = (Array.isArray(overview?.alerts) ? overview.alerts : []).some(
+      (a) => (a.severity || a.level) === 'danger' || (a.severity || a.level) === 'error'
+    );
+    const overallStatus =
+      vpsOfflineCount > 0 || hasDangerAlert
+        ? { label: vpsOfflineCount > 0 ? `离线 ${vpsOfflineCount} 节点` : '部分异常', dot: 'danger' }
+        : { label: '全网在线', dot: 'ok ping' };
+
+    colLeft.innerHTML = `
+      <!-- Card 1: Mascot Artwork + Frosted Clock Bar -->
+      <section class="home-art-card" aria-label="欢迎与时钟">
+        <img src="/portal-icons/mascot.webp" alt="Kuro Hub" />
+        <div class="home-art-bar">
+          <div>
+            <div class="home-art-clock" id="homeLiveClock">${esc(clk.time)}</div>
+            <div class="home-art-date" id="homeLiveDate">${esc(clk.date)}</div>
+          </div>
+          <div class="home-art-status">
+            <div style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">
+              <span class="pulse-dot ${overallStatus.dot}"></span>
+              <span>${esc(overallStatus.label)}</span>
+            </div>
+            <div class="mono" style="opacity:0.84;font-size:10.5px;">
+              PVE ${runningCount}/${allVms.length} · 服务 ${allPinned.length}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 2: Network & Security Health (2x2 Pastel KPIs + 24h Sparkline) -->
+      <section class="bento-card home-health-card">
+        <div class="home-card-head">
+          <h2 class="home-card-title">网络与安全健康</h2>
+          <button type="button" class="btn btn-ghost btn-sm" data-home-nav="overview">总览 ›</button>
+        </div>
+        <div class="hw-grid">
+          <button type="button" class="hw-cell blue" data-home-nav="vps-sub">
+            <div class="hw-k">VPS 代理节点</div>
+            <div class="hw-v mono">${s.vpsOnline ?? '—'}/${s.vpsTotal ?? '—'}</div>
+          </button>
+          <button type="button" class="hw-cell purple" data-home-nav="mesh">
+            <div class="hw-k">私有组网 Mesh</div>
+            <div class="hw-v mono">${s.meshOnline ?? '—'}/${s.meshTotal ?? '—'}</div>
+            <div class="hw-s">${Number(s.meshPendingRoutes ?? s.pendingRoutes ?? 0) > 0 ? `${s.meshPendingRoutes ?? s.pendingRoutes} 条待审批` : '路由已同步'}</div>
+          </button>
+          <button type="button" class="hw-cell green" data-home-nav="openlucky">
+            <div class="hw-k">反代与证书</div>
+            <div class="hw-v mono">${s.proxyTotal ?? '—'}</div>
+            <div class="hw-s">TLS ${s.certTotal ?? s.certsTotal ?? 0} 张</div>
+          </button>
+          <button type="button" class="hw-cell amber" data-home-nav="logs">
+            <div class="hw-k">24h 安全与异常</div>
+            <div class="hw-v mono">${anomalyHits}</div>
+            <div class="hw-s">${attackHits > 0 ? `拦截攻击 ${attackHits} 次` : '运行平稳'}</div>
+          </button>
+        </div>
+        <div class="spark-strip">
+          <div style="min-width:0;">
+            <div style="font-size:11px;font-weight:600;color:var(--text-secondary);">24h 代理流量趋势</div>
+            <div class="mono muted home-traffic-vals" style="font-size:11px;margin-top:2px;">
+              <span>↓ ${esc(fmtBytes(total24hDown))}</span>
+              <span aria-hidden="true">·</span>
+              <span>↑ ${esc(fmtBytes(total24hUp))}</span>
+            </div>
+          </div>
+          ${renderDualSparkline(traffic24h)}
+        </div>
+      </section>
+
+      <!-- Card 3: Pending Alerts & Recent Activity -->
+      <section class="bento-card home-alerts-card">
+        <div class="home-card-head">
+          <h2 class="home-card-title">待处理与动态</h2>
+          <button type="button" class="btn btn-ghost btn-sm" data-home-nav="logs">全部 ›</button>
+        </div>
+        ${
+          alerts.length
+            ? alerts
+                .map((al) => {
+                  const sev = al.severity || al.level || 'info';
+                  const tone = sev === 'danger' || sev === 'error' ? 'danger' : sev === 'warn' ? 'warn' : 'info';
+                  const targetView =
+                    al.targetView ||
+                    (al.module === 'vps' || al.module === 'vps-sub' || al.module === 'sub'
+                      ? 'vps-sub'
+                      : al.module === 'mesh'
+                        ? 'mesh'
+                        : al.module === 'openlucky'
+                          ? 'openlucky'
+                          : al.module === 'pve'
+                            ? 'pve'
+                            : 'logs');
+                  return `
+                    <button type="button" class="home-al-row" data-home-nav="${targetView}">
+                      <span class="pulse-dot ${tone}" style="margin-top:5px;"></span>
+                      <div style="min-width:0;flex:1;">
+                        <div style="font-size:12.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(al.title || al.message || '系统告警')}</div>
+                        <div class="muted" style="font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(al.detail || al.source || '')}</div>
+                      </div>
+                    </button>
+                  `;
+                })
+                .join('')
+            : `<div class="tonal-panel" style="padding:11px 12px;border-radius:13px;background:var(--ios-surface-low);border:1px solid var(--ios-divider);font-size:12px;color:var(--ok-text);display:flex;align-items:center;gap:8px;">
+                 <span class="pulse-dot ok"></span>
+                 <span>当前暂无待处理告警，各链路运行正常</span>
+               </div>`
+        }
+        ${
+          audits.length
+            ? `<div style="margin-top:2px;display:flex;flex-direction:column;gap:6px;">
+                ${audits
+                  .map((row) => {
+                    const pres = auditPresentation(row);
+                    return `
+                      <button type="button" class="home-al-row" data-home-nav="logs">
+                        <span class="badge badge-neutral" style="font-size:10px;padding:1px 7px;">动态</span>
+                        <div style="min-width:0;flex:1;">
+                          <div style="font-size:12px;font-weight:550;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pres.action)} · ${esc(pres.target)}</div>
+                          <div class="muted" style="font-size:10.5px;">${esc(fmtRelative(row.createdAt))}</div>
+                        </div>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+            : ''
+        }
+      </section>
+    `;
+
+    bindNavButtons(colLeft);
+  }
+
+  function renderSvcCard() {
+    if (destroyed) return;
+    const svcCard = hostEl.querySelector('#homeSvcCard');
+    if (!svcCard) return;
+
+    // Portal services (pinned only on Homepage — fixed-height paged grid, no category tabs)
+    const allPinned = (Array.isArray(portal?.services) ? portal.services : []).filter((item) => item.pinned !== false);
+    const filteredSvcs = allPinned;
+    const svcPages = Math.max(1, Math.ceil(filteredSvcs.length / HOME_SVC_PAGE_SIZE));
+    svcPage = Math.max(1, Math.min(svcPages, svcPage));
+    const pageSvcs = filteredSvcs.slice((svcPage - 1) * HOME_SVC_PAGE_SIZE, svcPage * HOME_SVC_PAGE_SIZE);
+
+    svcCard.innerHTML = `
+      <div class="home-svc-head-row">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <h2 class="home-card-title">常用服务</h2>
+          <span class="badge badge-indigo mono">${allPinned.length}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button type="button" class="btn btn-tonal btn-sm" data-home-nav="homepage">管理服务</button>
+        </div>
+      </div>
+
+      <div class="home-svc-body">
+      ${
+        pageSvcs.length
+          ? `<div class="home-svc-grid">
+              ${pageSvcs
+                .map((svc) => {
+                  const href = safeUrl(svc.href);
+                  const icon = safeUrl(svc.icon, { allowRelative: true });
+                  const host = normalizeDomainHost(svc.href);
+                  const gw = host ? gwByDomain.get(host) : null;
+                  const isGatewayProtected = Boolean(gw && gw.authMode === 'gateway' && gw.enabled);
+                  const stMeta = getHomeStatusMeta(svc.id);
+                  return `
+                    <a class="home-svc-tile" href="${esc(href || '#')}" target="_blank" rel="noopener noreferrer" title="${esc(svc.name)} · ${esc(svc.href)}${isGatewayProtected ? ' · 面板登录代理保护' : ''}">
+                      <span class="home-svc-icon-wrap">
+                        ${
+                          icon
+                            ? `<img src="${esc(icon)}" alt="${esc(svc.name)}" loading="lazy" />`
+                            : `<span class="home-svc-fallback">${esc((svc.name || '?').slice(0, 2))}</span>`
+                        }
+                        <span class="hp-status-dot is-home ${stMeta.cls}" data-home-status-dot="${esc(svc.id)}" title="${esc(stMeta.title)}" aria-label="${esc(stMeta.title)}"></span>
+                      </span>
+                      <div class="home-svc-meta">
+                        <div class="home-svc-name" style="display:flex;align-items:center;gap:4px;">
+                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(svc.name)}</span>
+                          ${isGatewayProtected ? `<span style="display:inline-flex;color:var(--ok-text);flex-shrink:0;" title="受 Kuro Hub 面板登录代理保护">${HOME_SVG_SHIELD}</span>` : ''}
+                        </div>
+                        <div class="home-svc-host mono">${esc(svc.description || extractHostLabel(svc.href))}</div>
+                      </div>
+                    </a>
+                  `;
+                })
+                .join('')}
+            </div>`
+          : `<div class="empty-state" style="padding:20px 12px;">
+              <div class="empty-state-title">暂无首页常用服务</div>
+              <div class="empty-state-desc">前往「Homepage 管理」添加或从 OpenLucky 一键导入服务入口</div>
+              <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px;" data-home-nav="homepage">前往管理</button>
+            </div>`
       }
-    });
+      </div>
+      <div class="home-svc-pager">
+        ${
+          svcPages > 1
+            ? `<button type="button" class="home-pager-btn" data-svc-page="${svcPage - 1}" ${svcPage <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>
+               <div class="home-pager-dots" role="tablist" aria-label="常用服务分页">
+                 ${Array.from({ length: svcPages }, (_, i) => {
+                   const p = i + 1;
+                   return `<button type="button" class="home-pager-dot ${p === svcPage ? 'active' : ''}" data-svc-page="${p}" aria-label="第 ${p} 页" title="第 ${p} 页"></button>`;
+                 }).join('')}
+               </div>
+               <span class="mono muted home-pager-num">${svcPage} / ${svcPages}</span>
+               <button type="button" class="home-pager-btn" data-svc-page="${svcPage + 1}" ${svcPage >= svcPages ? 'disabled' : ''} aria-label="下一页">›</button>`
+            : `<span class="mono muted home-pager-num">共 ${allPinned.length} 项服务</span>`
+        }
+      </div>
+    `;
 
-    hostEl.querySelector('#btnHomeQuickPickImg')?.addEventListener('click', () => {
-      if (quickUploading) return;
-      if (quickImages.length >= HOME_QUICK_MAX_IMAGES) {
-        toast(`最多只能附带 ${HOME_QUICK_MAX_IMAGES} 张图片`, 'warn');
-        return;
-      }
-      quickImgInput?.click();
-    });
+    bindNavButtons(svcCard);
 
-    quickImgInput?.addEventListener('change', () => {
-      const files = quickImgInput.files;
-      quickImgInput.value = '';
-      uploadQuickFiles(files);
-    });
-
-    hostEl.querySelectorAll('[data-home-quick-remove]').forEach((btn) => {
+    svcCard.querySelectorAll('[data-svc-group]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const idx = Number(btn.getAttribute('data-home-quick-remove'));
-        if (Number.isInteger(idx) && idx >= 0) {
-          quickImages.splice(idx, 1);
-          render();
-        }
+        activeGroupId = btn.getAttribute('data-svc-group') || 'all';
+        svcPage = 1;
+        renderSvcCard();
       });
     });
 
-    hostEl.querySelectorAll('[data-home-quick-preview]').forEach((img) => {
-      img.addEventListener('click', () => {
-        openImageLightbox(quickImages, Number(img.getAttribute('data-home-quick-preview')) || 0);
+    svcCard.querySelectorAll('[data-svc-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        svcPage = Number(btn.getAttribute('data-svc-page')) || 1;
+        renderSvcCard();
       });
     });
 
-    quickForm?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (quickSaving || quickUploading) return;
-      const bodyText = quickBody.trim();
-      if (!bodyText && quickImages.length === 0) {
-        toast('请输入随手记内容或粘贴图片', 'warn');
-        hostEl.querySelector('#homeQuickNoteBody')?.focus();
-        return;
-      }
-      quickSaving = true;
-      render();
-      try {
-        await apiPost('/api/personal/notes', {
-          body: bodyText,
-          images: quickImages.slice(),
-        });
-        quickBody = '';
-        quickImages = [];
-        toast('已记入随手记', 'ok');
-        await refreshHomeNotesCount();
-      } catch (err) {
-        toast(err?.message || '保存随手记失败', 'danger');
-      } finally {
-        quickSaving = false;
-        if (!destroyed) {
-          if (document.activeElement === hostEl.querySelector('#homeQuickNoteBody')) {
-            document.activeElement.blur();
+    svcCard.querySelectorAll('.home-svc-tile img').forEach((img) => {
+      img.addEventListener('error', () => {
+        const fb = document.createElement('span');
+        fb.className = 'home-svc-fallback';
+        fb.textContent = (img.alt || '?').slice(0, 2);
+        img.replaceWith(fb);
+      });
+    });
+  }
+
+  function renderPveCard() {
+    if (destroyed) return;
+    const pveCard = hostEl.querySelector('#homePveCard');
+    if (!pveCard) return;
+
+    const allVms = getAllVms();
+    const runningCount = allVms.filter((v) => v.status === 'running').length;
+    const filteredVms =
+      pveFilter === 'running'
+        ? allVms.filter((v) => v.status === 'running')
+        : pveFilter === 'stopped'
+          ? allVms.filter((v) => v.status !== 'running')
+          : allVms;
+    const pvePages = Math.max(1, Math.ceil(filteredVms.length / HOME_PVE_PAGE_SIZE));
+    pvePage = Math.max(1, Math.min(pvePages, pvePage));
+    const pageVms = filteredVms.slice((pvePage - 1) * HOME_PVE_PAGE_SIZE, pvePage * HOME_PVE_PAGE_SIZE);
+
+    pveCard.innerHTML = `
+      <div class="home-card-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2 class="home-card-title">PVE 虚拟机与容器</h2>
+          <span class="badge badge-ok mono">运行中 ${runningCount} / ${allVms.length}</span>
+          <div class="ios-segmented" role="tablist" aria-label="PVE 状态筛选">
+            <button type="button" class="ios-seg-btn ${pveFilter === 'all' ? 'active' : ''}" data-pve-filter="all">全部 (${allVms.length})</button>
+            <button type="button" class="ios-seg-btn ${pveFilter === 'running' ? 'active' : ''}" data-pve-filter="running">运行中 (${runningCount})</button>
+            <button type="button" class="ios-seg-btn ${pveFilter === 'stopped' ? 'active' : ''}" data-pve-filter="stopped">已关机 (${allVms.length - runningCount})</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${
+            pvePages > 1
+              ? `<div class="list-page-btns">
+                  <button type="button" class="list-page-btn" data-pve-page="${pvePage - 1}" ${pvePage <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>
+                  <span class="mono muted" style="font-size:11.5px;padding:0 5px;">${pvePage} / ${pvePages}</span>
+                  <button type="button" class="list-page-btn" data-pve-page="${pvePage + 1}" ${pvePage >= pvePages ? 'disabled' : ''} aria-label="下一页">›</button>
+                </div>`
+              : ''
           }
-          render();
-        }
+          <button type="button" class="btn btn-tonal btn-sm" data-home-nav="pve">全部控制 ›</button>
+        </div>
+      </div>
+
+      ${
+        pageVms.length
+          ? `<div class="home-pve-grid">
+              ${pageVms
+                .map((vm) => {
+                  const m = extractVmMetrics(vm);
+                  const isLxc = String(vm.type || '').toLowerCase() === 'lxc';
+                  const ip = (Array.isArray(vm.ips) && vm.ips.length ? vm.ips[0] : '') || vm.ipHint || vm.ip || '—';
+                  const uptimeSec = vm.uptimeSec ?? vm.uptime ?? 0;
+                  return `
+                    <article class="home-vm-box" data-open-pve-vm="${esc(vm.vmid)}">
+                      <div class="home-vm-head">
+                        <div class="home-vm-ident">
+                          <span class="vm-os-pill ${isLxc ? 'lxc' : 'qemu'} mono">${isLxc ? 'LXC' : 'VM'}</span>
+                          <div style="min-width:0;">
+                            <div style="font-size:13px;font-weight:650;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(vm.name || `VM ${vm.vmid}`)}</div>
+                            <div class="hn-hash-group" style="margin-top:3px;">
+                              <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
+                              <span class="hn-hash-label is-node is-sm">${esc(vm.node || vm._hostName || 'pve')}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                          ${vm.protected ? `<span class="vm-prot-tag">保护</span>` : ''}
+                          <span class="pulse-dot ${m.running ? 'ok' : ''}" title="${m.running ? '运行中' : '已关机'}"></span>
+                        </div>
+                      </div>
+
+                      <div class="vm-rings-3">
+                        ${renderMiniRing(m.cpuPct, 'CPU', m.cpuSub)}
+                        ${renderMiniRing(m.memPct, '内存', m.memSub, m.memPct !== null && m.memPct >= 80 ? 'var(--warn)' : 'var(--indigo)', m.memTitle)}
+                        ${renderMiniRing(m.diskPct, m.diskLabel, m.diskSub, m.diskPct !== null && m.diskPct >= 85 ? 'var(--danger)' : 'var(--ok)', m.diskTitle)}
+                      </div>
+
+                      <div class="home-vm-foot">
+                        <span class="mono muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ip)} · ${esc(fmtUptimeCompact(uptimeSec))}</span>
+                        <button type="button" class="vm-quick-btn" data-pve-console="${esc(vm.vmid)}">${isLxc ? 'Shell' : 'VNC'}</button>
+                      </div>
+                    </article>
+                  `;
+                })
+                .join('')}
+            </div>`
+          : `<div class="empty-state" style="padding:36px 16px;">
+              <div class="empty-state-title">暂无匹配的 PVE 实例</div>
+              <div class="empty-state-desc">前往「虚拟机 PVE」配置主机连接或切换筛选条件</div>
+            </div>`
       }
+    `;
+
+    bindNavButtons(pveCard);
+
+    pveCard.querySelectorAll('[data-pve-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pveFilter = btn.getAttribute('data-pve-filter') || 'all';
+        pvePage = 1;
+        renderPveCard();
+      });
     });
+
+    pveCard.querySelectorAll('[data-pve-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pvePage = Number(btn.getAttribute('data-pve-page')) || 1;
+        renderPveCard();
+      });
+    });
+
+    pveCard.querySelectorAll('[data-pve-console]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const vmid = btn.getAttribute('data-pve-console');
+        try {
+          sessionStorage.setItem('homenet.pveIntent', JSON.stringify({ action: 'console', vmid: Number(vmid) || vmid, ts: Date.now() }));
+        } catch {}
+        ctx.navigate('pve', { vmid, openConsole: true });
+      });
+    });
+
+    pveCard.querySelectorAll('[data-open-pve-vm]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const vmid = card.getAttribute('data-open-pve-vm');
+        try {
+          sessionStorage.setItem('homenet.pveIntent', JSON.stringify({ action: 'detail', vmid: Number(vmid) || vmid, ts: Date.now() }));
+        } catch {}
+        ctx.navigate('pve', { vmid });
+      });
+    });
+  }
+
+  function render() {
+    if (destroyed) return;
+    ensureShell();
+    renderLeftCol();
+    renderSvcCard();
+    renderPveCard();
+    syncNotesCountUi();
   }
 
   await loadAll();
@@ -1059,7 +1084,7 @@ export async function renderView(hostEl, ctx) {
     if (dEl) dEl.textContent = clk.date;
   }, 15000);
 
-  // Foreground 8s / background 30s PVE telemetry polling
+  // Foreground 8s / background 30s PVE telemetry polling (never touches #homeNotesCard / rich editor)
   const poller = createPollingLoop({
     foregroundMs: 8000,
     backgroundMs: 30000,
@@ -1068,7 +1093,9 @@ export async function renderView(hostEl, ctx) {
       if (destroyed || !next) return;
       pveData = next;
       if (next.summary) ctx.store.set({ pveSummary: next.summary });
-      render();
+      ensureShell();
+      renderLeftCol();
+      renderPveCard();
     },
     onError: () => {
       // silent background refresh error
@@ -1077,12 +1104,14 @@ export async function renderView(hostEl, ctx) {
   poller.start({ immediate: false });
 
   // Zero-click hover paste: when hovering over the revealed notes card without focusing another input,
-  // pressing Ctrl+V directly pastes text and/or clipboard screenshots into the quick note.
+  // pressing Ctrl+V directly pastes text and/or clipboard screenshots into the rich quick note editor.
   const onDocHoverPaste = (e) => {
     if (destroyed) return;
     const card = hostEl.querySelector('#homeNotesCard');
-    if (!card || card.contains(e.target)) return;
-    if (!card.matches(':hover')) return;
+    if (!card) return;
+    const richHost = hostEl.querySelector('#homeNoteRichHost');
+    if (richHost && richHost.contains(e.target)) return;
+    if (!card.matches(':hover') && !card.contains(e.target)) return;
     const ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
       return;
@@ -1107,17 +1136,16 @@ export async function renderView(hostEl, ctx) {
     const plainText = String(cd.getData?.('text/plain') || '');
     if (!imgFiles.length && !plainText) return;
     e.preventDefault();
-    if (plainText) {
-      quickBody = quickBody ? `${quickBody}${quickBody.endsWith('\n') ? '' : '\n'}${plainText}` : plainText;
-      const ta = hostEl.querySelector('#homeQuickNoteBody');
-      if (ta) {
-        ta.value = quickBody;
-        ta.focus({ preventScroll: true });
-      }
+    if (plainText && quickEditor) {
+      const cur = typeof quickEditor.getMarkdown === 'function' ? String(quickEditor.getMarkdown() || '') : quickBody;
+      const nextMd = cur ? `${cur}${cur.endsWith('\n') ? '' : '\n'}${plainText}` : plainText;
+      quickEditor.setMarkdown?.(nextMd);
+      quickBody = nextMd;
+      quickEditor.focus?.();
       syncQuickDraftClass();
     }
     if (imgFiles.length) {
-      uploadQuickFiles(imgFiles);
+      uploadAndInsertQuickFiles(imgFiles);
     }
   };
   document.addEventListener('paste', onDocHoverPaste);
@@ -1127,5 +1155,13 @@ export async function renderView(hostEl, ctx) {
     document.removeEventListener('paste', onDocHoverPaste);
     clearInterval(clockTimer);
     poller.stop();
+    if (quickEditor) {
+      try {
+        quickEditor.destroy?.();
+      } catch {
+        // ignore teardown errors
+      }
+      quickEditor = null;
+    }
   };
 }

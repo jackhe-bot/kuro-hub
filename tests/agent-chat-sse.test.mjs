@@ -466,6 +466,291 @@ test('DshAdapter.chatCompletionViaGateway streams SSE chunks via onDelta and pre
       override: gwOverride,
     });
     assert.equal(nonStreamed.content, '非流式回复');
+    assert.deepEqual(nonStreamed.toolCalls, []);
+  } finally {
+    await new Promise((resolve) => mockServer.close(resolve));
+  }
+});
+
+test('DshAdapter.chatCompletionViaGateway supports OpenAI Function Calling across streamed SSE, non-SSE fallback, and non-streamed tool round-trip', async () => {
+  const receivedBodies = [];
+  let mode = 'stream_tool_calls';
+
+  const mockServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => {
+      raw += c;
+    });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      receivedBodies.push(body);
+
+      if (mode === 'stream_tool_calls') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        const frames = [
+          {
+            model: body.model || 'test-model',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_pve_1',
+                      type: 'function',
+                      function: { name: 'pve_', arguments: '' },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          },
+          {
+            model: body.model || 'test-model',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      function: { name: 'status', arguments: '{"node":' },
+                    },
+                    {
+                      index: 1,
+                      id: 'call_dns_2',
+                      type: 'function',
+                      function: { name: 'dns_lookup', arguments: '{"host":' },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          },
+          {
+            model: body.model || 'test-model',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    { index: 0, function: { arguments: '"pve-1"}' } },
+                    { index: 1, function: { arguments: '"home.lan"}' } },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          },
+          {
+            model: body.model || 'test-model',
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+            usage: { prompt_tokens: 40, completion_tokens: 18, total_tokens: 58 },
+          },
+        ];
+        let i = 0;
+        const sendNext = () => {
+          if (i < frames.length) {
+            res.write(`data: ${JSON.stringify(frames[i])}\n\n`);
+            i += 1;
+            setTimeout(sendNext, 45);
+          } else {
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        };
+        setTimeout(sendNext, 25);
+        return;
+      }
+
+      if (mode === 'stream_json_fallback') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: body.model || 'test-model',
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_fb_1',
+                      type: 'function',
+                      function: { name: 'get_metrics', arguments: '{"window":"5m"}' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 },
+          })
+        );
+        return;
+      }
+
+      if (mode === 'non_stream_tool_call') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: body.model || 'test-model',
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_sync_1',
+                      type: 'function',
+                      function: { name: 'pve_status', arguments: '{"node":"pve-2"}' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+            usage: { prompt_tokens: 15, completion_tokens: 9, total_tokens: 24 },
+          })
+        );
+        return;
+      }
+
+      // Final round-trip answer after receiving role: 'tool' results
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          model: body.model || 'test-model',
+          choices: [{ message: { role: 'assistant', content: 'pve-2 运行正常。' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 },
+        })
+      );
+    });
+  });
+
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockServer.address().port;
+
+  try {
+    const adapter = new DshAdapter({
+      config: { defaultAcpModel: 'test-model' },
+    });
+    const gwOverride = {
+      modelGatewayUrl: `http://127.0.0.1:${mockPort}/v1`,
+      modelGatewayKey: 'sk-test-tools',
+      defaultAcpModel: 'test-model',
+    };
+    const tools = [
+      {
+        type: 'function',
+        function: {
+          name: 'pve_status',
+          description: 'Query PVE node status',
+          parameters: { type: 'object', properties: { node: { type: 'string' } }, required: ['node'] },
+        },
+      },
+    ];
+
+    // 1. Streamed SSE delta.tool_calls (fragmented name + JSON args, empty text content, first-token timer cleared)
+    mode = 'stream_tool_calls';
+    const streamedRes = await adapter.chatCompletionViaGateway({
+      model: 'test-model',
+      messages: [{ role: 'user', content: '查一下 pve-1 和 home.lan' }],
+      tools,
+      firstTokenTimeoutMs: 120,
+      override: gwOverride,
+      onDelta: () => {},
+    });
+    assert.equal(streamedRes.content, '');
+    assert.equal(streamedRes.finishReason, 'tool_calls');
+    assert.equal(streamedRes.toolCalls.length, 2);
+    assert.deepEqual(streamedRes.toolCalls[0], {
+      id: 'call_pve_1',
+      type: 'function',
+      function: { name: 'pve_status', arguments: '{"node":"pve-1"}' },
+    });
+    assert.deepEqual(streamedRes.toolCalls[1], {
+      id: 'call_dns_2',
+      type: 'function',
+      function: { name: 'dns_lookup', arguments: '{"host":"home.lan"}' },
+    });
+    assert.equal(receivedBodies[0].tool_choice, 'auto');
+    assert.equal(receivedBodies[0].tools.length, 1);
+
+    // 2. Non-SSE JSON fallback inside _rawHttpStreamChatCompletion
+    mode = 'stream_json_fallback';
+    const fallbackRes = await adapter.chatCompletionViaGateway({
+      model: 'test-model',
+      messages: [{ role: 'user', content: '查指标' }],
+      tools,
+      toolChoice: 'required',
+      override: gwOverride,
+      onDelta: () => {},
+    });
+    assert.equal(fallbackRes.content, '');
+    assert.equal(fallbackRes.finishReason, 'tool_calls');
+    assert.deepEqual(fallbackRes.toolCalls, [
+      {
+        id: 'call_fb_1',
+        type: 'function',
+        function: { name: 'get_metrics', arguments: '{"window":"5m"}' },
+      },
+    ]);
+    assert.equal(receivedBodies[1].tool_choice, 'required');
+
+    // 3. Non-streamed tool_calls + assistant(tool_calls, content: null) + role: 'tool' (including empty JSON) round-trip
+    mode = 'non_stream_tool_call';
+    const syncToolRes = await adapter.chatCompletionViaGateway({
+      model: 'test-model',
+      messages: [{ role: 'user', content: '检查 pve-2' }],
+      tools,
+      override: gwOverride,
+    });
+    assert.equal(syncToolRes.content, '');
+    assert.equal(syncToolRes.finishReason, 'tool_calls');
+    assert.deepEqual(syncToolRes.toolCalls, [
+      {
+        id: 'call_sync_1',
+        type: 'function',
+        function: { name: 'pve_status', arguments: '{"node":"pve-2"}' },
+      },
+    ]);
+
+    mode = 'final_answer';
+    const roundTripRes = await adapter.chatCompletionViaGateway({
+      model: 'test-model',
+      messages: [
+        { role: 'user', content: '检查 pve-2' },
+        { role: 'assistant', content: null, tool_calls: syncToolRes.toolCalls },
+        { role: 'tool', tool_call_id: 'call_sync_1', name: 'pve_status', content: '{}' },
+      ],
+      tools,
+      override: gwOverride,
+    });
+    assert.equal(roundTripRes.content, 'pve-2 运行正常。');
+    assert.deepEqual(roundTripRes.toolCalls, []);
+    assert.equal(roundTripRes.finishReason, 'stop');
+
+    const roundTripSentMsgs = receivedBodies[3].messages;
+    assert.equal(roundTripSentMsgs.length, 3);
+    assert.equal(roundTripSentMsgs[1].role, 'assistant');
+    assert.equal(roundTripSentMsgs[1].content, '');
+    assert.deepEqual(roundTripSentMsgs[1].tool_calls, syncToolRes.toolCalls);
+    assert.deepEqual(roundTripSentMsgs[2], {
+      role: 'tool',
+      tool_call_id: 'call_sync_1',
+      name: 'pve_status',
+      content: '{}',
+    });
   } finally {
     await new Promise((resolve) => mockServer.close(resolve));
   }

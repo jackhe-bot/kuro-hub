@@ -3,21 +3,84 @@ export const MAX_UI_BLOCKS = 4;
 const VALID_TONES = new Set(['blue', 'indigo', 'teal', 'ok', 'warn', 'danger', 'neutral']);
 const VALID_CHART_TYPES = new Set(['bar', 'line', 'donut']);
 const VALID_STEP_STATUSES = new Set(['done', 'in_progress', 'todo', 'warn']);
-const VALID_ACTION_KINDS = new Set(['navigate', 'prompt', 'copy']);
+const VALID_ACTION_KINDS = new Set(['navigate', 'prompt', 'copy', 'client_action']);
 const VALID_ALIGN = new Set(['left', 'center', 'right']);
+const VALID_PVE_GUEST_TYPES = new Set(['qemu', 'lxc']);
+const VALID_PVE_TERMINAL_TYPES = new Set(['node', 'lxc', 'qemu']);
+const VALID_PVE_POWER_ACTIONS = new Set(['start', 'shutdown', 'reboot', 'stop', 'reset']);
+const PVE_POWER_ACTION_LABELS = Object.freeze({
+  start: '开机',
+  shutdown: '关机',
+  reboot: '重启',
+  stop: '强制停止',
+  reset: '强制复位',
+});
 const SAFE_VIEW_RE = /^[a-z0-9_-]{1,40}$/i;
 const SAFE_COL_KEY_RE = /^[a-zA-Z0-9_.-]{1,32}$/;
+const SAFE_IDENT_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const SAFE_QUERY_KEY_RE = /^[a-zA-Z0-9._-]{1,32}$/;
+const MAX_QUERY_KEYS = 6;
+const MAX_VMID = 999999999;
+
+export const CLIENT_ACTION_REGISTRY = Object.freeze({
+  'pve.open_vnc': Object.freeze({
+    id: 'pve.open_vnc',
+    title: '打开 PVE VNC 控制台',
+    description: '在前端直接打开指定 PVE 虚拟机/容器的 noVNC 控制台窗口',
+    riskLevel: 'low',
+    allowAutoRun: true,
+    requiresConfirm: false,
+    defaultConfirmText: '',
+  }),
+  'pve.open_terminal': Object.freeze({
+    id: 'pve.open_terminal',
+    title: '打开 PVE 终端',
+    description: '在前端直接打开指定 PVE 节点或容器的终端会话',
+    riskLevel: 'low',
+    allowAutoRun: true,
+    requiresConfirm: false,
+    defaultConfirmText: '',
+  }),
+  'view.navigate_target': Object.freeze({
+    id: 'view.navigate_target',
+    title: '跳转站内目标页面',
+    description: '切换到 Kuro Hub 内的指定视图、子标签或目标对象',
+    riskLevel: 'low',
+    allowAutoRun: false,
+    requiresConfirm: false,
+    defaultConfirmText: '',
+  }),
+  'pve.guest_power': Object.freeze({
+    id: 'pve.guest_power',
+    title: 'PVE 实例电源操作',
+    description: '对指定 PVE 虚拟机/容器执行开机、关机、重启、停止或复位操作（需二次确认）',
+    riskLevel: 'high',
+    allowAutoRun: false,
+    requiresConfirm: true,
+    defaultConfirmText: '该电源操作将直接影响虚拟机/容器运行状态，请确认后继续执行。',
+  }),
+});
+
+export function listClientActionRegistry() {
+  return Object.values(CLIENT_ACTION_REGISTRY);
+}
 
 export const GEN_UI_SYSTEM_PROMPT = [
   '[Generative UI 声明式视图规范]',
-  '当你的回复涉及系统指标/状态、方案对比、趋势/分布图表、结构化明细表格、排障/实施步骤或推荐后续操作时，请无需用户手动要求，自动在精炼中文结论后输出 1~2 个 ```genui 代码块作为主要可视化呈现（JSON 对象或数组，支持以下 7 种组件 type）：',
+  '当你的回复涉及系统指标/状态、方案对比、趋势/分布图表、结构化明细表格、排障/实施步骤、推荐后续操作或需要直接驱动前端操作时，请无需用户手动要求，自动在精炼中文结论后输出 1~2 个 ```genui 代码块作为主要可视化呈现（JSON 对象或数组，支持以下 7 种组件 type）：',
   '1) metrics: {"type":"metrics","title":"","badge":"","tone":"blue|indigo|teal|ok|warn|danger|neutral","items":[{"label":"","value":"","sub":"","delta":"","tone":""}],"action":{"label":"","view":"","prompt":""}}',
   '2) chart: {"type":"chart","chartType":"bar|line|donut","title":"","subtitle":"","unit":"","data":[{"label":"","value":0,"tone":""}]}',
   '3) table: {"type":"table","title":"","columns":[{"key":"","label":"","align":"left|center|right"}],"rows":[{}],"statusCol":""}',
   '4) comparison: {"type":"comparison","title":"","options":[{"name":"","recommended":true,"tag":"","summary":"","pros":[],"cons":[],"metrics":[{"label":"","value":""}]}]}',
   '5) steps: {"type":"steps","title":"","items":[{"title":"","detail":"","status":"done|in_progress|todo|warn","owner":""}]}',
   '6) kv: {"type":"kv","title":"","badge":"","items":[{"label":"","value":"","tone":"","mono":false}]}',
-  '7) actions: {"type":"actions","title":"","items":[{"label":"","kind":"navigate|prompt|copy","view":"","prompt":"","value":"","tone":""}]}',
+  '7) actions: {"type":"actions","title":"","items":[{"label":"","kind":"navigate|prompt|copy|client_action","view":"","query":{},"prompt":"","value":"","actionId":"","params":{},"autoRun":false,"confirmText":"","tone":""}]}',
+  '[前端直达动作 Client Action Bridge 规范]',
+  '你已具备通过 actions 块中的 kind:"client_action" 直接驱动 Kuro Hub 前端界面的能力（仅限白名单 actionId）：',
+  '- pve.open_vnc：params={"vmid":101,"node":"pve","type":"qemu|lxc","name":"...","hostId":""}，支持 "autoRun":true。当用户要求“打开某某虚拟机的 VNC / 控制台”且已查到 vmid（及 node/hostId/type）时，必须直接输出 pve.open_vnc 的 client_action（带 "autoRun":true），并简洁说明“已为你打开 … 的 VNC 控制台”；不要再回复“我无法替你操作浏览器或打开 VNC”。',
+  '- pve.open_terminal：params={"node":"pve","type":"node|lxc|qemu","vmid":102,"name":"...","hostId":""}，支持 "autoRun":true；用户要求打开容器或节点终端时直接输出并附简洁确认。',
+  '- view.navigate_target：params={"view":"pve|logs|...","tab":"","targetId":"","query":{}}（不自动执行，供用户一键直达目标页）。',
+  '- pve.guest_power（高危电源操作，前端自动弹二次确认卡，不自动执行）：params={"vmid":101,"action":"start|shutdown|reboot|stop|reset","node":"pve","type":"qemu|lxc","name":"...","hostId":""}，可附 confirmText 说明影响。',
   '注意：普通短寒暄（如“你好”“在吗”“谢谢”）直接用自然中文回复，不要输出 ```genui 块；所有字段只填纯文本或数字，禁止嵌入 HTML/脚本。',
 ].join('\n');
 
@@ -61,6 +124,183 @@ function cleanFiniteNumber(raw) {
 function cleanView(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
   return SAFE_VIEW_RE.test(v) ? v : '';
+}
+
+function parsePositiveVmid(raw) {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 1 && raw <= MAX_VMID ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!/^\d{1,9}$/.test(s)) return null;
+    const n = Number.parseInt(s, 10);
+    return Number.isInteger(n) && n >= 1 && n <= MAX_VMID ? n : null;
+  }
+  return null;
+}
+
+function parseOptionalSafeIdent(raw) {
+  if (raw === undefined || raw === null) {
+    return { present: false, valid: true, value: '' };
+  }
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    return { present: true, valid: false, value: '' };
+  }
+  const s = String(raw).trim();
+  if (!s) {
+    return { present: false, valid: true, value: '' };
+  }
+  if (!SAFE_IDENT_RE.test(s) || s.includes('..')) {
+    return { present: true, valid: false, value: '' };
+  }
+  return { present: true, valid: true, value: s };
+}
+
+function sanitizeSafeQuery(rawQuery) {
+  if (!rawQuery || typeof rawQuery !== 'object' || Array.isArray(rawQuery)) return null;
+  const out = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(rawQuery)) {
+    if (count >= MAX_QUERY_KEYS) break;
+    const key = String(rawKey ?? '').trim();
+    if (!SAFE_QUERY_KEY_RE.test(key) || key.includes('..')) continue;
+    if (
+      typeof rawVal !== 'string' &&
+      !(typeof rawVal === 'number' && Number.isFinite(rawVal)) &&
+      typeof rawVal !== 'boolean'
+    ) {
+      continue;
+    }
+    const val = cleanStr(String(rawVal), 120);
+    if (!val) continue;
+    out[key] = val;
+    count += 1;
+  }
+  return count > 0 ? out : null;
+}
+
+export function sanitizeClientActionParams(actionId, rawParams) {
+  if (typeof actionId !== 'string' || !Object.prototype.hasOwnProperty.call(CLIENT_ACTION_REGISTRY, actionId)) {
+    return null;
+  }
+  if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) {
+    return null;
+  }
+
+  if (actionId === 'pve.open_vnc') {
+    const vmid = parsePositiveVmid(rawParams.vmid);
+    if (vmid === null) return null;
+
+    const nodeRes = parseOptionalSafeIdent(rawParams.node);
+    if (!nodeRes.valid) return null;
+
+    const hostIdRes = parseOptionalSafeIdent(rawParams.hostId);
+    if (!hostIdRes.valid) return null;
+
+    const rawType = rawParams.type === undefined || rawParams.type === null ? '' : String(rawParams.type).trim().toLowerCase();
+    const type = rawType === '' ? 'qemu' : rawType;
+    if (!VALID_PVE_GUEST_TYPES.has(type)) return null;
+
+    const name = rawParams.name === undefined || rawParams.name === null ? '' : cleanStr(rawParams.name, 80);
+
+    return {
+      vmid,
+      ...(nodeRes.present ? { node: nodeRes.value } : {}),
+      type,
+      ...(name ? { name } : {}),
+      ...(hostIdRes.present ? { hostId: hostIdRes.value } : {}),
+    };
+  }
+
+  if (actionId === 'pve.open_terminal') {
+    const nodeRes = parseOptionalSafeIdent(rawParams.node);
+    if (!nodeRes.valid) return null;
+
+    const hostIdRes = parseOptionalSafeIdent(rawParams.hostId);
+    if (!hostIdRes.valid) return null;
+
+    const rawType = rawParams.type === undefined || rawParams.type === null ? '' : String(rawParams.type).trim().toLowerCase();
+    const type = rawType === '' ? 'lxc' : rawType;
+    if (!VALID_PVE_TERMINAL_TYPES.has(type)) return null;
+
+    const hasVmidInput =
+      rawParams.vmid !== undefined && rawParams.vmid !== null && String(rawParams.vmid).trim() !== '';
+    const vmid = hasVmidInput ? parsePositiveVmid(rawParams.vmid) : null;
+    if (hasVmidInput && vmid === null) return null;
+    if (type === 'node' && !nodeRes.present) return null;
+    if (!nodeRes.present && vmid === null) return null;
+
+    const name = rawParams.name === undefined || rawParams.name === null ? '' : cleanStr(rawParams.name, 80);
+
+    return {
+      ...(nodeRes.present ? { node: nodeRes.value } : {}),
+      type,
+      ...(vmid !== null ? { vmid } : {}),
+      ...(name ? { name } : {}),
+      ...(hostIdRes.present ? { hostId: hostIdRes.value } : {}),
+    };
+  }
+
+  if (actionId === 'view.navigate_target') {
+    const view = cleanView(rawParams.view);
+    if (!view) return null;
+
+    const tabRes = parseOptionalSafeIdent(rawParams.tab);
+    if (!tabRes.valid) return null;
+
+    const targetId =
+      rawParams.targetId === undefined || rawParams.targetId === null
+        ? ''
+        : cleanStr(rawParams.targetId, 80);
+    const query = sanitizeSafeQuery(rawParams.query);
+
+    return {
+      view,
+      ...(tabRes.present ? { tab: tabRes.value } : {}),
+      ...(targetId ? { targetId } : {}),
+      ...(query ? { query } : {}),
+    };
+  }
+
+  if (actionId === 'pve.guest_power') {
+    const vmid = parsePositiveVmid(rawParams.vmid);
+    if (vmid === null) return null;
+
+    const action = String(rawParams.action ?? '').trim().toLowerCase();
+    if (!VALID_PVE_POWER_ACTIONS.has(action)) return null;
+
+    const nodeRes = parseOptionalSafeIdent(rawParams.node);
+    if (!nodeRes.valid) return null;
+
+    const hostIdRes = parseOptionalSafeIdent(rawParams.hostId);
+    if (!hostIdRes.valid) return null;
+
+    const rawType = rawParams.type === undefined || rawParams.type === null ? '' : String(rawParams.type).trim().toLowerCase();
+    const type = rawType === '' ? 'qemu' : rawType;
+    if (!VALID_PVE_GUEST_TYPES.has(type)) return null;
+
+    const name = rawParams.name === undefined || rawParams.name === null ? '' : cleanStr(rawParams.name, 80);
+
+    return {
+      vmid,
+      action,
+      ...(nodeRes.present ? { node: nodeRes.value } : {}),
+      type,
+      ...(name ? { name } : {}),
+      ...(hostIdRes.present ? { hostId: hostIdRes.value } : {}),
+    };
+  }
+
+  return null;
+}
+
+function buildDefaultConfirmText(actionId, reg, params) {
+  if (actionId === 'pve.guest_power' && params) {
+    const targetDesc = params.name ? `${params.name} (VMID ${params.vmid})` : `VMID ${params.vmid}`;
+    const opLabel = PVE_POWER_ACTION_LABELS[params.action] || params.action;
+    return cleanStr(`确认对 ${targetDesc} 执行${opLabel}操作？该操作会立即影响实例运行状态。`, 160);
+  }
+  return cleanStr(reg?.defaultConfirmText || '该操作存在风险，请确认后再执行。', 160);
 }
 
 function sanitizeMetricsBlock(raw) {
@@ -285,25 +525,61 @@ function sanitizeKvBlock(raw) {
   };
 }
 
-function sanitizeActionsBlock(raw) {
+function sanitizeActionsBlock(raw, state = { autoRunUsed: false }) {
   const rawItems = Array.isArray(raw.items) ? raw.items : [];
   const items = [];
   for (const it of rawItems.slice(0, 6)) {
     if (!it || typeof it !== 'object') continue;
     const label = cleanStr(it.label, 48);
     if (!label) continue;
-    const rawKind = String(it.kind || '').toLowerCase();
+    const rawKind = String(it.kind || '').trim().toLowerCase();
     const kind = VALID_ACTION_KINDS.has(rawKind)
       ? rawKind
-      : it.view
-        ? 'navigate'
-        : it.prompt
-          ? 'prompt'
-          : it.value
-            ? 'copy'
-            : '';
+      : it.actionId
+        ? 'client_action'
+        : it.view
+          ? 'navigate'
+          : it.prompt
+            ? 'prompt'
+            : it.value
+              ? 'copy'
+              : '';
     if (!kind) continue;
+
+    if (kind === 'client_action') {
+      const actionId = String(it.actionId ?? '').trim();
+      if (!Object.prototype.hasOwnProperty.call(CLIENT_ACTION_REGISTRY, actionId)) continue;
+      const reg = CLIENT_ACTION_REGISTRY[actionId];
+      const params = sanitizeClientActionParams(actionId, it.params);
+      if (!params) continue;
+
+      let autoRun = false;
+      if (reg.allowAutoRun === true && it.autoRun === true && !state.autoRunUsed) {
+        autoRun = true;
+        state.autoRunUsed = true;
+      }
+
+      const rawConfirmText = cleanStr(it.confirmText, 160);
+      const needsDefaultConfirm =
+        reg.requiresConfirm === true || reg.riskLevel === 'high' || reg.riskLevel === 'medium';
+      const confirmText = rawConfirmText || (needsDefaultConfirm ? buildDefaultConfirmText(actionId, reg, params) : '');
+
+      items.push({
+        label,
+        kind: 'client_action',
+        actionId,
+        params,
+        autoRun,
+        riskLevel: reg.riskLevel,
+        requiresConfirm: reg.requiresConfirm,
+        ...(confirmText ? { confirmText } : {}),
+        tone: cleanTone(it.tone, reg.riskLevel === 'high' ? 'danger' : 'blue'),
+      });
+      continue;
+    }
+
     const view = kind === 'navigate' ? cleanView(it.view) : '';
+    const query = kind === 'navigate' ? sanitizeSafeQuery(it.query) : null;
     const prompt = kind === 'prompt' ? cleanStr(it.prompt, 240) : '';
     const value = kind === 'copy' ? cleanStr(it.value, 300) : '';
     if (kind === 'navigate' && !view) continue;
@@ -313,6 +589,7 @@ function sanitizeActionsBlock(raw) {
       label,
       kind,
       ...(view ? { view } : {}),
+      ...(query ? { query } : {}),
       ...(prompt ? { prompt } : {}),
       ...(value ? { value } : {}),
       tone: cleanTone(it.tone, 'blue'),
@@ -327,9 +604,30 @@ function sanitizeActionsBlock(raw) {
   };
 }
 
+export function hasDeliveredClientAction(blocks) {
+  const list = Array.isArray(blocks) ? blocks : blocks && typeof blocks === 'object' ? [blocks] : [];
+  for (const block of list) {
+    if (!block || typeof block !== 'object' || String(block.type || '').trim().toLowerCase() !== 'actions') {
+      continue;
+    }
+    const items = Array.isArray(block.items) ? block.items : [];
+    for (const it of items) {
+      if (!it || typeof it !== 'object') continue;
+      if (String(it.kind || '').trim().toLowerCase() !== 'client_action') continue;
+      const actionId = String(it.actionId ?? '').trim();
+      if (!Object.prototype.hasOwnProperty.call(CLIENT_ACTION_REGISTRY, actionId)) continue;
+      if (sanitizeClientActionParams(actionId, it.params) !== null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function sanitizeGenUiBlocks(blocks) {
   const list = Array.isArray(blocks) ? blocks : blocks && typeof blocks === 'object' ? [blocks] : [];
   const out = [];
+  const state = { autoRunUsed: false };
   for (const raw of list) {
     if (out.length >= MAX_UI_BLOCKS) break;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
@@ -341,7 +639,7 @@ export function sanitizeGenUiBlocks(blocks) {
     else if (type === 'comparison') sanitized = sanitizeComparisonBlock(raw);
     else if (type === 'steps') sanitized = sanitizeStepsBlock(raw);
     else if (type === 'kv') sanitized = sanitizeKvBlock(raw);
-    else if (type === 'actions') sanitized = sanitizeActionsBlock(raw);
+    else if (type === 'actions') sanitized = sanitizeActionsBlock(raw, state);
     if (sanitized) out.push(sanitized);
   }
   return out;

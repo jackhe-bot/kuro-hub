@@ -8,9 +8,10 @@
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
-import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261206v51';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
+import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261206v69';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261206v73';
 import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v54';
+import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js?v=20261206v73';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -81,6 +82,7 @@ const AC_ICONS = Object.freeze({
   foldDown: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/><path d="M12 15V4"/><path d="M5 19h14"/></svg>`,
   unfoldUp: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 14 5-5 5 5"/><path d="M12 9v11"/><path d="M5 5h14"/></svg>`,
   settledTray: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
+  inbox: `<svg class="ac-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
 });
 
 const TONE_CLASS = {
@@ -1750,8 +1752,144 @@ function buildDotItemPrompt(item) {
   return `请帮我排查并分析「${title}」${countTxt}的详细背景、影响范围和下一步处理建议。`;
 }
 
+const CHIEF_INBOX_ROOM_ID = 'room-chief-inbox';
+
 function isInboxSessionRoom(room) {
-  return Boolean(room && (room.id === 'room-chief-inbox' || room.origin === 'inbox'));
+  return Boolean(room && (room.id === CHIEF_INBOX_ROOM_ID || room.isInbox || room.origin === 'inbox'));
+}
+
+function isUrgentInboxSeverity(raw) {
+  const k = String(raw || '').trim().toLowerCase();
+  return (
+    k === 'critical' ||
+    k === 'high' ||
+    k === 'danger' ||
+    k === 'error' ||
+    k === 'fatal' ||
+    k === 'urgent' ||
+    k === 'warn' ||
+    k === 'warning' ||
+    k === 'medium'
+  );
+}
+
+function classifyInboxDotMessage(m) {
+  if (!m || m.senderType !== 'agent') return null;
+  if (m.status === 'running' || m.status === 'queued') return null;
+  const report = resolveDotReport(m);
+  if (!report) return null;
+  const itemStates =
+    m.meta && typeof m.meta.dotReportItemStates === 'object' && m.meta.dotReportItemStates
+      ? m.meta.dotReportItemStates
+      : {};
+  const items = Array.isArray(report.items) ? report.items : [];
+  const cardState = String(itemStates.__card__?.status || '');
+  const hasMulti = items.length > 0;
+  const unresolvedItems = hasMulti
+    ? items.filter((it) => {
+        const st = String(itemStates[it.itemKey]?.status || '');
+        return st !== 'done' && st !== 'dismissed';
+      })
+    : [];
+  const isDone = hasMulti
+    ? unresolvedItems.length === 0 || cardState === 'done' || cardState === 'dismissed'
+    : cardState === 'done' || cardState === 'dismissed';
+  const isPending = !isDone;
+  const rawMetaTriage = String(m.meta?.triageLevel || '').trim().toLowerCase();
+  const isUrgent =
+    isPending &&
+    (hasMulti
+      ? unresolvedItems.some((it) => it.triageLevel === 'action_required' || isUrgentInboxSeverity(it.severity)) ||
+        isUrgentInboxSeverity(report.severity)
+      : isUrgentInboxSeverity(report.severity) ||
+        isUrgentInboxSeverity(m.meta?.severity) ||
+        rawMetaTriage === 'action_required');
+
+  return {
+    report,
+    items,
+    cardState,
+    isDone,
+    isPending,
+    isUrgent,
+  };
+}
+
+function analyzeInboxMessages(allMsgs) {
+  const nonDividers = (Array.isArray(allMsgs) ? allMsgs : []).filter((m) => m && m.senderType !== 'divider');
+  let dotTotal = 0;
+  let pending = 0;
+  let urgent = 0;
+  let done = 0;
+  const metaById = new Map();
+  const pendingCards = [];
+
+  for (const m of nonDividers) {
+    const info = classifyInboxDotMessage(m);
+    if (info) {
+      metaById.set(m.id, info);
+      dotTotal += 1;
+      if (info.isDone) {
+        done += 1;
+      } else {
+        pending += 1;
+        pendingCards.push({ msg: m, info });
+      }
+      if (info.isUrgent) urgent += 1;
+    }
+  }
+
+  const filterMessages = (mode) => {
+    if (mode === 'all') return nonDividers;
+    const keptIds = new Set();
+    const result = [];
+    let currentCardMatched = false;
+
+    for (const m of nonDividers) {
+      const info = metaById.get(m.id);
+      if (info) {
+        const match =
+          mode === 'pending'
+            ? info.isPending
+            : mode === 'urgent'
+              ? info.isUrgent
+              : mode === 'done'
+                ? info.isDone
+                : true;
+        currentCardMatched = match;
+        if (match) {
+          keptIds.add(m.id);
+          result.push(m);
+        }
+        continue;
+      }
+      const replyIds = [];
+      if (m.replyToMessageId) replyIds.push(m.replyToMessageId);
+      if (m.replyToSnapshot?.id) replyIds.push(m.replyToSnapshot.id);
+      if (Array.isArray(m.replyToSnapshots)) {
+        for (const s of m.replyToSnapshots) {
+          if (s?.id) replyIds.push(s.id);
+        }
+      }
+      const repliesToKept = replyIds.some((rid) => keptIds.has(rid));
+      const isLiveStreaming = m.senderType === 'agent' && (m.status === 'running' || m.status === 'queued');
+      if (repliesToKept || currentCardMatched || (isLiveStreaming && mode !== 'done')) {
+        keptIds.add(m.id);
+        result.push(m);
+      }
+    }
+    return result;
+  };
+
+  return {
+    all: dotTotal > 0 ? dotTotal : nonDividers.length,
+    dotTotal,
+    pending,
+    urgent,
+    done,
+    pendingCards,
+    filterMessages,
+  };
 }
 
 function formatDotLocalTime(raw, { withSeconds = false } = {}) {
@@ -4074,6 +4212,14 @@ export function renderSpawnedChannelCardHtml(
   `;
 }
 
+const __acHubSwrCache = {
+  bootstrap: null,
+  schedules: null,
+  usage: null,
+  usageDays: 7,
+  messagesByRoom: new Map(),
+};
+
 export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let destroyed = false;
   let pollTimer = null;
@@ -4088,6 +4234,131 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   const sessionRunningMsgIds = new Set();
   const completedRevealIds = new Set();
   const revealStates = new Map();
+  // Live-only client action auto-run tracking (never triggers on history loads / room switch / refresh)
+  const hydratedRoomsForAutoAction = new Set();
+  const liveAutoRunEligibleMsgIds = new Set();
+
+  function extractClientActionsFromMessage(msg) {
+    const blocks =
+      Array.isArray(msg?.meta?.uiBlocks) && msg.meta.uiBlocks.length > 0
+        ? msg.meta.uiBlocks
+        : Array.isArray(msg?.uiBlocks) && msg.uiBlocks.length > 0
+          ? msg.uiBlocks
+          : [];
+    const out = [];
+    for (const blk of blocks) {
+      if (!blk || typeof blk !== 'object') continue;
+      const bType = String(blk.type || blk.kind || '').trim().toLowerCase();
+      if (bType !== 'actions' && bType !== 'buttons') continue;
+      const rawList = Array.isArray(blk.actions)
+        ? blk.actions
+        : Array.isArray(blk.buttons)
+          ? blk.buttons
+          : Array.isArray(blk.items)
+            ? blk.items
+            : [];
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue;
+        const k = String(item.kind || item.type || '').trim().toLowerCase();
+        if (k !== 'client_action' && k !== 'client-action' && !item.actionId) continue;
+        const norm = normalizeClientAction(item);
+        if (norm) out.push(norm);
+      }
+    }
+    return out;
+  }
+
+  async function handleGenUiClientAction(actionItem, { el = null, messageId = '', triggerSource = 'click' } = {}) {
+    if (el && el.dataset.clientActionBusy === '1') return null;
+    const norm = normalizeClientAction(actionItem);
+    if (!norm) return null;
+
+    const lblEl = el ? el.querySelector('.gui-action-label') : null;
+    const origLabel = el ? el.dataset.origLabel || (lblEl ? lblEl.textContent : norm.label) : norm.label;
+    if (el && !el.dataset.origLabel) {
+      el.dataset.origLabel = origLabel;
+    }
+    if (el) {
+      el.dataset.clientActionBusy = '1';
+      el.disabled = true;
+      el.classList.add('is-loading');
+      if (lblEl) {
+        lblEl.textContent =
+          norm.actionId === 'pve.open_vnc' || norm.actionId === 'pve.open_terminal' ? '正在打开…' : '执行中…';
+      }
+    }
+
+    try {
+      const res = await executeClientAction(norm, {
+        triggerSource,
+        roomId: activeRoomId,
+        messageId,
+        buttonEl: el,
+        navigate: (view, params) => ctx?.navigate?.(view, params),
+      });
+      if (el && document.body.contains(el)) {
+        if (res?.ok) {
+          el.classList.add('is-executed');
+          if (lblEl) {
+            if (norm.actionId === 'pve.open_vnc' || norm.actionId === 'pve.open_terminal') {
+              lblEl.textContent = '已打开 · 重新打开';
+            } else {
+              lblEl.textContent = '已执行';
+              setTimeout(() => {
+                if (document.body.contains(el) && lblEl) {
+                  lblEl.textContent = origLabel;
+                }
+              }, 1600);
+            }
+          }
+        } else if (lblEl) {
+          lblEl.textContent = origLabel;
+        }
+      }
+      return res;
+    } finally {
+      if (el) {
+        el.disabled = false;
+        el.classList.remove('is-loading');
+        delete el.dataset.clientActionBusy;
+      }
+    }
+  }
+
+  function runAutoClientActionsForRoom(roomId, msgList) {
+    if (destroyed || pageMode !== 'chat' || !roomId || roomId !== activeRoomId) return;
+    if (!Array.isArray(msgList) || msgList.length === 0) return;
+    const streamRoot = hostEl.querySelector('#acStream');
+
+    for (const m of msgList) {
+      if (!m || m.senderType !== 'agent' || m.status !== 'completed') continue;
+      if (!liveAutoRunEligibleMsgIds.has(m.id)) continue;
+      liveAutoRunEligibleMsgIds.delete(m.id);
+
+      const clientActions = extractClientActionsFromMessage(m);
+      if (!clientActions.length) continue;
+
+      const targetAction = clientActions.find((act) =>
+        canAutoRunClientAction(act, { roomId, messageId: m.id })
+      );
+      if (!targetAction) continue;
+
+      let matchedBtn = null;
+      if (streamRoot && m.id) {
+        const msgEl = streamRoot.querySelector(`.ac-msg[data-msg-id="${CSS.escape(m.id)}"]`);
+        if (msgEl) {
+          matchedBtn = msgEl.querySelector(
+            `[data-genui-action="client_action"][data-genui-action-id="${CSS.escape(targetAction.actionId)}"]`
+          );
+        }
+      }
+      handleGenUiClientAction(targetAction, {
+        el: matchedBtn,
+        messageId: m.id,
+        triggerSource: 'auto',
+      });
+    }
+  }
   let revealRafId = null;
   let thinkingClockTimer = null;
   let userDetachedScroll = false;
@@ -4130,6 +4401,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let pendingFocusComposer = false;
   let pendingOpenCreateRole = false;
   let pendingOpenCreateChannel = false;
+  let inboxFilter = 'all'; // 'all' | 'pending' | 'urgent' | 'done'
+  let inboxBulkBusy = false;
 
   let rightTab = 'tasks'; // tasks | artifacts | members | context | brain
   let brainAttentionCount = 0;
@@ -4842,7 +5115,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function activeRoom() {
-    return getSubagentById(activeRoomId) || rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
+    const found = getSubagentById(activeRoomId) || rooms.find((r) => r.id === activeRoomId);
+    if (found) return found;
+    if (activeRoomId === CHIEF_INBOX_ROOM_ID) {
+      return {
+        id: CHIEF_INBOX_ROOM_ID,
+        name: '动态与告警流',
+        description: '小黑主动推送、早安补送与铃铛通知的统一收件箱',
+        kind: 'assistant',
+        origin: 'inbox',
+        isInbox: true,
+        defaultRoleId: 'chief',
+        members: ['chief'],
+        archived: false,
+        pinned: true,
+      };
+    }
+    return rooms[0] || null;
   }
 
   function getRoomTypeForInspector(roomObj = activeRoom()) {
@@ -5496,7 +5785,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function getRoomSessionGroupId(room) {
-    if (!room) return '';
+    if (!room || isInboxSessionRoom(room)) return '';
     if (room.sessionGroupId) return String(room.sessionGroupId).trim();
     if (isAssistantRoom(room) || room.id === ASSISTANT_ROOM_ID) return ASSISTANT_SESSION_GROUP_ID;
     if (isDmRoom(room)) {
@@ -5537,10 +5826,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const curRoom = activeRoom();
     const effectiveRoom = getEffectiveParentRoom(curRoom) || curRoom;
+    const inInboxNow =
+      pageMode === 'chat' && (activeRoomId === CHIEF_INBOX_ROOM_ID || isInboxSessionRoom(effectiveRoom));
     const inAsstNow =
-      pageMode === 'chat' && (isAssistantRoom(effectiveRoom) || effectiveRoom?.id === ASSISTANT_ROOM_ID);
+      pageMode === 'chat' && !inInboxNow && (isAssistantRoom(effectiveRoom) || effectiveRoom?.id === ASSISTANT_ROOM_ID);
     const inDmNow = pageMode === 'chat' && isDmRoom(effectiveRoom);
     const curDmRoleId = inDmNow ? getDmRoleIdFromRoom(effectiveRoom) : '';
+
+    // Highlight independent Inbox entry when viewing room-chief-inbox
+    const inboxNavBtn = document.getElementById('navChatInbox');
+    if (inboxNavBtn && pageMode === 'chat') {
+      inboxNavBtn.classList.toggle('active', inInboxNow);
+    }
 
     // Highlight 小黑助手 even when viewing a secondary/archived assistant session or its subagent + show subtle active session count badge
     const asstBtn = document.getElementById('navChatAssistantMain');
@@ -5548,7 +5845,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (pageMode === 'chat') {
         asstBtn.classList.toggle('active', inAsstNow);
       }
-      const activeAsstCount = rooms.filter((r) => isAssistantRoom(r) && !isSubagentRoom(r) && !r.archived).length;
+      const activeAsstCount = rooms.filter(
+        (r) => isAssistantRoom(r) && !isInboxSessionRoom(r) && !isSubagentRoom(r) && !r.archived
+      ).length;
       let countBadge = asstBtn.querySelector('#acSidebarAsstSessCount');
       if (activeAsstCount > 1) {
         if (!countBadge) {
@@ -5865,6 +6164,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       mentionOpen = false;
       skillMenuOpen = false;
       sessionPopOpen = false;
+      inboxFilter = 'all';
       expandedSegmentIds.clear();
       completedAlertSessionIds.delete(targetRoomId);
       visibleSegmentCountByRoom.set(targetRoomId, 1);
@@ -5893,6 +6193,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           expandedSegmentIds.add(expandSegmentDividerId);
           segChanged = true;
         }
+      }
+      if (effectiveJumpId && activeRoomId === CHIEF_INBOX_ROOM_ID && inboxFilter !== 'all') {
+        inboxFilter = 'all';
+        segChanged = true;
       }
       if (effectiveJumpId && !messages.some((m) => m.id === effectiveJumpId)) {
         await fetchRoomMessages({ silent: true, scrollBottom: false, markRead: true });
@@ -5953,8 +6257,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     let resolvedParent = rooms.find((r) => r.id === targetParentId) || null;
     if (!resolvedParent) {
       resolvedParent =
-        rooms.find((r) => isAssistantRoom(r) && !r.archived) ||
-        rooms.find((r) => !r.archived) ||
+        rooms.find((r) => isAssistantRoom(r) && !isInboxSessionRoom(r) && !r.archived) ||
+        rooms.find((r) => !isInboxSessionRoom(r) && !r.archived) ||
         rooms[0] ||
         null;
       if (resolvedParent && targetParentId && resolvedParent.id !== targetParentId) {
@@ -5984,8 +6288,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           // ignore
         }
       }
-      if (rooms.some((r) => r.id === pendingRoomId) && activeRoomId !== pendingRoomId) {
+      if (
+        (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID) &&
+        activeRoomId !== pendingRoomId
+      ) {
         activeRoomId = pendingRoomId;
+        inboxFilter = 'all';
         ensureValidRightTabForRoom(activeRoom());
         if (getRoomTypeForInspector(activeRoom()) !== 'assistant' || rightTab !== 'brain') {
           unmountBrainPane();
@@ -6051,6 +6359,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     try {
       const data = await apiGet('/api/agent-chat/bootstrap');
       if (destroyed) return;
+      __acHubSwrCache.bootstrap = data;
       config = data.config || {};
       if (data.routingStatus && typeof data.routingStatus === 'object') {
         routingStatus = data.routingStatus;
@@ -6074,12 +6383,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         fetchSkills({ silent: true });
       }
       const storePreferredId = ctx?.store?.get?.()?.activeChannelId || '';
-      if (pendingRoomId && rooms.some((r) => r.id === pendingRoomId)) {
+      if (pendingRoomId && (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID)) {
         activeRoomId = pendingRoomId;
         pendingRoomId = '';
-      } else if (activeRoomId && rooms.some((r) => r.id === activeRoomId)) {
+      } else if (activeRoomId && (rooms.some((r) => r.id === activeRoomId) || activeRoomId === CHIEF_INBOX_ROOM_ID)) {
         // keep current activeRoomId
-      } else if (storePreferredId && rooms.some((r) => r.id === storePreferredId)) {
+      } else if (
+        storePreferredId &&
+        (rooms.some((r) => r.id === storePreferredId) || storePreferredId === CHIEF_INBOX_ROOM_ID)
+      ) {
         activeRoomId = storePreferredId;
       } else {
         const asstId = data.assistantRoomId || ASSISTANT_ROOM_ID;
@@ -6167,6 +6479,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (destroyed || reqRoomId !== activeRoomId) return;
         const nextMsgs = Array.isArray(data.messages) ? data.messages : [];
         const prevCount = messages.length;
+        const prevMsgIdSet = new Set(messages.map((m) => m.id));
+        const roomAlreadyHydrated = hydratedRoomsForAutoAction.has(reqRoomId);
         const prevRunningIds = new Set(
           messages
             .filter((m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running'))
@@ -6251,6 +6565,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           if (m.senderType !== 'agent') continue;
           if (m.status === 'queued' || m.status === 'running') {
             sessionRunningMsgIds.add(m.id);
+            liveAutoRunEligibleMsgIds.add(m.id);
             completedRevealIds.delete(m.id);
           } else if (
             m.status === 'completed' &&
@@ -6263,11 +6578,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             if (cleanFinal && cleanFinal.trim()) {
               feedStreamReveal(m.id, cleanFinal, { isServerStreaming: false });
             }
+          } else if (
+            roomAlreadyHydrated &&
+            m.status === 'completed' &&
+            !prevMsgIdSet.has(m.id)
+          ) {
+            liveAutoRunEligibleMsgIds.add(m.id);
           } else if (m.status !== 'completed') {
             revealStates.delete(m.id);
             sessionRunningMsgIds.delete(m.id);
+            liveAutoRunEligibleMsgIds.delete(m.id);
           }
         }
+        hydratedRoomsForAutoAction.add(reqRoomId);
 
         messages = nextMsgs;
         activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
@@ -6358,8 +6681,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else {
           render({ preserveFocus: silent, scrollBottom: shouldScrollBottom, stickIfNearBottom: silent && wasNearBottom });
         }
+        runAutoClientActionsForRoom(reqRoomId, nextMsgs);
       } catch (err) {
-        if (!silent) toast(err?.message || '拉取消息失败', 'danger');
+        if (
+          reqRoomId === CHIEF_INBOX_ROOM_ID &&
+          (err?.status === 404 || /not found|不存在/i.test(String(err?.message || '')))
+        ) {
+          messages = [];
+          if (pageMode === 'chat') {
+            render({ preserveFocus: silent, scrollBottom: false });
+          }
+        } else if (!silent) {
+          toast(err?.message || '拉取消息失败', 'danger');
+        }
       } finally {
         fetchingRoomMsgs = false;
         if (!destroyed && refetchRoomMsgsQueued) {
@@ -7205,6 +7539,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (destroyed) return;
       if (Array.isArray(res?.todos)) roomTodos = res.todos;
       else if (res?.todo) roomTodos = roomTodos.map((t) => (t.id === todoId ? res.todo : t));
+      if (Array.isArray(res?.archivedRoomIds) && res.archivedRoomIds.length > 0) {
+        toast('任务已完成，对应追踪会话已自动归档', 'ok');
+      }
       render({ preserveFocus: true });
     } catch (err) {
       roomTodos = prevTodos;
@@ -7383,7 +7720,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             if (destroyed) return;
             rooms = rooms.filter((r) => r.id !== roomId);
             broadcastChannelsSync('agent-chat');
-            const fallbackId = rooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
+            const fallbackId = rooms.find((r) => isAssistantRoom(r) && !isInboxSessionRoom(r))?.id || ASSISTANT_ROOM_ID;
             activeRoomId = '';
             close();
             toast(`已解散频道 #${roomName}（历史产物已保留）`, 'info');
@@ -8601,17 +8938,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function renderSessionPopoverInnerHtml() {
     const curRoom = getEffectiveParentRoom(activeRoom()) || activeRoom();
     const curGroupId = getRoomSessionGroupId(curRoom);
-    const localGroupRooms = rooms
-      .filter((r) => !isSubagentRoom(r) && getRoomSessionGroupId(r) === curGroupId)
-      .sort((a, b) => {
-        const aPin = isInboxSessionRoom(a) ? 2 : a.pinned ? 1 : 0;
-        const bPin = isInboxSessionRoom(b) ? 2 : b.pinned ? 1 : 0;
-        if (aPin !== bPin) return bPin - aPin;
-        return (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0);
-      });
-    const useFetched = sessionPopData.groupId === curGroupId && (sessionPopData.active.length || sessionPopData.archived.length || !sessionPopLoading);
-    const activeList = useFetched ? sessionPopData.active : localGroupRooms.filter((r) => !r.archived);
-    const archivedList = useFetched ? sessionPopData.archived : localGroupRooms.filter((r) => r.archived);
+    const localGroupRooms = curGroupId
+      ? rooms
+          .filter((r) => !isSubagentRoom(r) && !isInboxSessionRoom(r) && getRoomSessionGroupId(r) === curGroupId)
+          .sort((a, b) => {
+            const aPin = a.pinned ? 1 : 0;
+            const bPin = b.pinned ? 1 : 0;
+            if (aPin !== bPin) return bPin - aPin;
+            return (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0);
+          })
+      : [];
+    const useFetched =
+      Boolean(curGroupId) &&
+      sessionPopData.groupId === curGroupId &&
+      (sessionPopData.active.length || sessionPopData.archived.length || !sessionPopLoading);
+    const activeList = (useFetched ? sessionPopData.active : localGroupRooms.filter((r) => !r.archived)).filter(
+      (r) => !isInboxSessionRoom(r)
+    );
+    const archivedList = (useFetched ? sessionPopData.archived : localGroupRooms.filter((r) => r.archived)).filter(
+      (r) => !isInboxSessionRoom(r)
+    );
     const q = sessionPopFilter.trim().toLowerCase();
     const matchFn = (s) => {
       if (!q) return true;
@@ -9049,8 +9395,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       toast(`已删除会话「${title}」`, 'ok');
       if (sessionId === activeRoomId) {
         const fallback =
-          rooms.find((r) => groupId && getRoomSessionGroupId(r) === groupId && !r.archived) ||
-          rooms.find((r) => isAssistantRoom(r) && !r.archived) ||
+          rooms.find((r) => groupId && getRoomSessionGroupId(r) === groupId && !isInboxSessionRoom(r) && !r.archived) ||
+          rooms.find((r) => isAssistantRoom(r) && !isInboxSessionRoom(r) && !r.archived) ||
+          rooms.find((r) => !isInboxSessionRoom(r)) ||
           rooms[0];
         sessionActionBusy = false;
         sessionPopOpen = false;
@@ -9896,6 +10243,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           toast(`已动态拉入「${joinedNames}」加入本频道`, 'ok');
         }
       }
+      if (Array.isArray(res?.agentMessages)) {
+        for (const am of res.agentMessages) {
+          if (am?.id) liveAutoRunEligibleMsgIds.add(am.id);
+        }
+      }
       const spawnedMsg = (Array.isArray(res?.agentMessages) ? res.agentMessages : []).find(
         (am) => am?.spawnedChannel?.roomId
       );
@@ -10499,6 +10851,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       schedulesLoading = false;
       loading = false;
       schedulesError = '';
+      __acHubSwrCache.schedules = schedulesData;
       syncGlobalAiSummary();
       render({ preserveFocus: true });
     } catch (err) {
@@ -14802,7 +15155,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const pinSig = String(activeRoom()?.modelOverride || '').trim();
     const visSegCount = getRoomVisibleSegmentCount(activeRoomId);
     const visLim = getRoomVisibleHistoryLimit(activeRoomId);
-    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
+    const inboxSig =
+      activeRoomId === CHIEF_INBOX_ROOM_ID || isInboxSessionRoom(activeRoom())
+        ? `#inbox=${inboxFilter}:${inboxBulkBusy ? 1 : 0}`
+        : '';
+    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}${inboxSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -14830,6 +15187,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const rMap = roleMap();
     const inSubagent = isSubagentRoom(room);
     const parentRoom = inSubagent ? getEffectiveParentRoom(room) : null;
+    const inInbox = !inSubagent && (room?.id === CHIEF_INBOX_ROOM_ID || isInboxSessionRoom(room));
     const inAssistant = !inSubagent && (isAssistantRoom(room) || activeRoomId === ASSISTANT_ROOM_ID);
     const inDm = !inSubagent && isDmRoom(room);
     const parentInAssistant = inSubagent && (!parentRoom || isAssistantRoom(parentRoom) || parentRoom.id === ASSISTANT_ROOM_ID);
@@ -15901,7 +16259,135 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         })
         .join('');
 
-    const streamInnerHtml = messages.length
+    const inboxAnalysis = inInbox ? analyzeInboxMessages(messages) : null;
+    const renderInboxEmptyCardHtml = (mode) => {
+      if (mode === 'pending') {
+        return `
+          <div class="ac-inbox-empty-state is-clear">
+            <span class="ac-inbox-empty-icon is-ok" aria-hidden="true">${AC_ICONS.check}</span>
+            <div class="ac-inbox-empty-title">✨ 当前没有待处理告警，一切平稳运行</div>
+            <div class="ac-inbox-empty-sub">所有主动巡检与动态通知都已处理完毕</div>
+            <button type="button" class="ac-btn subtle sm ac-inbox-empty-btn" data-inbox-filter="all">查看全部 (${inboxAnalysis?.all || 0})</button>
+          </div>
+        `;
+      }
+      if (mode === 'urgent') {
+        return `
+          <div class="ac-inbox-empty-state is-clear">
+            <span class="ac-inbox-empty-icon is-ok" aria-hidden="true">${AC_ICONS.check}</span>
+            <div class="ac-inbox-empty-title">暂无高危告警</div>
+            <div class="ac-inbox-empty-sub">当前没有未处理的高危或警告级别动态</div>
+            <button type="button" class="ac-btn subtle sm ac-inbox-empty-btn" data-inbox-filter="all">查看全部 (${inboxAnalysis?.all || 0})</button>
+          </div>
+        `;
+      }
+      if (mode === 'done') {
+        return `
+          <div class="ac-inbox-empty-state">
+            <span class="ac-inbox-empty-icon" aria-hidden="true">${AC_ICONS.inbox}</span>
+            <div class="ac-inbox-empty-title">暂无已处理动态</div>
+            <div class="ac-inbox-empty-sub">在动态卡片上点击「完成」或「忽略」后，记录会归档于此</div>
+            <button type="button" class="ac-btn subtle sm ac-inbox-empty-btn" data-inbox-filter="all">查看全部 (${inboxAnalysis?.all || 0})</button>
+          </div>
+        `;
+      }
+      return `
+        <div class="ac-inbox-empty-state is-root">
+          <span class="ac-inbox-empty-icon" aria-hidden="true">${AC_ICONS.inbox}</span>
+          <div class="ac-inbox-empty-title">收件箱很安静，一切平稳运行</div>
+          <div class="ac-inbox-empty-sub">小黑的主动巡检告警、重要邮件提醒、早安补送与定时简报会自动汇聚于此；你也可以在下方直接向小黑提问或追查。</div>
+        </div>
+      `;
+    };
+
+    const inboxFilterBarHtml =
+      inInbox && inboxAnalysis
+        ? `
+          <div class="ac-inbox-filter-bar" id="acInboxFilterBar" role="tablist" aria-label="收件箱动态筛选">
+            <div class="ac-inbox-filter-pills">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${inboxFilter === 'all' ? 'true' : 'false'}"
+                class="ac-inbox-filter-pill ${inboxFilter === 'all' ? 'is-active' : ''}"
+                data-inbox-filter="all"
+              >
+                <span class="ac-ifp-label">全部</span>
+                <span class="ac-ifp-cnt mono">${inboxAnalysis.all}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${inboxFilter === 'pending' ? 'true' : 'false'}"
+                class="ac-inbox-filter-pill is-pending ${inboxFilter === 'pending' ? 'is-active' : ''} ${inboxAnalysis.pending > 0 ? 'has-items' : ''}"
+                data-inbox-filter="pending"
+              >
+                ${inboxAnalysis.pending > 0 ? '<span class="ac-ifp-dot is-pending" aria-hidden="true"></span>' : ''}
+                <span class="ac-ifp-label">待处理</span>
+                <span class="ac-ifp-cnt mono">${inboxAnalysis.pending}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${inboxFilter === 'urgent' ? 'true' : 'false'}"
+                class="ac-inbox-filter-pill is-urgent ${inboxFilter === 'urgent' ? 'is-active' : ''} ${inboxAnalysis.urgent > 0 ? 'has-items' : ''}"
+                data-inbox-filter="urgent"
+              >
+                ${inboxAnalysis.urgent > 0 ? '<span class="ac-ifp-dot is-urgent" aria-hidden="true"></span>' : ''}
+                <span class="ac-ifp-label">高危告警</span>
+                <span class="ac-ifp-cnt mono">${inboxAnalysis.urgent}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${inboxFilter === 'done' ? 'true' : 'false'}"
+                class="ac-inbox-filter-pill is-done ${inboxFilter === 'done' ? 'is-active' : ''}"
+                data-inbox-filter="done"
+              >
+                <span class="ac-ifp-label">已处理</span>
+                <span class="ac-ifp-cnt mono">${inboxAnalysis.done}</span>
+              </button>
+            </div>
+          </div>
+        `
+        : '';
+
+    const inboxHeadActionsHtml =
+      inInbox && inboxAnalysis
+        ? `
+          ${
+            inboxAnalysis.pending > 0
+              ? `<button
+                  type="button"
+                  class="ac-btn subtle sm ac-inbox-mark-all-btn"
+                  id="acBtnInboxMarkAllDone"
+                  title="将当前全部 ${inboxAnalysis.pending} 条待处理动态标为已处理"
+                  ${inboxBulkBusy ? 'disabled' : ''}
+                >${AC_ICONS.check}<span>${inboxBulkBusy ? '处理中…' : `全部标为已处理 (${inboxAnalysis.pending})`}</span></button>`
+              : ''
+          }
+          <button
+            type="button"
+            class="ac-btn subtle sm ac-inbox-refresh-btn"
+            id="acBtnInboxRefresh"
+            title="刷新收件箱动态与告警流"
+            aria-label="刷新收件箱"
+          >${AC_ICONS.refresh}<span>刷新</span></button>
+        `
+        : '';
+
+    const streamInnerHtml =
+      inInbox && messages.length === 0
+        ? renderInboxEmptyCardHtml('all')
+        : inInbox && inboxFilter !== 'all' && inboxAnalysis
+          ? (() => {
+              const filteredList = inboxAnalysis.filterMessages(inboxFilter);
+              if (filteredList.length === 0) {
+                return renderInboxEmptyCardHtml(inboxFilter);
+              }
+              return renderMsgListWithGaps(filteredList);
+            })()
+          : messages.length
       ? (() => {
           // Split messages into archived context segments separated by divider messages, plus active live tail
           const segments = [];
@@ -16323,17 +16809,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         stageCtxStripHtml,
         subagentBreadcrumbHtml,
         sessionPinHtml,
+        inboxFilterBarHtml,
+        inboxHeadActionsHtml,
       };
     }
 
     const chiefRoleObj = rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' };
     const sessionArchivedPillHtml =
-      (inAssistant || inDm) && room?.archived
+      ((inAssistant && !inInbox) || inDm) && room?.archived
         ? '<span class="ac-pill warn ac-sess-arch-pill">已归档</span>'
         : '';
 
     const sessionActionBtnsHtml =
-      inAssistant || inDm
+      (inAssistant && !inInbox) || inDm
         ? `
           <button
             type="button"
@@ -16346,7 +16834,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         : '';
 
     const sessionRailToggleBtnHtml =
-      inAssistant || inDm || inSubagent
+      (inAssistant && !inInbox) || inDm || inSubagent
         ? `
           <button
             type="button"
@@ -16381,7 +16869,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </div>
       `
-      : inAssistant
+      : inInbox
+        ? `
+        <div class="ac-pane-head ac-stage-head is-inbox">
+          <div class="ac-stage-head-left">
+            <span class="ac-inbox-head-icon" aria-hidden="true">${AC_ICONS.inbox}</span>
+            <div class="ac-pane-title">
+              <span class="ac-stage-role-lbl">收件箱</span>
+              <span class="ac-inbox-sub-pill">动态与告警流</span>
+            </div>
+          </div>
+          <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
+          <div class="ac-stage-head-actions">
+            <div class="ac-inbox-head-acts" id="acInboxHeadActionsSlot">${inboxHeadActionsHtml}</div>
+            <span class="ac-stage-act-sep" aria-hidden="true"></span>
+            ${renderStageRightToolsHtml()}
+          </div>
+        </div>
+      `
+        : inAssistant
       ? `
         <div class="ac-pane-head ac-stage-head is-assistant">
           <div class="ac-stage-head-left">
@@ -16481,7 +16987,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     roomSwapAnimPending = false;
     rightPaneAnimPending = false;
 
-    const showSessionRail = Boolean(inAssistant || inDm || inSubagent);
+    const showSessionRail = Boolean((inAssistant && !inInbox) || inDm || inSubagent);
     const sessionRailOwnerLabel = inAssistant || parentInAssistant ? '小黑' : `${dmRole?.name || '角色'}`;
     const sessionRailHtml = showSessionRail
       ? `
@@ -16529,12 +17035,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       >
         ${sessionRailHtml}
         <!-- Main Conversation Stage -->
-        <section class="ac-pane ac-pane-chat ${inSubagent ? 'is-subagent-stage' : ''}">
+        <section class="ac-pane ac-pane-chat ${inSubagent ? 'is-subagent-stage' : ''} ${inInbox ? 'is-inbox-stage' : ''}">
           <div id="acSubagentBreadcrumbSlot">${subagentBreadcrumbHtml}</div>
           ${stageHeadHtml}
+          <div id="acInboxFilterSlot">${inboxFilterBarHtml}</div>
 
           ${
-            inAssistant || inDm
+            (inAssistant && !inInbox) || inDm
               ? `<div class="ac-session-pop ${sessionPopOpen ? 'open' : ''}" id="acSessionPop">${sessionPopOpen ? renderSessionPopoverInnerHtml() : ''}</div>`
               : ''
           }
@@ -16610,8 +17117,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     ? isSubagentRunning
                       ? `「${esc(room?.name || '子代理')}」正在运行中，等待完成或点击上方停止后可继续追问…`
                       : `继续向「${esc(room?.name || '子代理')}」追问（保留已有上下文）…`
-                    : inAssistant
-                      ? '向小黑发问，输入 / 使用内置指令或技能，支持粘贴截图、拖拽文件…'
+                    : inInbox
+                      ? '在收件箱直接向小黑追问告警详情，或输入 / 使用内置指令与技能…'
+                      : inAssistant
+                        ? '向小黑发问，输入 / 使用内置指令或技能，支持粘贴截图、拖拽文件…'
                       : inDm
                         ? `与 ${esc(dmRole?.name || '角色')} 对话，输入 / 使用指令，支持粘贴截图或拖拽文件…`
                         : '输入需求，@ 点名角色、/ 调用指令与技能，支持粘贴截图或拖拽文件…'
@@ -21803,6 +22312,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
       },
       onCopy: (txt) => copyTextSafe(txt),
+      onClientAction: (actionItem, info) =>
+        handleGenUiClientAction(actionItem, {
+          el: info?.el || null,
+          messageId: info?.messageId || '',
+          triggerSource: 'click',
+        }),
     });
 
     streamEl.querySelectorAll('[data-finish-reveal]').forEach((btn) => {
@@ -21849,9 +22364,129 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     }
 
+    streamEl.querySelectorAll('[data-inbox-filter]').forEach((btn) => {
+      if (btn.dataset.inboxFilterBound) return;
+      btn.dataset.inboxFilterBound = '1';
+      btn.addEventListener('click', () => {
+        const nextMode = btn.getAttribute('data-inbox-filter') || 'all';
+        if (nextMode !== inboxFilter) {
+          inboxFilter = nextMode;
+          updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+        }
+      });
+    });
+
     bindHandoffEvents(streamEl);
     ensureThinkingClockRunning();
     syncScrollBottomPill();
+  }
+
+  async function handleInboxMarkAllDone() {
+    if (inboxBulkBusy || destroyed) return;
+    const analysis = analyzeInboxMessages(messages);
+    const pendingCards = analysis.pendingCards;
+    inboxBulkBusy = true;
+    updateChatStageInPlace({ forceStream: false, scrollBottom: false, stickIfNearBottom: false });
+    let updatedCount = 0;
+    try {
+      for (const { msg, info } of pendingCards) {
+        const itemKeys = Array.isArray(info?.items)
+          ? info.items.map((it) => it.itemKey).filter(Boolean)
+          : [];
+        const notificationKey = String(msg?.meta?.notificationKey || '');
+        try {
+          const payload = itemKeys.length
+            ? { itemKeys: [...itemKeys, '__card__'], all: true, resolution: 'done' }
+            : { itemKey: '__card__', resolution: 'done' };
+          if (notificationKey) payload.notificationKey = notificationKey;
+          const res = await apiPost(
+            `/api/agent-chat/messages/${encodeURIComponent(msg.id)}/report-item-action`,
+            payload
+          );
+          if (destroyed) return;
+          const nextStates =
+            res?.dotReportItemStates && typeof res.dotReportItemStates === 'object'
+              ? res.dotReportItemStates
+              : res?.message?.meta?.dotReportItemStates && typeof res.message.meta.dotReportItemStates === 'object'
+                ? res.message.meta.dotReportItemStates
+                : null;
+          messages = messages.map((m) => {
+            if (m.id !== msg.id) return m;
+            const prevMeta = m.meta && typeof m.meta === 'object' ? m.meta : {};
+            const prevStates =
+              prevMeta.dotReportItemStates && typeof prevMeta.dotReportItemStates === 'object'
+                ? { ...prevMeta.dotReportItemStates }
+                : {};
+            if (nextStates) {
+              return { ...m, meta: { ...prevMeta, dotReportItemStates: nextStates } };
+            }
+            const nowTs = new Date().toISOString();
+            for (const k of itemKeys.length ? [...itemKeys, '__card__'] : ['__card__']) {
+              prevStates[k] = { status: 'done', at: nowTs };
+            }
+            return { ...m, meta: { ...prevMeta, dotReportItemStates: prevStates } };
+          });
+          updatedCount += 1;
+        } catch {
+          // continue remaining cards
+        }
+      }
+      await apiPost('/api/assistant/notifications/resolve', { all: true, resolution: 'done' }).catch(() => {});
+      if (destroyed) return;
+      window.dispatchEvent(
+        new CustomEvent('homenet:proactive-updated', {
+          detail: { source: 'inbox-bulk-done', count: updatedCount },
+        })
+      );
+      toast(updatedCount > 0 ? `已将 ${updatedCount} 条待处理动态标为已处理` : '所有待处理动态已同步完成', 'ok');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '批量处理失败，请稍后重试', 'danger');
+    } finally {
+      inboxBulkBusy = false;
+      if (!destroyed) {
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+      }
+    }
+  }
+
+  function bindInboxWorkbenchEvents() {
+    const filterSlot = hostEl.querySelector('#acInboxFilterSlot');
+    if (filterSlot) {
+      filterSlot.querySelectorAll('[data-inbox-filter]').forEach((btn) => {
+        if (btn.dataset.inboxFilterBound) return;
+        btn.dataset.inboxFilterBound = '1';
+        btn.addEventListener('click', () => {
+          const nextMode = btn.getAttribute('data-inbox-filter') || 'all';
+          if (nextMode !== inboxFilter) {
+            inboxFilter = nextMode;
+            updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+          }
+        });
+      });
+    }
+    const markAllBtn = hostEl.querySelector('#acBtnInboxMarkAllDone');
+    if (markAllBtn && !markAllBtn.dataset.inboxBound) {
+      markAllBtn.dataset.inboxBound = '1';
+      markAllBtn.addEventListener('click', () => {
+        handleInboxMarkAllDone();
+      });
+    }
+    const refreshBtn = hostEl.querySelector('#acBtnInboxRefresh');
+    if (refreshBtn && !refreshBtn.dataset.inboxBound) {
+      refreshBtn.dataset.inboxBound = '1';
+      refreshBtn.addEventListener('click', async () => {
+        if (refreshBtn.disabled) return;
+        refreshBtn.disabled = true;
+        refreshBtn.classList.add('is-spinning');
+        try {
+          await fetchRoomMessages({ silent: false, scrollBottom: false, markRead: true });
+          window.dispatchEvent(new CustomEvent('homenet:proactive-updated', { detail: { source: 'inbox-refresh' } }));
+        } finally {
+          refreshBtn.disabled = false;
+          refreshBtn.classList.remove('is-spinning');
+        }
+      });
+    }
   }
 
   function updateChatStageInPlace({ scrollBottom = false, stickIfNearBottom = false, forceStream = false } = {}) {
@@ -21887,6 +22522,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       bcSlot.innerHTML = parts.subagentBreadcrumbHtml;
       bindSubagentBreadcrumbEvents(bcSlot);
     }
+
+    const inboxFilterSlot = hostEl.querySelector('#acInboxFilterSlot');
+    if (
+      inboxFilterSlot &&
+      typeof parts.inboxFilterBarHtml === 'string' &&
+      inboxFilterSlot.innerHTML !== parts.inboxFilterBarHtml
+    ) {
+      inboxFilterSlot.innerHTML = parts.inboxFilterBarHtml;
+    }
+
+    const inboxHeadSlot = hostEl.querySelector('#acInboxHeadActionsSlot');
+    if (
+      inboxHeadSlot &&
+      typeof parts.inboxHeadActionsHtml === 'string' &&
+      inboxHeadSlot.innerHTML !== parts.inboxHeadActionsHtml
+    ) {
+      inboxHeadSlot.innerHTML = parts.inboxHeadActionsHtml;
+    }
+    bindInboxWorkbenchEvents();
 
     const pinSlot = hostEl.querySelector('#acSessionPinSlot');
     if (pinSlot && typeof parts.sessionPinHtml === 'string' && pinSlot.innerHTML !== parts.sessionPinHtml) {
@@ -23631,6 +24285,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     bindSubagentBreadcrumbEvents(hostEl.querySelector('#acSubagentBreadcrumbSlot'));
     bindSubagentDelegationEvents(hostEl.querySelector('#acStream'));
+    bindInboxWorkbenchEvents();
 
     hostEl.querySelector('#acBtnDispatchSubagent')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -23826,6 +24481,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         onCopy: (_val, info) => {
           toast(info?.ok === false ? '复制失败' : '已复制到剪贴板', info?.ok === false ? 'warn' : 'ok');
         },
+        onClientAction: (actionItem, info) =>
+          handleGenUiClientAction(actionItem, {
+            el: info?.el || null,
+            messageId: info?.messageId || '',
+            triggerSource: 'click',
+          }),
       });
     }
 
@@ -24439,19 +25100,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const detail = e?.detail || {};
     if (detail.roomId) {
       let targetId = String(detail.roomId);
-      // Hybrid Left Rail model: clicking 小黑助手 selects current active assistant session or most recently updated non-archived assistant session
+      // Hybrid Left Rail model: clicking 小黑助手 selects current active assistant session or most recently updated non-archived assistant session (never Inbox!)
       if (targetId === ASSISTANT_ROOM_ID && !detail.explicitSession) {
         const curRm = activeRoom();
-        if (isAssistantRoom(curRm) && !curRm.archived) {
+        if (isAssistantRoom(curRm) && !isInboxSessionRoom(curRm) && !curRm.archived) {
           targetId = curRm.id;
         } else {
           const remembered = lastActiveSessionByGroup.get(ASSISTANT_SESSION_GROUP_ID);
-          const rememberedRoom = remembered ? rooms.find((r) => r.id === remembered && !r.archived) : null;
+          const rememberedRoom = remembered
+            ? rooms.find((r) => r.id === remembered && !isInboxSessionRoom(r) && !r.archived)
+            : null;
           if (rememberedRoom) {
             targetId = rememberedRoom.id;
           } else {
             const latestAsst = rooms
-              .filter((r) => isAssistantRoom(r) && !r.archived)
+              .filter((r) => isAssistantRoom(r) && !isInboxSessionRoom(r) && !r.archived)
               .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0))[0];
             if (latestAsst) targetId = latestAsst.id;
           }
@@ -24835,6 +25498,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     if (ev.type === 'message_created' && ev.roomId) {
+      if (ev.roomId === activeRoomId && ev.messageId) {
+        liveAutoRunEligibleMsgIds.add(ev.messageId);
+      }
       const existingSettled =
         rooms.some((r) => r.id === ev.roomId && r.settled) ||
         sessionPopData.active.some((s) => s.id === ev.roomId && s.settled);
@@ -24941,18 +25607,76 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   };
   document.addEventListener('visibilitychange', onVisChange);
 
+  // Hydrate immediately from SWR cache on repeat visits so switching Chat <-> Schedules <-> Settings has zero flash
+  const cachedBoot = __acHubSwrCache.bootstrap;
+  if (cachedBoot && typeof cachedBoot === 'object') {
+    config = cachedBoot.config || {};
+    if (cachedBoot.routingStatus && typeof cachedBoot.routingStatus === 'object') {
+      routingStatus = cachedBoot.routingStatus;
+    }
+    connection = cachedBoot.connection || { mode: 'demo', connected: false };
+    aiEngineStatus = cachedBoot.aiEngineStatus || null;
+    roles = Array.isArray(cachedBoot.roles) ? cachedBoot.roles : [];
+    models = Array.isArray(cachedBoot.models) ? cachedBoot.models : [];
+    if (cachedBoot.subagentsByParent && typeof cachedBoot.subagentsByParent === 'object') {
+      hydrateSubagentsByParent(cachedBoot.subagentsByParent);
+    }
+    rooms = normalizeRoomsList(cachedBoot.rooms);
+    if (Array.isArray(cachedBoot.skills)) {
+      skillsList = cachedBoot.skills.map(normalizeServerSkill).filter(Boolean);
+      skillsLoaded = true;
+      syncRolesSkillsFromSkillsList();
+    }
+    const storePrefId = ctx?.store?.get?.()?.activeChannelId || '';
+    if (pendingRoomId && (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID)) {
+      activeRoomId = pendingRoomId;
+    } else if (storePrefId && (rooms.some((r) => r.id === storePrefId) || storePrefId === CHIEF_INBOX_ROOM_ID)) {
+      activeRoomId = storePrefId;
+    } else {
+      const asstId = cachedBoot.assistantRoomId || ASSISTANT_ROOM_ID;
+      activeRoomId = rooms.find((r) => r.id === asstId)?.id || cachedBoot.defaultRoomId || rooms[0]?.id || ASSISTANT_ROOM_ID;
+    }
+    ensureValidRightTabForRoom(activeRoom());
+    if (pageMode === 'chat' && __acHubSwrCache.messagesByRoom.has(activeRoomId)) {
+      messages = __acHubSwrCache.messagesByRoom.get(activeRoomId) || [];
+    }
+  }
+
   if (pageMode === 'schedules') {
-    await Promise.all([fetchBootstrap({ silent: true }), fetchSchedules({ silent: false })]);
+    if (__acHubSwrCache.schedules) {
+      schedulesData = __acHubSwrCache.schedules;
+      schedulesLoading = false;
+      loading = false;
+      render({ preserveFocus: false });
+      void Promise.all([fetchBootstrap({ silent: true }), fetchSchedules({ silent: true })]);
+    } else {
+      await Promise.all([fetchBootstrap({ silent: true }), fetchSchedules({ silent: false })]);
+    }
   } else if (pageMode === 'usage') {
     await fetchUsage({ days: usageDays, silent: false });
   } else if (pageMode === 'settings') {
-    await Promise.all([fetchBootstrap({ silent: false }), fetchMcpOverview({ silent: true })]);
+    if (cachedBoot) {
+      loading = false;
+      render({ preserveFocus: false });
+      void Promise.all([fetchBootstrap({ silent: true }), fetchMcpOverview({ silent: true })]);
+    } else {
+      await Promise.all([fetchBootstrap({ silent: false }), fetchMcpOverview({ silent: true })]);
+    }
   } else {
-    await fetchBootstrap({ silent: false });
+    if (cachedBoot) {
+      loading = false;
+      render({ preserveFocus: false, scrollBottom: true });
+      void fetchBootstrap({ silent: true });
+    } else {
+      await fetchBootstrap({ silent: false });
+    }
   }
 
   return () => {
     destroyed = true;
+    if (activeRoomId && Array.isArray(messages) && messages.length > 0) {
+      __acHubSwrCache.messagesByRoom.set(activeRoomId, messages);
+    }
     try {
       brainPaneHandle?.destroy?.();
       proactiveSettingsHandle?.destroy?.();
@@ -24966,8 +25690,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     htmlPreviewRegistry.clear();
     document.getElementById('acHtmlPreviewModal')?.remove();
     document.getElementById('acDoneToastStack')?.remove();
-    document.getElementById('acSidebarSearchBtn')?.remove();
-    document.getElementById('acSidebarAsstSessCount')?.remove();
+    if (ctx?.store?.get?.()?.navSpace !== 'ai') {
+      document.getElementById('acSidebarSearchBtn')?.remove();
+      document.getElementById('acSidebarAsstSessCount')?.remove();
+    }
     closeRoleAssignPopover();
     closeModelPickerPopover();
     closeMcpAddRolePopover();

@@ -35,6 +35,7 @@ import { PveTermClient } from '../term-client.js';
 import { createPollingLoop, createRefreshQueue } from '../pve-refresh-loop.mjs';
 import { patchLiveHtml, updateGuestUsage } from '../pve-live-dom.mjs';
 import { guestMemoryCompactHtml, guestDiskMeterHtml, guestResourceDetailHtml } from './pve-usage.js';
+import { registerClientActionHandler, consumePendingAction } from '../client-action-bridge.js';
 
 const STORAGE_VIEW_MODE = 'homenet.pve.viewMode';
 const STORAGE_ACTIVE_HOST = 'homenet.pve.activeHostId';
@@ -684,6 +685,1068 @@ function renderDualRrdChart(hostEl, rrd, seriesA, seriesB, { unit = '%', fixedMa
 }
 
 /* ============================================================================
+ * Shared Cross-View Console Runtime & Standalone PVE Action Executors
+ * ============================================================================ */
+function getPveConsoleRuntime() {
+  if (!globalThis.__HOMENET_PVE_CONSOLE_RUNTIME__) {
+    globalThis.__HOMENET_PVE_CONSOLE_RUNTIME__ = {
+      activeVncClient: null,
+      activeVncCleanup: null,
+      activeTermClient: null,
+      activeTermCleanup: null,
+      activeView: null,
+    };
+  }
+  return globalThis.__HOMENET_PVE_CONSOLE_RUNTIME__;
+}
+
+function closeActiveVncSession() {
+  const rt = getPveConsoleRuntime();
+  if (typeof rt.activeVncCleanup === 'function') {
+    try {
+      rt.activeVncCleanup();
+    } catch {
+      // ignore
+    }
+    rt.activeVncCleanup = null;
+  }
+  if (rt.activeVncClient) {
+    try {
+      rt.activeVncClient.disconnect();
+    } catch {
+      // ignore
+    }
+    rt.activeVncClient = null;
+  }
+}
+
+function closeActiveTermSession() {
+  const rt = getPveConsoleRuntime();
+  if (typeof rt.activeTermCleanup === 'function') {
+    try {
+      rt.activeTermCleanup();
+    } catch {
+      // ignore
+    }
+    rt.activeTermCleanup = null;
+  }
+  if (rt.activeTermClient) {
+    try {
+      rt.activeTermClient.disconnect();
+    } catch {
+      // ignore
+    }
+    rt.activeTermClient = null;
+  }
+}
+
+function computeCapabilitiesFromOverview(data) {
+  const c = data?.capabilities || {};
+  const isDemo = data?.mode === 'demo' || data?.status === 'demo';
+  return {
+    canAudit: c.canAudit !== false,
+    canRename: c.canRename !== undefined ? Boolean(c.canRename) : isDemo,
+    canPower: Boolean(c.canPower),
+    canSnapshot: Boolean(c.canSnapshot),
+    canConsole: Boolean(c.canConsole),
+    canConfig: c.canConfig !== undefined ? Boolean(c.canConfig) : isDemo,
+    canBackup: c.canBackup !== undefined ? Boolean(c.canBackup) : Boolean(c.canSnapshot || isDemo),
+    canStorage: c.canStorage !== undefined ? Boolean(c.canStorage) : Boolean(c.canConfig || isDemo),
+    canSysModify: c.canSysModify !== undefined ? Boolean(c.canSysModify) : Boolean(c.canConsole || isDemo),
+  };
+}
+
+function getPrimaryNodeFromOverview(data) {
+  const nodes = Array.isArray(data?.nodes) ? data.nodes : [];
+  const online = nodes.find((n) => n.online !== false && String(n.status || '').toLowerCase() !== 'offline');
+  return String(online?.node || nodes[0]?.node || '').trim();
+}
+
+function readStoredActiveHostId() {
+  try {
+    return typeof localStorage !== 'undefined' ? String(localStorage.getItem(STORAGE_ACTIVE_HOST) || '').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function openProtectedLockModal({ vm, actionLabel, actionDesc = '', heading = '核心保护锁二次验证', bannerTitle = '高危防断网保护拦截' }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal(false);
+      resolve(val);
+    };
+
+    const targetName = String(vm.name || `VM ${vm.vmid}`).trim();
+
+    openModal({
+      title: heading,
+      subtitle: `节点 #${vm.vmid} (${targetName}) · 操作：${actionLabel}`,
+      width: 470,
+      contentHtml: `
+        <div class="pve-lock-banner">
+          <div class="pve-lock-banner-icon">${ICONS.shieldAlert}</div>
+          <div>
+            <div class="pve-lock-banner-title">${esc(bannerTitle)}</div>
+            <div class="pve-lock-banner-desc">
+              ${
+                actionDesc
+                  ? esc(actionDesc)
+                  : '该节点属于核心网络基础设施，误操作可能导致 <strong>Kuro Hub 与家庭网络断连</strong>。'
+              }
+            </div>
+          </div>
+        </div>
+
+        <div class="field" style="margin-top:16px;">
+          <label for="pveProtectedConfirmInput">
+            <span>请手工准确输入虚拟机名称以确认</span>
+            <span class="mono text-danger" style="font-size:11.5px;">${esc(targetName)}</span>
+          </label>
+          <input
+            id="pveProtectedConfirmInput"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="请输入 ${esc(targetName)}"
+          />
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px;">
+          <button type="button" class="btn btn-tonal" id="pveLockCancelBtn">取消</button>
+          <button type="button" class="btn btn-danger" id="pveLockConfirmBtn" disabled>
+            ${ICONS.shieldAlert}<span>确认执行「${esc(actionLabel)}」</span>
+          </button>
+        </div>
+      `,
+      onMount(bodyEl) {
+        const inputEl = bodyEl.querySelector('#pveProtectedConfirmInput');
+        const confirmBtn = bodyEl.querySelector('#pveLockConfirmBtn');
+        const cancelBtn = bodyEl.querySelector('#pveLockCancelBtn');
+        const backdrop = document.getElementById('activeModalBackdrop');
+        const closeBtn = document.getElementById('activeModalClose');
+
+        inputEl?.addEventListener('input', () => {
+          const matched = inputEl.value.trim() === targetName;
+          if (confirmBtn) confirmBtn.disabled = !matched;
+        });
+
+        inputEl?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && inputEl.value.trim() === targetName) {
+            finish({ confirmed: true, forceProtected: true, confirmVmName: targetName });
+          }
+        });
+
+        confirmBtn?.addEventListener('click', () => {
+          if (inputEl?.value.trim() !== targetName) return;
+          finish({ confirmed: true, forceProtected: true, confirmVmName: targetName });
+        });
+        cancelBtn?.addEventListener('click', () => finish({ confirmed: false }));
+        closeBtn?.addEventListener('click', () => finish({ confirmed: false }));
+        backdrop?.addEventListener('click', (e) => {
+          if (e.target === backdrop) finish({ confirmed: false });
+        });
+
+        setTimeout(() => inputEl?.focus(), 60);
+      },
+    });
+  });
+}
+
+async function launchVncConsoleModal(vm, runtimeOpts = {}) {
+  const rt = getPveConsoleRuntime();
+  if (runtimeOpts.caps && runtimeOpts.caps.canConsole === false) {
+    toast('当前 API Token 缺少 VM.Console 权限，请先在 PVE 授权', 'warn');
+    return { ok: false, error: '当前 API Token 缺少 VM.Console 权限，请先在 PVE 授权' };
+  }
+
+  closeActiveTermSession();
+  closeActiveVncSession();
+  closeModal(true);
+
+  let host = document.getElementById('modalHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'modalHost';
+    document.body.appendChild(host);
+  }
+
+  const vmLabel = `#${vm.vmid} ${vm.name || ''}`.trim();
+  const fallbackExtUrl = safeUrl(runtimeOpts.publicUrl || '');
+
+  host.innerHTML = `
+    <div class="vnc-modal-backdrop" id="pveVncBackdrop">
+      <div class="vnc-modal" id="pveVncModal" role="dialog" aria-modal="true" aria-label="VNC 控制台 ${esc(vmLabel)}">
+        <div class="vnc-toolbar">
+          <div class="vnc-toolbar-left">
+            <span class="pulse-dot warn ping" id="pveVncDot"></span>
+            <span class="vnc-title truncate">${esc(vm.name || `VM ${vm.vmid}`)}</span>
+            <span class="hn-hash-group">
+              <span class="hn-hash-label is-id"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
+              <span class="hn-hash-label is-node">${esc(String(vm.type || 'qemu').toUpperCase())}</span>
+            </span>
+            <span class="badge badge-accent mono" id="pveVncStatusPill">正在请求会话…</span>
+            <span class="badge badge-neutral mono" id="pveVncResPill" style="display:none;"></span>
+          </div>
+          <div class="vnc-toolbar-right">
+            <button type="button" class="btn btn-tonal btn-sm" id="btnVncCad" title="向远程虚拟机发送 Ctrl+Alt+Del 组合键">
+              <span>Ctrl+Alt+Del</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnVncFullscreen" title="切换全屏显示">
+              ${ICONS.fullscreen}<span>全屏</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnVncReconnect" title="重新建立 VNC 会话">
+              ${ICONS.refresh}<span>重连</span>
+            </button>
+            <a
+              class="btn btn-accent-outline btn-sm"
+              id="btnVncNativeExt"
+              href="${esc(fallbackExtUrl || '#')}"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="${fallbackExtUrl ? '' : 'display:none;'}"
+            >${ICONS.extLink}<span>PVE 原生 ↗</span></a>
+            <button type="button" class="btn btn-danger btn-sm" id="btnVncClose">
+              ${ICONS.x}<span>断开</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="vnc-stage" id="pveVncStage">
+          <canvas id="pveVncCanvas" class="vnc-canvas" tabindex="0"></canvas>
+          <div class="vnc-overlay" id="pveVncOverlay">
+            <div class="vnc-overlay-card">
+              <div class="vnc-overlay-spin">${ICONS.spinner}</div>
+              <div class="vnc-overlay-title" id="pveVncOverlayTitle">正在申请 Proxmox VNC Ticket…</div>
+              <div class="vnc-overlay-sub" id="pveVncOverlaySub">通过安全加密 WebSocket 代理直连 RFB 3.8 桌面</div>
+              <button type="button" class="btn btn-primary btn-sm" id="btnVncOverlayRetry" style="display:none;margin-top:10px;">重新连接</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const backdrop = document.getElementById('pveVncBackdrop');
+  const modalEl = document.getElementById('pveVncModal');
+  const canvas = document.getElementById('pveVncCanvas');
+  const dotEl = document.getElementById('pveVncDot');
+  const statusPill = document.getElementById('pveVncStatusPill');
+  const resPill = document.getElementById('pveVncResPill');
+  const overlay = document.getElementById('pveVncOverlay');
+  const overlayTitle = document.getElementById('pveVncOverlayTitle');
+  const overlaySub = document.getElementById('pveVncOverlaySub');
+  const overlayRetry = document.getElementById('btnVncOverlayRetry');
+  const nativeExtEl = document.getElementById('btnVncNativeExt');
+
+  let modalClosed = false;
+
+  const setStatusUi = (st, detail = '') => {
+    if (modalClosed) return;
+    if (st === 'connected') {
+      if (dotEl) dotEl.className = 'pulse-dot ok ping';
+      if (statusPill) {
+        statusPill.className = 'badge badge-ok mono';
+        statusPill.textContent = detail === '演示模式' ? 'DEMO 演示' : '已连接';
+      }
+      if (overlay) overlay.style.display = 'none';
+      canvas?.focus({ preventScroll: true });
+    } else if (st === 'connecting') {
+      if (dotEl) dotEl.className = 'pulse-dot warn ping';
+      if (statusPill) {
+        statusPill.className = 'badge badge-warn mono';
+        statusPill.textContent = '连接中…';
+      }
+      if (overlay) overlay.style.display = 'flex';
+      if (overlayTitle) overlayTitle.textContent = detail || '正在建立 VNC 连接…';
+      if (overlaySub) overlaySub.textContent = 'RFB 3.8 握手与帧缓冲初始化';
+      if (overlayRetry) overlayRetry.style.display = 'none';
+    } else if (st === 'error') {
+      if (dotEl) dotEl.className = 'pulse-dot danger';
+      if (statusPill) {
+        statusPill.className = 'badge badge-danger mono';
+        statusPill.textContent = '连接异常';
+      }
+      if (overlay) overlay.style.display = 'flex';
+      if (overlayTitle) overlayTitle.textContent = 'VNC 控制台连接失败';
+      if (overlaySub) overlaySub.textContent = detail || '请检查 PVE 主机可达性、VM 运行状态或 VM.Console 权限';
+      if (overlayRetry) overlayRetry.style.display = 'inline-flex';
+    } else {
+      if (dotEl) dotEl.className = 'pulse-dot muted';
+      if (statusPill) {
+        statusPill.className = 'badge badge-neutral mono';
+        statusPill.textContent = '已断开';
+      }
+      if (overlay) overlay.style.display = 'flex';
+      if (overlayTitle) overlayTitle.textContent = 'VNC 会话已断开';
+      if (overlaySub) overlaySub.textContent = detail || '可点击重连重新接入控制台';
+      if (overlayRetry) overlayRetry.style.display = 'inline-flex';
+    }
+  };
+
+  const startSession = async () => {
+    if (modalClosed) return { ok: false, error: 'VNC 窗口已关闭' };
+    if (rt.activeVncClient) {
+      rt.activeVncClient.disconnect();
+      rt.activeVncClient = null;
+    }
+    setStatusUi('connecting', '正在向后端申请 VNC Ticket…');
+
+    const hostId = vm.hostId || runtimeOpts.activeHostId || '';
+    try {
+      const sessionUrl = withHostQuery(
+        `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/vnc-session`,
+        hostId
+      );
+      const session = await apiPost(sessionUrl, hostId ? { hostId } : {});
+      if (modalClosed) return { ok: false, error: 'VNC 窗口已关闭' };
+
+      const safeNative = '/native/pve/';
+      if (nativeExtEl) {
+        if (safeNative) {
+          nativeExtEl.href = safeNative;
+          nativeExtEl.style.display = '';
+        } else {
+          nativeExtEl.style.display = 'none';
+        }
+      }
+
+      const isDemo = Boolean(session?.isDemo || session?.demoMode || runtimeOpts.isDemo);
+      const wsPath =
+        safeUrl(session?.wsPath || '', { allowRelative: true }) ||
+        (String(session?.wsPath || '').startsWith('/') ? session.wsPath : '');
+
+      rt.activeVncClient = new VncClient(canvas, {
+        wsUrl: wsPath,
+        // The server completes PVE challenge authentication; no ticket reaches JS.
+        demoMode: isDemo,
+        vmLabel,
+        onStateChange: (st, detail) => setStatusUi(st, detail),
+        onResize: ({ width, height }) => {
+          if (resPill && !modalClosed) {
+            resPill.textContent = `${width}×${height}`;
+            resPill.style.display = '';
+          }
+        },
+      });
+      rt.activeVncClient.connect();
+      return { ok: true };
+    } catch (err) {
+      const msg = err?.message || '申请 VNC 会话失败';
+      setStatusUi('error', msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const onEscKey = (e) => {
+    if (e.key !== 'Escape' || modalClosed) return;
+    // Allow Escape inside the remote desktop canvas while connected
+    const overlayVisible = overlay && overlay.style.display !== 'none';
+    if (document.activeElement === canvas && !overlayVisible) return;
+    e.preventDefault();
+    teardown();
+  };
+
+  const teardown = () => {
+    if (modalClosed) return;
+    modalClosed = true;
+    window.removeEventListener('keydown', onEscKey);
+    if (document.fullscreenElement === modalEl && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    if (rt.activeVncClient) {
+      rt.activeVncClient.disconnect();
+      rt.activeVncClient = null;
+    }
+    if (rt.activeVncCleanup === teardown) {
+      rt.activeVncCleanup = null;
+    }
+    if (host.contains(backdrop)) {
+      host.innerHTML = '';
+    }
+  };
+
+  rt.activeVncCleanup = teardown;
+  window.addEventListener('keydown', onEscKey);
+
+  document.getElementById('btnVncClose')?.addEventListener('click', teardown);
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) teardown();
+  });
+
+  document.getElementById('btnVncCad')?.addEventListener('click', () => {
+    if (rt.activeVncClient?.sendCtrlAltDel()) {
+      toast('已发送 Ctrl+Alt+Del 到远程虚拟机', 'info');
+    } else {
+      toast('当前会话未处于实时连接状态', 'warn');
+    }
+  });
+
+  document.getElementById('btnVncFullscreen')?.addEventListener('click', () => {
+    if (!modalEl) return;
+    if (document.fullscreenElement === modalEl) {
+      document.exitFullscreen?.().catch(() => {});
+    } else if (modalEl.requestFullscreen) {
+      modalEl.requestFullscreen().catch(() => toast('当前浏览器阻止了全屏切换', 'warn'));
+    }
+  });
+
+  document.getElementById('btnVncReconnect')?.addEventListener('click', () => startSession());
+  overlayRetry?.addEventListener('click', () => startSession());
+
+  return await startSession();
+}
+
+async function launchTermConsoleModal({ node, type = 'node', vmid = null, hostId = '', title = '' } = {}, runtimeOpts = {}) {
+  const rt = getPveConsoleRuntime();
+  const targetNode = String(node || runtimeOpts.primaryNode || '').trim();
+  if (!targetNode) {
+    toast('未检测到在线的 PVE 宿主机节点', 'warn');
+    return { ok: false, error: '未检测到在线的 PVE 宿主机节点' };
+  }
+
+  closeActiveVncSession();
+  closeActiveTermSession();
+  closeModal(true);
+
+  let host = document.getElementById('modalHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'modalHost';
+    document.body.appendChild(host);
+  }
+
+  const effectiveHostId = hostId || runtimeOpts.activeHostId || '';
+  const displayTitle = title || (type === 'lxc' && vmid ? `#${vmid} 容器终端` : `宿主机终端 · ${targetNode}`);
+
+  host.innerHTML = `
+    <div class="vnc-modal-backdrop" id="pveTermBackdrop">
+      <div class="vnc-modal pve-term-modal" id="pveTermModal" role="dialog" aria-modal="true" aria-label="${esc(displayTitle)}">
+        <div class="vnc-toolbar">
+          <div class="vnc-toolbar-left">
+            <span class="pulse-dot warn ping" id="pveTermDot"></span>
+            <span class="vnc-title truncate">${esc(displayTitle)}</span>
+            ${
+              type === 'lxc'
+                ? `<span class="hn-hash-group"><span class="hn-hash-label is-node">LXC</span><span class="hn-hash-label is-id"><span class="hn-hash-mark">#</span>${esc(vmid)}</span></span>`
+                : `<span class="hn-hash-label is-node">${esc(targetNode)}</span>`
+            }
+            <span class="badge badge-accent mono" id="pveTermStatusPill">正在建立会话…</span>
+            <span class="badge badge-neutral mono" id="pveTermSizePill" style="display:none;"></span>
+          </div>
+          <div class="vnc-toolbar-right">
+            <button type="button" class="btn btn-tonal btn-sm" id="btnTermCtrlC" title="发送 Ctrl+C 中断信号">
+              <span class="mono">Ctrl+C</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnTermPaste" title="粘贴剪贴板文本到终端">
+              <span>粘贴</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnTermClear" title="清空当前终端屏幕">
+              <span>清屏</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnTermFullscreen" title="切换全屏">
+              ${ICONS.fullscreen}<span>全屏</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnTermReconnect" title="重新连接终端">
+              ${ICONS.refresh}<span>重连</span>
+            </button>
+            <button type="button" class="btn btn-danger btn-sm" id="btnTermClose">
+              ${ICONS.x}<span>断开</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pve-term-stage">
+          <div id="pveTermViewport" class="pve-term-viewport"></div>
+          <div class="vnc-overlay" id="pveTermOverlay">
+            <div class="vnc-overlay-card">
+              <div class="vnc-overlay-spin">${ICONS.spinner}</div>
+              <div class="vnc-overlay-title" id="pveTermOverlayTitle">正在申请 Proxmox 终端 Ticket…</div>
+              <div class="vnc-overlay-sub" id="pveTermOverlaySub">通过加密 WebSocket 代理直连 termproxy 会话</div>
+              <button type="button" class="btn btn-primary btn-sm" id="btnTermOverlayRetry" style="display:none;margin-top:10px;">重新连接</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const backdrop = document.getElementById('pveTermBackdrop');
+  const modalEl = document.getElementById('pveTermModal');
+  const viewport = document.getElementById('pveTermViewport');
+  const dotEl = document.getElementById('pveTermDot');
+  const statusPill = document.getElementById('pveTermStatusPill');
+  const sizePill = document.getElementById('pveTermSizePill');
+  const overlay = document.getElementById('pveTermOverlay');
+  const overlayTitle = document.getElementById('pveTermOverlayTitle');
+  const overlaySub = document.getElementById('pveTermOverlaySub');
+  const overlayRetry = document.getElementById('btnTermOverlayRetry');
+
+  let modalClosed = false;
+
+  const setStatusUi = (st, detail = '') => {
+    if (modalClosed) return;
+    if (st === 'connected') {
+      if (dotEl) dotEl.className = 'pulse-dot ok ping';
+      if (statusPill) {
+        statusPill.className = 'badge badge-ok mono';
+        statusPill.textContent = detail === '演示模式' ? 'DEMO 终端' : '已连接';
+      }
+      if (overlay) overlay.style.display = 'none';
+    } else if (st === 'connecting') {
+      if (dotEl) dotEl.className = 'pulse-dot warn ping';
+      if (statusPill) {
+        statusPill.className = 'badge badge-warn mono';
+        statusPill.textContent = '连接中…';
+      }
+      if (overlay) overlay.style.display = 'flex';
+      if (overlayTitle) overlayTitle.textContent = detail || '正在建立终端连接…';
+      if (overlaySub) overlaySub.textContent = '正在握手 termproxy 安全代理通道';
+      if (overlayRetry) overlayRetry.style.display = 'none';
+    } else if (st === 'error') {
+      if (dotEl) dotEl.className = 'pulse-dot danger';
+      if (statusPill) {
+        statusPill.className = 'badge badge-danger mono';
+        statusPill.textContent = '连接失败';
+      }
+      if (overlay) overlay.style.display = 'flex';
+      if (overlayTitle) overlayTitle.textContent = 'Web 终端连接失败';
+      if (overlaySub) overlaySub.textContent = detail || '请检查 Sys.Console / VM.Console 权限或宿主机可达性';
+      if (overlayRetry) overlayRetry.style.display = 'inline-flex';
+    } else {
+      if (dotEl) dotEl.className = 'pulse-dot muted';
+      if (statusPill) {
+        statusPill.className = 'badge badge-neutral mono';
+        statusPill.textContent = '已断开';
+      }
+    }
+  };
+
+  const startSession = async () => {
+    if (modalClosed) return { ok: false, error: '终端窗口已关闭' };
+    if (rt.activeTermClient) {
+      rt.activeTermClient.disconnect();
+      rt.activeTermClient = null;
+    }
+    setStatusUi('connecting', '正在向后端申请终端会话…');
+
+    try {
+      const sessionUrl = withHostQuery(
+        `/api/pve/nodes/${encodeURIComponent(targetNode)}/term-session`,
+        effectiveHostId
+      );
+      const payload = {
+        type,
+        ...(type === 'lxc' && vmid !== null && vmid !== undefined ? { vmid: Number(vmid) } : {}),
+        ...(effectiveHostId ? { hostId: effectiveHostId } : {}),
+      };
+      const session = await apiPost(sessionUrl, payload);
+      if (modalClosed) return { ok: false, error: '终端窗口已关闭' };
+
+      const isDemo = Boolean(session?.isDemo || session?.demoMode || runtimeOpts.isDemo);
+      const wsPath =
+        safeUrl(session?.wsPath || '', { allowRelative: true }) ||
+        (String(session?.wsPath || '').startsWith('/') ? session.wsPath : '');
+
+      rt.activeTermClient = new PveTermClient(viewport, {
+        wsUrl: wsPath,
+        demoMode: isDemo,
+        title: displayTitle,
+        onStatusChange: (st, detail) => setStatusUi(st, detail),
+        onResize: ({ cols, rows }) => {
+          if (sizePill && !modalClosed) {
+            sizePill.textContent = `${cols}×${rows}`;
+            sizePill.style.display = '';
+          }
+        },
+      });
+      rt.activeTermClient.connect();
+      return { ok: true };
+    } catch (err) {
+      const msg = err?.message || '申请 Web 终端会话失败';
+      setStatusUi('error', msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const onEscKey = (e) => {
+    if (e.key !== 'Escape' || modalClosed) return;
+    const overlayVisible = overlay && overlay.style.display !== 'none';
+    if (viewport && viewport.contains(document.activeElement) && !overlayVisible) return;
+    e.preventDefault();
+    teardown();
+  };
+
+  const teardown = () => {
+    if (modalClosed) return;
+    modalClosed = true;
+    window.removeEventListener('keydown', onEscKey);
+    if (document.fullscreenElement === modalEl && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    if (rt.activeTermClient) {
+      rt.activeTermClient.disconnect();
+      rt.activeTermClient = null;
+    }
+    if (rt.activeTermCleanup === teardown) {
+      rt.activeTermCleanup = null;
+    }
+    if (host.contains(backdrop)) {
+      host.innerHTML = '';
+    }
+  };
+
+  rt.activeTermCleanup = teardown;
+  window.addEventListener('keydown', onEscKey);
+
+  document.getElementById('btnTermClose')?.addEventListener('click', teardown);
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) teardown();
+  });
+  document.getElementById('btnTermCtrlC')?.addEventListener('click', () => {
+    rt.activeTermClient?.sendCtrlC();
+    rt.activeTermClient?.focus();
+  });
+  document.getElementById('btnTermClear')?.addEventListener('click', () => {
+    rt.activeTermClient?.clear();
+    rt.activeTermClient?.focus();
+  });
+  document.getElementById('btnTermPaste')?.addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          rt.activeTermClient?.sendText(text.replace(/\r?\n/g, '\r'));
+          rt.activeTermClient?.focus();
+          toast('已粘贴至终端', 'ok');
+          return;
+        }
+      }
+      toast('请直接点击终端区域后使用 Ctrl+V / Cmd+V 粘贴', 'info');
+      rt.activeTermClient?.focus();
+    } catch {
+      toast('浏览器未授权剪贴板读取，请直接使用 Ctrl+V / Cmd+V 粘贴', 'warn');
+      rt.activeTermClient?.focus();
+    }
+  });
+  document.getElementById('btnTermFullscreen')?.addEventListener('click', () => {
+    if (!modalEl) return;
+    if (document.fullscreenElement === modalEl) {
+      document.exitFullscreen?.().catch(() => {});
+    } else if (modalEl.requestFullscreen) {
+      modalEl.requestFullscreen().catch(() => toast('当前浏览器阻止了全屏切换', 'warn'));
+    }
+  });
+  document.getElementById('btnTermReconnect')?.addEventListener('click', () => startSession());
+  overlayRetry?.addEventListener('click', () => startSession());
+
+  return await startSession();
+}
+
+function matchGuestInOverview(overview, { vmid = null, name = '', type = '', node = '' } = {}) {
+  const list = Array.isArray(overview?.vms) ? overview.vms : [];
+  if (!list.length) return null;
+
+  const protSet = new Set((overview?.protectedVmids || []).map((x) => Number(x)).filter(Number.isFinite));
+  const typeLower = String(type || '').trim().toLowerCase();
+  const nodeLower = String(node || '').trim().toLowerCase();
+  const enrich = (vm) => ({
+    ...vm,
+    hostId: vm.hostId || overview?.activeHostId || overview?.hostId || '',
+    protected: Boolean(vm.protected || protSet.has(Number(vm.vmid))),
+  });
+
+  const cleanVmidStr = vmid !== undefined && vmid !== null ? String(vmid).trim().replace(/^#/, '') : '';
+  const hasVmid = /^\d+$/.test(cleanVmidStr);
+  if (hasVmid) {
+    const vmidNum = Number(cleanVmidStr);
+    const byId = list.filter((v) => Number(v.vmid) === vmidNum);
+    if (byId.length > 0) {
+      const exact =
+        byId.find(
+          (v) =>
+            (!typeLower || String(v.type || '').toLowerCase() === typeLower) &&
+            (!nodeLower || String(v.node || '').toLowerCase() === nodeLower)
+        ) || byId[0];
+      return enrich(exact);
+    }
+  }
+
+  const nameLower = String(name || '').trim().toLowerCase();
+  if (nameLower) {
+    const exactMatches = list.filter((v) => String(v.name || '').trim().toLowerCase() === nameLower);
+    if (exactMatches.length > 0) {
+      const pick =
+        exactMatches.find((v) => String(v.status || '').toLowerCase() === 'running') || exactMatches[0];
+      return enrich(pick);
+    }
+
+    const partialMatches = list.filter((v) => String(v.name || '').trim().toLowerCase().includes(nameLower));
+    if (partialMatches.length === 1) {
+      return enrich(partialMatches[0]);
+    }
+    if (partialMatches.length > 1) {
+      const runningPartial = partialMatches.filter((v) => String(v.status || '').toLowerCase() === 'running');
+      if (runningPartial.length === 1) return enrich(runningPartial[0]);
+    }
+  }
+
+  return null;
+}
+
+async function resolvePveOverviewAndGuest({ hostId = '', node = '', type = '', vmid = null, name = '' } = {}) {
+  const rt = getPveConsoleRuntime();
+  const requestedHostId = String(hostId || '').trim();
+  const preferredHostId = requestedHostId || rt.activeView?.getActiveHostId?.() || readStoredActiveHostId();
+
+  // Fast path: reuse mounted PVE view cache when host matches
+  const mountedData = rt.activeView?.getData?.() || null;
+  if (mountedData && (!requestedHostId || String(mountedData.activeHostId || mountedData.hostId || '') === requestedHostId)) {
+    const cachedVm = matchGuestInOverview(mountedData, { vmid, name, type, node });
+    if (cachedVm || (!vmid && !name)) {
+      return {
+        overview: mountedData,
+        vm: cachedVm,
+        hostId: String(cachedVm?.hostId || mountedData.activeHostId || mountedData.hostId || preferredHostId || ''),
+        caps: computeCapabilitiesFromOverview(mountedData),
+        primaryNode: getPrimaryNodeFromOverview(mountedData),
+      };
+    }
+  }
+
+  const overview = await apiGet(withHostQuery('/api/pve/overview', preferredHostId));
+  let matchedVm = matchGuestInOverview(overview, { vmid, name, type, node });
+  let resolvedOverview = overview;
+
+  // Fallback scan across other configured PVE hosts if caller did not pin hostId
+  if (!matchedVm && !requestedHostId && (vmid !== null && vmid !== undefined && String(vmid).trim() !== '' || String(name || '').trim() !== '')) {
+    const currentHostId = String(overview?.activeHostId || overview?.hostId || preferredHostId || '').trim();
+    let hostList = Array.isArray(overview?.hosts) ? overview.hosts : [];
+    if (!hostList.length) {
+      try {
+        const hostsRes = await apiGet('/api/pve/hosts');
+        hostList = Array.isArray(hostsRes) ? hostsRes : Array.isArray(hostsRes?.hosts) ? hostsRes.hosts : [];
+      } catch {
+        hostList = [];
+      }
+    }
+    for (const h of hostList) {
+      const hid = String(h?.id ?? h?.hostId ?? '').trim();
+      if (!hid || hid === currentHostId) continue;
+      try {
+        const otherOv = await apiGet(withHostQuery('/api/pve/overview', hid));
+        const otherVm = matchGuestInOverview(otherOv, { vmid, name, type, node });
+        if (otherVm) {
+          matchedVm = otherVm;
+          resolvedOverview = otherOv;
+          break;
+        }
+      } catch {
+        // ignore unreachable secondary host
+      }
+    }
+  }
+
+  return {
+    overview: resolvedOverview,
+    vm: matchedVm,
+    hostId: String(matchedVm?.hostId || resolvedOverview?.activeHostId || resolvedOverview?.hostId || preferredHostId || ''),
+    caps: computeCapabilitiesFromOverview(resolvedOverview),
+    primaryNode: getPrimaryNodeFromOverview(resolvedOverview),
+  };
+}
+
+function formatGuestNotFoundError({ vmid, name } = {}) {
+  const parts = [];
+  if (name) parts.push(`名为「${name}」`);
+  if (vmid !== null && vmid !== undefined && String(vmid).trim() !== '') parts.push(`VMID ${String(vmid).replace(/^#/, '')}`);
+  const targetDesc = parts.length ? parts.join(' 或 ') : '目标';
+  return `未找到${targetDesc}的虚拟机，或当前无控制台权限`;
+}
+
+/**
+ * Standalone cross-view VNC launcher (safe to invoke from agent-chat or any view).
+ */
+export async function openPveVncByTarget({ hostId = '', node = '', type = '', vmid = null, name = '' } = {}) {
+  const cleanVmid = vmid !== null && vmid !== undefined && String(vmid).trim() !== '' ? Number(String(vmid).trim().replace(/^#/, '')) : null;
+  const hasCompleteCoords = Boolean(
+    String(hostId || '').trim() &&
+      String(node || '').trim() &&
+      String(type || '').trim() &&
+      Number.isFinite(cleanVmid)
+  );
+
+  let targetVm = null;
+  let caps = null;
+  let publicUrl = '';
+  let isDemo = false;
+  let effectiveHostId = String(hostId || '').trim();
+
+  if (hasCompleteCoords) {
+    const rt = getPveConsoleRuntime();
+    const mountedData = rt.activeView?.getData?.() || null;
+    const cachedVm = mountedData ? matchGuestInOverview(mountedData, { vmid: cleanVmid, name, type, node }) : null;
+    if (mountedData) {
+      caps = computeCapabilitiesFromOverview(mountedData);
+      publicUrl = mountedData.publicUrl || '';
+      isDemo = mountedData.mode === 'demo' || mountedData.status === 'demo';
+    }
+    targetVm = cachedVm || {
+      hostId: effectiveHostId,
+      node: String(node).trim(),
+      type: String(type).trim().toLowerCase(),
+      vmid: cleanVmid,
+      name: String(name || `VM ${cleanVmid}`).trim(),
+    };
+  } else {
+    const resolved = await resolvePveOverviewAndGuest({ hostId, node, type, vmid, name });
+    targetVm = resolved.vm;
+    caps = resolved.caps;
+    publicUrl = resolved.overview?.publicUrl || '';
+    isDemo = resolved.overview?.mode === 'demo' || resolved.overview?.status === 'demo';
+    effectiveHostId = resolved.hostId || effectiveHostId;
+  }
+
+  if (!targetVm) {
+    return { ok: false, error: formatGuestNotFoundError({ vmid, name }) };
+  }
+  if (caps && caps.canConsole === false) {
+    return { ok: false, error: '当前 API Token 缺少 VM.Console 权限，请先在 PVE 授权' };
+  }
+  if (targetVm.status && String(targetVm.status).toLowerCase() !== 'running') {
+    const stLabel = guestStatusMeta(targetVm.status).label;
+    return {
+      ok: false,
+      error: `虚拟机 #${targetVm.vmid} (${targetVm.name || '未命名'}) 当前状态为「${stLabel}」，无法打开 VNC 控制台，请先开机`,
+    };
+  }
+
+  const launchRes = await launchVncConsoleModal(
+    { ...targetVm, hostId: targetVm.hostId || effectiveHostId },
+    { activeHostId: effectiveHostId, publicUrl, isDemo, caps }
+  );
+  if (launchRes && launchRes.ok === false) {
+    return launchRes;
+  }
+  return {
+    ok: true,
+    vm: targetVm,
+    detail: `已打开 #${targetVm.vmid} ${targetVm.name || ''} VNC 控制台`.trim(),
+  };
+}
+
+/**
+ * Standalone cross-view Web Terminal launcher (Node Shell or LXC Container Shell).
+ */
+export async function openPveTerminalByTarget({ hostId = '', node = '', type = '', vmid = null, name = '' } = {}) {
+  const rawType = String(type || '').trim().toLowerCase();
+  const hasGuestHint = Boolean(
+    (vmid !== null && vmid !== undefined && String(vmid).trim() !== '') || String(name || '').trim()
+  );
+
+  // Node shell mode (no vmid/name or explicitly type === 'node')
+  if (rawType === 'node' || !hasGuestHint) {
+    let targetNode = String(node || '').trim();
+    let effectiveHostId = String(hostId || '').trim();
+    let caps = null;
+    let isDemo = false;
+
+    if (!targetNode || !effectiveHostId) {
+      const resolved = await resolvePveOverviewAndGuest({ hostId, node, type: 'node' });
+      targetNode = targetNode || resolved.primaryNode;
+      effectiveHostId = effectiveHostId || resolved.hostId;
+      caps = resolved.caps;
+      isDemo = resolved.overview?.mode === 'demo' || resolved.overview?.status === 'demo';
+    }
+    if (!targetNode) {
+      return { ok: false, error: '未检测到在线的 PVE 宿主机节点' };
+    }
+    if (caps && caps.canConsole === false) {
+      return { ok: false, error: '当前 API Token 缺少控制台权限 (Sys.Console / VM.Console)，请先在 PVE 授权' };
+    }
+
+    const launchRes = await launchTermConsoleModal(
+      {
+        node: targetNode,
+        type: 'node',
+        vmid: null,
+        hostId: effectiveHostId,
+        title: `宿主机终端 · ${targetNode}`,
+      },
+      { activeHostId: effectiveHostId, primaryNode: targetNode, isDemo }
+    );
+    if (launchRes && launchRes.ok === false) return launchRes;
+    return { ok: true, node: targetNode, type: 'node', detail: `已打开宿主机 ${targetNode} Web 终端` };
+  }
+
+  // LXC guest shell mode
+  const cleanVmid = vmid !== null && vmid !== undefined && String(vmid).trim() !== '' ? Number(String(vmid).trim().replace(/^#/, '')) : null;
+  const hasCompleteCoords = Boolean(
+    String(hostId || '').trim() &&
+      String(node || '').trim() &&
+      rawType === 'lxc' &&
+      Number.isFinite(cleanVmid)
+  );
+
+  let targetVm = null;
+  let caps = null;
+  let isDemo = false;
+  let effectiveHostId = String(hostId || '').trim();
+
+  if (hasCompleteCoords) {
+    const rt = getPveConsoleRuntime();
+    const mountedData = rt.activeView?.getData?.() || null;
+    const cachedVm = mountedData ? matchGuestInOverview(mountedData, { vmid: cleanVmid, name, type: 'lxc', node }) : null;
+    if (mountedData) {
+      caps = computeCapabilitiesFromOverview(mountedData);
+      isDemo = mountedData.mode === 'demo' || mountedData.status === 'demo';
+    }
+    targetVm = cachedVm || {
+      hostId: effectiveHostId,
+      node: String(node).trim(),
+      type: 'lxc',
+      vmid: cleanVmid,
+      name: String(name || `LXC ${cleanVmid}`).trim(),
+    };
+  } else {
+    const resolved = await resolvePveOverviewAndGuest({ hostId, node, type: rawType, vmid, name });
+    targetVm = resolved.vm;
+    caps = resolved.caps;
+    isDemo = resolved.overview?.mode === 'demo' || resolved.overview?.status === 'demo';
+    effectiveHostId = resolved.hostId || effectiveHostId;
+  }
+
+  if (!targetVm) {
+    return { ok: false, error: formatGuestNotFoundError({ vmid, name }) };
+  }
+  if (caps && caps.canConsole === false) {
+    return { ok: false, error: '当前 API Token 缺少 VM.Console 权限，请先在 PVE 授权' };
+  }
+  if (String(targetVm.type || '').toLowerCase() !== 'lxc') {
+    return {
+      ok: false,
+      error: `虚拟机 #${targetVm.vmid} (${targetVm.name || '未命名'}) 为 QEMU 虚拟机，不支持容器 Web 终端，请使用 VNC 控制台`,
+    };
+  }
+  if (targetVm.status && String(targetVm.status).toLowerCase() !== 'running') {
+    const stLabel = guestStatusMeta(targetVm.status).label;
+    return {
+      ok: false,
+      error: `容器 #${targetVm.vmid} (${targetVm.name || '未命名'}) 当前状态为「${stLabel}」，无法打开终端，请先启动`,
+    };
+  }
+
+  const launchRes = await launchTermConsoleModal(
+    {
+      node: targetVm.node,
+      type: 'lxc',
+      vmid: targetVm.vmid,
+      hostId: targetVm.hostId || effectiveHostId,
+      title: `#${targetVm.vmid} ${targetVm.name || 'LXC'} · 容器终端`,
+    },
+    { activeHostId: effectiveHostId, primaryNode: targetVm.node, isDemo }
+  );
+  if (launchRes && launchRes.ok === false) return launchRes;
+  return {
+    ok: true,
+    vm: targetVm,
+    detail: `已打开 #${targetVm.vmid} ${targetVm.name || 'LXC'} Web 终端`.trim(),
+  };
+}
+
+/**
+ * Standalone cross-view PVE guest power action executor (called after user confirmation).
+ */
+export async function executePveGuestPowerByTarget({
+  hostId = '',
+  node = '',
+  type = '',
+  vmid = null,
+  action = '',
+  name = '',
+  forceProtected = false,
+  confirmVmName = '',
+} = {}) {
+  const powerAction = String(action || '').trim().toLowerCase();
+  const meta = POWER_ACTION_META[powerAction];
+  if (!meta) {
+    return { ok: false, error: `不支持的电源操作：${action || '未指定'}` };
+  }
+
+  const resolved = await resolvePveOverviewAndGuest({ hostId, node, type, vmid, name });
+  let targetVm = resolved.vm;
+  const effectiveHostId = resolved.hostId || String(hostId || '').trim();
+  const caps = resolved.caps;
+
+  if (!targetVm) {
+    const cleanVmid = vmid !== null && vmid !== undefined && String(vmid).trim() !== '' ? Number(String(vmid).trim().replace(/^#/, '')) : null;
+    if (String(node || '').trim() && String(type || '').trim() && Number.isFinite(cleanVmid)) {
+      targetVm = {
+        hostId: effectiveHostId,
+        node: String(node).trim(),
+        type: String(type).trim().toLowerCase(),
+        vmid: cleanVmid,
+        name: String(name || `VM ${cleanVmid}`).trim(),
+        protected: false,
+      };
+    } else {
+      return { ok: false, error: formatGuestNotFoundError({ vmid, name }) };
+    }
+  }
+
+  if (caps && caps.canPower === false) {
+    return { ok: false, error: '当前 API Token 缺少 VM.PowerMgmt 权限，请先在 PVE 授权' };
+  }
+
+  const payload = { action: powerAction };
+  if (effectiveHostId) payload.hostId = effectiveHostId;
+
+  if (targetVm.protected && meta.disruptive && !forceProtected) {
+    const check = await openProtectedLockModal({
+      vm: targetVm,
+      actionLabel: meta.label,
+    });
+    if (!check?.confirmed) {
+      return { ok: false, cancelled: true, error: '已取消核心保护节点电源操作' };
+    }
+    payload.forceProtected = true;
+    payload.confirmVmName = check.confirmVmName;
+  } else if (forceProtected) {
+    payload.forceProtected = true;
+    if (confirmVmName) payload.confirmVmName = confirmVmName;
+  }
+
+  const url = withHostQuery(
+    `/api/pve/nodes/${encodeURIComponent(targetVm.node)}/${encodeURIComponent(targetVm.type)}/${encodeURIComponent(targetVm.vmid)}/power`,
+    effectiveHostId
+  );
+  const result = await apiPost(url, payload);
+  toast(`已向 #${targetVm.vmid} (${targetVm.name || `VM ${targetVm.vmid}`}) 下发「${meta.label}」指令`, 'ok');
+
+  const rt = getPveConsoleRuntime();
+  if (rt.activeView?.refreshSilent) {
+    setTimeout(() => {
+      try {
+        rt.activeView?.refreshSilent?.();
+      } catch {
+        // ignore
+      }
+    }, 900);
+  }
+
+  return {
+    ok: true,
+    vm: targetVm,
+    action: powerAction,
+    result,
+    detail: `已向 #${targetVm.vmid} (${targetVm.name || `VM ${targetVm.vmid}`}) 下发「${meta.label}」指令`,
+  };
+}
+
+/* ============================================================================
  * Main PVE View Entry Point
  * ============================================================================ */
 export async function renderView(containerEl, ctx = {}) {
@@ -693,10 +1756,6 @@ export async function renderView(containerEl, ctx = {}) {
   let segCleanup = null;
   let searchTimer = null;
   let isComposing = false;
-  let activeVncClient = null;
-  let activeVncCleanup = null;
-  let activeTermClient = null;
-  let activeTermCleanup = null;
   let activeTaskLogTimer = null;
   let lastRenderedGuestSignature = '';
   const overviewQueue = createRefreshQueue(performOverviewFetch);
@@ -766,41 +1825,11 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function closeActiveVnc() {
-    if (typeof activeVncCleanup === 'function') {
-      try {
-        activeVncCleanup();
-      } catch {
-        // ignore
-      }
-      activeVncCleanup = null;
-    }
-    if (activeVncClient) {
-      try {
-        activeVncClient.disconnect();
-      } catch {
-        // ignore
-      }
-      activeVncClient = null;
-    }
+    closeActiveVncSession();
   }
 
   function closeActiveTerm() {
-    if (typeof activeTermCleanup === 'function') {
-      try {
-        activeTermCleanup();
-      } catch {
-        // ignore
-      }
-      activeTermCleanup = null;
-    }
-    if (activeTermClient) {
-      try {
-        activeTermClient.disconnect();
-      } catch {
-        // ignore
-      }
-      activeTermClient = null;
-    }
+    closeActiveTermSession();
   }
 
   function getPrimaryNodeName() {
@@ -2450,94 +3479,8 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 5. Power Control & Core Protection Exact-Name Confirmation Modal
+   * 5. Power Control (Delegates protected lock modal to shared module helper)
    * ========================================================================== */
-  function openProtectedLockModal({ vm, actionLabel, actionDesc = '', heading = '核心保护锁二次验证', bannerTitle = '高危防断网保护拦截' }) {
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (val) => {
-        if (settled) return;
-        settled = true;
-        closeModal(false);
-        resolve(val);
-      };
-
-      const targetName = String(vm.name || `VM ${vm.vmid}`).trim();
-
-      openModal({
-        title: heading,
-        subtitle: `节点 #${vm.vmid} (${targetName}) · 操作：${actionLabel}`,
-        width: 470,
-        contentHtml: `
-          <div class="pve-lock-banner">
-            <div class="pve-lock-banner-icon">${ICONS.shieldAlert}</div>
-            <div>
-              <div class="pve-lock-banner-title">${esc(bannerTitle)}</div>
-              <div class="pve-lock-banner-desc">
-                ${
-                  actionDesc
-                    ? esc(actionDesc)
-                    : '该节点属于核心网络基础设施，误操作可能导致 <strong>Kuro Hub 与家庭网络断连</strong>。'
-                }
-              </div>
-            </div>
-          </div>
-
-          <div class="field" style="margin-top:16px;">
-            <label for="pveProtectedConfirmInput">
-              <span>请手工准确输入虚拟机名称以确认</span>
-              <span class="mono text-danger" style="font-size:11.5px;">${esc(targetName)}</span>
-            </label>
-            <input
-              id="pveProtectedConfirmInput"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="请输入 ${esc(targetName)}"
-            />
-          </div>
-
-          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px;">
-            <button type="button" class="btn btn-tonal" id="pveLockCancelBtn">取消</button>
-            <button type="button" class="btn btn-danger" id="pveLockConfirmBtn" disabled>
-              ${ICONS.shieldAlert}<span>确认执行「${esc(actionLabel)}」</span>
-            </button>
-          </div>
-        `,
-        onMount(bodyEl) {
-          const inputEl = bodyEl.querySelector('#pveProtectedConfirmInput');
-          const confirmBtn = bodyEl.querySelector('#pveLockConfirmBtn');
-          const cancelBtn = bodyEl.querySelector('#pveLockCancelBtn');
-          const backdrop = document.getElementById('activeModalBackdrop');
-          const closeBtn = document.getElementById('activeModalClose');
-
-          inputEl?.addEventListener('input', () => {
-            const matched = inputEl.value.trim() === targetName;
-            if (confirmBtn) confirmBtn.disabled = !matched;
-          });
-
-          inputEl?.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && inputEl.value.trim() === targetName) {
-              finish({ confirmed: true, forceProtected: true, confirmVmName: targetName });
-            }
-          });
-
-          confirmBtn?.addEventListener('click', () => {
-            if (inputEl?.value.trim() !== targetName) return;
-            finish({ confirmed: true, forceProtected: true, confirmVmName: targetName });
-          });
-          cancelBtn?.addEventListener('click', () => finish({ confirmed: false }));
-          closeBtn?.addEventListener('click', () => finish({ confirmed: false }));
-          backdrop?.addEventListener('click', (e) => {
-            if (e.target === backdrop) finish({ confirmed: false });
-          });
-
-          setTimeout(() => inputEl?.focus(), 60);
-        },
-      });
-    });
-  }
-
   async function handlePowerAction(vm, action) {
     const caps = getCaps();
     if (!caps.canPower) {
@@ -2594,465 +3537,26 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 6A. Apple Glass Native Canvas VNC Console Modal
+   * 6A & 6B. Native VNC & Web Terminal Modals (Shared with Cross-View Bridge)
    * ========================================================================== */
   async function openVncConsoleModal(vm) {
-    const caps = getCaps();
-    if (!caps.canConsole) {
-      toast('当前 API Token 缺少 VM.Console 权限，请先在 PVE 授权', 'warn');
-      return;
-    }
-
-    closeActiveTerm();
-    closeActiveVnc();
-    closeModal(true);
-
-    let host = document.getElementById('modalHost');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'modalHost';
-      document.body.appendChild(host);
-    }
-
-    const vmLabel = `#${vm.vmid} ${vm.name || ''}`.trim();
-    const fallbackExtUrl = safeUrl(state.data?.publicUrl || '');
-
-    host.innerHTML = `
-      <div class="vnc-modal-backdrop" id="pveVncBackdrop">
-        <div class="vnc-modal" id="pveVncModal" role="dialog" aria-modal="true" aria-label="VNC 控制台 ${esc(vmLabel)}">
-          <div class="vnc-toolbar">
-            <div class="vnc-toolbar-left">
-              <span class="pulse-dot warn ping" id="pveVncDot"></span>
-              <span class="vnc-title truncate">${esc(vm.name || `VM ${vm.vmid}`)}</span>
-              <span class="hn-hash-group">
-                <span class="hn-hash-label is-id"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
-                <span class="hn-hash-label is-node">${esc(String(vm.type || 'qemu').toUpperCase())}</span>
-              </span>
-              <span class="badge badge-accent mono" id="pveVncStatusPill">正在请求会话…</span>
-              <span class="badge badge-neutral mono" id="pveVncResPill" style="display:none;"></span>
-            </div>
-            <div class="vnc-toolbar-right">
-              <button type="button" class="btn btn-tonal btn-sm" id="btnVncCad" title="向远程虚拟机发送 Ctrl+Alt+Del 组合键">
-                <span>Ctrl+Alt+Del</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnVncFullscreen" title="切换全屏显示">
-                ${ICONS.fullscreen}<span>全屏</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnVncReconnect" title="重新建立 VNC 会话">
-                ${ICONS.refresh}<span>重连</span>
-              </button>
-              <a
-                class="btn btn-accent-outline btn-sm"
-                id="btnVncNativeExt"
-                href="${esc(fallbackExtUrl || '#')}"
-                target="_blank"
-                rel="noopener noreferrer"
-                style="${fallbackExtUrl ? '' : 'display:none;'}"
-              >${ICONS.extLink}<span>PVE 原生 ↗</span></a>
-              <button type="button" class="btn btn-danger btn-sm" id="btnVncClose">
-                ${ICONS.x}<span>断开</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="vnc-stage" id="pveVncStage">
-            <canvas id="pveVncCanvas" class="vnc-canvas" tabindex="0"></canvas>
-            <div class="vnc-overlay" id="pveVncOverlay">
-              <div class="vnc-overlay-card">
-                <div class="vnc-overlay-spin">${ICONS.spinner}</div>
-                <div class="vnc-overlay-title" id="pveVncOverlayTitle">正在申请 Proxmox VNC Ticket…</div>
-                <div class="vnc-overlay-sub" id="pveVncOverlaySub">通过安全加密 WebSocket 代理直连 RFB 3.8 桌面</div>
-                <button type="button" class="btn btn-primary btn-sm" id="btnVncOverlayRetry" style="display:none;margin-top:10px;">重新连接</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const backdrop = document.getElementById('pveVncBackdrop');
-    const modalEl = document.getElementById('pveVncModal');
-    const canvas = document.getElementById('pveVncCanvas');
-    const dotEl = document.getElementById('pveVncDot');
-    const statusPill = document.getElementById('pveVncStatusPill');
-    const resPill = document.getElementById('pveVncResPill');
-    const overlay = document.getElementById('pveVncOverlay');
-    const overlayTitle = document.getElementById('pveVncOverlayTitle');
-    const overlaySub = document.getElementById('pveVncOverlaySub');
-    const overlayRetry = document.getElementById('btnVncOverlayRetry');
-    const nativeExtEl = document.getElementById('btnVncNativeExt');
-
-    let modalClosed = false;
-
-    const setStatusUi = (st, detail = '') => {
-      if (modalClosed) return;
-      if (st === 'connected') {
-        if (dotEl) dotEl.className = 'pulse-dot ok ping';
-        if (statusPill) {
-          statusPill.className = 'badge badge-ok mono';
-          statusPill.textContent = detail === '演示模式' ? 'DEMO 演示' : '已连接';
-        }
-        if (overlay) overlay.style.display = 'none';
-        canvas?.focus({ preventScroll: true });
-      } else if (st === 'connecting') {
-        if (dotEl) dotEl.className = 'pulse-dot warn ping';
-        if (statusPill) {
-          statusPill.className = 'badge badge-warn mono';
-          statusPill.textContent = '连接中…';
-        }
-        if (overlay) overlay.style.display = 'flex';
-        if (overlayTitle) overlayTitle.textContent = detail || '正在建立 VNC 连接…';
-        if (overlaySub) overlaySub.textContent = 'RFB 3.8 握手与帧缓冲初始化';
-        if (overlayRetry) overlayRetry.style.display = 'none';
-      } else if (st === 'error') {
-        if (dotEl) dotEl.className = 'pulse-dot danger';
-        if (statusPill) {
-          statusPill.className = 'badge badge-danger mono';
-          statusPill.textContent = '连接异常';
-        }
-        if (overlay) overlay.style.display = 'flex';
-        if (overlayTitle) overlayTitle.textContent = 'VNC 控制台连接失败';
-        if (overlaySub) overlaySub.textContent = detail || '请检查 PVE 主机可达性、VM 运行状态或 VM.Console 权限';
-        if (overlayRetry) overlayRetry.style.display = 'inline-flex';
-      } else {
-        if (dotEl) dotEl.className = 'pulse-dot muted';
-        if (statusPill) {
-          statusPill.className = 'badge badge-neutral mono';
-          statusPill.textContent = '已断开';
-        }
-        if (overlay) overlay.style.display = 'flex';
-        if (overlayTitle) overlayTitle.textContent = 'VNC 会话已断开';
-        if (overlaySub) overlaySub.textContent = detail || '可点击重连重新接入控制台';
-        if (overlayRetry) overlayRetry.style.display = 'inline-flex';
-      }
-    };
-
-    const startSession = async () => {
-      if (modalClosed) return;
-      if (activeVncClient) {
-        activeVncClient.disconnect();
-        activeVncClient = null;
-      }
-      setStatusUi('connecting', '正在向后端申请 VNC Ticket…');
-
-      const hostId = vm.hostId || state.activeHostId;
-      try {
-        const sessionUrl = withHostQuery(
-          `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/vnc-session`,
-          hostId
-        );
-        const session = await apiPost(sessionUrl, hostId ? { hostId } : {});
-        if (modalClosed) return;
-
-        const safeNative = '/native/pve/';
-        if (nativeExtEl) {
-          if (safeNative) {
-            nativeExtEl.href = safeNative;
-            nativeExtEl.style.display = '';
-          } else {
-            nativeExtEl.style.display = 'none';
-          }
-        }
-
-        const isDemo = Boolean(session?.isDemo || session?.demoMode || state.data?.mode === 'demo');
-        const wsPath = safeUrl(session?.wsPath || '', { allowRelative: true }) || (String(session?.wsPath || '').startsWith('/') ? session.wsPath : '');
-
-        activeVncClient = new VncClient(canvas, {
-          wsUrl: wsPath,
-          // The server completes PVE challenge authentication; no ticket reaches JS.
-          demoMode: isDemo,
-          vmLabel,
-          onStateChange: (st, detail) => setStatusUi(st, detail),
-          onResize: ({ width, height }) => {
-            if (resPill && !modalClosed) {
-              resPill.textContent = `${width}×${height}`;
-              resPill.style.display = '';
-            }
-          },
-        });
-        activeVncClient.connect();
-      } catch (err) {
-        setStatusUi('error', err?.message || '申请 VNC 会话失败');
-      }
-    };
-
-    const teardown = () => {
-      if (modalClosed) return;
-      modalClosed = true;
-      if (document.fullscreenElement === modalEl && document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-      }
-      if (activeVncClient) {
-        activeVncClient.disconnect();
-        activeVncClient = null;
-      }
-      activeVncCleanup = null;
-      if (host.contains(backdrop)) {
-        host.innerHTML = '';
-      }
-    };
-
-    activeVncCleanup = teardown;
-
-    document.getElementById('btnVncClose')?.addEventListener('click', teardown);
-    backdrop?.addEventListener('click', (e) => {
-      if (e.target === backdrop) teardown();
+    return await launchVncConsoleModal(vm, {
+      activeHostId: state.activeHostId,
+      publicUrl: state.data?.publicUrl || '',
+      isDemo: state.data?.mode === 'demo',
+      caps: getCaps(),
     });
-
-    document.getElementById('btnVncCad')?.addEventListener('click', () => {
-      if (activeVncClient?.sendCtrlAltDel()) {
-        toast('已发送 Ctrl+Alt+Del 到远程虚拟机', 'info');
-      } else {
-        toast('当前会话未处于实时连接状态', 'warn');
-      }
-    });
-
-    document.getElementById('btnVncFullscreen')?.addEventListener('click', () => {
-      if (!modalEl) return;
-      if (document.fullscreenElement === modalEl) {
-        document.exitFullscreen?.().catch(() => {});
-      } else if (modalEl.requestFullscreen) {
-        modalEl.requestFullscreen().catch(() => toast('当前浏览器阻止了全屏切换', 'warn'));
-      }
-    });
-
-    document.getElementById('btnVncReconnect')?.addEventListener('click', () => startSession());
-    overlayRetry?.addEventListener('click', () => startSession());
-
-    await startSession();
   }
 
-  /* ==========================================================================
-   * 6B. Zero-Dependency Secure Web Terminal Modal (Node Shell / LXC Shell)
-   * ========================================================================== */
   async function openTermConsoleModal({ node, type = 'node', vmid = null, hostId = '', title = '' } = {}) {
-    const targetNode = String(node || getPrimaryNodeName()).trim();
-    if (!targetNode) {
-      toast('未检测到在线的 PVE 宿主机节点', 'warn');
-      return;
-    }
-
-    closeActiveVnc();
-    closeActiveTerm();
-    closeModal(true);
-
-    let host = document.getElementById('modalHost');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'modalHost';
-      document.body.appendChild(host);
-    }
-
-    const effectiveHostId = hostId || state.activeHostId;
-    const displayTitle = title || (type === 'lxc' && vmid ? `#${vmid} 容器终端` : `宿主机终端 · ${targetNode}`);
-
-    host.innerHTML = `
-      <div class="vnc-modal-backdrop" id="pveTermBackdrop">
-        <div class="vnc-modal pve-term-modal" id="pveTermModal" role="dialog" aria-modal="true" aria-label="${esc(displayTitle)}">
-          <div class="vnc-toolbar">
-            <div class="vnc-toolbar-left">
-              <span class="pulse-dot warn ping" id="pveTermDot"></span>
-              <span class="vnc-title truncate">${esc(displayTitle)}</span>
-              ${
-                type === 'lxc'
-                  ? `<span class="hn-hash-group"><span class="hn-hash-label is-node">LXC</span><span class="hn-hash-label is-id"><span class="hn-hash-mark">#</span>${esc(vmid)}</span></span>`
-                  : `<span class="hn-hash-label is-node">${esc(targetNode)}</span>`
-              }
-              <span class="badge badge-accent mono" id="pveTermStatusPill">正在建立会话…</span>
-              <span class="badge badge-neutral mono" id="pveTermSizePill" style="display:none;"></span>
-            </div>
-            <div class="vnc-toolbar-right">
-              <button type="button" class="btn btn-tonal btn-sm" id="btnTermCtrlC" title="发送 Ctrl+C 中断信号">
-                <span class="mono">Ctrl+C</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnTermPaste" title="粘贴剪贴板文本到终端">
-                <span>粘贴</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnTermClear" title="清空当前终端屏幕">
-                <span>清屏</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnTermFullscreen" title="切换全屏">
-                ${ICONS.fullscreen}<span>全屏</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnTermReconnect" title="重新连接终端">
-                ${ICONS.refresh}<span>重连</span>
-              </button>
-              <button type="button" class="btn btn-danger btn-sm" id="btnTermClose">
-                ${ICONS.x}<span>断开</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="pve-term-stage">
-            <div id="pveTermViewport" class="pve-term-viewport"></div>
-            <div class="vnc-overlay" id="pveTermOverlay">
-              <div class="vnc-overlay-card">
-                <div class="vnc-overlay-spin">${ICONS.spinner}</div>
-                <div class="vnc-overlay-title" id="pveTermOverlayTitle">正在申请 Proxmox 终端 Ticket…</div>
-                <div class="vnc-overlay-sub" id="pveTermOverlaySub">通过加密 WebSocket 代理直连 termproxy 会话</div>
-                <button type="button" class="btn btn-primary btn-sm" id="btnTermOverlayRetry" style="display:none;margin-top:10px;">重新连接</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const backdrop = document.getElementById('pveTermBackdrop');
-    const modalEl = document.getElementById('pveTermModal');
-    const viewport = document.getElementById('pveTermViewport');
-    const dotEl = document.getElementById('pveTermDot');
-    const statusPill = document.getElementById('pveTermStatusPill');
-    const sizePill = document.getElementById('pveTermSizePill');
-    const overlay = document.getElementById('pveTermOverlay');
-    const overlayTitle = document.getElementById('pveTermOverlayTitle');
-    const overlaySub = document.getElementById('pveTermOverlaySub');
-    const overlayRetry = document.getElementById('btnTermOverlayRetry');
-
-    let modalClosed = false;
-
-    const setStatusUi = (st, detail = '') => {
-      if (modalClosed) return;
-      if (st === 'connected') {
-        if (dotEl) dotEl.className = 'pulse-dot ok ping';
-        if (statusPill) {
-          statusPill.className = 'badge badge-ok mono';
-          statusPill.textContent = detail === '演示模式' ? 'DEMO 终端' : '已连接';
-        }
-        if (overlay) overlay.style.display = 'none';
-      } else if (st === 'connecting') {
-        if (dotEl) dotEl.className = 'pulse-dot warn ping';
-        if (statusPill) {
-          statusPill.className = 'badge badge-warn mono';
-          statusPill.textContent = '连接中…';
-        }
-        if (overlay) overlay.style.display = 'flex';
-        if (overlayTitle) overlayTitle.textContent = detail || '正在建立终端连接…';
-        if (overlaySub) overlaySub.textContent = '正在握手 termproxy 安全代理通道';
-        if (overlayRetry) overlayRetry.style.display = 'none';
-      } else if (st === 'error') {
-        if (dotEl) dotEl.className = 'pulse-dot danger';
-        if (statusPill) {
-          statusPill.className = 'badge badge-danger mono';
-          statusPill.textContent = '连接失败';
-        }
-        if (overlay) overlay.style.display = 'flex';
-        if (overlayTitle) overlayTitle.textContent = 'Web 终端连接失败';
-        if (overlaySub) overlaySub.textContent = detail || '请检查 Sys.Console / VM.Console 权限或宿主机可达性';
-        if (overlayRetry) overlayRetry.style.display = 'inline-flex';
-      } else {
-        if (dotEl) dotEl.className = 'pulse-dot muted';
-        if (statusPill) {
-          statusPill.className = 'badge badge-neutral mono';
-          statusPill.textContent = '已断开';
-        }
+    return await launchTermConsoleModal(
+      { node, type, vmid, hostId, title },
+      {
+        activeHostId: state.activeHostId,
+        primaryNode: getPrimaryNodeName(),
+        isDemo: state.data?.mode === 'demo',
       }
-    };
-
-    const startSession = async () => {
-      if (modalClosed) return;
-      if (activeTermClient) {
-        activeTermClient.disconnect();
-        activeTermClient = null;
-      }
-      setStatusUi('connecting', '正在向后端申请终端会话…');
-
-      try {
-        const sessionUrl = withHostQuery(
-          `/api/pve/nodes/${encodeURIComponent(targetNode)}/term-session`,
-          effectiveHostId
-        );
-        const payload = {
-          type,
-          ...(type === 'lxc' && vmid !== null && vmid !== undefined ? { vmid: Number(vmid) } : {}),
-          ...(effectiveHostId ? { hostId: effectiveHostId } : {}),
-        };
-        const session = await apiPost(sessionUrl, payload);
-        if (modalClosed) return;
-
-        const isDemo = Boolean(session?.isDemo || session?.demoMode || state.data?.mode === 'demo');
-        const wsPath =
-          safeUrl(session?.wsPath || '', { allowRelative: true }) ||
-          (String(session?.wsPath || '').startsWith('/') ? session.wsPath : '');
-
-        activeTermClient = new PveTermClient(viewport, {
-          wsUrl: wsPath,
-          demoMode: isDemo,
-          title: displayTitle,
-          onStatusChange: (st, detail) => setStatusUi(st, detail),
-          onResize: ({ cols, rows }) => {
-            if (sizePill && !modalClosed) {
-              sizePill.textContent = `${cols}×${rows}`;
-              sizePill.style.display = '';
-            }
-          },
-        });
-        activeTermClient.connect();
-      } catch (err) {
-        setStatusUi('error', err?.message || '申请 Web 终端会话失败');
-      }
-    };
-
-    const teardown = () => {
-      if (modalClosed) return;
-      modalClosed = true;
-      if (document.fullscreenElement === modalEl && document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-      }
-      if (activeTermClient) {
-        activeTermClient.disconnect();
-        activeTermClient = null;
-      }
-      activeTermCleanup = null;
-      if (host.contains(backdrop)) {
-        host.innerHTML = '';
-      }
-    };
-
-    activeTermCleanup = teardown;
-
-    document.getElementById('btnTermClose')?.addEventListener('click', teardown);
-    backdrop?.addEventListener('click', (e) => {
-      if (e.target === backdrop) teardown();
-    });
-    document.getElementById('btnTermCtrlC')?.addEventListener('click', () => {
-      activeTermClient?.sendCtrlC();
-      activeTermClient?.focus();
-    });
-    document.getElementById('btnTermClear')?.addEventListener('click', () => {
-      activeTermClient?.clear();
-      activeTermClient?.focus();
-    });
-    document.getElementById('btnTermPaste')?.addEventListener('click', async () => {
-      try {
-        if (navigator.clipboard && navigator.clipboard.readText) {
-          const text = await navigator.clipboard.readText();
-          if (text) {
-            activeTermClient?.sendText(text.replace(/\r?\n/g, '\r'));
-            activeTermClient?.focus();
-            toast('已粘贴至终端', 'ok');
-            return;
-          }
-        }
-        toast('请直接点击终端区域后使用 Ctrl+V / Cmd+V 粘贴', 'info');
-        activeTermClient?.focus();
-      } catch {
-        toast('浏览器未授权剪贴板读取，请直接使用 Ctrl+V / Cmd+V 粘贴', 'warn');
-        activeTermClient?.focus();
-      }
-    });
-    document.getElementById('btnTermFullscreen')?.addEventListener('click', () => {
-      if (!modalEl) return;
-      if (document.fullscreenElement === modalEl) {
-        document.exitFullscreen?.().catch(() => {});
-      } else if (modalEl.requestFullscreen) {
-        modalEl.requestFullscreen().catch(() => toast('当前浏览器阻止了全屏切换', 'warn'));
-      }
-    });
-    document.getElementById('btnTermReconnect')?.addEventListener('click', () => startSession());
-    overlayRetry?.addEventListener('click', () => startSession());
-
-    await startSession();
+    );
   }
 
   /* ==========================================================================
@@ -7675,6 +8179,17 @@ export async function renderView(containerEl, ctx = {}) {
   window.addEventListener('homenet:theme-change', onThemeChange);
   window.addEventListener('homenet:pve-open-hosts', onOpenHostsEvent);
 
+  const viewRuntimeHandle = {
+    getData: () => state.data,
+    getActiveHostId: () => state.activeHostId,
+    getCaps: () => getCaps(),
+    getPrimaryNodeName: () => getPrimaryNodeName(),
+    refreshSilent: () => {
+      if (!destroyed) fetchOverview({ silent: true });
+    },
+  };
+  getPveConsoleRuntime().activeView = viewRuntimeHandle;
+
   const polling = createPollingLoop({
     request: () => fetchOverview({silent:true, automatic:true}),
     visibilityTarget: document,
@@ -7683,6 +8198,23 @@ export async function renderView(containerEl, ctx = {}) {
   await fetchOverview({ silent: false });
   if (!destroyed) {
     polling.start();
+    // Consume cross-view pending navigation action if queued via client-action-bridge
+    const pendingNav = consumePendingAction('pve');
+    if (pendingNav) {
+      const validTabs = ['guests', 'storage', 'backups', 'system', 'tasks'];
+      if (pendingNav.tab && validTabs.includes(pendingNav.tab) && state.mainTab !== pendingNav.tab) {
+        state.mainTab = pendingNav.tab;
+        renderAll();
+      }
+      if (pendingNav.query) {
+        state.search = String(pendingNav.query);
+        if (state.mainTab === 'guests') renderGuestsStage();
+      }
+      if (pendingNav.targetId) {
+        const targetVmFromPending = getVms().find((v) => String(v.vmid) === String(pendingNav.targetId));
+        if (targetVmFromPending) openGuestDetailDrawer(targetVmFromPending, 'overview');
+      }
+    }
     // Consume one-shot deep-link intent from Home PVE card or VNC button
     let intent = null;
     try {
@@ -7725,6 +8257,10 @@ export async function renderView(containerEl, ctx = {}) {
 
   return () => {
     destroyed = true;
+    const rt = getPveConsoleRuntime();
+    if (rt.activeView === viewRuntimeHandle) {
+      rt.activeView = null;
+    }
     polling.stop();
     overviewQueue.stop();
     clearTimeout(searchTimer);
@@ -7740,3 +8276,8 @@ export async function renderView(containerEl, ctx = {}) {
     }
   };
 }
+
+// Auto-register PVE client action handlers on module load
+registerClientActionHandler('pve.open_vnc', (action) => openPveVncByTarget(action?.params || {}));
+registerClientActionHandler('pve.open_terminal', (action) => openPveTerminalByTarget(action?.params || {}));
+registerClientActionHandler('pve.guest_power', (action) => executePveGuestPowerByTarget(action?.params || {}));

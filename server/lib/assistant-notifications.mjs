@@ -6,7 +6,10 @@ import {
   buildDotReportPayload,
   cleanDotTitle,
   cleanHumanSummary,
+  extractInfraGroupInfo,
   formatDotReportMarkdown,
+  formatEmailNarrative,
+  formatShanghaiDateTime,
 } from './dot-report.mjs';
 import {
   ASSISTANT_INBOX_ROOM_ID,
@@ -214,129 +217,91 @@ function mapSourceLabel(source) {
   return SOURCE_LABELS[key] || '主动感知';
 }
 
+function parseJsonSafe(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(String(raw));
+  } catch {
+    return fallback;
+  }
+}
+
 function parseInfraEvent(row) {
-  const rawSummary = String(row.summary || '').trim();
-  const withoutTagPrefix = rawSummary.replace(/^\[[^\]\r\n]{1,36}\]\s*/, '').trim();
-  const stripped = stripTimestampsAndNoise(withoutTagPrefix);
-  const lower = stripped.toLowerCase();
-
-  // Extract host/domain or IPv4
-  const domainMatch = lower.match(
-    /\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)\b/i
-  );
-  const ipMatch = lower.match(/\b((?:\d{1,3}\.){3}\d{1,3})\b/);
-  const host = domainMatch ? domainMatch[1].toLowerCase() : ipMatch ? ipMatch[1] : '';
-
-  // Extract HTTP 4xx/5xx status code or error category
-  const statusMatch =
-    lower.match(/(?:http|status|code|返回|状态码|错误)\s*[:：]?\s*([45]\d{2})\b/i) ||
-    lower.match(/\b(50[0-4]|52\d|40[1348]|429)\b/);
-  const httpStatus = statusMatch ? statusMatch[1] : '';
-
-  let errorType = '';
-  if (httpStatus) {
-    errorType = `http-${httpStatus}`;
-  } else if (/(?:offline|离线|unreachable|down|失联|不可达)/i.test(lower)) {
-    errorType = 'offline';
-  } else if (/(?:timeout|timed?\s*out|超时)/i.test(lower)) {
-    errorType = 'timeout';
-  } else if (/(?:waf|attack|攻击|拦截|block)/i.test(lower)) {
-    errorType = 'waf';
-  } else if (/(?:disk|磁盘|smart|storage|容量|空间)/i.test(lower)) {
-    errorType = 'disk';
-  } else if (/(?:cert|ssl|tls|证书)/i.test(lower)) {
-    errorType = 'cert';
-  } else if (/(?:oom|memory|内存|cpu|负载)/i.test(lower)) {
-    errorType = 'resource';
-  }
-
-  let groupSlug;
-  if (host && errorType) {
-    groupSlug = `${slugifySegment(host, 36)}:${errorType}`;
-  } else if (host) {
-    const rest = lower.replace(host, '').trim();
-    groupSlug = `${slugifySegment(host, 36)}:${shortHash(rest || lower)}`;
-  } else if (row.entity_id && errorType) {
-    groupSlug = `${slugifySegment(row.entity_id, 28)}:${errorType}`;
-  } else {
-    groupSlug = shortHash(lower || row.dedupe_key || row.id);
-  }
-
-  const cleanTitleBase = cleanDotTitle(stripped || withoutTagPrefix || rawSummary) || '基础设施异常';
-  const title = truncateText(cleanTitleBase, 64);
-
+  const meta = parseJsonSafe(row.meta_json, {});
+  const info = extractInfraGroupInfo(row.summary || '', {
+    hostHint: meta?.host || '',
+    entityId: row.entity_id || '',
+    dedupeKey: row.dedupe_key || '',
+    id: row.id || '',
+  });
   return {
-    key: `evt:infra:${groupSlug}`,
-    title,
-    sender: host,
-    summary: cleanHumanSummary(withoutTagPrefix || rawSummary) || cleanTitleBase,
+    key: `evt:infra:${info.groupSlug}`,
+    title: info.title,
+    sender: info.host,
+    summary: info.summary,
   };
 }
 
 function parseGmailEvent(row) {
+  const meta = parseJsonSafe(row.meta_json, {});
   const rawSummary = String(row.summary || '').trim();
-  const [headPartRaw, ...snippetParts] = rawSummary.split(/\s+[—–]\s+/);
-  const headPart = String(headPartRaw || rawSummary).trim();
-  const snippet = snippetParts.join(' — ').trim();
+  const narrative = formatEmailNarrative({
+    from: meta?.from || meta?.sender || '',
+    subject: meta?.subject || '',
+    snippet: meta?.snippet || '',
+    body: meta?.bodyExcerpt || '',
+    rawSummary,
+    date: meta?.receivedAt || row.created_at || '',
+  });
 
-  let senderName = '';
-  let senderDomain = '';
-  let subject = headPart;
-
-  // Pattern 1: Display Name <user@domain.com>: Subject (supports : and ：)
-  const angleMatch = headPart.match(/^(.+?)\s*<([^<>@\s]+@([^<>@\s]+))>\s*[:：]\s*(.+)$/);
-  if (angleMatch) {
-    senderName = angleMatch[1].trim().replace(/^["'“‘]+|["'”’]+$/g, '').trim();
-    senderDomain = angleMatch[3].trim().toLowerCase();
-    subject = angleMatch[4].trim();
-  } else {
-    // Pattern 2: user@domain.com: Subject
-    const emailOnlyMatch = headPart.match(/^([^\s@:：]+@([^\s@:：]+))\s*[:：]\s*(.+)$/);
-    if (emailOnlyMatch) {
-      senderDomain = emailOnlyMatch[2].trim().toLowerCase();
-      subject = emailOnlyMatch[3].trim();
-    } else {
-      // Pattern 3: Sender: Subject
-      const simpleSenderMatch = headPart.match(/^([^:：]{1,36})\s*[:：]\s*(.+)$/);
-      if (simpleSenderMatch) {
-        senderName = simpleSenderMatch[1].trim().replace(/^["'“‘]+|["'”’]+$/g, '').trim();
-        subject = simpleSenderMatch[2].trim();
-      }
-    }
-  }
-
-  const cleanSubject = cleanDotTitle(subject || rawSummary || '重要邮件') || '重要邮件';
-  const sender = senderDomain || senderName;
-
-  // Build clean human title:
-  // e.g. Google <no-reply@accounts.google.com>: 安全提醒 -> "Google 安全提醒"
-  // e.g. "jackhe-bot" <notifications@github.com>: [repo] Run failed -> "[repo] Run failed"
-  let title = cleanSubject;
-  const isBotLike = /(?:^|[-_\s.])bot(?:$|[-_\s.])|no-?reply|notifications?|mailer|alert/i.test(senderName);
-  const subjectAlreadyHasSender =
-    senderName && cleanSubject.toLowerCase().includes(senderName.toLowerCase());
-  const subjectStartsWithTag = /^[\[\(【]/.test(cleanSubject);
-
-  if (senderName && !isBotLike && !subjectAlreadyHasSender && !subjectStartsWithTag && senderName.length <= 20) {
-    title = `${senderName} ${cleanSubject}`;
-  }
-  title = truncateText(cleanDotTitle(title), 64);
+  const gmailMessageId = String(meta?.gmailMessageId || '').trim() ||
+    (row.entity_id && !/^\d+$/.test(String(row.entity_id)) ? String(row.entity_id).trim() : '');
+  const gmailUid = String(meta?.gmailUid || '').trim() ||
+    (row.entity_id && /^\d+$/.test(String(row.entity_id)) ? String(row.entity_id).trim() : '');
+  const threadId = String(meta?.threadId || '').trim();
 
   const normalizedSubject = stripTimestampsAndNoise(
-    cleanSubject.replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '')
+    narrative.subject.replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '')
   ).toLowerCase();
-  const normalizedSender = String(senderDomain || senderName || '').trim().toLowerCase();
+  const normalizedSender = String(
+    narrative.senderDomain || narrative.senderEmail || narrative.senderReadable || ''
+  )
+    .trim()
+    .toLowerCase();
 
-  const groupSeed = `${normalizedSender}|${normalizedSubject || rawSummary.toLowerCase()}`;
-  const conciseSummary = snippet
-    ? `${cleanSubject} — ${cleanHumanSummary(snippet)}`
-    : cleanHumanSummary(rawSummary) || cleanSubject;
+  const groupSeed = threadId
+    ? `thread:${threadId}`
+    : gmailMessageId
+      ? `msg:${gmailMessageId}`
+      : `${normalizedSender}|${normalizedSubject || rawSummary.toLowerCase()}`;
+
+  const emailMeta = {
+    gmailMessageId: gmailMessageId || String(row.entity_id || '').trim(),
+    gmailUid,
+    threadId,
+    from: String(meta?.from || meta?.sender || '').trim(),
+    senderName: narrative.senderName || '',
+    senderEmail: narrative.senderEmail || '',
+    senderReadable: narrative.senderReadable || '',
+    subject: narrative.subject || narrative.title,
+    snippet: narrative.snippet || '',
+    bodyExcerpt: String(meta?.bodyExcerpt || '').trim(),
+    receivedAt: String(meta?.receivedAt || row.created_at || '').trim(),
+    whatHappened: narrative.whatHappened,
+    category: String(meta?.category || narrative.category || 'general'),
+    dedupeKey: String(row.dedupe_key || '').trim(),
+    fingerprint: String(meta?.fingerprint || '').trim(),
+  };
 
   return {
     key: `evt:gmail:${shortHash(groupSeed)}`,
-    title,
-    sender,
-    summary: conciseSummary,
+    title: narrative.title,
+    sender: narrative.senderReadable || narrative.senderDomain || narrative.senderEmail || '',
+    summary: narrative.whatHappened,
+    gmailMessageId: emailMeta.gmailMessageId,
+    gmailUid: emailMeta.gmailUid,
+    emailMeta,
   };
 }
 
@@ -532,6 +497,8 @@ export function listAssistantNotifications(
 
     for (const row of eventRows) {
       const source = String(row.source || 'chat').trim().toLowerCase();
+      // Never put ordinary chat events, briefings, or dnd bundles into inbox/notifications
+      if (source === 'chat' || source === 'briefing' || source === 'dnd') continue;
       let parsed;
       if (source === 'infra') {
         parsed = parseInfraEvent(row);
@@ -563,19 +530,29 @@ export function listAssistantNotifications(
           reason: rowReason || '触发主动关注规则',
           occurrenceCount: 1,
           createdAt: rowCreatedAt,
+          eventId: String(row.id || ''),
+          eventIds: [String(row.id || '')].filter(Boolean),
+          gmailMessageId: parsed.gmailMessageId || '',
+          gmailUid: parsed.gmailUid || '',
+          emailMeta: parsed.emailMeta || null,
           rawEntries: [rawLine],
         });
       } else {
         existing.occurrenceCount += 1;
+        if (row.id) existing.eventIds.push(String(row.id));
         if (rowScore > existing.score) {
           existing.score = rowScore;
           existing.severity = mapEventSeverity(rowScore);
         }
         if (isStrictlyNewer(rowCreatedAt, existing.createdAt)) {
           existing.createdAt = rowCreatedAt;
+          existing.eventId = String(row.id || existing.eventId || '');
           existing.title = parsed.title;
           existing.summary = parsed.summary;
           if (parsed.sender) existing.sender = parsed.sender;
+          if (parsed.gmailMessageId) existing.gmailMessageId = parsed.gmailMessageId;
+          if (parsed.gmailUid) existing.gmailUid = parsed.gmailUid;
+          if (parsed.emailMeta) existing.emailMeta = parsed.emailMeta;
           if (rowReason) existing.reason = rowReason;
           existing.rawEntries.unshift(rawLine);
         } else {
@@ -599,6 +576,11 @@ export function listAssistantNotifications(
         summary: group.summary,
         reason: group.reason,
         occurrenceCount: group.occurrenceCount,
+        eventId: group.eventId || '',
+        eventIds: group.eventIds || [],
+        gmailMessageId: group.gmailMessageId || '',
+        gmailUid: group.gmailUid || '',
+        emailMeta: group.emailMeta || null,
         rawDetail,
         createdAt: group.createdAt,
         triageLevel: classifyTriageLevel({
@@ -630,6 +612,9 @@ export function listAssistantNotifications(
       )
       .all();
     for (const row of loopRows) {
+      const loopSource = String(row.source || row.source_type || 'manual').trim().toLowerCase();
+      // Exclude ordinary conversation-extracted passive open loops from inbox & badge
+      if (loopSource === 'chat') continue;
       const loopStatus = String(row.status || 'open').trim().toLowerCase();
       const loopPriority = String(row.priority || 'normal').trim().toLowerCase();
       const isResolvedInDb = loopStatus === 'done' || loopStatus === 'dismissed';
@@ -637,7 +622,7 @@ export function listAssistantNotifications(
       const title = truncateText(cleanDotTitle(row.title || '待跟进事项'), 64);
       const triageLevel = classifyTriageLevel({
         kind: 'open_loop',
-        source: row.source || row.source_type || 'chat',
+        source: loopSource,
         status: isResolvedInDb ? 'open' : loopStatus,
         priority: loopPriority,
         triageLevel: row.triage_level || '',
@@ -650,7 +635,7 @@ export function listAssistantNotifications(
       gathered.push({
         key: `loop:${row.id}`,
         kind: 'open_loop',
-        source: String(row.source || row.source_type || 'chat'),
+        source: loopSource,
         sourceLabel: '待跟进事项',
         severity,
         score,
@@ -1295,6 +1280,11 @@ export function forkNotificationSession(db, payload = {}, actor = 'admin') {
   const notifKey = String(
     payload?.notificationKey || payload?.key || matchedSubItem?.notificationKey || sourceMeta?.notificationKey || ''
   ).trim();
+  const roomOrigin = String(payload?.origin || 'notification').trim() || 'notification';
+  const roomDesc =
+    roomOrigin === 'inbox_task'
+      ? '由收件箱转入的独立任务追踪会话'
+      : '由动态与告警流手动拆出的独立跟进会话';
 
   db.db
     .prepare(
@@ -1308,15 +1298,16 @@ export function forkNotificationSession(db, payload = {}, actor = 'admin') {
         ?, ?, ?, 'chief', '["chief"]',
         1, 0, 12000, 180,
         30, 'chief', ?,
-        0, 'assistant', 'notification', ?, ?, ?,
+        0, 'assistant', ?, ?, ?, ?,
         0, ?, ?, ?
       )`
     )
     .run(
       roomId,
       roomName,
-      '由动态与告警流手动拆出的独立跟进会话',
+      roomDesc,
       `conv-${roomId}`,
+      roomOrigin,
       ASSISTANT_ROOM_ID,
       sourceMessageId,
       ASSISTANT_ROOM_ID,
@@ -1325,7 +1316,43 @@ export function forkNotificationSession(db, payload = {}, actor = 'admin') {
       ts
     );
 
-  const openingContent = formatDotReportMarkdown(dotReport);
+  let openingContent = formatDotReportMarkdown(dotReport);
+  if (String(dotReport?.source || payload?.source || '').toLowerCase() === 'gmail') {
+    const emailMeta = payload?.emailMeta && typeof payload.emailMeta === 'object' ? payload.emailMeta : null;
+    const emailNarrative = formatEmailNarrative({
+      from: emailMeta?.from || payload?.sender || '',
+      subject: emailMeta?.subject || payload?.title || dotReport?.title || '',
+      snippet: emailMeta?.snippet || '',
+      body: emailMeta?.bodyExcerpt || '',
+      rawSummary: payload?.summary || dotReport?.headline || '',
+      date: emailMeta?.receivedAt || payload?.occurredAt || dotReport?.occurredAt || '',
+    });
+    const receivedLocal =
+      formatShanghaiDateTime(emailMeta?.receivedAt || payload?.occurredAt || dotReport?.occurredAt || '', {
+        withSeconds: false,
+      }) ||
+      emailMeta?.receivedAt ||
+      dotReport?.occurredAtLocal ||
+      '';
+    const senderDisplay = emailNarrative.senderEmail
+      ? `${emailNarrative.senderReadable} <${emailNarrative.senderEmail}>`
+      : emailNarrative.senderReadable;
+    const detailLines = [
+      `### 邮件处理上下文 · ${emailNarrative.title}`,
+      '',
+      `- **邮件主题**：${emailNarrative.subject}`,
+      `- **发件人**：${senderDisplay}`,
+      ...(receivedLocal ? [`- **接收时间**：${receivedLocal}`] : []),
+      `- **发生了什么**：${emailNarrative.whatHappened}`,
+    ];
+    if (emailMeta?.bodyExcerpt && emailMeta.bodyExcerpt !== emailNarrative.snippet) {
+      detailLines.push('', '**邮件正文关键内容**', '', emailMeta.bodyExcerpt.slice(0, 600));
+    } else if (emailNarrative.snippet && !emailNarrative.whatHappened.includes(emailNarrative.snippet)) {
+      detailLines.push('', '**邮件摘要**', '', emailNarrative.snippet);
+    }
+    detailLines.push('', '请基于以上邮件完整上下文直接协助杰判断要点、排查或起草处理方案。');
+    openingContent = detailLines.join('\n').trim();
+  }
   const msgId = generateId('msg');
   db.db
     .prepare(

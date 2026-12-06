@@ -260,7 +260,7 @@ function startMockDshServer(expectedToken = 'dsh-secret-token-123456') {
       assert.match(String(idempotencyKey), /^[a-zA-Z0-9_.-]{1,100}$/);
       // Enforce real DSH schedule_model.validate_spec rule!
       if ('scheduled_model' in body) {
-        const extraKeys = Object.keys(body).filter((k) => !['prompt', 'scheduled_model', 'ttl'].includes(k));
+        const extraKeys = Object.keys(body).filter((k) => !['prompt', 'role', 'scheduled_model', 'ttl'].includes(k));
         if (extraKeys.length > 0) {
           return respond(400, { error: `scheduled model runs only accept a text prompt (unexpected: ${extraKeys.join(',')})` });
         }
@@ -606,7 +606,7 @@ test('DshAdapter: builtin roles, ACP model selection, strict 3-key ACP payload &
     assert.equal(pickPreferredAcpModel(models), 'antigravity/gemini-4-neon');
     assert.equal(decoratePlanModels(probe.planModels).some((m) => m.isAcp), true);
 
-    // Strict ACP spec builder: ONLY { prompt, scheduled_model, ttl }
+    // Strict ACP spec builder: { prompt, role, scheduled_model, ttl }
     const acpSpec = buildAcpTaskSpec({
       role: BUILTIN_DSH_ROLES.find((r) => r.id === 'developer'),
       promptContext: '[系统上下文] 测试',
@@ -614,12 +614,13 @@ test('DshAdapter: builtin roles, ACP model selection, strict 3-key ACP payload &
       acpModelId: 'antigravity/gemini-2.5-pro',
       ttl: 900,
     });
-    assert.deepEqual(Object.keys(acpSpec).sort(), ['prompt', 'scheduled_model', 'ttl']);
+    assert.deepEqual(Object.keys(acpSpec).sort(), ['prompt', 'role', 'scheduled_model', 'ttl']);
+    assert.equal(acpSpec.role, 'developer');
     assert.deepEqual(acpSpec.scheduled_model, { model: 'antigravity/gemini-2.5-pro', effort: null });
     assert.equal(acpSpec.ttl, 900);
     assert.ok(acpSpec.prompt.includes('开发员'));
 
-    // Even if caller passes extra role/team fields with scheduled_model, adapter strips them!
+    // Even if caller passes extra team field with scheduled_model, adapter strips team while preserving valid role!
     const createdAcp = await adapter.createTask({
       role: 'developer',
       team: false,
@@ -629,8 +630,8 @@ test('DshAdapter: builtin roles, ACP model selection, strict 3-key ACP payload &
     });
     assert.ok(createdAcp.id);
     const acpReq = mock.requests.find((r) => r.method === 'POST' && r.path === '/v1/tasks');
-    assert.deepEqual(Object.keys(acpReq.body).sort(), ['prompt', 'scheduled_model', 'ttl']);
-    assert.equal('role' in acpReq.body, false);
+    assert.deepEqual(Object.keys(acpReq.body).sort(), ['prompt', 'role', 'scheduled_model', 'ttl']);
+    assert.equal(acpReq.body.role, 'developer');
     assert.equal('team' in acpReq.body, false);
 
     // Other DSH endpoints
@@ -1173,10 +1174,10 @@ test('Agent Chat Live DSH ACP & Team Guide integration: strict 3-key ACP POST /v
 
     const postTaskReq = mock.requests.find((r) => r.method === 'POST' && r.path === '/v1/tasks');
     assert.ok(postTaskReq);
-    assert.deepEqual(Object.keys(postTaskReq.body).sort(), ['prompt', 'scheduled_model', 'ttl']);
+    assert.deepEqual(Object.keys(postTaskReq.body).sort(), ['prompt', 'role', 'scheduled_model', 'ttl']);
+    assert.equal(postTaskReq.body.role, 'developer');
     assert.deepEqual(postTaskReq.body.scheduled_model, { model: 'antigravity/gemini-4-neon', effort: 'medium' });
     assert.equal(postTaskReq.body.ttl, 900);
-    assert.equal('role' in postTaskReq.body, false);
     assert.equal('team' in postTaskReq.body, false);
 
     // Mid-answer model & thoughtLevel switch calls DSH task-member-model and appends model_switch trace
@@ -2195,20 +2196,23 @@ test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename 
     assert.equal(putUnarchive.json.room.name, '核心网络专线');
     assert.equal(putUnarchive.json.room.archived, false);
 
-    // Re-archive manualChId and verify room list sorting: assistant first, unarchived before archived
+    // Re-archive manualChId and verify default list hides archived while ?includeArchived=1 sorts assistant first, archived last
     await sendHttp(port, {
       method: 'PATCH',
       path: `/api/agent-chat/rooms/${manualChId}`,
       headers: authHeaders,
       body: { archived: true, pinned: true },
     });
-    const roomsOrdered = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    const roomsDefault = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    assert.equal(roomsDefault.status, 200);
+    assert.equal(roomsDefault.json.rooms.some((r) => r.id === manualChId), false);
+    const roomsOrdered = await sendHttp(port, { path: '/api/agent-chat/rooms?includeArchived=1', headers: authHeaders });
     assert.equal(roomsOrdered.status, 200);
     assert.equal(roomsOrdered.json.rooms[0].id, ASSISTANT_ROOM_ID);
     assert.equal(roomsOrdered.json.rooms.at(-1).id, manualChId);
 
     // 3) 1v1 short query in room-assistant-main stays in room-assistant-main without spawning a #channel
-    const roomsBefore1v1 = roomsOrdered.json.rooms.length;
+    const roomsBefore1v1 = roomsDefault.json.rooms.length;
     const msg1v1 = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
@@ -3008,21 +3012,20 @@ test('Channel members: PATCH/PUT memberRoleIds & addRoleId/removeRoleId, chief p
     });
     assert.equal(addOnAssistant.status, 400);
 
-    // 4) Dynamic Auto-Join via explicit @mention of outside specialist (operator)
+    // 4) Strict channel scoping: outside @mention & outside keywords MUST NOT silently auto-join non-members
     const t0 = Date.parse('2026-12-05T09:00:00.000Z');
-    const mentionRes = await sendHttp(port, {
+    const mentionOutsideRes = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${chId}/messages`,
       headers: authHeaders,
       body: { content: '@operator 请检查一下 PVE 宿主机负载', nowMs: t0 },
     });
-    assert.equal(mentionRes.status, 201);
-    assert.deepEqual(mentionRes.json.routing.targetRoleIds, ['operator']);
-    assert.deepEqual(mentionRes.json.autoJoinedRoleIds, ['operator']);
-    assert.ok(mentionRes.json.room.memberRoleIds.includes('operator'));
+    assert.equal(mentionOutsideRes.status, 201);
+    assert.deepEqual(mentionOutsideRes.json.autoJoinedRoleIds, []);
+    assert.equal(mentionOutsideRes.json.room.memberRoleIds.includes('operator'), false);
+    assert.ok(mentionOutsideRes.json.routing.targetRoleIds.every((id) => ['chief', 'developer'].includes(id)));
 
-    // 5) Dynamic Auto-Join via steward keyword dispatch (guardian not yet in channel, no @mention!)
-    const stewardAutoJoinRes = await sendHttp(port, {
+    const keywordOutsideRes = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${chId}/messages`,
       headers: authHeaders,
@@ -3032,10 +3035,28 @@ test('Channel members: PATCH/PUT memberRoleIds & addRoleId/removeRoleId, chief p
         skipAutoDivider: true,
       },
     });
-    assert.equal(stewardAutoJoinRes.status, 201);
-    assert.deepEqual(stewardAutoJoinRes.json.routing.targetRoleIds, ['guardian']);
-    assert.deepEqual(stewardAutoJoinRes.json.autoJoinedRoleIds, ['guardian']);
-    assert.ok(stewardAutoJoinRes.json.room.memberRoleIds.includes('guardian'));
+    assert.equal(keywordOutsideRes.status, 201);
+    assert.deepEqual(keywordOutsideRes.json.autoJoinedRoleIds, []);
+    assert.equal(keywordOutsideRes.json.room.memberRoleIds.includes('guardian'), false);
+
+    // 5) Once explicitly added via PATCH addRoleId, @operator routes directly to operator and persists
+    const addOp = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${chId}`,
+      headers: authHeaders,
+      body: { addRoleId: 'operator' },
+    });
+    assert.equal(addOp.status, 200);
+    assert.ok(addOp.json.room.memberRoleIds.includes('operator'));
+
+    const mentionMemberRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${chId}/messages`,
+      headers: authHeaders,
+      body: { content: '@operator 请检查一下 PVE 宿主机负载', nowMs: t0 + 11 * 60 * 1000, skipAutoDivider: true },
+    });
+    assert.equal(mentionMemberRes.status, 201);
+    assert.deepEqual(mentionMemberRes.json.routing.targetRoleIds, ['operator']);
 
     // Verify persistence via GET /api/agent-chat/rooms
     const roomsList = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
@@ -3043,7 +3064,7 @@ test('Channel members: PATCH/PUT memberRoleIds & addRoleId/removeRoleId, chief p
     assert.ok(persisted.memberRoleIds.includes('chief'));
     assert.ok(persisted.memberRoleIds.includes('developer'));
     assert.ok(persisted.memberRoleIds.includes('operator'));
-    assert.ok(persisted.memberRoleIds.includes('guardian'));
+    assert.equal(persisted.memberRoleIds.includes('guardian'), false);
   } finally {
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -3878,7 +3899,7 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
     const chiefBoot = bootRes.json.roles.find((r) => r.id === 'chief');
     assert.equal(chiefBoot.effectiveModel, 'antigravity/gemini-4-neon-high');
 
-    // 2) Auto-tier chief message -> matches antigravity/gemini-4-neon-high with effort: null -> 200 OK
+    // 2) Auto-tier chief message -> 4-pool router maps L0 fast chat to valid DSH 12 catalog model (gpt-5.6-luna + effort: 'medium') -> 200 OK
     const chiefMsg = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
@@ -3887,14 +3908,43 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
     });
     assert.equal(chiefMsg.status, 201);
     assert.equal(chiefMsg.json.agentMessages[0].status, 'queued');
-    assert.equal(chiefMsg.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-neon-high');
+    assert.equal(chiefMsg.json.agentMessages[0].modelUsed, 'gpt-5.6-luna');
+    assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
+      model: 'gpt-5.6-luna',
+      effort: 'medium',
+    });
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`, headers: authHeaders });
+
+    // 2b) Pin chief to suffixed Antigravity model -> MUST send effort: null to satisfy DSH 12 efforts:[] contract
+    const patchChiefNeon = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/chief',
+      headers: authHeaders,
+      body: { defaultModel: 'antigravity/gemini-4-neon-high', autoModel: false },
+    });
+    assert.equal(patchChiefNeon.status, 200);
+    const chiefNeon = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: { content: '测试 neon-high 契约', disableAutoSpawn: true },
+    });
+    assert.equal(chiefNeon.status, 201);
+    assert.equal(chiefNeon.json.agentMessages[0].status, 'queued');
+    assert.equal(chiefNeon.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-neon-high');
     assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
       model: 'antigravity/gemini-4-neon-high',
       effort: null,
     });
+    await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/chief',
+      headers: authHeaders,
+      body: { autoModel: true },
+    });
 
-    // 3) Deep architectural prompt to developer -> selectAcpTier('gemini-4-carbon', 'high') matches
-    //    antigravity/gemini-4-carbon-high and sends effort: null -> 200 OK
+    // 3) Deep architectural prompt to developer -> 4-pool router L4 flagship matches
+    //    antigravity/claude-opus-5-5-high (or gemini-4-carbon-high) and sends effort: null -> 200 OK
     const dmRes = await sendHttp(port, {
       method: 'POST',
       path: '/api/agent-chat/dm',
@@ -3912,9 +3962,9 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
     });
     assert.equal(deepDev.status, 201);
     assert.equal(deepDev.json.agentMessages[0].status, 'queued');
-    assert.equal(deepDev.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-carbon-high');
+    assert.equal(deepDev.json.agentMessages[0].modelUsed, 'antigravity/claude-opus-5-5-high');
     assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
-      model: 'antigravity/gemini-4-carbon-high',
+      model: 'antigravity/claude-opus-5-5-high',
       effort: null,
     });
     await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });

@@ -395,8 +395,14 @@ export function serveStaticFile(res, publicDir, requestRelPath) {
     ...SECURITY_HEADERS,
     'Content-Type': contentType,
     'Content-Length': data.length,
-    // Entry points and modules have stable names, so revalidate after deployment.
-    'Cache-Control': ['.html', '.js', '.mjs', '.css'].includes(ext) ? 'no-cache' : 'public, max-age=3600',
+    // Entry HTML must never stay stale in browser cache; versioned CSS/JS revalidate immediately.
+    'Cache-Control':
+      ext === '.html'
+        ? 'no-store, no-cache, must-revalidate'
+        : ['.js', '.mjs', '.css'].includes(ext)
+          ? 'no-cache'
+          : 'public, max-age=3600',
+    ...(ext === '.html' ? { Pragma: 'no-cache' } : {}),
   };
   if (ext === '.html') {
     headers['Content-Security-Policy'] = HTML_CSP;

@@ -17,8 +17,14 @@ function temp(t) {
   return dir;
 }
 function database(t) {
-  const dataDir = temp(t), db = new HubDatabase({ dataDir, dbPath: path.join(dataDir, 'test.sqlite'), probeIntervalMin: 15, openlucky: {}, headscale: {} });
-  t.after(() => db.close()); return db;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-rule-template-'));
+  const db = new HubDatabase({ dataDir, dbPath: path.join(dataDir, 'test.sqlite'), probeIntervalMin: 15, openlucky: {}, headscale: {} });
+  t.after(() => {
+    db.close();
+    assert.ok(path.resolve(dataDir).startsWith(path.join(path.resolve(os.tmpdir()), 'homenet-rule-template-')));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  return db;
 }
 
 test('group and template validation normalizes domains, validates networks, and rejects injection and non-GitHub sources', () => {
@@ -63,7 +69,12 @@ test('groups compose independently, persist, and cannot be removed while referen
   assert.throws(() => db.createSubscription({ name: '坏引用', ruleTemplate: 'missing' }));
   db.updateSettings({ defaultRuleTemplate: template.id }); assert.equal(db.createSubscription({ name: '默认' }).ruleTemplate, template.id);
   assert.throws(() => db.deleteRuleTemplate('standard'));
-  const second = new HubDatabase(db.config); t.after(() => second.close()); assert.equal(second.getRuleTemplate(template.id).groupIds.length, 3);
+  const second = new HubDatabase(db.config);
+  try {
+    assert.equal(second.getRuleTemplate(template.id).groupIds.length, 3);
+  } finally {
+    second.close();
+  }
 });
 
 test('conflicting sources are rejected before template save or referenced group edits', (t) => {
@@ -79,9 +90,14 @@ test('conflicting sources are rejected before template save or referenced group 
 });
 
 test('authenticated API: group -> template -> subscription -> refreshed YAML, default selection, deletion guards', async (t) => {
-  const dataDir = temp(t), token = 'routing-template-test-admin';
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-rule-template-')), token = 'routing-template-test-admin';
   const app = createApp({ skipDotEnv: true, PORT: 0, HOST: '127.0.0.1', DATA_DIR: dataDir, DEMO_MODE: 'false', ADMIN_TOKEN: token, WEBHOOK_SECRET: 'test-only', ENABLE_SCHEDULER: 'false' });
-  const { port } = await app.start(); t.after(() => app.stop());
+  const { port } = await app.start();
+  t.after(async () => {
+    await app.stop();
+    assert.ok(path.resolve(dataDir).startsWith(path.join(path.resolve(os.tmpdir()), 'homenet-rule-template-')));
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const base = `http://127.0.0.1:${port}`, originalFetch = globalThis.fetch;
   globalThis.fetch = (url, options) => String(url).startsWith('https://raw.githubusercontent.com/example/') ? Promise.resolve(new Response('DOMAIN-SUFFIX,public.example\n')) : originalFetch(url, options);
   t.after(() => { globalThis.fetch = originalFetch; });

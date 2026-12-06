@@ -12,6 +12,13 @@ import {
   resolveNotifications,
 } from '../lib/assistant-notifications.mjs';
 import {
+  applyInboxItemAction,
+  askInboxItem,
+  buildUnifiedInboxFeed,
+  forkInboxItemToSession,
+  investigateInboxItem,
+} from '../lib/inbox-aggregator.mjs';
+import {
   CONCERN_TEMPLATES,
   checkOverdueOpenLoops,
   clearOpenLoops,
@@ -61,10 +68,16 @@ function sendRouteError(res, err) {
 }
 
 export async function handleProactiveRoutes(ctx) {
-  const { req, res, pathname, url, db, user, proactiveOptions } = ctx;
+  const { req, res, pathname, url, db, user, dsh, proactiveOptions } = ctx;
   const method = String(req.method || 'GET').toUpperCase();
 
-  if (!pathname || (!pathname.startsWith('/api/assistant/') && !pathname.startsWith('/api/proactive/'))) {
+  if (
+    !pathname ||
+    (!pathname.startsWith('/api/assistant/') &&
+      !pathname.startsWith('/api/proactive/') &&
+      pathname !== '/api/inbox' &&
+      !pathname.startsWith('/api/inbox/'))
+  ) {
     return false;
   }
 
@@ -600,6 +613,126 @@ export async function handleProactiveRoutes(ctx) {
           ? `all:${body.triageLevel ?? body.triage_level ?? 'all'}`
           : String(body.key || (Array.isArray(body.keys) ? body.keys.join(',') : '')).slice(0, 120),
         detail: `resolution=${body.resolution || 'done'}, affected=${result.affectedCount}`,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // 9. Unified Inbox Workbench V2 (/api/inbox/*)
+    if (method === 'GET' && pathname === '/api/inbox/feed') {
+      const includeResolvedParam = url?.searchParams?.get('includeResolved');
+      const includeResolvedRaw = String(includeResolvedParam ?? '').trim().toLowerCase();
+      const includeResolved =
+        includeResolvedParam === null || includeResolvedParam === undefined || includeResolvedRaw === ''
+          ? true
+          : !(includeResolvedRaw === '0' || includeResolvedRaw === 'false' || includeResolvedRaw === 'no');
+      const limit = Number(url?.searchParams?.get('limit') || 100);
+      const feed = buildUnifiedInboxFeed(db, { includeResolved, limit });
+      sendJson(res, 200, feed);
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/inbox/items/action') {
+      const body = await readJsonBody(req);
+      const result = await applyInboxItemAction(db, body, {
+        gmailCaller,
+        gmailCapabilities: proactiveOptions?.gmailCapabilities || null,
+      });
+      db.addAudit?.({
+        actor,
+        module: 'inbox_workbench',
+        action: `inbox_item_${result.canonicalAction || result.action}`,
+        target: result.keys.join(',').slice(0, 120),
+        detail: `updated=${result.updatedCount}${result.archivedRoomIds?.length ? `, archived=${result.archivedRoomIds.join(',')}` : ''}`,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    const inboxItemActionMatch = pathname.match(/^\/api\/inbox\/items\/([^/]+)\/action$/);
+    if (inboxItemActionMatch && method === 'POST') {
+      const itemKey = safeDecodeURIComponent(inboxItemActionMatch[1]).trim();
+      const body = await readJsonBody(req);
+      const result = await applyInboxItemAction(
+        db,
+        {
+          ...body,
+          key: itemKey,
+          keys: [itemKey],
+        },
+        {
+          gmailCaller,
+          gmailCapabilities: proactiveOptions?.gmailCapabilities || null,
+        }
+      );
+      db.addAudit?.({
+        actor,
+        module: 'inbox_workbench',
+        action: `inbox_item_${result.canonicalAction || result.action}`,
+        target: itemKey.slice(0, 120),
+        detail: `updated=${result.updatedCount}${result.archivedRoomIds?.length ? `, archived=${result.archivedRoomIds.join(',')}` : ''}`,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    const inboxAskMatch = pathname.match(/^\/api\/inbox\/items\/([^/]+)\/ask$/);
+    if (inboxAskMatch && method === 'POST') {
+      const itemKey = safeDecodeURIComponent(inboxAskMatch[1]).trim();
+      const body = await readJsonBody(req);
+      const result = await askInboxItem(db, itemKey, {
+        prompt: body?.prompt ?? '',
+        llmCaller,
+        dsh,
+      });
+      db.addAudit?.({
+        actor,
+        module: 'inbox_workbench',
+        action: 'inbox_item_ask',
+        target: itemKey.slice(0, 120),
+        detail: `model=${result.reply?.modelUsed || 'unknown'}`,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    const inboxInvestigateMatch = pathname.match(/^\/api\/inbox\/items\/([^/]+)\/investigate$/);
+    if (inboxInvestigateMatch && method === 'POST') {
+      const itemKey = safeDecodeURIComponent(inboxInvestigateMatch[1]).trim();
+      const body = await readJsonBody(req);
+      const result = await investigateInboxItem(db, itemKey, {
+        prompt: body?.prompt ?? '',
+        roleId: body?.roleId ?? 'researcher',
+        modelOverride: body?.modelOverride ?? body?.model ?? '',
+        dsh,
+        ctx,
+        actor,
+      });
+      db.addAudit?.({
+        actor,
+        module: 'inbox_workbench',
+        action: 'inbox_item_investigate',
+        target: `${itemKey.slice(0, 80)}->${result.roomId}`,
+        detail: `subagent=${result.roomId}`,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    const inboxForkMatch = pathname.match(/^\/api\/inbox\/items\/([^/]+)\/(?:fork|open-chat)$/);
+    if (inboxForkMatch && method === 'POST') {
+      const itemKey = safeDecodeURIComponent(inboxForkMatch[1]).trim();
+      const body = await readJsonBody(req);
+      const result = forkInboxItemToSession(db, itemKey, {
+        prompt: body?.prompt ?? '',
+        actor,
+      });
+      db.addAudit?.({
+        actor,
+        module: 'inbox_workbench',
+        action: pathname.endsWith('/open-chat') ? 'inbox_item_open_chat' : 'inbox_item_fork',
+        target: `${itemKey.slice(0, 80)}->${result.roomId}`,
+        detail: `carried=${result.carriedThreadCount}, todoId=${result.todoId || ''}, reused=${Boolean(result.reused)}`,
       });
       sendJson(res, 200, result);
       return true;

@@ -8,6 +8,7 @@ export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 
 export const AI_SPACE_VIEWS = new Set([
   'agent-chat',
+  'agent-inbox',
   'agent-schedules',
   'agent-artifacts',
   'agent-usage',
@@ -19,6 +20,7 @@ const VIEW_ALIASES = {
   portal: 'home',
   overview: 'home',
   icons: 'iconhub',
+  inbox: 'agent-inbox',
   schedules: 'agent-schedules',
   cron: 'agent-schedules',
   usage: 'agent-usage',
@@ -52,6 +54,7 @@ const VALID_VIEWS = new Set([
   'logs',
   // Chat 大模块 (AI 协同工作空间)
   'agent-chat',
+  'agent-inbox',
   'agent-schedules',
   'agent-artifacts',
   'agent-usage',
