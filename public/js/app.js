@@ -1035,11 +1035,9 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
       ? `${rawPreview.slice(0, 24)}…`
       : rawPreview
     : String(role.title || role.roleDesc || role.desc || '').trim() || '1v1 专属对话';
-  const rawColor = String(role?.color || '').trim();
-  const dotColor = /^#[0-9a-f]{3,8}$/i.test(rawColor) ? rawColor : '#10b981';
-
+  const statusDotKind =
+    runningCount > 0 ? 'running' : pendingCount > 0 ? 'approval' : unreadCount > 0 ? 'unread' : '';
   const statusBadgesHtml = [
-    runningCount > 0 ? renderSidebarRunningPillHtml(runningCount) : '',
     unreadCount > 0
       ? `<span class="chat-sb-unread mono" title="${unreadCount} 条已完成未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
       : '',
@@ -1063,14 +1061,18 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
       >
         <span class="sidebar-dm-role-av">
           ${renderRoleAvatar(role, 'xs')}
-          <span class="sidebar-dm-role-dot" style="background:${runningCount > 0 ? '#38bdf8' : dotColor};" aria-hidden="true"></span>
+          ${
+            statusDotKind
+              ? `<span class="sidebar-dm-role-dot is-${statusDotKind}" aria-hidden="true"></span>`
+              : ''
+          }
         </span>
         <span class="sidebar-dm-role-meta">
           <span class="sidebar-dm-role-top">
             <span class="sidebar-dm-role-name">${esc(dispName)}</span>
-            ${statusBadgesHtml ? `<span class="sidebar-dm-role-badges">${statusBadgesHtml}</span>` : ''}
           </span>
         </span>
+        ${statusBadgesHtml ? `<span class="sidebar-dm-role-badges">${statusBadgesHtml}</span>` : ''}
       </button>
     </div>
   `;
@@ -1179,7 +1181,7 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
       groupsHtml += `
         <div class="sidebar-ch-group is-dm-group">
           <div class="sidebar-ch-subhead is-dm">
-            <span>角色私聊</span>
+            <span>专长角色</span>
             <span class="sidebar-dm-count mono">${directRoles.length + extraDms.length}</span>
           </div>
           <div class="sidebar-dm-role-list">

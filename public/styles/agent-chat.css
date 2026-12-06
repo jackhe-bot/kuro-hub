@@ -26277,70 +26277,116 @@ body.ac-pane-resizing-body * {
 }
 
 .sidebar-ch-group.is-dm-group {
-  margin-top: 10px;
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider) 80%, transparent);
 }
 
+[data-theme='dark'] .sidebar-ch-group.is-dm-group {
+  border-top-color: rgba(255, 255, 255, 0.085);
+}
+
+.sidebar-ch-group.is-dm-group .sidebar-ch-subhead.is-dm {
+  padding: 0 4px 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.sidebar-ch-group.is-dm-group .sidebar-dm-count {
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+[data-theme='dark'] .sidebar-ch-group.is-dm-group .sidebar-dm-count {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+/* 2-Column Compact Specialist Matrix (Raycast / Linear / Apple Intelligence style) */
 .sidebar-dm-role-list {
-  gap: 2px;
-  padding: 2px 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 2px 0 4px;
 }
 
 .sidebar-dm-role-row {
-  min-height: 34px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
+  position: relative;
+  min-width: 0;
+  min-height: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ios-divider) 46%, transparent);
+  background: color-mix(in srgb, var(--ios-surface) 46%, transparent);
   box-shadow: none;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .sidebar-dm-role-row::before {
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
+  display: none;
 }
 
 .sidebar-dm-role-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 4.8%, transparent);
-  border-color: transparent;
-  box-shadow: none;
+  background: color-mix(in srgb, var(--ios-surface) 88%, transparent);
+  border-color: color-mix(in srgb, var(--ios-divider) 85%, transparent);
+  box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.12);
   transform: none;
 }
 
 .sidebar-dm-role-row.active {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  border-color: transparent;
-  box-shadow: none;
+  background: color-mix(in srgb, var(--accent) 12%, var(--ios-surface));
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  box-shadow: 0 2px 10px -6px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 [data-theme='dark'] .sidebar-dm-role-row {
-  background: transparent;
-  border-color: transparent;
+  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(255, 255, 255, 0.065);
   box-shadow: none;
 }
 
 [data-theme='dark'] .sidebar-dm-role-row:hover {
-  background: rgba(255, 255, 255, 0.058);
-  border-color: transparent;
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.12);
   box-shadow: none;
 }
 
 [data-theme='dark'] .sidebar-dm-role-row.active {
   background: rgba(59, 130, 246, 0.18);
-  border-color: transparent;
+  border-color: rgba(96, 165, 250, 0.38);
   box-shadow: none;
 }
 
 .sidebar-dm-role-row .sidebar-channel-main {
+  position: relative;
+  width: 100%;
+  min-width: 0;
   min-height: 34px;
   height: 34px;
-  padding: 0 8px 0 9px;
-  gap: 9px;
+  padding: 0 7px;
+  gap: 6.5px;
+  justify-content: flex-start;
 }
 
 .sidebar-dm-role-av {
+  position: relative;
   width: 22px;
   height: 22px;
+  flex-shrink: 0;
 }
 
 .sidebar-dm-role-av .ac-sq,
@@ -26351,6 +26397,7 @@ body.ac-pane-resizing-body * {
   box-shadow: none !important;
 }
 
+/* Status dot ONLY rendered when running / unread / approval (zero idle QQ rainbow dots) */
 .sidebar-dm-role-dot {
   width: 6.5px;
   height: 6.5px;
@@ -26360,14 +26407,37 @@ body.ac-pane-resizing-body * {
   box-shadow: none;
 }
 
+.sidebar-dm-role-dot.is-running {
+  background: #38bdf8 !important;
+}
+
+.sidebar-dm-role-dot.is-unread {
+  background: #10b981 !important;
+}
+
+.sidebar-dm-role-dot.is-approval {
+  background: #f59e0b !important;
+}
+
 .sidebar-dm-role-meta {
+  min-width: 0;
+  flex: 1;
   gap: 0;
 }
 
+.sidebar-dm-role-top {
+  min-width: 0;
+  gap: 3px;
+}
+
 .sidebar-dm-role-name {
-  font-size: 12.8px;
-  font-weight: 540;
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sidebar-dm-role-row:hover .sidebar-dm-role-name {
@@ -26376,7 +26446,7 @@ body.ac-pane-resizing-body * {
 
 .sidebar-dm-role-row.active .sidebar-dm-role-name {
   color: var(--accent-text);
-  font-weight: 630;
+  font-weight: 640;
 }
 
 .sidebar-dm-role-row.has-unread:not(.is-running) .sidebar-dm-role-name {
@@ -26384,10 +26454,28 @@ body.ac-pane-resizing-body * {
   font-weight: 620;
 }
 
-/* Keep Live Running & Unread Highlights Sharp on Minimalist Rows */
+.sidebar-dm-role-row .sidebar-dm-role-badges {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.sidebar-dm-role-row .sidebar-dm-role-badges .chat-sb-unread,
+.sidebar-dm-role-row .sidebar-dm-role-badges .ch-warn-pill {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  line-height: 15px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
+}
+
+/* Keep Live Running & Unread Highlights Sharp on 2-Column Specialist Tiles */
 .sidebar-dm-role-row.is-running {
-  background: color-mix(in srgb, #3b82f6 10%, transparent);
-  border-color: color-mix(in srgb, #3b82f6 28%, transparent);
+  background: color-mix(in srgb, #3b82f6 11%, var(--ios-surface));
+  border-color: color-mix(in srgb, #3b82f6 34%, transparent);
   box-shadow: none;
 }
 
@@ -26396,30 +26484,57 @@ body.ac-pane-resizing-body * {
 }
 
 .sidebar-dm-role-row.has-unread:not(.is-running) {
-  background: color-mix(in srgb, #10b981 8%, transparent);
-  border-color: transparent;
+  background: color-mix(in srgb, #10b981 9%, var(--ios-surface));
+  border-color: color-mix(in srgb, #10b981 26%, transparent);
+}
+
+.sidebar-dm-role-row.has-approval:not(.is-running):not(.has-unread) {
+  background: color-mix(in srgb, #f59e0b 9%, var(--ios-surface));
+  border-color: color-mix(in srgb, #f59e0b 28%, transparent);
 }
 
 [data-theme='dark'] .sidebar-dm-role-row.is-running {
   background: rgba(59, 130, 246, 0.19);
-  border-color: rgba(96, 165, 250, 0.36);
+  border-color: rgba(96, 165, 250, 0.4);
   box-shadow: none;
 }
 
 [data-theme='dark'] .sidebar-dm-role-row.has-unread:not(.is-running) {
-  background: rgba(16, 185, 129, 0.13);
-  border-color: transparent;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.3);
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.has-approval:not(.is-running):not(.has-unread) {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+/* Collapsed sidebar gracefully reverts to clean single-column icon rail */
+.app-shell.sidebar-collapsed .sidebar-ch-group.is-dm-group {
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+.app-shell.sidebar-collapsed .sidebar-dm-role-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
 .app-shell.sidebar-collapsed .sidebar-dm-role-row {
-  width: 40px;
+  width: 38px;
   min-height: 34px;
   height: 34px;
+  border-color: transparent;
+  background: transparent;
 }
 
 .app-shell.sidebar-collapsed .sidebar-dm-role-row .sidebar-channel-main {
   min-height: 34px;
   height: 34px;
+  padding: 0;
+  justify-content: center;
 }
 
 /* 5. Whisper-Quiet Borderless Footer Dock (产物管理 / 模型与额度 / 角色与技能) */
