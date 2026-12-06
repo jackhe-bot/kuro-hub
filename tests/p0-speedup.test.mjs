@@ -5,8 +5,18 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
+import { EventEmitter } from 'node:events';
 import { HubDatabase } from '../server/db.mjs';
 import { DshAdapter, resolveDshSchedulableModelAndEffort } from '../server/adapters/dsh.mjs';
+import {
+  attachAgentChatSseClient,
+  closeAllAgentChatSseClients,
+} from '../server/lib/agent-chat-events.mjs';
+import {
+  buildUnifiedInboxFeed,
+  ensureInboxSchema,
+} from '../server/lib/inbox-aggregator.mjs';
+import { ensureProactiveSchema } from '../server/lib/proactive-assistant.mjs';
 import {
   TRUNCATED_DSH_PREAMBLE_NOTE,
   cleanupAgentChatTimers,
@@ -703,6 +713,365 @@ test('P0-9: room workState reflects waiting_for_children/working/idle and PATCH 
     assert.equal(settleOk.json?.room?.settled, true);
     assert.equal(settleOk.json?.room?.workState, 'idle');
   } finally {
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+function createMockSseRecorder() {
+  const req = new EventEmitter();
+  req.setTimeout = () => {};
+  req.socket = { setKeepAlive() {}, setNoDelay() {} };
+  const res = new EventEmitter();
+  res.writableEnded = false;
+  res.destroyed = false;
+  res.setTimeout = () => {};
+  res.writeHead = () => {};
+  res.flushHeaders = () => {};
+  const frames = [];
+  res.write = (chunk) => {
+    const text = String(chunk || '');
+    for (const block of text.split('\n\n')) {
+      const lines = block.split('\n');
+      let event = '';
+      let dataStr = '';
+      for (const line of lines) {
+        if (line.startsWith('event: ')) event = line.slice(7).trim();
+        if (line.startsWith('data: ')) dataStr += line.slice(6);
+      }
+      if (event && dataStr) {
+        try {
+          frames.push({ event, data: JSON.parse(dataStr) });
+        } catch {
+          frames.push({ event, data: dataStr });
+        }
+      }
+    }
+    return true;
+  };
+  res.end = () => {
+    res.writableEnded = true;
+    res.emit('close');
+  };
+  attachAgentChatSseClient(req, res, { user: { id: 'u1', username: 'tester' } });
+  return { req, res, frames };
+}
+
+test('P0-10: syncLiveRoomTasks parses rich thought/tool_call/tool_result/progress events into traces, meta.liveStage/liveThought, and broadcasts SSE while running', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-rich-events-');
+  const sse = createMockSseRecorder();
+  const longThought = 'A'.repeat(450);
+  let phase = 1;
+
+  const mockDsh = {
+    isConfigured: () => true,
+    isLiveReady: () => true,
+    getHealth: () => ({ status: 'online' }),
+    fetchRoles: async () => [{ id: 'developer', name: '开发员' }],
+    fetchModels: async () => [],
+    listGatewayModels: async () => ({ available: false, models: [] }),
+    getTask: async (tid) => ({
+      id: tid,
+      status: phase < 3 ? 'running' : 'completed',
+      result: phase < 3 ? null : { answer: '所有单测已通过。' },
+    }),
+    getTaskEvents: async (_tid, after = 0) => {
+      const sec = Math.floor(Date.now() / 1000);
+      if (phase === 1 && after === 0) {
+        return [
+          {
+            seq: 1,
+            status: 'thought',
+            detail: JSON.stringify({ title: '思考过程', detail: longThought }),
+            at: sec,
+          },
+          {
+            seq: 2,
+            status: 'tool_call',
+            detail: JSON.stringify({
+              title: '运行命令 · npm test',
+              tool: 'bash',
+              status: 'running',
+              detail: 'npm test',
+            }),
+            at: sec,
+          },
+        ];
+      }
+      if (phase === 2 && after === 2) {
+        return [
+          {
+            seq: 3,
+            status: 'tool_result',
+            detail: JSON.stringify({
+              title: '运行命令 · npm test',
+              tool: 'bash',
+              status: 'completed',
+              detail: '12 passed',
+            }),
+            at: sec + 1,
+          },
+          {
+            seq: 4,
+            status: 'progress',
+            detail: JSON.stringify({
+              title: '汇总最终报告',
+              detail: '正在整理结论',
+            }),
+            at: sec + 2,
+          },
+        ];
+      }
+      if (phase === 3 && after === 4) {
+        return [{ seq: 5, status: 'completed', detail: 'completed', at: sec + 3 }];
+      }
+      return [];
+    },
+    getTaskUsage: async () => ({ totalTokens: 88 }),
+    getTaskArtifacts: async () => [],
+  };
+
+  const roomId = 'room-p0-rich-live';
+  const now = new Date().toISOString();
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, created_at, updated_at)
+       VALUES (?, ?, 'dm', ?, ?)`
+    )
+    .run(roomId, 'Rich Live Progress', now, now);
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_messages (id, room_id, sender_type, sender_id, sender_name, content, status, dsh_task_id, created_at, updated_at)
+       VALUES (?, ?, 'agent', 'developer', '开发员', '正在思考中…', 'running', 'tid-rich-1', ?, ?)`
+    )
+    .run('msg-rich-1', roomId, now, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    // Phase 1: running with thought + active tool_call
+    const r1 = await sendHttp(port, { path: `/api/agent-chat/rooms/${roomId}/messages` });
+    assert.equal(r1.status, 200);
+    const m1 = r1.json?.messages?.find((m) => m.id === 'msg-rich-1');
+    assert.equal(m1?.status, 'running');
+    assert.equal(m1?.traces?.length, 2);
+    assert.equal(m1.traces[0].kind, 'thought');
+    assert.equal(m1.traces[0].tool, 'thought');
+    assert.equal(m1.traces[0].title, '思考过程');
+    assert.equal(m1.traces[0].output, longThought);
+    assert.equal(m1.traces[1].kind, 'tool_call');
+    assert.equal(m1.traces[1].tool, 'bash');
+    assert.equal(m1.traces[1].title, '运行命令 · npm test');
+    assert.equal(m1.traces[1].status, 'running');
+    assert.equal(m1.traces[1].output, 'npm test');
+    assert.equal(m1.meta?.liveStage, '运行命令 · npm test');
+    assert.equal(m1.meta?.liveThought, longThought.slice(0, 400));
+    assert.equal(m1.meta?.liveThought?.length, 400);
+
+    const sseUpdates1 = sse.frames.filter(
+      (f) => f.event === 'message_updated' && f.data?.messageId === 'msg-rich-1'
+    );
+    assert.equal(sseUpdates1.length, 1);
+    assert.equal(sseUpdates1[0].data.status, 'running');
+    assert.equal(sseUpdates1[0].data.liveStage, '运行命令 · npm test');
+    assert.equal(sseUpdates1[0].data.thinkingText, longThought.slice(0, 400));
+    assert.equal(sseUpdates1[0].data.traces?.length, 2);
+
+    // Phase 2: still running; tool_result finishes bash and progress updates liveStage
+    await new Promise((r) => setTimeout(r, 720));
+    phase = 2;
+    const r2 = await sendHttp(port, { path: `/api/agent-chat/rooms/${roomId}/messages` });
+    assert.equal(r2.status, 200);
+    const m2 = r2.json?.messages?.find((m) => m.id === 'msg-rich-1');
+    assert.equal(m2?.status, 'running');
+    assert.equal(m2?.traces?.length, 4);
+    assert.equal(m2.traces[2].kind, 'tool_result');
+    assert.equal(m2.traces[2].tool, 'bash');
+    assert.equal(m2.traces[2].status, 'completed');
+    assert.equal(m2.traces[2].output, '12 passed');
+    assert.equal(m2.traces[3].kind, 'progress');
+    assert.equal(m2.traces[3].title, '汇总最终报告');
+    assert.equal(m2.meta?.liveStage, '汇总最终报告');
+    assert.equal(m2.meta?.liveThought, longThought.slice(0, 400));
+
+    const sseUpdates2 = sse.frames.filter(
+      (f) => f.event === 'message_updated' && f.data?.messageId === 'msg-rich-1'
+    );
+    assert.equal(sseUpdates2.length, 2);
+    assert.equal(sseUpdates2[1].data.liveStage, '汇总最终报告');
+    assert.equal(sseUpdates2[1].data.traces?.length, 4);
+
+    // Phase 3: completed -> liveStage cleared, liveThought preserved
+    await new Promise((r) => setTimeout(r, 720));
+    phase = 3;
+    const r3 = await sendHttp(port, { path: `/api/agent-chat/rooms/${roomId}/messages` });
+    assert.equal(r3.status, 200);
+    const m3 = r3.json?.messages?.find((m) => m.id === 'msg-rich-1');
+    assert.equal(m3?.status, 'completed');
+    assert.equal(m3?.content, '所有单测已通过。');
+    assert.equal(m3?.meta?.liveStage, undefined);
+    assert.equal(m3?.meta?.liveThought, longThought.slice(0, 400));
+  } finally {
+    closeAllAgentChatSseClients();
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+test('P0-11: deleting a linked tracking room clears inbox_item_state.linked_room_id and buildUnifiedInboxFeed self-heals stale room refs', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-delete-linked-room-');
+  ensureProactiveSchema(db);
+  ensureInboxSchema(db);
+  const sse = createMockSseRecorder();
+
+  const mockDsh = {
+    isConfigured: () => false,
+    isLiveReady: () => false,
+    getHealth: () => ({ status: 'offline' }),
+    fetchRoles: async () => [{ id: 'chief', name: '小黑' }],
+    fetchModels: async () => [],
+    listGatewayModels: async () => ({ available: false, models: [] }),
+  };
+
+  const now = new Date().toISOString();
+  const roomId = 'room-linked-track-del';
+  const itemKey1 = 'loop:open-loop-del-1';
+  const itemKey2 = 'loop:open-loop-stale-2';
+
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, created_at, updated_at)
+       VALUES (?, ?, 'dm', ?, ?)`
+    )
+    .run(roomId, 'Inbox Tracking Room', now, now);
+
+  // Seed two open loops so they appear in buildUnifiedInboxFeed
+  db.db
+    .prepare(
+      `INSERT INTO assistant_open_loops (id, title, detail, status, due_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'open', ?, ?, ?)`
+    )
+    .run('open-loop-del-1', '排查磁盘告警', 'PVE 存储池告警', now, now, now);
+  db.db
+    .prepare(
+      `INSERT INTO assistant_open_loops (id, title, detail, status, due_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'open', ?, ?, ?)`
+    )
+    .run('open-loop-stale-2', '核对备份日志', '昨日备份核对', now, now, now);
+
+  // Item 1 points to the existing room we will delete via DELETE /api/agent-chat/rooms/:id
+  db.db
+    .prepare(
+      `INSERT INTO inbox_item_state (item_key, status, linked_room_id, linked_todo_id, meta_json, updated_at)
+       VALUES (?, 'in_progress', ?, 'todo-1', '{}', ?)`
+    )
+    .run(itemKey1, roomId, now);
+
+  // Item 2 points to a non-existent (already deleted) room to verify buildUnifiedInboxFeed self-healing
+  db.db
+    .prepare(
+      `INSERT INTO inbox_item_state (item_key, status, linked_room_id, linked_todo_id, meta_json, updated_at)
+       VALUES (?, 'in_progress', 'room-already-gone-404', 'todo-gone', '{}', ?)`
+    )
+    .run(itemKey2, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    // 1. Delete tracking room via HTTP API
+    const delRes = await sendHttp(port, {
+      method: 'DELETE',
+      path: `/api/agent-chat/rooms/${roomId}`,
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json?.ok, true);
+
+    // Verify inbox_item_state row was cleanly reset in SQLite
+    const row1 = db.db
+      .prepare('SELECT status, linked_room_id, linked_todo_id FROM inbox_item_state WHERE item_key = ?')
+      .get(itemKey1);
+    assert.equal(row1?.status, 'pending');
+    assert.equal(row1?.linked_room_id, '');
+    assert.equal(row1?.linked_todo_id, '');
+
+    // Verify notifications_updated SSE event was emitted
+    const notifEvt = sse.frames.find(
+      (f) => f.event === 'notifications_updated' && f.data?.roomId === roomId
+    );
+    assert.ok(notifEvt, 'DELETE room must emit notifications_updated SSE event');
+
+    // 2. Verify buildUnifiedInboxFeed never exposes a dead/404 linkedSession for either item
+    const feed = buildUnifiedInboxFeed(db, { includeResolved: true, limit: 100 });
+    const feedItem1 = feed.items.find((it) => it.key === itemKey1);
+    const feedItem2 = feed.items.find((it) => it.key === itemKey2);
+
+    assert.ok(feedItem1);
+    assert.equal(feedItem1.status, 'pending');
+    assert.equal(feedItem1.linkedRoomId, '');
+    assert.equal(feedItem1.linkedSession, null);
+
+    assert.ok(feedItem2);
+    assert.equal(feedItem2.status, 'pending');
+    assert.equal(feedItem2.linkedRoomId, '');
+    assert.equal(feedItem2.linkedSession, null);
+
+    // Verify stale row in DB was also self-healed
+    const row2 = db.db
+      .prepare('SELECT status, linked_room_id, linked_todo_id FROM inbox_item_state WHERE item_key = ?')
+      .get(itemKey2);
+    assert.equal(row2?.status, 'pending');
+    assert.equal(row2?.linked_room_id, '');
+    assert.equal(row2?.linked_todo_id, '');
+  } finally {
+    closeAllAgentChatSseClients();
     await new Promise((r) => appServer.close(r));
     cleanup();
   }

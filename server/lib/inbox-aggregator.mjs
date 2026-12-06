@@ -1189,16 +1189,41 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
 
     const taskRow = taskStateMap.get(item.key) || null;
     const taskMeta = parseJsonSafe(taskRow?.meta_json, {}) || {};
-    const linkedRoomId = String(taskRow?.linked_room_id || '').trim();
-    const linkedTodoId = String(taskRow?.linked_todo_id || '').trim();
-    const linkedSession = linkedRoomId ? resolveCachedSessionState(linkedRoomId) : null;
+    let linkedRoomId = String(taskRow?.linked_room_id || '').trim();
+    let linkedTodoId = String(taskRow?.linked_todo_id || '').trim();
+    const linkedState = linkedRoomId ? resolveCachedSessionState(linkedRoomId) : null;
+    let linkedSession = linkedState;
+    let taskRowStatus = String(taskRow?.status || '').trim();
+
+    if (linkedState && !linkedState.exists) {
+      linkedSession = null;
+      linkedRoomId = '';
+      linkedTodoId = '';
+      if (taskRowStatus === 'in_progress') {
+        taskRowStatus = 'pending';
+      }
+      try {
+        db.db
+          .prepare(
+            `UPDATE inbox_item_state
+             SET status = CASE WHEN status = 'in_progress' THEN 'pending' ELSE status END,
+                 linked_room_id = '',
+                 linked_todo_id = '',
+                 updated_at = ?
+             WHERE item_key = ?`
+          )
+          .run(nowIso(), item.key);
+      } catch {
+        // non-fatal self-healing cleanup
+      }
+    }
 
     const isResolved = item.status === 'done' || item.status === 'dismissed';
     let effectiveStatus = isResolved ? item.status : 'pending';
     let taskState = 'none';
     if (isResolved) {
       taskState = linkedRoomId || linkedTodoId ? 'done' : 'none';
-    } else if (taskRow?.status === 'in_progress' || (linkedRoomId && linkedSession?.exists && !linkedSession.archived)) {
+    } else if (taskRowStatus === 'in_progress' || (linkedRoomId && linkedSession?.exists && !linkedSession.archived)) {
       effectiveStatus = 'in_progress';
       taskState = 'in_progress';
     }

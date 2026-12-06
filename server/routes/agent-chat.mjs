@@ -11875,6 +11875,147 @@ export function extractDshAnswerText(taskObj) {
   return '';
 }
 
+function parseDshProgressEventToTrace(ev, tid, idx) {
+  const evStatus = String(ev?.status || 'event').trim() || 'event';
+  const rawDetail =
+    ev?.detail !== undefined && ev?.detail !== null ? String(ev.detail) : '';
+  const trimmedDetail = rawDetail.trim();
+  let parsed = null;
+  if (trimmedDetail.startsWith('{') && trimmedDetail.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmedDetail);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj;
+      }
+    } catch {
+      parsed = null;
+    }
+  }
+  const at =
+    ev?.at !== undefined && ev?.at !== null && ev?.at !== ''
+      ? Number.isFinite(Number(ev.at))
+        ? new Date(Number(ev.at) * 1000).toISOString()
+        : String(ev.at)
+      : nowIso();
+  const id = `${tid}-ev-${ev?.seq ?? idx}`;
+  const parsedDetail =
+    parsed && parsed.detail !== undefined && parsed.detail !== null
+      ? String(parsed.detail)
+      : '';
+  const parsedTitle =
+    parsed && parsed.title !== undefined && parsed.title !== null
+      ? String(parsed.title).trim()
+      : '';
+  const parsedTool =
+    parsed && parsed.tool !== undefined && parsed.tool !== null
+      ? String(parsed.tool).trim()
+      : '';
+  const parsedStatus =
+    parsed && parsed.status !== undefined && parsed.status !== null
+      ? String(parsed.status).trim()
+      : '';
+
+  if (evStatus === 'thought') {
+    return {
+      id,
+      tool: 'thought',
+      kind: 'thought',
+      title: parsedTitle || '思考过程',
+      status: parsedStatus || 'thought',
+      output: parsed ? parsedDetail : rawDetail,
+      at,
+    };
+  }
+  if (evStatus === 'tool_call' || evStatus === 'tool_result') {
+    return {
+      id,
+      tool: parsedTool || evStatus,
+      kind: evStatus,
+      title: parsedTitle || parsedTool || '工具调用',
+      status: parsedStatus || (evStatus === 'tool_call' ? 'running' : 'completed'),
+      output: parsed ? parsedDetail : rawDetail,
+      at,
+    };
+  }
+  if (evStatus === 'progress') {
+    return {
+      id,
+      tool: 'progress',
+      kind: 'progress',
+      title: parsedTitle || '执行进展',
+      status: parsedStatus || 'progress',
+      output: parsed ? parsedDetail || parsedTitle : rawDetail,
+      at,
+    };
+  }
+  return {
+    id,
+    tool: evStatus,
+    kind: evStatus,
+    title: parsedTitle || evStatus,
+    status: parsedStatus || evStatus,
+    output: parsed ? parsedDetail || String(rawDetail || evStatus) : String(rawDetail || evStatus),
+    at,
+  };
+}
+
+function computeLiveProgressSummary(traces, { isTerminal = false } = {}) {
+  const list = Array.isArray(traces) ? traces : [];
+  const activeTools = [];
+  let latestProgressTitle = '';
+  let latestThought = '';
+
+  for (const tr of list) {
+    if (!tr || typeof tr !== 'object') continue;
+    const kind = String(tr.kind || tr.tool || '').trim().toLowerCase();
+    const trStatus = String(tr.status || '').trim().toLowerCase();
+    if (kind === 'thought') {
+      const thoughtOut = String(tr.output || '').trim();
+      if (thoughtOut) {
+        latestThought = thoughtOut.slice(0, 400);
+      }
+    } else if (kind === 'tool_call') {
+      const title = String(tr.title || tr.tool || '').trim();
+      if (
+        title &&
+        trStatus !== 'completed' &&
+        trStatus !== 'failed' &&
+        trStatus !== 'error' &&
+        trStatus !== 'cancelled'
+      ) {
+        activeTools.push({ tool: String(tr.tool || '').trim(), title });
+      }
+    } else if (kind === 'tool_result') {
+      const toolKey = String(tr.tool || '').trim();
+      let matchIdx = -1;
+      for (let i = activeTools.length - 1; i >= 0; i--) {
+        if (toolKey && activeTools[i].tool === toolKey) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx >= 0) {
+        activeTools.splice(matchIdx, 1);
+      } else if (activeTools.length > 0) {
+        activeTools.pop();
+      }
+    } else if (kind === 'progress') {
+      const title = String(tr.title || '').trim();
+      if (title) {
+        latestProgressTitle = title;
+      }
+    }
+  }
+
+  const runningToolTitle =
+    activeTools.length > 0 ? activeTools[activeTools.length - 1].title : '';
+  const liveStage = isTerminal ? '' : runningToolTitle || latestProgressTitle || '';
+  return {
+    liveStage,
+    liveThought: latestThought,
+  };
+}
+
 async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = {}) {
   if (!dsh?.isLiveReady()) return;
   const livePending = (Array.isArray(messages) ? messages : []).filter(
@@ -11939,10 +12080,12 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
           let nextUsage = msg.usage;
 
           let fetchedEvents = [];
+          let eventsHasDelta = false;
           if (eventsRes.status === 'fulfilled') {
             const rawDelta = Array.isArray(eventsRes.value) ? eventsRes.value : [];
             const mergedState = mergeDshTaskEvents(cachedEvState, rawDelta, eventAfter);
             fetchedEvents = mergedState.rawEvents;
+            eventsHasDelta = Boolean(mergedState.hasDelta);
             if (TERMINAL_STATUSES.has(nextStatus)) {
               liveTaskEventCache.delete(tid);
             } else if (mergedState.rawEvents.length > 0 || mergedState.lastSeq > 0) {
@@ -11958,17 +12101,9 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
               const preservedHandoffTraces = (Array.isArray(msg.traces) ? msg.traces : []).filter(
                 (tr) => tr && tr.tool === 'dsh_handoff'
               );
-              const syncedEventTraces = mergedState.rawEvents.map((ev, idx) => ({
-                id: `${tid}-ev-${ev.seq ?? idx}`,
-                tool: ev.status || 'event',
-                output: String(ev.detail || ev.status || ''),
-                at:
-                  ev.at !== undefined && ev.at !== null && ev.at !== ''
-                    ? Number.isFinite(Number(ev.at))
-                      ? new Date(Number(ev.at) * 1000).toISOString()
-                      : String(ev.at)
-                    : nowIso(),
-              }));
+              const syncedEventTraces = mergedState.rawEvents.map((ev, idx) =>
+                parseDshProgressEventToTrace(ev, tid, idx)
+              );
               nextTraces = [...preservedHandoffTraces, ...syncedEventTraces];
             }
           } else {
@@ -12077,6 +12212,17 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
           let liveContent = extractedLiveUi.cleanedContent || nextContent;
           const liveUiBlocks = extractedLiveUi.uiBlocks;
           const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
+          const { liveStage, liveThought } = computeLiveProgressSummary(nextTraces, {
+            isTerminal: TERMINAL_STATUSES.has(nextStatus),
+          });
+          if (liveStage) {
+            curLiveMeta.liveStage = liveStage;
+          } else if (Object.prototype.hasOwnProperty.call(curLiveMeta, 'liveStage')) {
+            delete curLiveMeta.liveStage;
+          }
+          if (liveThought) {
+            curLiveMeta.liveThought = liveThought;
+          }
           if (liveUiBlocks.length > 0) {
             curLiveMeta.uiBlocks = liveUiBlocks;
           }
@@ -12164,7 +12310,8 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
             nextApprovalJson !== JSON.stringify(msg.approval) ||
             nextReviewCardJson !== JSON.stringify(msg.reviewCard) ||
             nextUsageJson !== JSON.stringify(msg.usage) ||
-            nextMetaJson !== JSON.stringify(msg.meta && typeof msg.meta === 'object' ? msg.meta : {});
+            nextMetaJson !== JSON.stringify(msg.meta && typeof msg.meta === 'object' ? msg.meta : {}) ||
+            (nextStatus === 'running' && eventsHasDelta);
 
           if (!didChange) {
             if (fetchedEvents.length > 0) {
@@ -12202,6 +12349,9 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
             roomId,
             messageId: msg.id,
             status: nextStatus,
+            traces: nextTraces,
+            thinkingText: liveThought,
+            liveStage,
             at: ts,
           });
           if (fetchedEvents.length > 0) {
@@ -18322,6 +18472,7 @@ export async function handleAgentChatRoutes(ctx) {
       }
 
       const deletedSubagentIds = [];
+      let unlinkedInboxCount = 0;
       for (const targetRoom of roomsToDelete) {
         const activeMsgRows = db.db
           .prepare("SELECT id, dsh_task_id, meta_json FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'agent' AND status IN ('running', 'queued')")
@@ -18351,6 +18502,21 @@ export async function handleAgentChatRoutes(ctx) {
         db.db.prepare('DELETE FROM agent_chat_role_contexts WHERE room_id = ?').run(targetRoom.id);
         db.db.prepare('DELETE FROM agent_chat_todos WHERE room_id = ?').run(targetRoom.id);
         db.db.prepare('DELETE FROM agent_chat_rooms WHERE id = ?').run(targetRoom.id);
+        try {
+          const unlinkRes = db.db
+            .prepare(
+              `UPDATE inbox_item_state
+               SET status = CASE WHEN status = 'in_progress' THEN 'pending' ELSE status END,
+                   linked_room_id = '',
+                   linked_todo_id = '',
+                   updated_at = ?
+               WHERE linked_room_id = ?`
+            )
+            .run(ts, targetRoom.id);
+          unlinkedInboxCount += Number(unlinkRes?.changes || 0);
+        } catch {
+          // inbox_item_state table may not exist yet
+        }
         await acpPool.evictSessionsByPrefix(`${targetRoom.id}:`);
 
         if (targetRoom.kind === 'subagent') {
@@ -18376,6 +18542,12 @@ export async function handleAgentChatRoutes(ctx) {
 
       emitAgentChatEvent('room_deleted', { roomId, action: 'deleted', at: ts });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'deleted', at: ts });
+      emitAgentChatEvent('notifications_updated', {
+        action: 'room_deleted',
+        roomId,
+        unlinkedCount: unlinkedInboxCount,
+        at: ts,
+      });
       sendJson(res, 200, {
         ok: true,
         deletedId: roomId,

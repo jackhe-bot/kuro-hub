@@ -16917,70 +16917,108 @@ body.ac-pane-resizing-body * {
   50% { opacity: 1; transform: scale(1.12); }
 }
 
-/* Live Thinking / Action Stage (Sleek Shimmer Typography + Breathing Orb + Live Timer) */
+/* ============================================================================
+ * Minimalist T3 Code / Claude Live Thinking & Tool Execution Timeline
+ * ============================================================================ */
+
+/* Strip outer white bordered message bubble during pure thinking */
+.ac-msg.agent .ac-msg-bubble.is-thinking-only,
+.ac-msg.agent .ac-msg-bubble.is-thinking-only.ac-reply-style-casual,
+.ac-msg.agent .ac-msg-bubble.is-thinking-only.ac-reply-style-code,
+.ac-msg.agent .ac-msg-bubble.is-thinking-only.ac-reply-style-report,
+.ac-msg.agent .ac-msg-bubble.is-thinking-only.ac-reply-style-creative,
+.ac-msg.agent .ac-msg-bubble.is-thinking-only.ac-reply-style-alert,
+[data-theme="dark"] .ac-msg.agent .ac-msg-bubble.is-thinking-only,
+[data-theme="dark"] .ac-msg.agent .ac-msg-bubble.is-thinking-only.ac-reply-style-casual {
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: 0;
+  max-width: min(640px, 100%);
+}
+
+.ac-msg.agent:hover .ac-msg-bubble.is-thinking-only {
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+}
+
 .ac-thinking-stage {
   display: flex;
   flex-direction: column;
-  min-width: 210px;
-  padding: 3px 1px;
+  gap: 6px;
+  min-width: 180px;
+  max-width: 100%;
+  padding: 4px 10px 4px 12px;
+  border-left: 1.5px solid color-mix(in srgb, var(--indigo, #6366f1) 36%, var(--ios-divider));
+  border-radius: 0 8px 8px 0;
+  background: rgba(120, 130, 155, 0.045);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.ac-thinking-stage:not(.has-feed) {
+  background: transparent;
+  padding-top: 2px;
+  padding-bottom: 2px;
 }
 
 .ac-thinking-stage.is-compact {
-  min-width: 170px;
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 5px 10px 5px 11px;
+  background: rgba(120, 130, 155, 0.05);
+}
+
+[data-theme='dark'] .ac-thinking-stage.has-feed,
+[data-theme='dark'] .ac-thinking-stage.is-compact {
+  background: rgba(148, 163, 184, 0.055);
+  border-left-color: rgba(129, 140, 248, 0.42);
 }
 
 .ac-thinking-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  min-height: 24px;
+  min-height: 22px;
 }
 
-.ac-thinking-orb {
-  position: relative;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, color-mix(in srgb, #ffffff 55%, var(--accent)), var(--accent) 62%, var(--indigo));
+.ac-thinking-spark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  line-height: 1;
   flex-shrink: 0;
-  animation: acOrbCore 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  background: linear-gradient(135deg, #6366f1 0%, #3b82f6 50%, #a855f7 100%);
+  background-size: 200% 200%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: acSparkShimmer 2.4s ease-in-out infinite;
 }
 
-.ac-thinking-orb::after {
-  content: '';
-  position: absolute;
-  inset: -4px;
-  border-radius: 50%;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  opacity: 0;
-  transform: scale(0.65);
-  animation: acOrbPulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+[data-theme='dark'] .ac-thinking-spark {
+  background: linear-gradient(135deg, #a5b4fc 0%, #60a5fa 50%, #d8b4fe 100%);
+  background-size: 200% 200%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
-@keyframes acOrbCore {
+@keyframes acSparkShimmer {
   0%, 100% {
-    transform: scale(0.9);
-    opacity: 0.82;
+    opacity: 0.56;
+    transform: scale(0.92);
+    background-position: 0% 50%;
   }
   50% {
-    transform: scale(1.08);
     opacity: 1;
-  }
-}
-
-@keyframes acOrbPulse {
-  0% {
-    transform: scale(0.62);
-    opacity: 0.72;
-  }
-  70% {
-    transform: scale(1.75);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.75);
-    opacity: 0;
+    transform: scale(1.1);
+    background-position: 100% 50%;
   }
 }
 
@@ -16988,33 +17026,37 @@ body.ac-pane-resizing-body * {
   font-size: 13px;
   font-weight: 500;
   font-style: normal;
-  letter-spacing: 0.015em;
-  line-height: 1.45;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: linear-gradient(
     105deg,
-    rgba(100, 116, 139, 0.82) 0%,
-    rgba(100, 116, 139, 0.82) 34%,
-    #2563eb 48%,
-    #6366f1 55%,
-    rgba(100, 116, 139, 0.82) 69%,
-    rgba(100, 116, 139, 0.82) 100%
+    rgba(100, 116, 139, 0.86) 0%,
+    rgba(100, 116, 139, 0.86) 34%,
+    #4f46e5 48%,
+    #2563eb 56%,
+    rgba(100, 116, 139, 0.86) 70%,
+    rgba(100, 116, 139, 0.86) 100%
   );
   background-size: 240% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: acThinkingTextShimmer 2.2s linear infinite;
+  animation: acThinkingTextShimmer 2.3s linear infinite;
 }
 
 [data-theme='dark'] .ac-thinking-label {
   background: linear-gradient(
     105deg,
-    rgba(148, 163, 184, 0.68) 0%,
-    rgba(148, 163, 184, 0.68) 34%,
+    rgba(148, 163, 184, 0.72) 0%,
+    rgba(148, 163, 184, 0.72) 34%,
     #f8fafc 48%,
-    #93c5fd 56%,
-    rgba(148, 163, 184, 0.68) 70%,
-    rgba(148, 163, 184, 0.68) 100%
+    #a5b4fc 56%,
+    rgba(148, 163, 184, 0.72) 70%,
+    rgba(148, 163, 184, 0.72) 100%
   );
   background-size: 240% 100%;
   -webkit-background-clip: text;
@@ -17027,16 +17069,124 @@ body.ac-pane-resizing-body * {
   100% { background-position: -115% 0; }
 }
 
-.ac-thinking-timer {
-  margin-left: auto;
-  padding: 1px 7px;
+.ac-thinking-count {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
   border-radius: 999px;
   font-size: 10.5px;
+  font-weight: 520;
   color: var(--text-muted);
-  background: color-mix(in srgb, var(--ios-surface-low) 88%, transparent);
-  border: 1px solid var(--ios-divider);
+  background: rgba(120, 130, 155, 0.1);
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .ac-thinking-count {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.ac-thinking-timer {
+  margin-left: auto;
+  padding: 0 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  opacity: 0.82;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+
+/* Live Thinking & Tool Execution Steps Feed */
+.ac-thinking-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0 2px 2px;
+}
+
+.ac-thinking-thought-line {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  padding-left: 9px;
+  border-left: 1px solid color-mix(in srgb, var(--ios-divider) 85%, transparent);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ac-thinking-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ac-thinking-step {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.ac-thinking-step-ico {
+  width: 13px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.ac-thinking-step.is-running .ac-thinking-step-ico {
+  color: #6366f1;
+  display: inline-block;
+  animation: acThinkingStepSpin 1.1s linear infinite;
+}
+
+[data-theme='dark'] .ac-thinking-step.is-running .ac-thinking-step-ico {
+  color: #818cf8;
+}
+
+.ac-thinking-step.is-completed .ac-thinking-step-ico {
+  color: #10b981;
+}
+
+.ac-thinking-step.is-failed .ac-thinking-step-ico {
+  color: #f43f5e;
+}
+
+@keyframes acThinkingStepSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.ac-thinking-step-body {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.ac-thinking-step-title {
+  font-weight: 520;
+  color: var(--text-secondary);
+}
+
+.ac-thinking-step-detail {
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Inline Soft Breathing Stream Caret (only for real streaming Markdown tokens) */

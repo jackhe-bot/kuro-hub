@@ -965,7 +965,15 @@ function saveCustomSkills(list = []) {
   }
 }
 
-const LIFECYCLE_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
+const LIFECYCLE_TRACE_TOOLS = new Set([
+  'queued',
+  'running',
+  'completed',
+  'event',
+  'pending',
+  'started',
+  'finished',
+]);
 const INTERNAL_META_TRACE_TOOLS = new Set([
   'dispatch',
   'model_gateway_chat',
@@ -997,10 +1005,12 @@ const FRIENDLY_TRACE_LABELS = {
 };
 
 function getTraceDisplayLabel(tr) {
+  const rawTitle = String(tr?.title || tr?.label || '').trim();
   const rawTool = String(tr?.tool || '').trim().toLowerCase();
   const rawName = String(tr?.name || '').trim().toLowerCase();
   if (FRIENDLY_TRACE_LABELS[rawTool]) return FRIENDLY_TRACE_LABELS[rawTool];
   if (FRIENDLY_TRACE_LABELS[rawName]) return FRIENDLY_TRACE_LABELS[rawName];
+  if (rawTitle) return rawTitle;
   return String(tr?.name || tr?.tool || 'tool');
 }
 
@@ -1019,20 +1029,31 @@ function resolveThinkingStageLabel(m, rawPlaceholder = '') {
     const cleanTo = rawTo ? shortModelName(rawTo).replace(/-(?:minimal|low|medium|high|xhigh)$/i, '') : '';
     return cleanTo ? `正在交接给 ${cleanTo} 深度思考…` : '正在交接给更强模型深度思考…';
   }
+  const explicitStage = String(m?.meta?.liveStage || '').trim();
+  if (explicitStage) return explicitStage;
+
   const traces = Array.isArray(m?.traces) ? m.traces : [];
-  const activeTool = traces
+  const meaningfulTraces = traces.filter((tr) => {
+    if (isNonToolTrace(tr)) return false;
+    const rawType = String(tr?.type || '').trim().toLowerCase();
+    if (rawType === 'thought') return false;
+    return Boolean(String(tr?.title || tr?.label || tr?.name || tr?.tool || '').trim());
+  });
+  const runningTool = meaningfulTraces
     .slice()
     .reverse()
-    .find((tr) => !isNonToolTrace(tr) && Boolean(String(tr?.name || tr?.tool || tr?.title || '').trim()));
+    .find((tr) => ['running', 'pending', 'in_progress', 'started'].includes(String(tr?.status || '').toLowerCase()));
+  const activeTool = runningTool || meaningfulTraces[meaningfulTraces.length - 1] || null;
   if (activeTool) {
     const label = getTraceDisplayLabel(activeTool).trim();
-    const rawKey = String(activeTool.tool || activeTool.name || '').toLowerCase();
+    const rawKey = String(activeTool.tool || activeTool.name || activeTool.type || '').toLowerCase();
     const isReadLike =
       /read|get|list|search|find|query|fetch|inspect|status|log|recall|lookup|memory|history|view|show|describe|check|stat|metric/.test(
         rawKey
       ) || /回溯|查询|检索|读取|查看|状态|日志|记忆/.test(label);
-    const isAnalyzeLike = /analy|review|audit|plan|diagnos|diff|compare|verify/.test(rawKey) || /分析|复核|审查|规划|诊断/.test(label);
-    const verb = isReadLike ? '正在查阅' : isAnalyzeLike ? '正在分析' : '正在执行';
+    const isAnalyzeLike =
+      /analy|review|audit|plan|diagnos|diff|compare|verify/.test(rawKey) || /分析|复核|审查|规划|诊断/.test(label);
+    const verb = isReadLike ? '正在查阅' : isAnalyzeLike ? '正在分析' : rawKey === 'tool_call' ? '调用工具' : '正在执行';
     return `${verb} · ${label}`;
   }
   if (m?.status === 'queued') {
@@ -1042,7 +1063,7 @@ function resolveThinkingStageLabel(m, rawPlaceholder = '') {
   if (/整理|生成|汇总/.test(ph)) {
     return '正在整理回答…';
   }
-  return '正在思考中…';
+  return '正在思考…';
 }
 
 function appendStreamingCaretToHtml(html) {
@@ -1066,19 +1087,22 @@ function renderStreamingMarkdownPreview(rawSlice, { roles: mdRoles = [] } = {}) 
 }
 
 function fmtLiveThinkingSec(ms) {
-  const sec = Math.max(0, Number(ms || 0)) / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const m = Math.floor(sec / 60);
-  const rem = Math.floor(sec % 60);
-  return `${m}m${String(rem).padStart(2, '0')}s`;
+  const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const m = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return `${m}m ${String(rem).padStart(2, '0')}s`;
 }
 
 function isLifecycleOnlyTrace(tr) {
   if (!tr || typeof tr !== 'object') return false;
-  const name = String(tr.name || tr.tool || '').trim().toLowerCase();
-  if (!LIFECYCLE_TRACE_TOOLS.has(name)) return false;
-  const out = String(tr.output || '').trim().toLowerCase();
-  return !tr.args && (!out || out === name || LIFECYCLE_TRACE_TOOLS.has(out));
+  const rawType = String(tr.type || '').trim().toLowerCase();
+  const name = String(tr.title || tr.name || tr.tool || '').trim().toLowerCase();
+  const detail = String(tr.detail || tr.summary || tr.output || '').trim().toLowerCase();
+  const hasArgs = Boolean(tr.args && String(tr.args).trim());
+  const isLifeName = LIFECYCLE_TRACE_TOOLS.has(name) || (!name && LIFECYCLE_TRACE_TOOLS.has(rawType));
+  if (!isLifeName) return false;
+  return !hasArgs && (!detail || detail === name || LIFECYCLE_TRACE_TOOLS.has(detail));
 }
 
 function isInternalMetaTrace(tr) {
@@ -1094,6 +1118,113 @@ function isInternalMetaTrace(tr) {
 function isNonToolTrace(tr) {
   if (!tr || typeof tr !== 'object') return true;
   return isLifecycleOnlyTrace(tr) || isInternalMetaTrace(tr);
+}
+
+function extractLiveThinkingData(m) {
+  const rawThought = String(m?.meta?.liveThought || m?.thinkingText || '').trim();
+  const traces = Array.isArray(m?.traces) ? m.traces : [];
+  let traceThought = '';
+  const steps = [];
+
+  for (const tr of traces) {
+    if (isNonToolTrace(tr)) continue;
+    const rawType = String(tr.type || '').trim().toLowerCase();
+    const title = getTraceDisplayLabel(tr).trim();
+    const rawDetail = String(tr.detail || tr.summary || tr.args || tr.output || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (rawType === 'thought') {
+      const candidate = rawDetail || title;
+      if (candidate) traceThought = candidate;
+      continue;
+    }
+
+    const rawSt = String(tr.status || '').trim().toLowerCase();
+    const status = ['error', 'failed', 'cancelled'].includes(rawSt)
+      ? 'failed'
+      : ['running', 'pending', 'in_progress', 'started'].includes(rawSt)
+        ? 'running'
+        : 'completed';
+    const detail =
+      rawDetail && rawDetail !== title
+        ? rawDetail.length > 108
+          ? `${rawDetail.slice(0, 107)}…`
+          : rawDetail
+        : '';
+    steps.push({
+      type: rawType || 'tool_call',
+      status,
+      title: title || '执行步骤',
+      detail,
+      durationMs: tr.durationMs,
+    });
+  }
+
+  let thoughtText = rawThought || traceThought;
+  if (thoughtText) {
+    const lines = thoughtText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    thoughtText = lines.slice(-3).join('\n');
+    if (thoughtText.length > 260) {
+      thoughtText = `…${thoughtText.slice(-259)}`;
+    }
+  }
+
+  return {
+    thoughtText,
+    steps,
+    totalStepCount: steps.length,
+    hasFeed: Boolean(thoughtText || steps.length > 0),
+  };
+}
+
+function renderLiveThinkingFeedInnerHtml(liveData) {
+  if (!liveData || !liveData.hasFeed) return '';
+  const recentSteps = liveData.steps.slice(-4);
+  return `
+    ${liveData.thoughtText ? `<div class="ac-thinking-thought-line">${esc(liveData.thoughtText)}</div>` : ''}
+    ${
+      recentSteps.length
+        ? `
+          <div class="ac-thinking-steps">
+            ${recentSteps
+              .map((step) => {
+                const sym = step.status === 'running' ? '◌' : step.status === 'failed' ? '✕' : '✓';
+                return `
+                  <div class="ac-thinking-step is-${step.status}">
+                    <span class="ac-thinking-step-ico" aria-hidden="true">${sym}</span>
+                    <span class="ac-thinking-step-body">
+                      <span class="ac-thinking-step-title">${esc(step.title)}</span>
+                      ${step.detail ? `<span class="ac-thinking-step-detail mono">${esc(step.detail)}</span>` : ''}
+                    </span>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : ''
+    }
+  `;
+}
+
+function renderLiveThinkingTimelineHtml(m, stageLabel, startMs, { compact = false } = {}) {
+  const liveData = extractLiveThinkingData(m);
+  const feedInner = renderLiveThinkingFeedInnerHtml(liveData);
+  return `
+    <div class="ac-thinking-stage${compact ? ' is-compact' : ''}${liveData.hasFeed ? ' has-feed' : ''}" data-thinking-msg="${esc(m.id)}" data-started-at="${esc(String(startMs))}">
+      <div class="ac-thinking-head">
+        <span class="ac-thinking-spark" aria-hidden="true">✦</span>
+        <span class="ac-thinking-label">${esc(stageLabel)}</span>
+        ${liveData.totalStepCount > 0 ? `<span class="ac-thinking-count" data-live-step-count="${esc(m.id)}">${liveData.totalStepCount} 步</span>` : ''}
+        <span class="ac-thinking-timer mono" data-live-timer="${esc(m.id)}">${esc(fmtLiveThinkingSec(Math.max(0, Date.now() - startMs)))}</span>
+      </div>
+      ${feedInner ? `<div class="ac-thinking-feed" data-live-thinking-feed="${esc(m.id)}">${feedInner}</div>` : ''}
+    </div>
+  `;
 }
 
 export function classifyReplyStyle(m, content, role = null) {
@@ -5674,10 +5805,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const bubbleEl = msgEl.querySelector('.ac-msg-bubble');
     if (!bubbleEl) return false;
 
+    bubbleEl.classList.remove('is-thinking-only');
+    const msgObjForStage = messages.find((x) => x.id === msgId);
     const thinkingEl = bubbleEl.querySelector('.ac-thinking-stage');
     if (thinkingEl) {
-      thinkingEl.remove();
-      ensureThinkingClockRunning();
+      const keepCompactTimeline = Boolean(
+        isRevealing && msgObjForStage && extractLiveThinkingData(msgObjForStage).hasFeed
+      );
+      if (keepCompactTimeline) {
+        thinkingEl.classList.add('is-compact');
+      } else {
+        thinkingEl.remove();
+        ensureThinkingClockRunning();
+      }
     }
 
     let textEl = bubbleEl.querySelector('.ac-msg-text');
@@ -13115,16 +13255,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
-    // OpenBot-Style Unified Steps Disclosure (suppress pure DSH lifecycle ticks and internal meta traces)
+    // OpenBot-Style Unified Steps Disclosure (suppress pure lifecycle ticks and internal meta traces)
     const stepItems = [];
     let failedSteps = 0;
     let realToolCnt = 0;
-    const thinkingText = String(m.thinkingText || '').trim();
+    const thinkingText = String(m.thinkingText || m.meta?.liveThought || '').trim();
     if (!isAiUnconfigured) {
       if (thinkingText) {
         stepItems.push(`
           <div class="ac-step-item">
-            <div style="display:flex;align-items:center;gap:6px;font-weight:650;color:var(--indigo-text);"><span>✦</span><span>思考与路由推理</span></div>
+            <div style="display:flex;align-items:center;gap:6px;font-weight:600;color:var(--indigo-text);"><span>✦</span><span>思考过程</span></div>
             <div>${esc(thinkingText).replace(/\n/g, '<br>')}</div>
           </div>
         `);
@@ -13132,33 +13272,49 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (Array.isArray(m.traces) && m.traces.length) {
         const meaningfulTraces = m.traces.filter((tr) => !isNonToolTrace(tr));
         for (const tr of meaningfulTraces) {
+          const rawType = String(tr.type || '').trim().toLowerCase();
+          if (rawType === 'thought') {
+            const tBody = String(tr.detail || tr.output || tr.title || '').trim();
+            if (tBody && tBody !== thinkingText) {
+              stepItems.push(`
+                <div class="ac-step-item">
+                  <div style="display:flex;align-items:center;gap:6px;font-weight:600;color:var(--indigo-text);"><span>✦</span><span>${esc(tr.title || '思考推理')}</span></div>
+                  <div>${esc(tBody).replace(/\n/g, '<br>')}</div>
+                </div>
+              `);
+            }
+            continue;
+          }
           realToolCnt += 1;
-          if (tr.status === 'error') failedSteps += 1;
+          const rawSt = String(tr.status || '').toLowerCase();
+          const isFailed = rawSt === 'error' || rawSt === 'failed';
+          const isRunning = rawSt === 'running' || rawSt === 'pending' || rawSt === 'in_progress';
+          if (isFailed) failedSteps += 1;
           const trToolKey = String(tr.tool || tr.name || '').trim().toLowerCase();
-          const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : tr.tool === 'model_switch' ? 'indigo' : 'ok';
-          const stText = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : tr.tool === 'model_switch' ? '模型切换' : `${fmtElapsed(tr.durationMs) || '完成'}`;
+          const stCls = isRunning ? 'blue' : isFailed ? 'danger' : tr.tool === 'model_switch' ? 'indigo' : 'ok';
+          const stText = isRunning ? '执行中…' : isFailed ? '失败' : tr.tool === 'model_switch' ? '模型切换' : `${fmtElapsed(tr.durationMs) || '完成'}`;
           const trIcon = tr.tool === 'model_switch' ? '⇄' : trToolKey === 'recall_cleared_history' ? '🕰' : '⌘';
           const trDisplayLabel = getTraceDisplayLabel(tr);
+          const trArgs = String(tr.args || '').trim();
+          const trOut = String(tr.output || tr.detail || tr.summary || '').trim();
           stepItems.push(`
             <div class="ac-step-item">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${trIcon} ${esc(trDisplayLabel)}</span>
+                <span class="mono" style="font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${trIcon} ${esc(trDisplayLabel)}</span>
                 <span class="ac-pill ${stCls} mono">${esc(stText)}</span>
               </div>
-              ${tr.args ? `<pre class="ac-code">${esc(tr.args)}</pre>` : ''}
-              ${tr.output ? `<pre class="ac-code">${esc(tr.output)}</pre>` : ''}
+              ${trArgs ? `<pre class="ac-code">${esc(trArgs)}</pre>` : ''}
+              ${trOut && trOut !== trDisplayLabel ? `<pre class="ac-code">${esc(trOut)}</pre>` : ''}
             </div>
           `);
         }
       }
     }
     let stepsHtml = '';
-    if (!isAiUnconfigured && (realToolCnt > 0 || Boolean(thinkingText)) && stepItems.length) {
+    if (!isAiUnconfigured && stepItems.length) {
       const sid = `steps-${m.id}`;
       const isOpen = openTraceIds.has(sid);
-      const summary = realToolCnt
-        ? `${stepItems.length} 个执行步骤 · ${realToolCnt} 次工具调用`
-        : `${stepItems.length} 段思考过程`;
+      const summary = `思考与执行 · ${stepItems.length} 个步骤`;
       stepsHtml = `
         <div class="ac-steps-wrap ${isOpen ? 'open' : ''}" data-trace-id="${esc(sid)}">
           <button type="button" class="ac-steps-head" data-toggle-trace="${esc(sid)}">
@@ -13442,6 +13598,38 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ? renderModelHandoffHtml(m, curRoom, { isStreamingStatus, hasRealContentYet })
         : '';
 
+    const bodyContentPre = hasRenderedHtmlPreview
+      ? stripPreviewableHtmlBlocks(displayContent)
+      : displayContent;
+    const revealStPre = !isUser && !hasRenderedHtmlPreview ? revealStates.get(m.id) : null;
+    const showThinkingStagePre =
+      !hasDotReport &&
+      !hasRenderedHtmlPreview &&
+      isStreamingStatus &&
+      !revealStPre &&
+      isPlaceholderStreamingText(bodyContentPre);
+    const liveThinkingDataPre = isStreamingStatus ? extractLiveThinkingData(m) : null;
+    const showCompactStreamingTimeline =
+      !showThinkingStagePre &&
+      !hasDotReport &&
+      isStreamingStatus &&
+      Boolean(liveThinkingDataPre?.hasFeed);
+    const isThinkingOnlyBubble =
+      showThinkingStagePre &&
+      !errorFallbackText &&
+      !delegatedCardsHtml &&
+      !syncedSubagentBannerHtml &&
+      !quoteHtml &&
+      !modelHandoffHtml &&
+      !msgAttachmentsHtml &&
+      !genUiHtml &&
+      !panelCardsHtml &&
+      !egmHtml &&
+      !approvalHtml;
+    const parsedStartPre = Date.parse(m.createdAt || '');
+    const thinkingStartMs = Number.isFinite(parsedStartPre) && parsedStartPre > 0 ? parsedStartPre : Date.now();
+    const effectiveStepsHtml = isStreamingStatus ? '' : stepsHtml;
+
     return `
       <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${hasDotReport ? ' is-dot-report-msg' : ''}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
         ${avatarHtml}
@@ -13463,14 +13651,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${routeBadge}
             ${statusPill}
             <span class="mono">${esc(fmtClock(m.createdAt))}</span>
-            ${!isUser && m.elapsedMs ? `<span class="mono">⏱ ${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
+            ${!isUser && !isStreamingStatus && m.elapsedMs ? `<span class="mono">⏱ ${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
             ${!isUser && !isAiUnconfigured && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
           </div>
-          <div class="ac-msg-bubble ${replyStyleCls}${hasDotReport ? ' has-dot-report' : ''}">
+          <div class="ac-msg-bubble ${replyStyleCls}${hasDotReport ? ' has-dot-report' : ''}${isThinkingOnlyBubble ? ' is-thinking-only' : ''}">
             ${syncedSubagentBannerHtml}
             ${quoteHtml}
             ${modelHandoffHtml}
-            ${stepsHtml}
+            ${effectiveStepsHtml}
             ${delegatedCardsHtml}
             ${
               errorFallbackText
@@ -13481,35 +13669,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               hasDotReport
                 ? dotReportHtml
                 : (() => {
-                const bodyContent = hasRenderedHtmlPreview
-                  ? stripPreviewableHtmlBlocks(displayContent)
-                  : displayContent;
-                const revealSt = !isUser && !hasRenderedHtmlPreview ? revealStates.get(m.id) : null;
-                const showThinkingStage =
-                  !hasRenderedHtmlPreview &&
-                  isStreamingStatus &&
-                  !revealSt &&
-                  isPlaceholderStreamingText(bodyContent);
+                const bodyContent = bodyContentPre;
+                const revealSt = revealStPre;
+                const showThinkingStage = showThinkingStagePre;
 
                 if (showThinkingStage) {
                   const stageLabel = resolveThinkingStageLabel(m, bodyContent);
-                  const parsedStart = Date.parse(m.createdAt || '');
-                  const startMs = Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : Date.now();
-                  return `
-                    <div class="ac-thinking-stage" data-thinking-msg="${esc(m.id)}" data-started-at="${esc(String(startMs))}">
-                      <div class="ac-thinking-head">
-                        <span class="ac-thinking-orb" aria-hidden="true"></span>
-                        <span class="ac-thinking-label">${esc(stageLabel)}</span>
-                        <span class="ac-thinking-timer mono" data-live-timer="${esc(m.id)}">${esc(fmtLiveThinkingSec(Math.max(0, Date.now() - startMs)))}</span>
-                      </div>
-                    </div>
-                  `;
+                  return renderLiveThinkingTimelineHtml(m, stageLabel, thinkingStartMs, { compact: false });
                 }
+
+                const compactTimelinePrefix = showCompactStreamingTimeline
+                  ? renderLiveThinkingTimelineHtml(
+                      m,
+                      resolveThinkingStageLabel(m, bodyContent),
+                      thinkingStartMs,
+                      { compact: true }
+                    )
+                  : '';
 
                 if (revealSt) {
                   const sliceText = revealSt.targetText.slice(0, revealSt.shownLen);
                   const stillGoing = revealSt.isServerStreaming || revealSt.shownLen < revealSt.targetText.length;
                   return `
+                    ${compactTimelinePrefix}
                     <div class="ac-msg-text ${stillGoing ? 'is-streaming-reveal' : ''}" data-stream-msg-text="${esc(m.id)}">${
                       stillGoing
                         ? renderStreamingMarkdownPreview(sliceText, { roles })
@@ -13518,13 +13700,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   `;
                 }
 
-                if (!bodyContent) return '';
+                if (!bodyContent) return compactTimelinePrefix;
                 const rawStr = String(bodyContent || '');
                 const charLen = rawStr.length;
                 const lineCount = rawStr ? rawStr.split('\n').length : 0;
                 const isLong = !isStreamingStatus && (charLen > 850 || lineCount >= 14);
                 if (!isLong) {
-                  return `<div class="ac-msg-text ${isStreamingStatus ? 'is-streaming-reveal' : ''}">${
+                  return `${compactTimelinePrefix}<div class="ac-msg-text ${isStreamingStatus ? 'is-streaming-reveal' : ''}">${
                     isStreamingStatus
                       ? renderStreamingMarkdownPreview(bodyContent, { roles })
                       : renderMarkdownLite(bodyContent, { roles })
@@ -14082,11 +14264,89 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
 
-    // 3. Update live thinking stage label if visible
-    const labelEl = msgEl.querySelector('.ac-thinking-stage .ac-thinking-label');
-    if (labelEl) {
-      labelEl.textContent = resolveThinkingStageLabel(msgObj, msgObj.content || '');
+    // 3. Update live thinking stage (label, step count & live steps feed) without resetting clock
+    patchLiveThinkingStageDom(msgEl, msgObj);
+  }
+
+  function patchLiveThinkingStageDom(msgEl, msgObj) {
+    if (!msgEl || !msgObj) return false;
+    const isStreaming = msgObj.status === 'running' || msgObj.status === 'queued';
+    if (!isStreaming) return false;
+    const bubbleEl = msgEl.querySelector('.ac-msg-bubble');
+    if (!bubbleEl) return false;
+
+    const stageLabel = resolveThinkingStageLabel(msgObj, msgObj.content || '');
+    const liveData = extractLiveThinkingData(msgObj);
+    let stageEl = bubbleEl.querySelector('.ac-thinking-stage');
+
+    if (!stageEl) {
+      if (!liveData.hasFeed) return false;
+      const parsedStart = Date.parse(msgObj.createdAt || '');
+      const startMs = Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : Date.now();
+      const hasBodyText = Boolean(bubbleEl.querySelector('.ac-msg-text'));
+      const tpl = document.createElement('template');
+      tpl.innerHTML = renderLiveThinkingTimelineHtml(msgObj, stageLabel, startMs, {
+        compact: hasBodyText,
+      }).trim();
+      const node = tpl.content.firstElementChild;
+      if (node) {
+        const textEl = bubbleEl.querySelector('.ac-msg-text');
+        if (textEl) {
+          textEl.insertAdjacentElement('beforebegin', node);
+        } else {
+          bubbleEl.appendChild(node);
+        }
+        ensureThinkingClockRunning();
+        return true;
+      }
+      return false;
     }
+
+    const labelEl = stageEl.querySelector('.ac-thinking-label');
+    if (labelEl && labelEl.textContent !== stageLabel) {
+      labelEl.textContent = stageLabel;
+    }
+
+    const headEl = stageEl.querySelector('.ac-thinking-head');
+    if (headEl) {
+      let countEl = headEl.querySelector('.ac-thinking-count');
+      if (liveData.totalStepCount > 0) {
+        const nextCountText = `${liveData.totalStepCount} 步`;
+        if (!countEl) {
+          countEl = document.createElement('span');
+          countEl.className = 'ac-thinking-count';
+          countEl.setAttribute('data-live-step-count', msgObj.id);
+          const timerEl = headEl.querySelector('[data-live-timer]');
+          if (timerEl) headEl.insertBefore(countEl, timerEl);
+          else headEl.appendChild(countEl);
+        }
+        if (countEl.textContent !== nextCountText) {
+          countEl.textContent = nextCountText;
+        }
+      } else if (countEl) {
+        countEl.remove();
+      }
+    }
+
+    stageEl.classList.toggle('has-feed', liveData.hasFeed);
+    const feedInner = renderLiveThinkingFeedInnerHtml(liveData);
+    let feedEl = stageEl.querySelector('.ac-thinking-feed');
+    if (feedInner) {
+      if (!feedEl) {
+        feedEl = document.createElement('div');
+        feedEl.className = 'ac-thinking-feed';
+        feedEl.setAttribute('data-live-thinking-feed', msgObj.id);
+        stageEl.appendChild(feedEl);
+      }
+      if (feedEl.innerHTML !== feedInner) {
+        feedEl.innerHTML = feedInner;
+      }
+    } else if (feedEl) {
+      feedEl.remove();
+    }
+
+    ensureThinkingClockRunning();
+    return true;
   }
 
   const VALID_EFFORT_KEYS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -15227,12 +15487,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           m.updatedAt || '',
           String(m.content || '').length,
           String(m.thinkingText || '').length,
+          String(m.meta?.liveStage || ''),
+          String(m.meta?.liveThought || '').length,
           String(m.error || m.meta?.error || ''),
           m.modelUsed || m.meta?.acpModel || '',
           m.thoughtLevel || '',
           mhPart,
           Array.isArray(m.traces) ? m.traces.length : 0,
-          Array.isArray(m.traces) ? m.traces.map((t) => `${t.status || ''}:${String(t.output || '').length}`).join(',') : '',
+          Array.isArray(m.traces)
+            ? m.traces
+                .map(
+                  (t) =>
+                    `${t.type || ''}:${t.status || ''}:${String(t.title || t.name || t.tool || '').length}:${String(t.detail || t.output || '').length}`
+                )
+                .join(',')
+            : '',
           m.approval?.state || '',
           Array.isArray(m.meta?.uiBlocks) ? m.meta.uiBlocks.length : 0,
           m.meta?.dotReport ? `${m.meta.dotReport.kind || ''}:${m.meta.dotReport.title || ''}:${m.meta.dotReport.occurrenceCount || 1}` : '',
@@ -25513,6 +25782,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (ev.routingMeta && typeof ev.routingMeta === 'object') target.routingMeta = ev.routingMeta;
         if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
         if (Array.isArray(ev.traces)) target.traces = ev.traces;
+        if (ev.meta && typeof ev.meta === 'object') {
+          target.meta = { ...(target.meta || {}), ...ev.meta };
+        }
+        if (typeof ev.liveStage === 'string') {
+          target.meta = { ...(target.meta || {}), liveStage: ev.liveStage };
+        }
+        if (typeof ev.liveThought === 'string') {
+          target.meta = { ...(target.meta || {}), liveThought: ev.liveThought };
+        }
         target.status = 'running';
         if (ev.at) target.updatedAt = ev.at;
 
@@ -25538,13 +25816,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
 
         if (hasRealStreamingContent && bubbleExists && !hasSilentStreamRenderBlocker()) {
+          patchLiveThinkingStageDom(msgElNow, target);
           feedStreamReveal(ev.messageId, ev.content, { isServerStreaming: true });
         } else {
           if (bubbleExists) {
-            const labelEl = msgElNow.querySelector('.ac-thinking-stage .ac-thinking-label');
-            if (labelEl) {
-              labelEl.textContent = resolveThinkingStageLabel(target, ev.content || target.content || '');
-            }
+            patchLiveThinkingStageDom(msgElNow, target);
           }
           if (sseDeltaRafId === null) {
             sseDeltaRafId = requestAnimationFrame(() => {
@@ -25762,6 +26038,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const evStatusLower = String(ev.status || '').toLowerCase();
     const isTerminalMsgStatus = ['completed', 'failed', 'cancelled', 'error', 'expired'].includes(evStatusLower);
+
+    if (ev.type === 'message_updated' && !isTerminalMsgStatus && ev.roomId === activeRoomId && ev.messageId) {
+      const target = messages.find((m) => m.id === ev.messageId);
+      if (target) {
+        if (ev.status) target.status = ev.status;
+        if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
+        if (Array.isArray(ev.traces)) target.traces = ev.traces;
+        if (ev.meta && typeof ev.meta === 'object') {
+          target.meta = { ...(target.meta || {}), ...ev.meta };
+        }
+        if (typeof ev.liveStage === 'string') {
+          target.meta = { ...(target.meta || {}), liveStage: ev.liveStage };
+        }
+        if (typeof ev.liveThought === 'string') {
+          target.meta = { ...(target.meta || {}), liveThought: ev.liveThought };
+        }
+        if (ev.at) target.updatedAt = ev.at;
+        const streamElNow = hostEl.querySelector('#acStream');
+        const msgElNow = streamElNow
+          ? streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
+          : null;
+        if (msgElNow && !hasSilentStreamRenderBlocker()) {
+          patchLiveThinkingStageDom(msgElNow, target);
+        }
+      }
+    }
 
     if (ev.type === 'message_updated' && isTerminalMsgStatus && ev.roomId === activeRoomId && ev.messageId) {
       const target = messages.find((m) => m.id === ev.messageId);

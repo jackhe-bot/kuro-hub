@@ -556,7 +556,10 @@ function shortModelLabel(rawModel) {
 function isPlaceholderRoomContent(raw) {
   const s = String(raw || '').trim();
   if (!s) return true;
-  return /^(?:正在(?:思考|处理|排查|执行|分析|生成|排队|等待|回复)[….\s]*|思考中[….\s]*|处理中[….\s]*)$/.test(s);
+  if (s.length > 140 || s.includes('\n\n') || /```/.test(s)) return false;
+  return /^(?:正在(?:通过模型网关思考回复|通过.*思考|思考与执行|思考中|思考|整理思路|整理|排队|拉起协同频道|后台执行|处理|排查|执行|分析|生成|调用|查询|等待|回复)[….\s]*|思考中[….\s]*|处理中[….\s]*|思考执行中[….\s]*|已提交调度[….\s]*|等待执行[….\s]*)$/.test(
+    s
+  );
 }
 
 function isRoomMessageInFlight(msg) {
@@ -569,22 +572,219 @@ function isRoomMessageFailed(msg) {
   return msg.status === 'failed' || msg.status === 'error' || msg.status === 'expired';
 }
 
-function extractLiveThinkingSnippet(msg) {
-  const thinking = String(msg?.thinkingText || msg?.meta?.thinkingText || '').trim();
-  if (thinking) {
-    const lines = thinking
+const INBOX_LIFECYCLE_TRACE_NAMES = new Set([
+  'queued',
+  'running',
+  'completed',
+  'pending',
+  'event',
+  'started',
+  'finished',
+]);
+
+const INBOX_INTERNAL_META_TRACES = new Set([
+  'dispatch',
+  'model_gateway_chat',
+  'model_gateway_error',
+  'model_switch',
+  'cancel',
+  'interrupt_merge',
+  'guided_note',
+  'local_acp_fallback',
+  'context_loader',
+  'demo_exec_error',
+]);
+
+function isInboxNoiseTrace(tr) {
+  if (!tr || typeof tr !== 'object') return true;
+  const rawType = String(tr.type || '').trim().toLowerCase();
+  const rawName = String(tr.title || tr.name || tr.tool || tr.step || '').trim().toLowerCase();
+  const rawTool = String(tr.tool || '').trim().toLowerCase();
+  const rawDetail = String(tr.detail || tr.summary || tr.output || tr.args || '').trim();
+  if (INBOX_INTERNAL_META_TRACES.has(rawTool) || INBOX_INTERNAL_META_TRACES.has(rawName)) return true;
+  if (
+    (INBOX_LIFECYCLE_TRACE_NAMES.has(rawType) || INBOX_LIFECYCLE_TRACE_NAMES.has(rawName)) &&
+    (!rawDetail || INBOX_LIFECYCLE_TRACE_NAMES.has(rawDetail.toLowerCase()))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function fmtInboxLiveTimer(startIso) {
+  const startMs = toMs(startIso);
+  if (!startMs) return '';
+  const totalSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const m = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return `${m}m ${String(rem).padStart(2, '0')}s`;
+}
+
+function extractInboxLiveThinking(msg) {
+  const rawThought = String(
+    msg?.meta?.liveThought || msg?.thinkingText || msg?.meta?.thinkingText || ''
+  ).trim();
+  const traces = Array.isArray(msg?.traces) ? msg.traces : [];
+  let fallbackThought = '';
+  const steps = [];
+
+  for (const tr of traces) {
+    if (isInboxNoiseTrace(tr)) continue;
+    const rawType = String(tr.type || '').trim().toLowerCase();
+    const rawTitle = String(tr.title || tr.label || tr.name || tr.tool || tr.step || '').trim();
+    const rawDetail = String(tr.detail || tr.summary || tr.args || tr.output || tr.message || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (rawType === 'thought') {
+      const tText = rawDetail || rawTitle;
+      if (tText) fallbackThought = tText;
+      continue;
+    }
+
+    const rawSt = String(tr.status || '').trim().toLowerCase();
+    const status = ['error', 'failed', 'cancelled'].includes(rawSt)
+      ? 'failed'
+      : ['running', 'pending', 'in_progress', 'started'].includes(rawSt)
+        ? 'running'
+        : 'completed';
+    const title = rawTitle || '执行步骤';
+    const detail = rawDetail && rawDetail !== title
+      ? rawDetail.length > 92
+        ? `${rawDetail.slice(0, 91)}…`
+        : rawDetail
+      : '';
+    steps.push({ status, title, detail });
+  }
+
+  let thoughtText = rawThought || fallbackThought;
+  if (thoughtText) {
+    const lines = thoughtText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
+    thoughtText = lines.slice(-3).join('\n');
+    if (thoughtText.length > 220) {
+      thoughtText = `…${thoughtText.slice(-219)}`;
+    }
+  }
+
+  return { thoughtText, steps };
+}
+
+function resolveInboxLiveStageLabel(msg, hasRealContent, steps = []) {
+  const metaStage = String(msg?.meta?.liveStage || '').trim();
+  if (metaStage) return metaStage;
+  const runningStep = steps.slice().reverse().find((s) => s.status === 'running');
+  if (runningStep?.title) return `正在执行 · ${runningStep.title}`;
+  const lastStep = steps[steps.length - 1];
+  if (lastStep?.title) return `调用工具 · ${lastStep.title}`;
+  if (msg?.status === 'queued') return '排队等待响应…';
+  if (hasRealContent) return '正在输出…';
+  return '正在思考…';
+}
+
+function renderInboxLiveThinkingHtml(msg, { hasRealContent = false, compact = false } = {}) {
+  const { thoughtText, steps } = extractInboxLiveThinking(msg);
+  const stageLabel = resolveInboxLiveStageLabel(msg, hasRealContent, steps);
+  const timerLabel = fmtInboxLiveTimer(msg?.createdAt);
+  const recentSteps = steps.slice(-4);
+  const hasFeed = Boolean(thoughtText || recentSteps.length);
+
+  return `
+    <div class="ibx-thinking-timeline${compact ? ' is-compact' : ''}${hasFeed ? ' has-feed' : ''}">
+      <div class="ibx-thinking-head">
+        <span class="ibx-thinking-spark" aria-hidden="true">✦</span>
+        <span class="ibx-thinking-label">${esc(stageLabel)}</span>
+        ${steps.length ? `<span class="ibx-thinking-count">${steps.length} 步</span>` : ''}
+        ${timerLabel ? `<span class="ibx-thinking-timer mono">${esc(timerLabel)}</span>` : ''}
+      </div>
+      ${
+        hasFeed
+          ? `
+            <div class="ibx-thinking-feed">
+              ${thoughtText ? `<div class="ibx-thinking-thought">${esc(thoughtText)}</div>` : ''}
+              ${
+                recentSteps.length
+                  ? `
+                    <div class="ibx-thinking-steps">
+                      ${recentSteps
+                        .map((st) => {
+                          const sym = st.status === 'running' ? '◌' : st.status === 'failed' ? '✕' : '✓';
+                          return `
+                            <div class="ibx-thinking-step is-${st.status}">
+                              <span class="ibx-thinking-step-ico" aria-hidden="true">${sym}</span>
+                              <span class="ibx-thinking-step-body">
+                                <span class="ibx-thinking-step-title">${esc(st.title)}</span>
+                                ${st.detail ? `<span class="ibx-thinking-step-detail mono">${esc(st.detail)}</span>` : ''}
+                              </span>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  `
+                  : ''
+              }
+            </div>
+          `
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderInboxCompletedStepsHtml(msg) {
+  const { thoughtText, steps } = extractInboxLiveThinking(msg);
+  const totalCount = steps.length + (thoughtText ? 1 : 0);
+  if (!totalCount) return '';
+  return `
+    <details class="ibx-thinking-details">
+      <summary class="ibx-thinking-details-summary">
+        <span class="ibx-thinking-spark is-static" aria-hidden="true">✦</span>
+        <span>思考与执行 · ${totalCount} 个步骤</span>
+      </summary>
+      <div class="ibx-thinking-feed is-completed">
+        ${thoughtText ? `<div class="ibx-thinking-thought">${esc(thoughtText)}</div>` : ''}
+        ${
+          steps.length
+            ? `
+              <div class="ibx-thinking-steps">
+                ${steps
+                  .map((st) => {
+                    const sym = st.status === 'running' ? '◌' : st.status === 'failed' ? '✕' : '✓';
+                    return `
+                      <div class="ibx-thinking-step is-${st.status}">
+                        <span class="ibx-thinking-step-ico" aria-hidden="true">${sym}</span>
+                        <span class="ibx-thinking-step-body">
+                          <span class="ibx-thinking-step-title">${esc(st.title)}</span>
+                          ${st.detail ? `<span class="ibx-thinking-step-detail mono">${esc(st.detail)}</span>` : ''}
+                        </span>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            `
+            : ''
+        }
+      </div>
+    </details>
+  `;
+}
+
+function extractLiveThinkingSnippet(msg) {
+  const { thoughtText, steps } = extractInboxLiveThinking(msg);
+  if (thoughtText) {
+    const lines = thoughtText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const tail = lines[lines.length - 1] || '';
     if (tail) return tail.length > 96 ? `${tail.slice(0, 95)}…` : tail;
   }
-  const traces = Array.isArray(msg?.traces) ? msg.traces : [];
-  for (let i = traces.length - 1; i >= 0; i -= 1) {
-    const t = traces[i];
-    if (!t || typeof t !== 'object') continue;
-    const text = String(t.summary || t.title || t.label || t.tool || t.step || t.message || '').trim();
-    if (text) return text.length > 96 ? `${text.slice(0, 95)}…` : text;
+  const lastStep = steps[steps.length - 1];
+  if (lastStep?.title) {
+    const text = lastStep.detail ? `${lastStep.title} · ${lastStep.detail}` : lastStep.title;
+    return text.length > 96 ? `${text.slice(0, 95)}…` : text;
   }
   return '';
 }
@@ -757,11 +957,15 @@ function isInProgressTask(item) {
   if (!item || typeof item !== 'object') return false;
   if (!isActiveStatus(item)) return false;
   if (item.taskState === 'in_progress' || item.status === 'in_progress') return true;
-  return Boolean(item.linkedSession?.roomId && !item.linkedSession?.archived);
+  return Boolean(item.linkedSession?.roomId && item.linkedSession.exists !== false && !item.linkedSession?.archived);
 }
 
 function hasActiveLinkedSession(item) {
-  return Boolean(item?.linkedSession?.roomId && !item?.linkedSession?.archived);
+  return Boolean(
+    item?.linkedSession?.roomId &&
+      item.linkedSession.exists !== false &&
+      !item.linkedSession.archived
+  );
 }
 
 function isCompleteBlocked(item) {
@@ -1694,6 +1898,33 @@ export function renderView(hostEl, ctx = {}) {
     }, LINKED_ROOM_POLL_INTERVAL_MS);
   }
 
+  function clearStaleLinkedSessionForRoom(cleanRoomId, targetItemKey = '') {
+    if (cleanRoomId) {
+      state.linkedRoomMessages.delete(cleanRoomId);
+      state.linkedRoomFetchedAt.delete(cleanRoomId);
+      state.linkedRoomErrors.delete(cleanRoomId);
+      state.linkedRoomLoading.delete(cleanRoomId);
+      state.optimisticRoomPrompt.delete(cleanRoomId);
+    }
+    let changed = false;
+    state.items = state.items.map((it) => {
+      const matchRoom = cleanRoomId && it.linkedSession?.roomId === cleanRoomId;
+      const matchKey = targetItemKey && it.key === targetItemKey;
+      if (!matchRoom && !matchKey) return it;
+      changed = true;
+      return {
+        ...it,
+        linkedSession: null,
+        canComplete: true,
+        completeBlockReason: '',
+      };
+    });
+    if (changed) {
+      persistSwrCache();
+      notifyGlobalInboxUpdated();
+    }
+  }
+
   async function loadLinkedRoomMessages(
     roomId,
     { silent = false, force = false, scrollToBottom = false } = {}
@@ -1746,6 +1977,13 @@ export function renderView(hostEl, ctx = {}) {
     } catch (err) {
       if (destroyed || linkedRoomFetchSeq.get(cleanRoomId) !== seq) return;
       state.linkedRoomLoading.delete(cleanRoomId);
+      if (err?.status === 404) {
+        clearStaleLinkedSessionForRoom(cleanRoomId);
+        renderQueue();
+        renderDetail({ forceChatFoot: true });
+        syncLinkedRoomPolling();
+        return;
+      }
       state.linkedRoomErrors.set(cleanRoomId, err?.data?.error || err?.message || '加载追踪会话消息失败');
       const cur = getSelectedItem();
       if (cur?.linkedSession?.roomId === cleanRoomId && state.detailTab === 'chat') {
@@ -2343,6 +2581,7 @@ export function renderView(hostEl, ctx = {}) {
     renderDetail({ forceChatFoot: true, stickToBottom: true });
     scrollChatToBottom();
 
+    let fellBackToAsk = false;
     try {
       await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}/messages`, {
         content: prompt,
@@ -2358,6 +2597,7 @@ export function renderView(hostEl, ctx = {}) {
           taskState: 'in_progress',
           linkedSession: {
             ...it.linkedSession,
+            exists: true,
             archived: false,
             isBusy: true,
             canComplete: false,
@@ -2378,11 +2618,18 @@ export function renderView(hostEl, ctx = {}) {
     } catch (err) {
       if (destroyed) return;
       state.optimisticRoomPrompt.delete(cleanRoomId);
+      if (err?.status === 404) {
+        clearStaleLinkedSessionForRoom(cleanRoomId, itemKey);
+        state.sendingLinkedRoomKeys.delete(itemKey);
+        fellBackToAsk = true;
+        await askOnItem(itemKey, prompt);
+        return;
+      }
       state.askDrafts.set(itemKey, prompt);
       toast(`发送失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
     } finally {
       state.sendingLinkedRoomKeys.delete(itemKey);
-      if (!destroyed) {
+      if (!destroyed && !fellBackToAsk) {
         renderQueue();
         renderDetail({ forceChatFoot: true });
         syncLinkedRoomPolling();
@@ -2589,8 +2836,17 @@ export function renderView(hostEl, ctx = {}) {
   async function forkItemToSession(itemKey) {
     if (!itemKey || state.forkingKeys.has(itemKey) || destroyed) return;
     const existing = state.items.find((it) => it.key === itemKey);
-    if (existing?.linkedSession?.roomId && !existing.linkedSession.archived) {
-      openChatRoom(existing.linkedSession.roomId);
+    if (hasActiveLinkedSession(existing)) {
+      const existingRoomId = existing.linkedSession.roomId;
+      if (state.selectedKey !== itemKey) {
+        state.selectedKey = itemKey;
+      }
+      state.detailTab = 'chat';
+      state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
+      renderQueue();
+      renderDetail({ forceChatFoot: true, stickToBottom: true });
+      toast('已在当前页开启追踪会话，可直接对话（点右上角可全屏查看）', 'ok', 3200);
+      loadLinkedRoomMessages(existingRoomId, { silent: false, force: true, scrollToBottom: true });
       return;
     }
 
@@ -2605,6 +2861,7 @@ export function renderView(hostEl, ctx = {}) {
         const nextLinked = res?.linkedSession
           ? {
               roomId: String(res.linkedSession.roomId || roomId),
+              exists: true,
               archived: Boolean(res.linkedSession.archived),
               isBusy: Boolean(res.linkedSession.isBusy),
               canComplete:
@@ -2613,7 +2870,7 @@ export function renderView(hostEl, ctx = {}) {
                   : !res.linkedSession.isBusy,
               blockReason: String(res.linkedSession.blockReason || '').trim(),
             }
-          : { roomId, archived: false, isBusy: false, canComplete: true, blockReason: '' };
+          : { roomId, exists: true, archived: false, isBusy: false, canComplete: true, blockReason: '' };
         state.items = state.items.map((it) =>
           it.key === itemKey
             ? {
@@ -2627,10 +2884,18 @@ export function renderView(hostEl, ctx = {}) {
               }
             : it
         );
+        if (state.selectedKey !== itemKey) {
+          state.selectedKey = itemKey;
+        }
+        state.detailTab = 'chat';
+        state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
         persistSwrCache();
         notifyGlobalInboxUpdated();
-        toast('已转为任务并带入上下文开启小黑会话…', 'ok');
-        openChatRoom(roomId);
+        renderQueue();
+        renderDetail({ forceChatFoot: true, stickToBottom: true });
+        toast('已在当前页开启追踪会话，可直接对话（点右上角可全屏查看）', 'ok', 3200);
+        await loadLinkedRoomMessages(roomId, { silent: false, force: true, scrollToBottom: true });
+        syncLinkedRoomPolling();
       } else {
         toast(res?.message || '已转为处理中任务并创建独立会话', 'ok');
         loadFeed({ silent: true });
@@ -2642,7 +2907,7 @@ export function renderView(hostEl, ctx = {}) {
       state.forkingKeys.delete(itemKey);
       if (!destroyed) {
         renderQueue();
-        renderDetail({ preserveChatFootInput: true });
+        renderDetail({ forceChatFoot: true });
       }
     }
   }
@@ -3756,9 +4021,9 @@ export function renderView(hostEl, ctx = {}) {
         const waitingApproval = m.status === 'waiting_approval' || m.approval?.status === 'pending';
         const cancelled = m.status === 'cancelled';
         const modelTag = shortModelLabel(m.modelUsed);
-        const thinkingSnippet = inFlight ? extractLiveThinkingSnippet(m) : '';
         const hasRealContent = !isPlaceholderRoomContent(m.content);
         const retrying = state.retryingRoomMsgIds.has(m.id);
+        const isThinkingOnly = inFlight && !hasRealContent && !waitingApproval && !failed;
 
         const statusBadgeHtml =
           m.status === 'queued'
@@ -3776,15 +4041,15 @@ export function renderView(hostEl, ctx = {}) {
         let bodyHtml = '';
         if (inFlight) {
           bodyHtml = `
-            ${thinkingSnippet ? `<div class="ibx-msg-thinking">${ico('sparkles', 11)} <span>${esc(thinkingSnippet)}</span></div>` : ''}
+            ${renderInboxLiveThinkingHtml(m, { hasRealContent, compact: hasRealContent })}
             ${hasRealContent ? `<div class="ibx-msg-md-stream">${renderMarkdownLite(m.content)}</div>` : ''}
-            <div class="ibx-msg-live-foot">
-              <span class="ibx-typing-dots"><span></span><span></span><span></span></span>
-              <span class="ibx-msg-live-label">${m.status === 'queued' ? '等待调度执行…' : hasRealContent ? '持续输出中…' : '正在分析与执行…'}</span>
-            </div>
           `;
         } else {
-          bodyHtml = hasRealContent ? renderMarkdownLite(m.content) : `<p class="ibx-md-p">${esc(m.content || '（无正文输出）')}</p>`;
+          const completedStepsHtml = renderInboxCompletedStepsHtml(m);
+          bodyHtml = `
+            ${completedStepsHtml}
+            ${hasRealContent ? renderMarkdownLite(m.content) : `<p class="ibx-md-p">${esc(m.content || '（无正文输出）')}</p>`}
+          `;
         }
 
         const errorNoticeHtml = failed
@@ -3854,7 +4119,7 @@ export function renderView(hostEl, ctx = {}) {
                 ${statusBadgeHtml}
                 ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
               </div>
-              <div class="ibx-msg-bubble">
+              <div class="ibx-msg-bubble${isThinkingOnly ? ' is-thinking-only' : ''}">
                 ${bodyHtml}
                 ${approvalNoticeHtml}
                 ${errorNoticeHtml}
@@ -3881,10 +4146,12 @@ export function renderView(hostEl, ctx = {}) {
               <span class="ibx-msg-sender">小黑</span>
               <span class="ibx-msg-status is-running"><span class="ibx-micro-pulse" aria-hidden="true"></span>启动中…</span>
             </div>
-            <div class="ibx-msg-bubble">
-              <div class="ibx-msg-live-foot">
-                <span class="ibx-typing-dots"><span></span><span></span><span></span></span>
-                <span class="ibx-msg-live-label">正在派发指令并同步实时进度…</span>
+            <div class="ibx-msg-bubble is-thinking-only">
+              <div class="ibx-thinking-timeline">
+                <div class="ibx-thinking-head">
+                  <span class="ibx-thinking-spark" aria-hidden="true">✦</span>
+                  <span class="ibx-thinking-label">正在派发指令并同步实时进度…</span>
+                </div>
               </div>
             </div>
           </div>
@@ -4443,7 +4710,7 @@ export function renderView(hostEl, ctx = {}) {
 
     /* ---- 3. Unified Main Group Card (Tab 1: Detail | Tab 2: 小黑对话) ---- */
     const threadMsgs = Array.isArray(item.thread) ? item.thread : [];
-    const hasLinkedRoom = Boolean(linkedRoomId);
+    const hasLinkedRoom = Boolean(linkedRoomId && linkedSession?.exists !== false);
     const visibleRoomMsgs = hasLinkedRoom ? getVisibleLinkedRoomMessages(linkedRoomId) : [];
     const linkedRoomInFlight = hasLinkedRoom ? hasLinkedRoomInFlight(linkedRoomId, item) : false;
     const sendingToLinkedRoom = state.sendingLinkedRoomKeys.has(item.key);
@@ -4564,8 +4831,15 @@ export function renderView(hostEl, ctx = {}) {
                 <div class="ibx-msg is-assistant">
                   <div class="ibx-bot-avatar is-thinking" aria-hidden="true">黑</div>
                   <div class="ibx-msg-col">
-                    <div class="ibx-msg-meta"><span>小黑</span><span>思考中…</span></div>
-                    <div class="ibx-msg-bubble"><span class="ibx-typing-dots"><span></span><span></span><span></span></span></div>
+                    <div class="ibx-msg-meta"><span>小黑</span></div>
+                    <div class="ibx-msg-bubble is-thinking-only">
+                      <div class="ibx-thinking-timeline">
+                        <div class="ibx-thinking-head">
+                          <span class="ibx-thinking-spark" aria-hidden="true">✦</span>
+                          <span class="ibx-thinking-label">正在思考…</span>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               `
@@ -4735,6 +5009,7 @@ export function renderView(hostEl, ctx = {}) {
       state.lastRenderedChatFootKey = item.key;
       state.lastRenderedChatFootAsking = composerBusy;
       state.lastRenderedChatFootHasLinkedRoom = hasActiveSession;
+      askImeComposing = false;
       const draft = state.askDrafts.get(item.key) || '';
       const placeholder = hasActiveSession
         ? '在当前追踪会话中继续发指令或补充信息…（Enter 发送）'
@@ -5831,19 +6106,33 @@ export function renderView(hostEl, ctx = {}) {
     }
   }
 
-  function onHostSubmit(e) {
-    const form = e.target?.closest?.('#ibxAskForm');
-    if (!form) return;
-    e.preventDefault();
-    if (askImeComposing || !state.selectedKey) return;
-    const input = form.querySelector('#ibxAskInput');
-    const prompt = String(input?.value || '').trim();
+  function submitAskInput(inputEl) {
+    if (!state.selectedKey) return;
+    const prompt = String(inputEl?.value || '').trim();
     if (!prompt) return;
     const curItem = getSelectedItem();
     if (curItem && hasActiveLinkedSession(curItem)) {
       sendToLinkedRoom(curItem.key, curItem.linkedSession.roomId, prompt);
     } else {
       askOnItem(state.selectedKey, prompt);
+    }
+  }
+
+  function onHostSubmit(e) {
+    const form = e.target?.closest?.('#ibxAskForm');
+    if (!form) return;
+    e.preventDefault();
+    if (askImeComposing || !state.selectedKey) return;
+    const input = form.querySelector('#ibxAskInput');
+    submitAskInput(input);
+  }
+
+  function onHostKeyDown(e) {
+    const target = e.target;
+    if (!target || target.id !== 'ibxAskInput') return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !askImeComposing) {
+      e.preventDefault();
+      submitAskInput(target);
     }
   }
 
@@ -5858,6 +6147,7 @@ export function renderView(hostEl, ctx = {}) {
   hostEl.addEventListener('click', onHostClick);
   hostEl.addEventListener('change', onHostChange);
   hostEl.addEventListener('input', onHostInput);
+  hostEl.addEventListener('keydown', onHostKeyDown);
   hostEl.addEventListener('submit', onHostSubmit);
   hostEl.addEventListener('compositionstart', onCompositionStart);
   hostEl.addEventListener('compositionend', onCompositionEnd);
@@ -6020,6 +6310,15 @@ export function renderView(hostEl, ctx = {}) {
         }
         if (typeof payload.thinkingText === 'string') target.thinkingText = payload.thinkingText;
         if (Array.isArray(payload.traces)) target.traces = payload.traces;
+        if (payload.meta && typeof payload.meta === 'object') {
+          target.meta = { ...(target.meta || {}), ...payload.meta };
+        }
+        if (typeof payload.liveStage === 'string') {
+          target.meta = { ...(target.meta || {}), liveStage: payload.liveStage };
+        }
+        if (typeof payload.liveThought === 'string') {
+          target.meta = { ...(target.meta || {}), liveThought: payload.liveThought };
+        }
         if (typeof payload.modelUsed === 'string' && payload.modelUsed) target.modelUsed = payload.modelUsed;
         target.status = 'running';
         if (payload.at) target.updatedAt = payload.at;
@@ -6115,6 +6414,7 @@ export function renderView(hostEl, ctx = {}) {
     hostEl.removeEventListener('click', onHostClick);
     hostEl.removeEventListener('change', onHostChange);
     hostEl.removeEventListener('input', onHostInput);
+    hostEl.removeEventListener('keydown', onHostKeyDown);
     hostEl.removeEventListener('submit', onHostSubmit);
     hostEl.removeEventListener('compositionstart', onCompositionStart);
     hostEl.removeEventListener('compositionend', onCompositionEnd);
