@@ -116,6 +116,14 @@ import {
   executeSessionTool,
 } from '../lib/session-tools.mjs';
 import {
+  HUB_READ_TOOL_OPENAI_DEFS,
+  buildHubReadToolManifestPrompt,
+  buildVpsSubSnapshotData,
+  executeHubReadTool,
+  getHubReadToolLabel,
+  isHubReadToolName,
+} from '../lib/hub-read-tools.mjs';
+import {
   SEMANTIC_DSH_HANDOFF_SENTINEL,
   buildSemanticHandoffDirectivePrompt,
   detectMissingToolDeadEnd,
@@ -151,8 +159,19 @@ const LIFECYCLE_ONLY_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'e
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
 const SAFE_TASK_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
+const SANDBOX_READONLY_SESSION_TOOLS = new Set(['session_list', 'session_read']);
+const SANDBOX_PROMPT_PREFIX =
+  '[[KURO_SANDBOX_MODE]]\n[权限模式：沙箱受限] 用户已手动开启沙箱模式，仅允许只读分析，不要执行修改系统、写入或高危命令。\n\n';
+const DEFAULT_PERMISSION_MODE = 'full_access';
+
+function normalizePermissionMode(raw) {
+  return String(raw || '').trim() === 'sandbox' ? 'sandbox' : DEFAULT_PERMISSION_MODE;
+}
+
 const KURO_HUB_SYSTEM_MANIFEST =
-  '[Kuro Hub 系统架构自述] Kuro Hub 是用户的实时家庭网络中枢控制平面（Node.js + SQLite），统一接入 Proxmox VE (PVE)、Headscale Mesh 与 Split DNS、OpenLucky 反向代理 / SSL / WAF、Service Gateway 局域网免密门户、VPS 节点与 Clash/Mihomo 订阅、Homepage 导航门户、安全异常日志、个人随手记/往来账，以及 12 号机 DSH 与 LiteLLM 模型网关。';
+  '[Kuro Hub 系统架构自述] Kuro Hub 是用户的实时家庭网络中枢控制平面（Node.js + SQLite），统一接入 Proxmox VE (PVE)、Headscale Mesh 与 Split DNS、OpenLucky 反向代理 / SSL / WAF、Service Gateway 局域网免密门户、VPS 节点与 Clash/Mihomo 订阅、Homepage 导航门户、安全异常日志、个人随手记/往来账，以及 12 号机 DSH 与 LiteLLM 模型网关。\n' +
+  '- 领域指代消歧：当用户在本系统提到“订阅 / 我的订阅 / 订阅情况 / 节点 / 流量”而未指明其他服务时，默认指 **Kuro Hub 管理的 Clash/Mihomo 代理订阅与 VPS 节点**。\n' +
+  '- 数据获取与安全约束：优先调用本机直连只读工具（`hub_subscriptions_list` / `hub_vps_nodes_list` / `hub_system_overview`）直接获取真实数据；严禁编造数字，严禁向用户泄露原始订阅 token/uuid/密钥。';
 
 const GEN_UI_TRIGGER_RE =
   /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu|vnc|novnc|控制台|终端|terminal|虚拟机|vmid|lxc|容器|关机|重启|开机|复位|跳转)/i;
@@ -185,7 +204,7 @@ const NON_TOOL_METADATA_TRACE_TOOLS = new Set([
 ]);
 
 const DSH_ACTIONABLE_EXECUTION_DIRECTIVE =
-  '[DSH 执行要求] 本任务已路由至 12 号机执行引擎，请直接调用工具完成实际查询/排查/操作并在最终回复中给出完整结论与依据；切勿仅输出“我先检查一下/先尝试读取”等开场白就结束回复。';
+  '[DSH 执行要求] 本任务已路由至 12 号机执行引擎，请直接调用工具完成实际查询/排查/操作并在最终回复中给出完整结论与依据；切勿仅输出“我先检查一下/先尝试读取”等开场白就结束回复。禁止执行全盘无界搜索（如 `find / ...`），避免耗时卡死。';
 
 const TRUNCATED_PREAMBLE_CONCLUSION_GUARD_RE =
   /(?:已完成|已修复|已解决|已处理|已确认|已更新|已删除|已重启|已部署|搞定|完成啦|没问题|没有问题|可以的|没发现|没有发现|运行正常|状态正常|结论|原因(?:是|为)|根因(?:是|为)|结果(?:是|为)|答案(?:是|为)|如下|报错(?:是|为)|显示为|状态(?:是|为)|查了一下|看了一下|检查了|确认了|核查了|\b(?:done|completed|fixed|resolved|success|root\s+cause|conclusion)\b)/i;
@@ -1616,6 +1635,7 @@ export function ensureAgentChatSchema(db) {
       subagent_summary TEXT NOT NULL DEFAULT '',
       reuse_count INTEGER NOT NULL DEFAULT 0,
       model_override TEXT NOT NULL DEFAULT '',
+      permission_mode TEXT NOT NULL DEFAULT 'full_access',
       last_read_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -1908,6 +1928,7 @@ export function ensureAgentChatSchema(db) {
     ['subagent_summary', "ALTER TABLE agent_chat_rooms ADD COLUMN subagent_summary TEXT NOT NULL DEFAULT ''"],
     ['reuse_count', 'ALTER TABLE agent_chat_rooms ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 0'],
     ['model_override', "ALTER TABLE agent_chat_rooms ADD COLUMN model_override TEXT NOT NULL DEFAULT ''"],
+    ['permission_mode', "ALTER TABLE agent_chat_rooms ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'full_access'"],
   ];
   for (const [colName, ddl] of roomColMigrations) {
     if (!existingRoomCols.has(colName)) {
@@ -2186,6 +2207,7 @@ function mapRoomRow(row) {
     subagentSummary: row.subagent_summary || '',
     reuseCount: Number(row.reuse_count || 0),
     modelOverride: row.model_override || '',
+    permissionMode: row.permission_mode === 'sandbox' ? 'sandbox' : 'full_access',
     archived: Boolean(row.archived),
     settled: Boolean(row.settled),
     lastReadAt: row.last_read_at || '',
@@ -8327,12 +8349,14 @@ async function dispatchRoleMessagesInRoom({
     }
 
     let createTaskPromise = null;
+    const roomPermissionMode = normalizePermissionMode(updatedRoom?.permissionMode);
     if (liveReady && !useModelGateway && !useLocalAcp) {
       const isSemanticDshActionable =
         String(semanticDecision?.executionTarget || '').trim().toLowerCase() === 'dsh_agent';
       const dshPromptContext = isSemanticDshActionable
         ? [promptContext, DSH_ACTIONABLE_EXECUTION_DIRECTIVE].filter(Boolean).join('\n\n')
         : promptContext;
+      const nonAcpSandboxPrefix = roomPermissionMode === 'sandbox' ? SANDBOX_PROMPT_PREFIX : '';
       let spec;
       if (effectiveExecMode === 'dsh_acp') {
         spec = buildAcpTaskSpec({
@@ -8342,13 +8366,14 @@ async function dispatchRoleMessagesInRoom({
           acpModelId: selectedAcpModel,
           ttl: 900,
           effort: dshScheduledEffort,
+          permissionMode: roomPermissionMode,
         });
       } else if (useTeam) {
-        const fullPrompt = buildTailPreservingPrompt(
+        const fullPrompt = `${nonAcpSandboxPrefix}${buildTailPreservingPrompt(
           dshPromptContext,
           `[当前指令]\n${effectiveUserContent}`,
-          12000
-        );
+          12000 - nonAcpSandboxPrefix.length
+        )}`;
         spec = {
           role: 'chief',
           team: true,
@@ -8360,22 +8385,22 @@ async function dispatchRoleMessagesInRoom({
         updatedRoom.dshConversationId &&
         !seqAlloc.isConcurrent
       ) {
-        const fullPrompt = buildTailPreservingPrompt(
+        const fullPrompt = `${nonAcpSandboxPrefix}${buildTailPreservingPrompt(
           dshPromptContext,
           `[当前指令]\n${effectiveUserContent}`,
-          12000
-        );
+          12000 - nonAcpSandboxPrefix.length
+        )}`;
         spec = {
           role: 'chief',
           conversation: updatedRoom.dshConversationId,
           prompt: fullPrompt,
         };
       } else {
-        const fullPrompt = buildTailPreservingPrompt(
+        const fullPrompt = `${nonAcpSandboxPrefix}${buildTailPreservingPrompt(
           dshPromptContext,
           `[当前指令]\n${effectiveUserContent}`,
-          12000
-        );
+          12000 - nonAcpSandboxPrefix.length
+        )}`;
         spec = {
           role: targetRoleId,
           prompt: fullPrompt,
@@ -11255,43 +11280,7 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
     }
 
     if (view === 'vps-sub' && copilotCtx.db) {
-      const nodes = copilotCtx.db.listNodes();
-      const subs = copilotCtx.db.listSubscriptions();
-      const onlineNodes = nodes.filter((n) => n.status === 'online').length;
-      const activeSubs = subs.filter((s) => s.status === 'active').length;
-      const nodeText = nodes
-        .slice(0, 6)
-        .map((n) => `${n.name}(${n.status}, ${n.latencyMs || 0}ms)`)
-        .join('、');
-      const subText = subs
-        .slice(0, 5)
-        .map((s) => `${s.name}(${s.status})`)
-        .join('、');
-      const summaryText = `VPS 节点在线 ${onlineNodes}/${nodes.length} 台${nodeText ? ` [${nodeText}]` : ''}；Clash/Mihomo 订阅活跃 ${activeSubs}/${subs.length} 个${subText ? ` [${subText}]` : ''}`;
-      const panelCard = {
-        view: 'vps-sub',
-        title: 'VPS 节点与订阅规则',
-        badge: `节点在线 ${onlineNodes}/${nodes.length}`,
-        tone: nodes.length > 0 && onlineNodes < nodes.length ? 'warn' : 'ok',
-        kpis: [
-          {
-            label: '在线节点',
-            value: `${onlineNodes}/${nodes.length}`,
-            sub: 'VPS 连通性',
-            tone: nodes.length > 0 && onlineNodes === nodes.length ? 'ok' : 'warn',
-          },
-          { label: '活跃订阅', value: `${activeSubs}/${subs.length}`, sub: 'Clash / Mihomo', tone: 'indigo' },
-        ],
-        items: nodes.slice(0, 5).map((n) => ({
-          name: n.name,
-          meta: n.region || n.host || 'VPS 节点',
-          status: `${n.status === 'online' ? '在线' : n.status} · ${n.latencyMs || 0}ms`,
-          tone: n.status === 'online' ? 'ok' : 'danger',
-        })),
-        foot: '实时采集 · 点击右上角直达面板',
-        actionLabel: '打开订阅与规则 ↗',
-        actionView: 'vps-sub',
-      };
+      const { summaryText, panelCard } = buildVpsSubSnapshotData(copilotCtx.db);
       return { view, label, summaryText, panelCard };
     }
 
@@ -11731,7 +11720,15 @@ export function inferQueriedPanelViews(userContent, pageContext = null) {
   if (hitsHolistic) addView('homelab-overview');
   if (/pve|proxmox|虚拟机|容器运行|宿主机|集群.*状态|vmid|cpu|内存|磁盘|负载|服务器资源/i.test(str)) addView('pve');
   if (/openlucky|反代|反向代理|ssl\s*证书|证书到期|证书剩余|waf\s*保护/i.test(str)) addView('openlucky');
-  if (/vps\s*节点|clash\s*订阅|mihomo|订阅配额|节点连通/i.test(str)) addView('vps-sub');
+  const isNonProxySubscriptionPhrase =
+    /(?:邮件|邮箱|rss|公众号|微信|新闻|杂志|期刊|播客|视频|专栏|消息|推送)\s*订阅|订阅号/i.test(str);
+  if (
+    /vps\s*节点|clash\s*订阅|mihomo|订阅配额|节点连通|代理订阅|代理节点|节点情况/i.test(str) ||
+    (!isNonProxySubscriptionPhrase &&
+      /我的订阅|订阅情况|订阅状态|订阅流量|订阅详情|订阅信息/i.test(str))
+  ) {
+    addView('vps-sub');
+  }
   if (/headscale|tailscale|mesh\s*组网|组网节点|子网路由/i.test(str)) addView('mesh');
   if (/安全日志|异常日志|异常事件|攻击拦截|24\s*小时.*(?:异常|攻击)/i.test(str)) addView('logs');
   if (/门户卡片|导航门户|homepage|首页服务/i.test(str)) addView('homepage');
@@ -13065,6 +13062,7 @@ function scheduleDemoExecution(
   db,
   {
     roomId,
+    room = null,
     messageId,
     role,
     userContent,
@@ -13211,7 +13209,11 @@ function scheduleDemoExecution(
         return;
       }
 
-      const safeWriteSpec = isChitchat ? null : detectSafeWriteAction(effectiveContent, pageContext);
+      const demoRoomPermissionMode = normalizePermissionMode(room?.permissionMode);
+      const safeWriteSpec =
+        isChitchat || demoRoomPermissionMode === 'sandbox'
+          ? null
+          : detectSafeWriteAction(effectiveContent, pageContext);
       const safeWriteResult = safeWriteSpec
         ? await executeSafeWriteAction(copilotCtx, safeWriteSpec)
         : null;
@@ -13889,15 +13891,28 @@ function scheduleModelGatewayExecution(
   }
 ) {
   const speakerName = displaySenderName || resolveDisplaySenderName(role, room);
+  const roomPermissionMode = normalizePermissionMode(room?.permissionMode);
   const isGroupSocialRoute = GROUP_SOCIAL_ROUTE_MODES.has(String(routeMode || ''));
   const isSocialFastChat = Boolean(explicitSocialFastChat || isChitchat || isGroupSocialRoute);
   const isAssistantRoom = room?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
   const dshHandoffEnabled = Boolean(dsh?.isLiveReady?.() && !isSocialFastChat && !isChitchat);
+  const allowHubData = Boolean(db && isRoleAllowedForHubData(db, role?.id || 'chief'));
+  const hubReadToolsEnabled = Boolean(!isSocialFastChat && !fromSessionTool && allowHubData);
+  const isHubQueryTurn =
+    String(semanticDecision?.taskKind || '').trim().toLowerCase() === 'hub_query';
   const sessionToolsEnabled = Boolean(
     !isSocialFastChat &&
       !fromSessionTool &&
       (isAssistantRoom || room?.kind === 'dm' || (room?.kind === 'channel' && role?.id === 'chief'))
   );
+  const effectiveSessionToolDefs =
+    roomPermissionMode === 'sandbox'
+      ? SESSION_TOOL_OPENAI_DEFS.filter((def) => SANDBOX_READONLY_SESSION_TOOLS.has(def?.function?.name))
+      : SESSION_TOOL_OPENAI_DEFS;
+  const gatewayTools = [
+    ...(sessionToolsEnabled ? effectiveSessionToolDefs : []),
+    ...(hubReadToolsEnabled ? HUB_READ_TOOL_OPENAI_DEFS : []),
+  ];
   const controller = new AbortController();
   activeGatewayControllers.set(messageId, controller);
   activeInProcessStartTimes.set(messageId, Date.now());
@@ -13930,7 +13945,8 @@ function scheduleModelGatewayExecution(
       let safeWriteResult = null;
       const snapshots = [];
       if (!isSocialFastChat && copilotCtx) {
-        const safeWriteSpec = detectSafeWriteAction(userContent, pageContext);
+        const safeWriteSpec =
+          roomPermissionMode === 'sandbox' ? null : detectSafeWriteAction(userContent, pageContext);
         if (safeWriteSpec) {
           try {
             safeWriteResult = await executeSafeWriteAction(copilotCtx, safeWriteSpec);
@@ -13999,12 +14015,26 @@ function scheduleModelGatewayExecution(
       if (!isSocialFastChat) {
         sysLines.push(REPLY_MARKDOWN_FORMAT_PROMPT);
       }
-      if (dshHandoffEnabled) {
+      if (dshHandoffEnabled && !(allowHubData && isHubQueryTurn)) {
         sysLines.push(buildSemanticHandoffDirectivePrompt());
       }
+      if (allowHubData && !isSocialFastChat) {
+        sysLines.push(buildHubReadToolManifestPrompt());
+      }
       if (sessionToolsEnabled) {
+        if (roomPermissionMode === 'sandbox') {
+          sysLines.push(
+            '[会话操控工具能力（沙箱只读）] 当前仅开放只读会话查询工具（session_list / session_read），可查询会话和跨会话读取历史，禁止新建、发指令或修改会话。每次读取其他会话后，请在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
+          );
+        } else {
+          sysLines.push(
+            '[会话操控工具能力] 你已配备 5 个原生会话管理工具（session_list / session_read / session_create / session_send / session_manage），像 Codex 一样按需自主调用：可查询会话、跨会话按需读取历史、开启新空白会话并派发首条任务、向其他会话发指令、或归档/恢复/收起/取消收起/重命名/置顶/停止会话（不支持永久删除）。每次新建、读取或操作其他会话后，必须在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
+          );
+        }
+      }
+      if (roomPermissionMode === 'sandbox') {
         sysLines.push(
-          '[会话操控工具能力] 你已配备 5 个原生会话管理工具（session_list / session_read / session_create / session_send / session_manage），像 Codex 一样按需自主调用：可查询会话、跨会话按需读取历史、开启新空白会话并派发首条任务、向其他会话发指令、或归档/恢复/收起/取消收起/重命名/置顶/停止会话（不支持永久删除）。每次新建、读取或操作其他会话后，必须在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
+          '[执行权限模式：沙箱只读] 用户已手动将当前会话切换为沙箱受限模式，仅可做只读查询与分析，不得执行任何写操作。'
         );
       }
       if (room?.kind === 'channel' && room?.id !== ASSISTANT_ROOM_ID) {
@@ -14367,7 +14397,7 @@ function scheduleModelGatewayExecution(
           let receivedTextChunk = false;
           try {
             const roundMessages = [...llmMessages];
-            let attemptUseTools = sessionToolsEnabled;
+            let attemptUseTools = gatewayTools.length > 0;
             let retriedWithoutTools = false;
             let cumulativeUsage = null;
             let cumulativeLatencyMs = 0;
@@ -14408,7 +14438,7 @@ function scheduleModelGatewayExecution(
                   reasoningEffort: cand.effort,
                   maxTokens: tier === 'deep' ? 6144 : 3072,
                   ...(passToolsThisRound
-                    ? { tools: SESSION_TOOL_OPENAI_DEFS, toolChoice: 'auto' }
+                    ? { tools: gatewayTools, toolChoice: 'auto' }
                     : {}),
                   firstTokenTimeoutMs: reqFirstTokenTimeoutMs,
                   timeoutMs: reqTimeoutMs,
@@ -14496,28 +14526,62 @@ function scheduleModelGatewayExecution(
                     parsedArgs = rawArgs;
                   }
 
-                  const toolRes = await executeSessionTool({
-                    db,
-                    dsh,
-                    callerRoom: room,
-                    callerRole: role,
-                    toolName: fnName,
-                    args: parsedArgs,
-                    emitEvent: emitAgentChatEvent,
-                    dispatchMessage: (p) =>
-                      dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
-                    stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
-                  });
-
                   const traceAt = nowIso();
-                  const traceEntry = {
-                    id: generateId('tr'),
-                    tool: fnName || 'session_tool',
-                    name: fnName || 'session_tool',
-                    status: toolRes?.ok ? 'ok' : 'error',
-                    output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
-                    at: traceAt,
-                  };
+                  let toolRes;
+                  let traceEntry;
+                  if (isHubReadToolName(fnName)) {
+                    const toolStartedAt = Date.now();
+                    toolRes = hubReadToolsEnabled
+                      ? await executeHubReadTool(fnName, parsedArgs, {
+                          db,
+                          copilotCtx,
+                          roleId: role?.id || 'chief',
+                        })
+                      : {
+                          ok: false,
+                          error: `权限不足：当前上下文未启用 Kuro Hub 只读工具 (${fnName})。`,
+                        };
+                    const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                    const toolLabel = getHubReadToolLabel(fnName);
+                    traceEntry = {
+                      id: generateId('tr'),
+                      tool: fnName,
+                      name: toolLabel,
+                      status: toolRes?.ok ? 'ok' : 'error',
+                      elapsedMs,
+                      output: toolRes?.ok
+                        ? `${toolLabel}：${String(toolRes.summary || '查询完成')}（${elapsedMs}ms）`
+                        : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                      at: traceAt,
+                    };
+                  } else {
+                    toolRes =
+                      roomPermissionMode === 'sandbox' && !SANDBOX_READONLY_SESSION_TOOLS.has(fnName)
+                        ? {
+                            ok: false,
+                            error: '当前会话处于沙箱只读模式，仅允许调用 session_list / session_read 只读工具。',
+                          }
+                        : await executeSessionTool({
+                            db,
+                            dsh,
+                            callerRoom: room,
+                            callerRole: role,
+                            toolName: fnName,
+                            args: parsedArgs,
+                            emitEvent: emitAgentChatEvent,
+                            dispatchMessage: (p) =>
+                              dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
+                            stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
+                          });
+                    traceEntry = {
+                      id: generateId('tr'),
+                      tool: fnName || 'session_tool',
+                      name: fnName || 'session_tool',
+                      status: toolRes?.ok ? 'ok' : 'error',
+                      output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
+                      at: traceAt,
+                    };
+                  }
                   sessionToolTraces.push(traceEntry);
 
                   try {
@@ -15140,6 +15204,7 @@ function scheduleModelGatewayExecution(
           const dshHandoffPromptContext = [promptContext, DSH_ACTIONABLE_EXECUTION_DIRECTIVE]
             .filter(Boolean)
             .join('\n\n');
+          const nonAcpHandoffSandboxPrefix = roomPermissionMode === 'sandbox' ? SANDBOX_PROMPT_PREFIX : '';
           let spec;
           if (dshExecMode === 'dsh_acp') {
             spec = buildAcpTaskSpec({
@@ -15149,24 +15214,37 @@ function scheduleModelGatewayExecution(
               acpModelId: dshModel,
               ttl: 900,
               effort: dshScheduledEffort,
+              permissionMode: roomPermissionMode,
             });
           } else if (useTeam) {
             spec = {
               role: 'chief',
               team: true,
               ...(reviewMode === 'egm' ? { review_mode: 'egm' } : {}),
-              prompt: buildTailPreservingPrompt(dshHandoffPromptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              prompt: `${nonAcpHandoffSandboxPrefix}${buildTailPreservingPrompt(
+                dshHandoffPromptContext,
+                `[当前指令]\n${effectiveContent}`,
+                12000 - nonAcpHandoffSandboxPrefix.length
+              )}`,
             };
           } else if (role?.id === 'chief' && room?.dshConversationId && !isConcurrent) {
             spec = {
               role: 'chief',
               conversation: room.dshConversationId,
-              prompt: buildTailPreservingPrompt(dshHandoffPromptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              prompt: `${nonAcpHandoffSandboxPrefix}${buildTailPreservingPrompt(
+                dshHandoffPromptContext,
+                `[当前指令]\n${effectiveContent}`,
+                12000 - nonAcpHandoffSandboxPrefix.length
+              )}`,
             };
           } else {
             spec = {
               role: role?.id || 'developer',
-              prompt: buildTailPreservingPrompt(dshHandoffPromptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              prompt: `${nonAcpHandoffSandboxPrefix}${buildTailPreservingPrompt(
+                dshHandoffPromptContext,
+                `[当前指令]\n${effectiveContent}`,
+                12000 - nonAcpHandoffSandboxPrefix.length
+              )}`,
               ttl: 900,
             };
           }
@@ -15665,6 +15743,7 @@ function scheduleLocalAcpExecution(
   dsh,
   {
     roomId,
+    room = null,
     messageId,
     acpRunId,
     acpSessionKey,
@@ -15693,9 +15772,12 @@ function scheduleLocalAcpExecution(
   const localModel = String(selectedModel || DEFAULT_ACP_MODEL)
     .trim()
     .replace(/^antigravity\//i, '');
-  const stablePrefixHash = sha256Hex(`${roomId}:${role.id}:${dividerMsgId || 'root'}:slot-${subagentSeq}`);
+  const localAcpPermissionMode = normalizePermissionMode(room?.permissionMode);
+  const stablePrefixHash = sha256Hex(
+    `${roomId}:${role.id}:${dividerMsgId || 'root'}:slot-${subagentSeq}:${localAcpPermissionMode}`
+  );
   const roleHeader = `[角色设定] 你当前扮演「${role.name || role.id}」${role.title ? `（${role.title}）` : ''}。${role.definition ? `职责：${role.definition}` : ''}`;
-  const fullPrompt = `${roleHeader}\n\n${promptContext}\n\n[当前指令]\n${userContent}`;
+  const fullPrompt = `${localAcpPermissionMode === 'sandbox' ? SANDBOX_PROMPT_PREFIX : ''}${roleHeader}\n\n${promptContext}\n\n[当前指令]\n${userContent}`;
   const deltaParts = [];
   const freshSnapText = String(pageSnapshotText || preloadedSnapshot?.summaryText || '').trim();
   if (freshSnapText && !isSocialFastChat) {
@@ -16024,7 +16106,10 @@ function scheduleLocalAcpExecution(
           return;
         }
 
-        const safeWriteSpec = isChitchat ? null : detectSafeWriteAction(effectiveContent, pageContext);
+        const safeWriteSpec =
+          isChitchat || localAcpPermissionMode === 'sandbox'
+            ? null
+            : detectSafeWriteAction(effectiveContent, pageContext);
         const safeWriteResult = safeWriteSpec
           ? await executeSafeWriteAction(copilotCtx, safeWriteSpec)
           : null;
@@ -16143,6 +16228,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             acpModelId: acpModel,
             ttl: 900,
             effort: dshResolved.effort ?? null,
+            permissionMode: 'full_access',
           });
         } else {
           spec = {
@@ -16319,6 +16405,9 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         }
       }
       usedModel = effModel;
+      const schedTargetRoom = getRoomById(db, effectiveRoomId) || effectiveRoom;
+      const schedRoomPermissionMode = normalizePermissionMode(schedTargetRoom?.permissionMode);
+      const schedNonAcpSandboxPrefix = schedRoomPermissionMode === 'sandbox' ? SANDBOX_PROMPT_PREFIX : '';
       const spec = isAcpModelId(effModel)
         ? buildAcpTaskSpec({
             role: roleObj,
@@ -16327,14 +16416,15 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             acpModelId: effModel,
             ttl: 900,
             effort: effDshEffort,
+            permissionMode: schedRoomPermissionMode,
           })
         : {
             role: roleObj.id,
-            prompt: buildTailPreservingPrompt(
+            prompt: `${schedNonAcpSandboxPrefix}${buildTailPreservingPrompt(
               promptContext,
               `[定时任务: ${schedule.name}]\n${schedule.goal}`,
-              12000
-            ),
+              12000 - schedNonAcpSandboxPrefix.length
+            )}`,
             ttl: 900,
           };
       const created = await dsh.createTask(spec, {
@@ -19074,6 +19164,16 @@ export async function handleAgentChatRoutes(ctx) {
         }
         nextModelOverride = cleanMo;
       }
+      const rawPermissionMode =
+        body.permissionMode !== undefined
+          ? body.permissionMode
+          : body.permission_mode !== undefined
+            ? body.permission_mode
+            : undefined;
+      const permissionMode =
+        rawPermissionMode !== undefined
+          ? normalizePermissionMode(rawPermissionMode)
+          : normalizePermissionMode(existing.permissionMode);
 
       const ts = nowIso();
       db.db
@@ -19082,7 +19182,7 @@ export async function handleAgentChatRoutes(ctx) {
           SET name = ?, description = ?, default_role_id = ?, member_role_ids_json = ?,
               auto_egm_review = ?, team_mode = ?, context_budget_tokens = ?,
               continuous_window_sec = ?, idle_split_minutes = ?, pinned = ?, archived = ?,
-              settled = ?, model_override = ?, updated_at = ?
+              settled = ?, model_override = ?, permission_mode = ?, updated_at = ?
           WHERE id = ?
         `)
         .run(
@@ -19099,6 +19199,7 @@ export async function handleAgentChatRoutes(ctx) {
           archived ? 1 : 0,
           settled ? 1 : 0,
           nextModelOverride,
+          permissionMode,
           ts,
           roomId
         );
@@ -19144,11 +19245,11 @@ export async function handleAgentChatRoutes(ctx) {
         module: 'agent_chat',
         action: 'update_room',
         target: roomId,
-        detail: `Updated room "${name}" (archived=${archived}, settled=${settled}, members=[${memberRoleIds.join(',')}])`,
+        detail: `Updated room "${name}" (archived=${archived}, settled=${settled}, permissionMode=${permissionMode}, members=[${memberRoleIds.join(',')}])`,
       });
 
-      emitAgentChatEvent('room_updated', { roomId, action: 'updated', settled, at: ts });
-      emitAgentChatEvent('rooms_changed', { roomId, action: 'updated', settled, at: ts });
+      emitAgentChatEvent('room_updated', { roomId, action: 'updated', settled, permissionMode, at: ts });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'updated', settled, permissionMode, at: ts });
       sendJson(res, 200, { ok: true, room: getRoomById(db, roomId) });
       return true;
     }

@@ -914,14 +914,14 @@ test('E2E Gateway Native tool_calls Loop: session_create + initialMessage dispat
     assert.ok(dispatchedAgentMsg, 'expected dispatched room agent message to complete');
 
     // Verify gateway requests:
-    // - Round 1 had tools (5 defs)
+    // - Round 1 had tools (5 session defs + optional hub read defs)
     // - Round 2 had assistant tool_calls + role='tool' result
     // - Child dispatched room request had NO tools (fromSessionTool recursion guard!)
     const chatReqs = mockGw.requests.filter((r) => r.url === '/v1/chat/completions');
     const round1Req = chatReqs.find(
       (r) =>
         Array.isArray(r.body?.tools) &&
-        r.body.tools.length === 5 &&
+        r.body.tools.filter((t) => String(t?.function?.name || '').startsWith('session_')).length === 5 &&
         !r.body.messages.some((m) => m.role === 'tool')
     );
     const round2Req = chatReqs.find((r) => r.body?.messages?.some((m) => m.role === 'tool'));

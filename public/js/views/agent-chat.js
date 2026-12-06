@@ -9,8 +9,8 @@
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261206v69';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261206v73';
-import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v89';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261206v93';
+import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261207v95';
 import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js?v=20261206v73';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
@@ -52,7 +52,9 @@ const AC_ICONS = Object.freeze({
   key: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`,
   rocket: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>`,
   shield: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  shieldCheck: `<svg class="ac-ico" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   lock: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  permLock: `<svg class="ac-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
   copy: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
   check: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
   reply: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`,
@@ -4095,6 +4097,10 @@ export function normalizeRoomContract(rawRoom) {
     archived: Boolean(rawRoom.archived),
     settled: Boolean(rawRoom.settled),
     pinned: Boolean(rawRoom.pinned),
+    permissionMode:
+      rawRoom.permissionMode === 'sandbox' || rawRoom.permission_mode === 'sandbox'
+        ? 'sandbox'
+        : 'full_access',
     messageCount: Math.max(0, Number(rawRoom.messageCount ?? 0)),
     lastMessagePreview: String(rawRoom.lastMessagePreview || ''),
     unreadCount: Math.max(0, Number(rawRoom.unreadCount || 0)),
@@ -4118,6 +4124,7 @@ export function normalizeRoomsList(rawRooms = []) {
       archived: false,
       settled: false,
       pinned: true,
+      permissionMode: 'full_access',
       members: ['chief'],
       memberRoleIds: ['chief'],
       runningCount: 0,
@@ -4701,6 +4708,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let roomSwapAnimPending = false;
   let rightPaneAnimPending = false;
   let roomMemberMutating = false;
+  let permissionModeBusy = false;
   let ctxPopoverOpen = false;
   let taskCtxDetailOpen = false;
   let revealedSecretIds = new Set();
@@ -6382,6 +6390,84 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function applyPermissionModeToLocalCaches(targetRoomId, nextMode, serverRoom = null) {
+    if (!targetRoomId) return;
+    const normalizedMode = nextMode === 'sandbox' ? 'sandbox' : 'full_access';
+    const patchItem = (r) =>
+      r && r.id === targetRoomId
+        ? {
+            ...r,
+            ...(serverRoom && typeof serverRoom === 'object' ? serverRoom : {}),
+            permissionMode: normalizedMode,
+          }
+        : r;
+    const existingSub = getSubagentById(targetRoomId);
+    if (existingSub || (serverRoom && isSubagentRoom(serverRoom))) {
+      upsertSubagentRoom(
+        patchItem(existingSub || serverRoom || { id: targetRoomId, kind: 'subagent' })
+      );
+    } else {
+      let found = false;
+      rooms = rooms.map((r) => {
+        if (r.id === targetRoomId) {
+          found = true;
+          return patchItem(r);
+        }
+        return r;
+      });
+      if (!found && serverRoom && !isSubagentRoom(serverRoom)) {
+        rooms = [...rooms, { ...serverRoom, permissionMode: normalizedMode }];
+      }
+    }
+    sessionPopData = {
+      ...sessionPopData,
+      active: (sessionPopData.active || []).map(patchItem),
+      archived: (sessionPopData.archived || []).map(patchItem),
+      sessions: (sessionPopData.sessions || []).map(patchItem),
+    };
+  }
+
+  async function handleTogglePermissionMode() {
+    if (permissionModeBusy || !activeRoomId) return;
+    const targetRoomId = activeRoomId;
+    const curRoom = activeRoom();
+    if (!curRoom || curRoom.id !== targetRoomId || curRoom.isInbox || targetRoomId === CHIEF_INBOX_ROOM_ID) {
+      return;
+    }
+    const prevMode = curRoom.permissionMode === 'sandbox' ? 'sandbox' : 'full_access';
+    const nextMode = prevMode === 'sandbox' ? 'full_access' : 'sandbox';
+    permissionModeBusy = true;
+    applyPermissionModeToLocalCaches(targetRoomId, nextMode);
+    syncPermissionModeBtnInPlace();
+    try {
+      const updated = await patchChannelRoom(targetRoomId, { permissionMode: nextMode });
+      if (destroyed) return;
+      const finalMode = updated
+        ? updated.permissionMode === 'sandbox'
+          ? 'sandbox'
+          : 'full_access'
+        : nextMode;
+      applyPermissionModeToLocalCaches(targetRoomId, finalMode, updated);
+      broadcastChannelsSync('agent-chat');
+      syncPermissionModeBtnInPlace();
+      toast(
+        finalMode === 'sandbox'
+          ? '已手动切换为沙箱受限模式（仅只读分析）'
+          : '已恢复完全权限模式',
+        finalMode === 'sandbox' ? 'warn' : 'ok'
+      );
+    } catch (err) {
+      if (destroyed) return;
+      applyPermissionModeToLocalCaches(targetRoomId, prevMode);
+      broadcastChannelsSync('agent-chat');
+      syncPermissionModeBtnInPlace();
+      toast(err?.message || '切换权限模式失败', 'danger');
+    } finally {
+      permissionModeBusy = false;
+      if (!destroyed) syncPermissionModeBtnInPlace();
+    }
+  }
+
   function schedulePoll() {
     stopPolling();
     if (destroyed || pageMode !== 'chat' || !activeRoomId) return;
@@ -6498,6 +6584,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!isSubagentRoom(nextActiveRoom)) {
       rooms = rooms.map((r) => (r.id === targetRoomId ? { ...r, unreadCount: 0 } : r));
     }
+    syncPermissionModeBtnInPlace(nextActiveRoom);
     if (changed) {
       clearSsePendingTimers();
       stopStreamRevealEngine({ clearSession: true });
@@ -7030,6 +7117,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else if (!getSubagentById(reqRoomId)) {
           runningAlertSessionIds.add(reqRoomId);
         }
+        const syncedPermMode =
+          data?.room && typeof data.room === 'object'
+            ? data.room.permissionMode === 'sandbox' || data.room.permission_mode === 'sandbox'
+              ? 'sandbox'
+              : 'full_access'
+            : null;
         const syncActiveStats = (r) =>
           r && r.id === reqRoomId
             ? {
@@ -7037,6 +7130,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 runningCount: liveRunningCnt,
                 pendingApprovalCount: livePendingApprovalCnt,
                 messageCount: Math.max(liveNonDividerCnt, Number(data?.room?.messageCount || 0)),
+                ...(syncedPermMode ? { permissionMode: syncedPermMode } : {}),
                 ...(lastNonDiv?.content ? { lastMessagePreview: String(lastNonDiv.content).slice(0, 120) } : {}),
                 ...(lastNonDiv?.status ? { lastMessageStatus: lastNonDiv.status } : {}),
               }
@@ -7070,6 +7164,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         broadcastChannelsSync('agent-chat');
         updateSidebarBadge();
         refreshSessionRailDom();
+        syncPermissionModeBtnInPlace();
 
         // Mode guard: only render chat stream when in chat mode
         if (pageMode !== 'chat') return;
@@ -9166,6 +9261,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         else if (!s.archived || s.id === activeRoomId) rooms = [...rooms, s];
       }
       broadcastChannelsSync('agent-chat');
+      syncPermissionModeBtnInPlace();
     } catch (err) {
       if (!destroyed && !silent) toast(err?.message || '加载会话列表失败', 'danger');
     } finally {
@@ -14092,8 +14188,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           ? targetAgent.status === 'running' || targetAgent.status === 'queued'
           : m.meta?.steeringState === 'guiding';
         userSteerBadgeHtml = isActivelyGuiding
-          ? `<span class="ac-steer-user-pill is-active" title="已注入正在执行的思考中，将在本轮回复中一并响应"><span class="ac-steer-pulse" aria-hidden="true"></span><span>↳ 引导中</span></span>`
-          : `<span class="ac-steer-user-pill is-applied" title="该条追问已作为引导融入上方回复"><span>↳ 已融入回复</span></span>`;
+          ? `<span class="ac-steer-user-pill is-active" title="已注入正在执行的思考中，将在下方回复中一并响应"><span class="ac-steer-pulse" aria-hidden="true"></span><span>↳ 引导中</span></span>`
+          : `<span class="ac-steer-user-pill is-applied" title="该条追问已作为引导融入下方回复"><span>↳ 已融入下方回复</span></span>`;
       }
     }
 
@@ -15108,6 +15204,61 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
   }
 
+  function getPermissionModeMeta(mode) {
+    const isSandbox = mode === 'sandbox';
+    return {
+      mode: isSandbox ? 'sandbox' : 'full_access',
+      isSandbox,
+      cls: isSandbox ? 'ac-perm-toggle is-sandbox' : 'ac-perm-toggle is-full',
+      icon: isSandbox ? AC_ICONS.permLock : AC_ICONS.shieldCheck,
+      label: isSandbox ? '沙箱' : '完全权限',
+      title: isSandbox
+        ? '当前为沙箱受限模式（仅只读分析），点击切换回完全权限'
+        : '当前为完全权限模式（默认，可直接调用全部工具与 MCP），点击手动切换为沙箱受限模式',
+    };
+  }
+
+  function renderPermissionModeBtnInnerHtml(mode) {
+    const meta = getPermissionModeMeta(mode);
+    return `${meta.icon}<span class="ac-perm-toggle-lbl">${meta.label}</span>`;
+  }
+
+  function renderPermissionModeBtnHtml(roomObj) {
+    if (!roomObj || roomObj.isInbox || roomObj.id === CHIEF_INBOX_ROOM_ID) return '';
+    const meta = getPermissionModeMeta(roomObj.permissionMode);
+    return `
+      <button
+        type="button"
+        id="acBtnPermissionMode"
+        class="${meta.cls}${permissionModeBusy ? ' is-busy' : ''}"
+        data-permission-mode="${meta.mode}"
+        aria-pressed="${meta.isSandbox ? 'true' : 'false'}"
+        aria-label="${esc(meta.title)}"
+        title="${esc(meta.title)}"
+        ${permissionModeBusy ? 'disabled' : ''}
+      >${renderPermissionModeBtnInnerHtml(meta.mode)}</button>
+    `;
+  }
+
+  function syncPermissionModeBtnInPlace(roomObj = activeRoom()) {
+    if (!hostEl) return;
+    const btn = hostEl.querySelector('#acBtnPermissionMode');
+    if (!btn) return;
+    const meta = getPermissionModeMeta(roomObj?.permissionMode);
+    btn.classList.toggle('is-sandbox', meta.isSandbox);
+    btn.classList.toggle('is-full', !meta.isSandbox);
+    btn.classList.toggle('is-busy', Boolean(permissionModeBusy));
+    btn.disabled = Boolean(permissionModeBusy);
+    btn.setAttribute('data-permission-mode', meta.mode);
+    btn.setAttribute('aria-pressed', meta.isSandbox ? 'true' : 'false');
+    btn.setAttribute('aria-label', meta.title);
+    btn.setAttribute('title', meta.title);
+    const nextInner = renderPermissionModeBtnInnerHtml(meta.mode);
+    if (btn.innerHTML !== nextInner) {
+      btn.innerHTML = nextInner;
+    }
+  }
+
   function resolveModelProviderMetaShared(m) {
     const rawId = String(m?.id || m || '').trim();
     const slashIdx = rawId.indexOf('/');
@@ -16053,6 +16204,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ? `${m.meta.steering.active ? 1 : 0}:${m.meta.steering.applied ? 1 : 0}:${m.meta.steering.phase || ''}:${m.meta.steering.count || 0}`
             : '',
           m.meta?.steeringState || '',
+          m.meta?.steeringTargetMsgId || '',
           m._optimistic ? '1' : '',
           scPart,
           delSubPart,
@@ -17149,18 +17301,70 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       };
     }
 
-    const renderMsgListWithGaps = (list) =>
-      list
+    const orderMessagesForSteering = (list) => {
+      if (!Array.isArray(list) || list.length < 2) return Array.isArray(list) ? list : [];
+      const agentIndexById = new Map();
+      const guidedOwnerByUserId = new Map();
+      for (let i = 0; i < list.length; i += 1) {
+        const msg = list[i];
+        if (!msg || !msg.id) continue;
+        if (msg.senderType === 'agent' || msg.role === 'assistant') {
+          agentIndexById.set(msg.id, i);
+          if (Array.isArray(msg.meta?.guided_notes)) {
+            for (const g of msg.meta.guided_notes) {
+              const uid = String(g?.userMsgId || '').trim();
+              if (uid && !guidedOwnerByUserId.has(uid)) {
+                guidedOwnerByUserId.set(uid, msg.id);
+              }
+            }
+          }
+        }
+      }
+      if (!agentIndexById.size) return list;
+      const movedUserIdx = new Set();
+      const beforeAgentMap = new Map();
+      for (let i = 0; i < list.length; i += 1) {
+        const msg = list[i];
+        if (!msg || !(msg.senderType === 'user' || msg.role === 'user')) continue;
+        const targetId =
+          String(msg.meta?.steeringTargetMsgId || '').trim() ||
+          (msg.id ? guidedOwnerByUserId.get(msg.id) || '' : '');
+        if (!targetId || !agentIndexById.has(targetId)) continue;
+        const targetIdx = agentIndexById.get(targetId);
+        // Only pull the steering message up if it currently appears AFTER the reply that absorbed it
+        if (i > targetIdx) {
+          movedUserIdx.add(i);
+          if (!beforeAgentMap.has(targetId)) beforeAgentMap.set(targetId, []);
+          beforeAgentMap.get(targetId).push(msg);
+        }
+      }
+      if (!movedUserIdx.size) return list;
+      const ordered = [];
+      for (let i = 0; i < list.length; i += 1) {
+        if (movedUserIdx.has(i)) continue;
+        const msg = list[i];
+        if (msg?.id && beforeAgentMap.has(msg.id)) {
+          ordered.push(...beforeAgentMap.get(msg.id));
+        }
+        ordered.push(msg);
+      }
+      return ordered;
+    };
+
+    const renderMsgListWithGaps = (list) => {
+      const ordered = orderMessagesForSteering(list);
+      return ordered
         .map((m, idx) => {
           let gapHtml = '';
           const curTs = Date.parse(m.createdAt || '');
-          const prevTs = idx > 0 ? Date.parse(list[idx - 1]?.createdAt || '') : 0;
+          const prevTs = idx > 0 ? Date.parse(ordered[idx - 1]?.createdAt || '') : 0;
           if (idx > 0 && Number.isFinite(curTs) && Number.isFinite(prevTs) && curTs - prevTs >= 3600000) {
             gapHtml = `<div class="ac-time-gap">${esc(fmtClock(curTs))}</div>`;
           }
           return gapHtml + renderMessageItem(m, rMap);
         })
         .join('');
+    };
 
     const inboxAnalysis = inInbox ? analyzeInboxMessages(messages) : null;
     const renderInboxEmptyCardHtml = (mode) => {
@@ -17839,6 +18043,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   ? `<span class="ac-msg-model mono">${esc(shortModelName(room.modelOverride))}</span>`
                   : renderRoleModelPillHtml(subRole)
               }
+              ${renderPermissionModeBtnHtml(room)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
@@ -17875,6 +18080,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <span class="ac-stage-role-lbl">✦ 小黑</span>
               ${sessionArchivedPillHtml}
               ${renderRoleModelPillHtml(chiefRoleObj)}
+              ${renderPermissionModeBtnHtml(room)}
               <span class="ac-session-pin-slot" id="acSessionPinSlot">${sessionPinHtml}</span>
             </div>
           </div>
@@ -17896,6 +18102,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <span class="ac-stage-role-lbl">${esc(dmRole?.name || room?.name || '角色')}</span>
               ${sessionArchivedPillHtml}
               ${renderRoleModelPillHtml(dmRole)}
+              ${renderPermissionModeBtnHtml(room)}
               <span class="ac-session-pin-slot" id="acSessionPinSlot">${sessionPinHtml}</span>
             </div>
           </div>
@@ -17937,6 +18144,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 `
               }
               ${room?.archived ? '<span class="ac-pill warn">已归档</span>' : ''}
+              ${renderPermissionModeBtnHtml(room)}
               <span class="ac-session-pin-slot" id="acSessionPinSlot">${sessionPinHtml}</span>
             </div>
           </div>
@@ -23577,6 +23785,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       bindWaitingChildrenEvents(actSlot);
     }
     syncHeaderCloseGuardInPlace();
+    syncPermissionModeBtnInPlace();
 
     const ctxSlot = hostEl.querySelector('#acStageCtxSlot');
     if (ctxSlot && ctxSlot.innerHTML !== parts.stageCtxStripHtml) {
@@ -25059,6 +25268,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    hostEl.querySelector('#acBtnPermissionMode')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleTogglePermissionMode();
+    });
+
     bindHandoffEvents(hostEl.querySelector('#acSessionPinSlot'));
 
     bindQuoteBarEvents(hostEl.querySelector('#acQuoteSlot'));
@@ -26490,7 +26704,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const nextSettledVal = typeof ev.room?.settled === 'boolean' ? Boolean(ev.room.settled) : Boolean(ev.settled);
       const hasArchivedFlag = typeof ev.archived === 'boolean' || typeof ev.room?.archived === 'boolean';
       const nextArchivedVal = typeof ev.room?.archived === 'boolean' ? Boolean(ev.room.archived) : Boolean(ev.archived);
-      if (normIncoming || hasSettledFlag || hasArchivedFlag || ev.name) {
+      const hasPermFlag =
+        typeof ev.permissionMode === 'string' ||
+        typeof ev.room?.permissionMode === 'string' ||
+        typeof ev.room?.permission_mode === 'string';
+      const nextPermVal =
+        (ev.room?.permissionMode || ev.room?.permission_mode || ev.permissionMode) === 'sandbox'
+          ? 'sandbox'
+          : 'full_access';
+      if (normIncoming || hasSettledFlag || hasArchivedFlag || hasPermFlag || ev.name) {
         const patchRoomItem = (r) => {
           if (!r || r.id !== ev.roomId) return r;
           return {
@@ -26498,19 +26720,27 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ...(normIncoming || {}),
             ...(hasSettledFlag ? { settled: nextSettledVal } : {}),
             ...(hasArchivedFlag ? { archived: nextArchivedVal } : {}),
+            ...(hasPermFlag ? { permissionMode: nextPermVal } : {}),
             ...(typeof ev.name === 'string' && ev.name.trim() ? { name: ev.name.trim() } : {}),
           };
         };
-        let foundInRooms = false;
-        rooms = rooms.map((r) => {
-          if (r.id === ev.roomId) {
-            foundInRooms = true;
-            return patchRoomItem(r);
+        const existingSub = getSubagentById(ev.roomId);
+        if (existingSub || (normIncoming && isSubagentRoom(normIncoming))) {
+          upsertSubagentRoom(
+            patchRoomItem(existingSub || normIncoming || { id: ev.roomId, kind: 'subagent' })
+          );
+        } else {
+          let foundInRooms = false;
+          rooms = rooms.map((r) => {
+            if (r.id === ev.roomId) {
+              foundInRooms = true;
+              return patchRoomItem(r);
+            }
+            return r;
+          });
+          if (!foundInRooms && normIncoming && !isSubagentRoom(normIncoming)) {
+            rooms = [...rooms, normIncoming];
           }
-          return r;
-        });
-        if (!foundInRooms && normIncoming && !isSubagentRoom(normIncoming)) {
-          rooms = [...rooms, normIncoming];
         }
         const updateSessionList = (list) => list.map(patchRoomItem);
         sessionPopData = {
@@ -26521,6 +26751,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         };
         broadcastChannelsSync('agent-chat');
         refreshSessionRailDom();
+        if (ev.roomId === activeRoomId && pageMode === 'chat') {
+          syncPermissionModeBtnInPlace();
+        }
       }
       if (ev.action === 'created' || ev.action === 'settled' || ev.action === 'unsettled' || hasSettledFlag || hasArchivedFlag) {
         fetchSessionsForCurrentGroup({ silent: true });

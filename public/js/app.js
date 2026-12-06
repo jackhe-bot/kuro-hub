@@ -47,8 +47,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v89';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261206v73';
+} from './views/agent-chat.js?v=20261207v95';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261206v93';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -260,25 +260,52 @@ const QUICK_ASK_SCENARIO_CHIPS = {
   ledger: ['查看往来账安全锁状态', '说明往来账二级 PIN 保护规则'],
 };
 
-const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v89'),
-  'agent-inbox': () => import('./views/inbox.js?v=20261206v88'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v69'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v69'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v69'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v89'),
-  homepage: () => import('./views/homepage.js?v=20261205v9'),
-  iconhub: () => import('./views/iconhub.js?v=20261205v9'),
-  notes: () => import('./views/notes.js?v=20261205v15'),
-  ledger: () => import('./views/ledger.js?v=20261205v9'),
-  pve: () => import('./views/pve.js?v=20261206v73'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v12'),
-  mesh: () => import('./views/mesh.js?v=20261205v9'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v12'),
-  logs: () => import('./views/logs.js?v=20261205v9'),
-  settings: () => import('./views/settings.js?v=20261206v67'),
+const VIEW_MODULE_SPECS = {
+  home: './views/home.js?v=20261206v39',
+  'agent-chat': './views/agent-chat.js?v=20261207v95',
+  'agent-inbox': './views/inbox.js?v=20261207v95',
+  'agent-schedules': './views/agent-schedules.js?v=20261206v69',
+  'agent-artifacts': './views/agent-artifacts.js?v=20261206v69',
+  'agent-usage': './views/agent-usage.js?v=20261206v69',
+  'agent-settings': './views/agent-settings.js?v=20261207v95',
+  homepage: './views/homepage.js?v=20261205v9',
+  iconhub: './views/iconhub.js?v=20261205v9',
+  notes: './views/notes.js?v=20261205v15',
+  ledger: './views/ledger.js?v=20261205v9',
+  pve: './views/pve.js?v=20261206v73',
+  'vps-sub': './views/vps-sub.js?v=20261205v12',
+  mesh: './views/mesh.js?v=20261205v9',
+  openlucky: './views/openlucky.js?v=20261205v12',
+  logs: './views/logs.js?v=20261205v9',
+  settings: './views/settings.js?v=20261206v67',
 };
+
+const VIEW_LOADERS = Object.fromEntries(
+  Object.entries(VIEW_MODULE_SPECS).map(([key, spec]) => [
+    key,
+    (bust = false) =>
+      import(bust ? `${spec}${spec.includes('?') ? '&' : '?'}retry=${Date.now()}` : spec),
+  ])
+);
+
+function isDynamicImportFetchError(err) {
+  const msg = String(err?.message || err || '');
+  return /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Load failed/i.test(
+    msg
+  );
+}
+
+async function loadViewModuleWithRetry(viewKey, { bustCache = false } = {}) {
+  const loader = VIEW_LOADERS[viewKey];
+  if (!loader) throw new Error(`未知视图模块: ${viewKey}`);
+  try {
+    return await loader(bustCache);
+  } catch (err) {
+    if (!isDynamicImportFetchError(err)) throw err;
+    await new Promise((r) => setTimeout(r, 450));
+    return await loader(true);
+  }
+}
 
 function readCollapsedGroups() {
   try {
@@ -4878,7 +4905,7 @@ function mountShell(state) {
   updateShellChrome(state);
 }
 
-async function mountCurrentView(force = false) {
+async function mountCurrentView(force = false, opts = {}) {
   const state = store.get();
   if (!state.authenticated || !shellMounted) return;
 
@@ -4911,7 +4938,7 @@ async function mountCurrentView(force = false) {
   }
 
   try {
-    const mod = await VIEW_LOADERS[viewKey]();
+    const mod = await loadViewModuleWithRetry(viewKey, { bustCache: Boolean(opts?.bustCache) });
     if (skeletonTimer) {
       clearTimeout(skeletonTimer);
       skeletonTimer = null;
@@ -4955,7 +4982,9 @@ async function mountCurrentView(force = false) {
         </div>
       </div>
     `;
-    viewHost.querySelector('#btnRetryViewMount')?.addEventListener('click', () => mountCurrentView(true));
+    viewHost
+      .querySelector('#btnRetryViewMount')
+      ?.addEventListener('click', () => mountCurrentView(true, { bustCache: true }));
   }
 }
 

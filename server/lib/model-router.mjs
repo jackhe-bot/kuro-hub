@@ -83,10 +83,13 @@ export const TIER_META = Object.freeze({
 
 export const INTENT_META = Object.freeze({
   chat_quick: Object.freeze({ id: 'chat_quick', label: '轻量快答' }),
+  hub_query: Object.freeze({ id: 'hub_query', label: '本机直查' }),
   coding_ui: Object.freeze({ id: 'coding_ui', label: '前端/编码' }),
   debug_ops: Object.freeze({ id: 'debug_ops', label: '排错/运维' }),
   architecture: Object.freeze({ id: 'architecture', label: '架构/推理' }),
   writing_vision: Object.freeze({ id: 'writing_vision', label: '写作/视觉' }),
+  research: Object.freeze({ id: 'research', label: '深度调研' }),
+  office_doc: Object.freeze({ id: 'office_doc', label: '事务/助理' }),
   background_aux: Object.freeze({ id: 'background_aux', label: '后台任务' }),
 });
 
@@ -865,9 +868,12 @@ function resolvePrevTierIndex(previousTurnMeta) {
 }
 
 function resolveTierLabel(tierId, intent) {
+  if (intent === 'hub_query') return '本机直查';
   if (tierId === 'L3') {
     if (intent === 'debug_ops') return '中重度排错';
     if (intent === 'writing_vision') return '长文/视觉分析';
+    if (intent === 'office_doc') return '事务/助理';
+    if (intent === 'research') return '深度调研';
     return '前端UI/编码';
   }
   return TIER_META[tierId]?.label || '常规分析';
@@ -1533,6 +1539,19 @@ function getCandidateBlueprint({ preset, directive, tier, intent, hasImages, his
     ];
   }
 
+  // Read-only Kuro Hub built-in data queries prefer Model Gateway tool-calling models first
+  if (intent === 'hub_query' && !hasImages) {
+    return [
+      'codex/gpt-5.6-luna',
+      'antigravity/gemini-4-hydrogen',
+      'codex/gpt-6-luna',
+      'antigravity/claude-sonnet-5-5',
+      'antigravity/gemini-4-neon',
+      ...opencodeQuality,
+      'deepseek-flash',
+    ];
+  }
+
   const geminiState = pools?.antigravity_gemini?.state || 'NORMAL';
 
   if (preset === 'speed') {
@@ -1779,9 +1798,12 @@ function getCandidateBlueprint({ preset, directive, tier, intent, hasImages, his
   ];
 }
 
-function buildRoutingBadge({ primary, tier, intent }) {
+function buildRoutingBadge({ primary, tier, intent, taskKind = '' }) {
   if (primary.isPaidFallback) return '⚡ 熔断兜底';
   if (primary.pool === 'opencode_free') return '✦ 免费';
+  if (taskKind === 'hub_query' || intent === 'hub_query') {
+    return `✦ ${tier} 直查`;
+  }
   if (tier === 'L0') return '✦ L0 极速';
   if (tier === 'L1') return '✦ L1 快答';
   if (tier === 'L2') {
@@ -1791,6 +1813,16 @@ function buildRoutingBadge({ primary, tier, intent }) {
   }
   if (tier === 'L3') {
     if (intent === 'debug_ops') return '✦ L3 排错';
+    if (intent === 'coding_ui') return '✦ L3 编码';
+    if (intent === 'research' || taskKind === 'research') return '✦ L3 调研';
+    if (
+      intent === 'office_doc' ||
+      intent === 'writing_vision' ||
+      taskKind === 'office' ||
+      taskKind === 'writing'
+    ) {
+      return '✦ L3 助理';
+    }
     return '✦ L3 编码';
   }
   if (tier === 'L4') return '✦ L4 架构';
@@ -1901,10 +1933,14 @@ export function routeModelRequest({
   const semModelTier = semObj ? normSemTier(semObj.modelTier) : '';
   const semMinTier = semObj ? normSemTier(semObj.minTier) : '';
   const semIntentRaw = semObj ? String(semObj.intent || '').trim().toLowerCase() : '';
+  const semTaskKind = semObj ? String(semObj.taskKind || '').trim().toLowerCase() : '';
   const semIntent =
-    semIntentRaw && semIntentRaw !== 'background_aux' && INTENT_META[semIntentRaw] ? semIntentRaw : '';
+    semIntentRaw && semIntentRaw !== 'background_aux' && INTENT_META[semIntentRaw]
+      ? semIntentRaw
+      : semTaskKind === 'hub_query'
+        ? 'hub_query'
+        : '';
   const semSource = semObj ? String(semObj.source || '').trim() : '';
-  const semTaskKind = semObj ? String(semObj.taskKind || '').trim() : '';
   const semReason = semObj ? String(semObj.reason || '').replace(/\s+/g, ' ').trim() : '';
   const semExecutionTarget = semObj ? String(semObj.executionTarget || '').trim() : '';
   const hasValidSemantic = Boolean(semObj && (semModelTier || semMinTier || semIntent));
@@ -2120,9 +2156,15 @@ export function routeModelRequest({
     }
   }
 
-  // In speed preset (foreground), ensure gateway streaming models always precede non-streaming dsh_acp models
+  // In speed preset (foreground) or hub_query, ensure gateway streaming/tool models always precede non-streaming dsh_acp models
   const sortForSpeed = (arr) => {
-    if (normPreset !== 'speed' || effectiveIntent === 'background_aux' || directive === 'free') return arr;
+    if (
+      (normPreset !== 'speed' && effectiveIntent !== 'hub_query') ||
+      effectiveIntent === 'background_aux' ||
+      directive === 'free'
+    ) {
+      return arr;
+    }
     const gw = arr.filter((x) => x.transport === 'gateway');
     const dsh = arr.filter((x) => x.transport !== 'gateway');
     return [...gw, ...dsh];
@@ -2133,6 +2175,13 @@ export function routeModelRequest({
     ...sortForSpeed(conserveNonPaid),
     ...sortForSpeed(criticalNonPaid),
   ];
+
+  // For hub_query (unless /free), keep healthy Model Gateway tool-capable candidates ahead of dsh_acp across waterline buckets
+  if (effectiveIntent === 'hub_query' && directive !== 'free') {
+    const gw = orderedNonPaid.filter((x) => x.transport === 'gateway');
+    const dsh = orderedNonPaid.filter((x) => x.transport !== 'gateway');
+    orderedNonPaid = [...gw, ...dsh];
+  }
 
   // Multi-turn hysteresis: gently keep same NORMAL pool if present in top normal candidates and no directive override
   if (
@@ -2231,7 +2280,13 @@ export function routeModelRequest({
   }
 
   const primary = fallbackChain[0];
-  const routingBadge = buildRoutingBadge({ primary, tier, intent: effectiveIntent });
+  const effectiveTaskKind = !directive && !isBackgroundTask ? semTaskKind : '';
+  const routingBadge = buildRoutingBadge({
+    primary,
+    tier,
+    intent: effectiveIntent,
+    taskKind: effectiveTaskKind,
+  });
   const baseTierReason = buildTierReason({
     tier,
     score: scoring.score,

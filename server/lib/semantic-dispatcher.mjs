@@ -16,6 +16,7 @@ const VALID_TIER_SET = new Set(TIER_ORDER);
 const VALID_TASK_KINDS = Object.freeze([
   'chitchat',
   'concept_qa',
+  'hub_query',
   'writing',
   'code_fix',
   'debug_ops',
@@ -26,14 +27,17 @@ const VALID_TASK_KINDS = Object.freeze([
   'security',
 ]);
 const VALID_TASK_KIND_SET = new Set(VALID_TASK_KINDS);
-const DIRECT_CHAT_SAFE_TASK_KINDS = new Set(['chitchat', 'concept_qa', 'writing']);
+const DIRECT_CHAT_SAFE_TASK_KINDS = new Set(['chitchat', 'concept_qa', 'hub_query', 'writing']);
 const ACTION_MIN_L3_TASK_KINDS = new Set(['code_fix', 'debug_ops', 'repo_ci', 'security']);
 const VALID_INTENTS = Object.freeze([
   'chat_quick',
+  'hub_query',
   'coding_ui',
   'debug_ops',
   'architecture',
   'writing_vision',
+  'research',
+  'office_doc',
 ]);
 const VALID_INTENT_SET = new Set(VALID_INTENTS);
 
@@ -50,6 +54,15 @@ const SHORTCUT_GREETING_RE =
   /^(?:你好|您好|大家好|hi|hello|hey|哈喽|嗨|在吗|在不在|早上好|早安|晚上好|晚安|下午好|谢谢|多谢|感谢|辛苦了|拜拜|再见|ok|okay|好的|收到|明白|了解|嗯嗯|嗯|哈|哈哈|哈哈哈|测试|test|ping)[!！。.,，~～?？\s]*$/i;
 const SHORTCUT_ARITHMETIC_RE =
   /^\s*-?\d+(?:\.\d+)?\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?)*\s*(?:等于几|是多少|=|\?|？|=\s*\?|=\s*？)?\s*$/;
+
+// Kuro Hub 本机只读数据查询零耗时捷径（订阅/VPS/PVE/Headscale/OpenLucky 概览等，不含排错/写入/命令）
+const SHORTCUT_HUB_READ_QUERY_RE =
+  /(?:我的订阅|订阅情况|订阅状态|订阅流量|订阅详情|订阅信息|clash\s*订阅|mihomo\s*订阅|订阅配额|剩余流量|节点订阅|vps\s*节点|节点情况|节点状态|节点列表|代理节点|节点延迟|kuro\s*hub\s*(?:概览|状态|总览|信息|详情)|我的\s*(?:vps|节点|pve|虚拟机|证书|反代|组网)\s*(?:情况|状态|列表|信息|详情|概览)|(?:pve|headscale|openlucky|waf|ssl)\s*(?:组网|节点|反代|证书|虚拟机)?\s*(?:概览|状态|总览|情况|列表|信息|详情))/i;
+const SHORTCUT_HUB_NON_HUB_SUB_RE =
+  /(?:邮件订阅|rss\s*订阅|公众号订阅|订阅号|会员订阅|取消订阅|退订|期刊订阅|新闻订阅|视频订阅|播客订阅|事件订阅|消息订阅|topic\s*订阅|webhook\s*订阅)/i;
+const SHORTCUT_HUB_UNSAFE_CUE_RE =
+  /(?:报错|错误|失败|异常|\b(?:502|503|504|500|403|401|404|429)\b|排查|排错|排障|修复|修一下|定位|根因|日志|堆栈|stack\s*trace|traceback|代码|仓库|源码|分支|提交|commit|\bpr\b|\bmr\b|\bci\b|github|gitlab|workflow|流水线|部署|重启|重建|修改|更新|删除|撤销|创建|新建|添加|新增|执行|运行|脚本|命令|\bssh\b|\bcurl\b|\bdocker\b|systemd|安装|配置|改一下|改下|帮我调|分析原因|为什么|为何|怎么会|诊断|慢了|飙高|掉线|断连|丢包|卡顿|故障|连不上|挂了|崩了|超时|不生效|终端|shell|本地文件|路径)/i;
+const SHORTCUT_INLINE_OVERRIDE_RE = /^\s*\/(?:dsh|acp|agent|deep|max|free|fast)\b/i;
 
 // 仅用于保护 /fast /free 捷径不把明显外部环境/工具排查任务误判成纯直通，以及单角色/inbox_task 零耗时直派
 const EXTERNAL_ENV_CUE_RE =
@@ -105,9 +118,12 @@ function defaultIntentForTaskKind(taskKind = 'concept_qa', { hasImages = false }
     case 'chitchat':
     case 'concept_qa':
       return hasImages ? 'writing_vision' : 'chat_quick';
+    case 'hub_query':
+      return 'hub_query';
     case 'writing':
-    case 'office':
       return 'writing_vision';
+    case 'office':
+      return 'office_doc';
     case 'code_fix':
     case 'repo_ci':
       return 'coding_ui';
@@ -115,8 +131,9 @@ function defaultIntentForTaskKind(taskKind = 'concept_qa', { hasImages = false }
     case 'security':
       return 'debug_ops';
     case 'architecture':
-    case 'research':
       return 'architecture';
+    case 'research':
+      return 'research';
     default:
       return hasImages ? 'writing_vision' : 'chat_quick';
   }
@@ -126,6 +143,7 @@ function defaultTierForTaskKind(taskKind = 'concept_qa') {
   switch (taskKind) {
     case 'chitchat':
       return 'L0';
+    case 'hub_query':
     case 'writing':
     case 'office':
       return 'L1';
@@ -161,6 +179,7 @@ function preferredRolesForTaskKind(taskKind = 'debug_ops') {
       return ['office', 'chief'];
     case 'writing':
       return ['creator', 'chief'];
+    case 'hub_query':
     case 'chitchat':
     case 'concept_qa':
     default:
@@ -319,11 +338,11 @@ function buildDispatcherMessages({
 
   const systemPrompt = [
     'Kuro Hub 统一语义调度器。严格遵循4条铁律，仅输出单个合法JSON(无Markdown/多余文字)：',
-    '1.executionTarget: 凡可能涉及代码/仓库/CI日志/命令/主机容器网络状态/文件读写(即使无技术词)一律"dsh_agent"；仅纯闲聊/概念问答/通用写作给"direct_chat"。',
+    '1.executionTarget: 凡可能涉及代码/仓库/CI日志/命令/宿主机容器排障/文件读写(即使无技术词)一律"dsh_agent"；纯闲聊/概念问答/通用写作，以及 Kuro Hub 本机只读数据查询(查 Clash/Mihomo 订阅流量与状态、VPS 节点状态、Kuro Hub/PVE/Headscale/OpenLucky 概览等，不含排错/改代码/执行命令)给"direct_chat"(其中本机只读查询 taskKind="hub_query", intent="hub_query", modelTier="L1"，由进程内直查工具完成，无需派发 dsh_agent)。',
     '2.dispatchMode: 单领域"single"；跨>=2专业领域或明确要求拉群协作才给"collab_channel"。',
     '3.reviewer铁律: reviewer仅用于交付后复核(needsPostReview=true)，严禁设为首轮primaryRoleId/supportRoleIds(除非显式@reviewer或仅要求审查)；代码/测试/CI主责为developer。',
-    '4.定档(modelTier/minTier): 闲聊改写L0-L1，常规问答L2，代码/排错/CI/工具执行>=L3，架构/复杂排障/安全L4，极限重构L5。',
-    'JSON:{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0-L5","minTier":"L0-L5","intent":"chat_quick|coding_ui|debug_ops|architecture|writing_vision","reason":"15字内中文"}',
+    '4.定档(modelTier/minTier): 闲聊改写L0-L1，本机只读查询L1，常规问答L2，代码/排错/CI/工具执行>=L3，架构/复杂排障/安全L4，极限重构L5。',
+    'JSON:{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|hub_query|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0-L5","minTier":"L0-L5","intent":"chat_quick|hub_query|coding_ui|debug_ops|architecture|writing_vision|research|office_doc","reason":"15字内中文"}',
   ].join('\n');
 
   const metaParts = [`room=${roomKind || 'assistant'}`];
@@ -354,7 +373,7 @@ function buildDispatcherMessages({
   ];
 }
 
-function sanitizeSemanticDecision(
+export function sanitizeSemanticDecision(
   raw,
   {
     source = 'fallback',
@@ -369,7 +388,7 @@ function sanitizeSemanticDecision(
     liveReady = false,
     fallbackReason = '',
     startedAt = Date.now(),
-  }
+  } = {}
 ) {
   const isInboxTask = roomOrigin === 'inbox_task';
   const obj = raw && typeof raw === 'object' ? raw : {};
@@ -541,9 +560,27 @@ function sanitizeSemanticDecision(
     ? rawIntent
     : defaultIntentForTaskKind(taskKind, { hasImages });
 
-  // If Tool-First promoted a low-confidence chat_quick into dsh_agent, use engineering/debug intent
+  if (taskKind === 'hub_query' && intent === 'chat_quick') {
+    intent = 'hub_query';
+  }
+
+  // If executionTarget is dsh_agent and intent is still chat_quick, map cleanly by taskKind instead of blindly forcing debug_ops
   if (executionTarget === 'dsh_agent' && intent === 'chat_quick') {
-    intent = taskKind === 'code_fix' || taskKind === 'repo_ci' ? 'coding_ui' : 'debug_ops';
+    if (taskKind === 'code_fix' || taskKind === 'repo_ci') {
+      intent = 'coding_ui';
+    } else if (taskKind === 'research') {
+      intent = 'research';
+    } else if (taskKind === 'office') {
+      intent = 'office_doc';
+    } else if (taskKind === 'writing') {
+      intent = 'writing_vision';
+    } else if (taskKind === 'architecture') {
+      intent = 'architecture';
+    } else if (taskKind === 'hub_query') {
+      intent = 'hub_query';
+    } else {
+      intent = 'debug_ops';
+    }
   }
 
   // 8. Reason
@@ -584,8 +621,8 @@ function sanitizeSemanticDecision(
  */
 export function buildSemanticHandoffDirectivePrompt() {
   return [
-    '[工具执行接管协议] 若回答本问题需要读取本地/远端代码仓库、查看 GitHub/GitLab CI 日志、执行宿主机命令、或查询未在上下文提供的实时文件/服务状态，请勿道歉或索要日志。',
-    `请直接在回复开头输出 ${SEMANTIC_DSH_HANDOFF_SENTINEL}（交由带完整工具链的执行引擎无缝接管），无需解释。`,
+    '[工具执行接管协议] 查询 Kuro Hub 本机订阅、VPS 节点或模块概览时，请直接调用已提供的 hub_* 只读工具作答，切勿输出接管哨兵；仅当需要读取代码仓库、查看 GitHub/GitLab CI 日志、执行宿主机命令或操作未提供的外部文件/服务时，勿道歉或索要日志。',
+    `遇到上述需外部工具链的场景，请直接在回复开头输出 ${SEMANTIC_DSH_HANDOFF_SENTINEL}（交由带完整工具链的执行引擎无缝接管），无需解释。`,
   ].join('\n');
 }
 
@@ -741,6 +778,43 @@ export async function dispatchSemantics({
       minTier: 'L0',
       intent: 'chat_quick',
       reason: `显式 /${directive} 省额指令直通`,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
+  // Stage-1 Zero-RTT deterministic shortcut: read-only Kuro Hub built-in module queries -> direct_chat in-process hub_* tools
+  if (
+    !isInboxTask &&
+    !hasImages &&
+    !hasTextAttachments &&
+    !directive &&
+    !SHORTCUT_INLINE_OVERRIDE_RE.test(String(text || '')) &&
+    validExplicitRoles.length <= 1 &&
+    (gatewayAvailable === true || !liveReady) &&
+    cleanText.length > 0 &&
+    cleanText.length <= 160 &&
+    SHORTCUT_HUB_READ_QUERY_RE.test(cleanText) &&
+    !SHORTCUT_HUB_NON_HUB_SUB_RE.test(cleanText) &&
+    !SHORTCUT_HUB_UNSAFE_CUE_RE.test(cleanText)
+  ) {
+    const primaryRoleId =
+      validExplicitRoles[0] ||
+      pickFirstValidRole(['chief', 'developer', 'operator'], validRoleIds, {
+        avoidReviewer: !explicitIncludesReviewer,
+      });
+    return {
+      source: 'shortcut',
+      executionTarget: 'direct_chat',
+      confidence: 0.96,
+      taskKind: 'hub_query',
+      dispatchMode: 'single',
+      primaryRoleId,
+      supportRoleIds: [],
+      needsPostReview: false,
+      modelTier: 'L1',
+      minTier: 'L1',
+      intent: 'hub_query',
+      reason: 'Kuro Hub 本机只读数据查询直连工具',
       latencyMs: Math.max(0, Date.now() - startedAt),
     };
   }

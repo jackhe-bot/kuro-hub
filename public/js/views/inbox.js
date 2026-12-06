@@ -145,11 +145,31 @@ const CONCERN_PRIORITY_META = {
   low: { label: '低', tone: 'neutral' },
 };
 
-const CONCERN_NOTIFY_META = {
-  proactive_chat: { label: '主动提醒', tone: 'indigo' },
-  digest_only: { label: '仅入收件箱', tone: 'neutral' },
-  proposal: { label: '生成确认建议', tone: 'teal' },
-};
+const CONCERN_NOTIFY_LEVELS = [
+  { key: 'digest_only', label: '仅记入收件箱', pillLabel: '仅记入收件箱', tone: 'neutral' },
+  { key: 'proactive_chat', label: '提醒并给建议', pillLabel: '提醒并给建议', tone: 'accent' },
+  { key: 'proposal', label: '生成待批提案', pillLabel: '生成待批提案', tone: 'indigo' },
+  { key: 'auto_execute', label: '✦ 自主处理（免审）', pillLabel: '自主处理（免审）', tone: 'auto' },
+];
+
+const CONCERN_NOTIFY_META = Object.fromEntries(
+  CONCERN_NOTIFY_LEVELS.map((n) => [n.key, { label: n.pillLabel, tone: n.tone }])
+);
+
+const AUTONOMY_GUARDRAIL_COPY =
+  '免审边界：放行排查、修复分支/Draft MR、邮件草稿、安全重启等可逆操作；对外发邮件、删数据、合并主干仍自动红线拦截。处理完成后静默写入收件箱回执，仅失败或触及红线时提醒。';
+
+const FULL_AUTONOMY_LABEL = '授予最高权限（免红线拦截，可直接修复并推送）';
+const FULL_AUTONOMY_HINT_ON =
+  '已开启最高权限：小黑可在每日上限内直接排查根因、修改代码、测试并提交推送，完成后仅在收件箱留静默回执；失败时再提醒你。';
+const FULL_AUTONOMY_HINT_OFF =
+  '默认受红线保护：高危动作（对外发邮件、转账、删库、破坏性操作）仍会被自动拦截并转人工审批。';
+
+function clampMaxAutoRunsPerDay(val) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n) || n <= 0) return 10;
+  return Math.min(50, Math.max(1, n));
+}
 
 const CONCERN_COOLDOWN_OPTIONS = [
   { value: 60, label: '1 小时' },
@@ -158,6 +178,56 @@ const CONCERN_COOLDOWN_OPTIONS = [
   { value: 720, label: '12 小时' },
   { value: 1440, label: '24 小时' },
 ];
+
+const DEFAULT_CONCERN_SOURCES = ['gmail', 'infra', 'chat', 'notes', 'ledger'];
+
+const TRIGGER_FREQUENCY_OPTIONS = [
+  { value: 0, label: '由小黑自动决定', formLabel: '由小黑自动决定（推荐，随事件自动触发）' },
+  { value: 60, label: '每 1 小时' },
+  { value: 360, label: '每 6 小时' },
+  { value: 720, label: '每 12 小时' },
+  { value: 1440, label: '每天一次' },
+  { value: 10080, label: '每周一次' },
+];
+
+const UNIFIED_FREQ_PRESETS = [60, 360, 720, 1440, 10080];
+
+function snapToUnifiedFrequency(val) {
+  const n = Math.round(Number(val) || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (TRIGGER_FREQUENCY_OPTIONS.some((opt) => opt.value === n)) return n;
+  let best = UNIFIED_FREQ_PRESETS[0];
+  let bestDist = Math.abs(n - best);
+  for (const preset of UNIFIED_FREQ_PRESETS) {
+    const dist = Math.abs(n - preset);
+    if (dist < bestDist) {
+      best = preset;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+function formatTriggerFrequency(minutes) {
+  const n = Math.round(Number(minutes) || 0);
+  if (!Number.isFinite(n) || n <= 0) return '由小黑自动决定';
+  const preset = TRIGGER_FREQUENCY_OPTIONS.find((opt) => opt.value === n);
+  if (preset) return preset.label;
+  if (n >= 10080 && n % 10080 === 0) return n === 10080 ? '每周一次' : `每 ${n / 10080} 周`;
+  if (n >= 1440 && n % 1440 === 0) return n === 1440 ? '每天一次' : `每 ${n / 1440} 天`;
+  if (n >= 60 && n % 60 === 0) return `每 ${n / 60} 小时`;
+  return `每 ${n} 分钟`;
+}
+
+function renderTriggerFrequencyOptionsHtml(currentVal, { detailedAuto = false } = {}) {
+  const cur = snapToUnifiedFrequency(currentVal);
+  return TRIGGER_FREQUENCY_OPTIONS
+    .map((opt) => {
+      const text = detailedAuto && opt.formLabel ? opt.formLabel : opt.label;
+      return `<option value="${opt.value}"${cur === opt.value ? ' selected' : ''}>${esc(text)}</option>`;
+    })
+    .join('');
+}
 
 const GMAIL_POLL_OPTIONS = [
   { value: 15, label: '15 分钟' },
@@ -181,7 +251,12 @@ const CONCERN_QUICK_PRESETS = [
     priority: 'high',
     notifyLevel: 'proactive_chat',
     cooldownMinutes: 180,
-    criteria: '当 GitHub Actions、GitLab CI 或流水线出现 Run failed、build failed、测试失败邮件时立即提醒',
+    criteria: [
+      '### 关注信号',
+      '- **GitHub Actions** / **GitLab CI** 流水线出现 `Run failed`、`build failed` 或测试失败邮件',
+      '### 过滤边界',
+      '- 自动忽略已通过或重复重试的正常流水线通知',
+    ].join('\n'),
   },
   {
     id: 'gmail-account-security',
@@ -191,7 +266,11 @@ const CONCERN_QUICK_PRESETS = [
     priority: 'high',
     notifyLevel: 'proactive_chat',
     cooldownMinutes: 180,
-    criteria: '关注 Google、GitHub、云厂商发来的新设备登录、异常授权、密码或 API Key 变更安全提醒',
+    criteria: [
+      '### 关注信号',
+      '- **Google**、**GitHub**、云厂商发来的新设备登录、异常授权通知',
+      '- 密码、`SSH Key` 或 `API Token` 变更类安全告警',
+    ].join('\n'),
   },
   {
     id: 'infra-gitlab-proxy',
@@ -201,7 +280,11 @@ const CONCERN_QUICK_PRESETS = [
     priority: 'high',
     notifyLevel: 'proactive_chat',
     cooldownMinutes: 180,
-    criteria: '关注 gitlab.jackhe.cn、kuro.jackhe.cn 等核心域名出现 WAF 拦截、502/503/403 持续异常或节点离线',
+    criteria: [
+      '### 关注信号',
+      '- `gitlab.jackhe.cn`、`kuro.jackhe.cn` 等核心域名出现 **WAF** 拦截',
+      '- 持续 `502` / `503` / `403` 异常或节点离线',
+    ].join('\n'),
   },
   {
     id: 'gmail-billing-renewal',
@@ -211,7 +294,11 @@ const CONCERN_QUICK_PRESETS = [
     priority: 'normal',
     notifyLevel: 'proactive_chat',
     cooldownMinutes: 720,
-    criteria: '关注域名到期、VPS/云服务续费、发票扣款失败及大额账单提醒',
+    criteria: [
+      '### 关注信号',
+      '- 域名到期、**VPS** / 云服务续费与发票扣款失败通知',
+      '- 单笔大额账单或自动扣费预警',
+    ].join('\n'),
   },
 ];
 
@@ -304,6 +391,8 @@ function ico(name, size = 14, extraCls = '') {
       return `<svg ${attrs}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`;
     case 'check-square':
       return `<svg ${attrs}><rect width="6" height="6" x="3" y="4" rx="1.2"/><path d="m3 16 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>`;
+    case 'alert':
+      return `<svg ${attrs}><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
     default:
       return `<svg ${attrs}><circle cx="12" cy="12" r="9"/></svg>`;
   }
@@ -621,6 +710,72 @@ function renderMarkdownLite(rawText) {
     .join('');
 }
 
+function formatCriteriaInlineMd(rawText) {
+  const escaped = esc(rawText);
+  const codeSpans = [];
+  let out = escaped.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code class="ibx-md-code">${code}</code>`);
+    return `\u0000IBXCCODE${idx}\u0000`;
+  });
+  out = out.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\u0000IBXCCODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || '');
+  return out;
+}
+
+function renderCriteriaMarkdownHtml(rawText) {
+  const text = String(rawText ?? '').trim();
+  if (!text) return '';
+  const lines = text.split(/\r?\n/);
+  const parts = [];
+  let listType = null;
+
+  const closeList = () => {
+    if (listType) {
+      parts.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeList();
+      continue;
+    }
+    const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      closeList();
+      parts.push(`<div class="ibx-md-h">${formatCriteriaInlineMd(headingMatch[2].trim())}</div>`);
+      continue;
+    }
+    const ulMatch = line.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType !== 'ul') {
+        closeList();
+        listType = 'ul';
+        parts.push('<ul class="ibx-md-list">');
+      }
+      parts.push(`<li>${formatCriteriaInlineMd(ulMatch[1].trim())}</li>`);
+      continue;
+    }
+    const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (olMatch) {
+      if (listType !== 'ol') {
+        closeList();
+        listType = 'ol';
+        parts.push('<ol class="ibx-md-list is-ordered">');
+      }
+      parts.push(`<li>${formatCriteriaInlineMd(olMatch[1].trim())}</li>`);
+      continue;
+    }
+    closeList();
+    parts.push(`<p class="ibx-md-p">${formatCriteriaInlineMd(line)}</p>`);
+  }
+  closeList();
+  return parts.join('');
+}
+
 function stripPlainText(raw) {
   return String(raw ?? '')
     .replace(/[#*`>_~]+/g, '')
@@ -930,10 +1085,13 @@ function createDefaultConcernDraft() {
   return {
     title: '',
     criteria: '',
-    sources: ['gmail', 'infra'],
+    sources: [...DEFAULT_CONCERN_SOURCES],
     priority: 'normal',
     notifyLevel: 'proactive_chat',
     cooldownMinutes: 360,
+    checkIntervalMinutes: 0,
+    maxAutoRunsPerDay: 10,
+    fullAutonomy: false,
   };
 }
 
@@ -1006,17 +1164,33 @@ function normalizeConcern(raw = {}) {
       sources = [];
     }
   }
+  const rawFreq = Number(raw.checkIntervalMinutes ?? raw.check_interval_minutes ?? 0);
+  const checkIntervalMinutes = Number.isFinite(rawFreq) && rawFreq > 0 ? Math.round(rawFreq) : 0;
+  const notifyLevel = raw.notifyLevel || raw.notify_level || 'digest_only';
+  const maxAutoRunsPerDay = clampMaxAutoRunsPerDay(raw.maxAutoRunsPerDay ?? raw.max_auto_runs_per_day ?? 10);
+  const autoRunsToday = Math.max(0, Math.round(Number(raw.autoRunsToday ?? raw.auto_runs_today ?? 0) || 0));
+  const autonomyEnabled = Boolean(
+    raw.autonomyEnabled || raw.autonomy_enabled || notifyLevel === 'auto_execute'
+  );
+  const fullAutonomy = Boolean(raw.fullAutonomy ?? raw.full_autonomy);
   return {
     id: String(raw.id ?? ''),
     title: String(raw.title ?? '').trim(),
     criteria: String(raw.criteria ?? '').trim(),
     sources: Array.isArray(sources) ? sources.filter(Boolean) : [],
-    notifyLevel: raw.notifyLevel || raw.notify_level || 'digest_only',
+    notifyLevel,
     priority: raw.priority || 'normal',
     cooldownMinutes: Number(raw.cooldownMinutes ?? raw.cooldown_minutes ?? 360) || 360,
+    checkIntervalMinutes,
+    triggerMode: raw.triggerMode || raw.trigger_mode || (checkIntervalMinutes > 0 ? 'scheduled' : 'auto'),
+    lastCheckedAt: raw.lastCheckedAt ?? raw.last_checked_at ?? null,
     enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : true,
     hitCount: Number(raw.hitCount ?? raw.hit_count ?? 0) || 0,
     lastHitAt: raw.lastHitAt ?? raw.last_hit_at ?? null,
+    maxAutoRunsPerDay,
+    autoRunsToday,
+    autonomyEnabled,
+    fullAutonomy,
   };
 }
 
@@ -1318,6 +1492,113 @@ function normalizeNextActionsList(rawList) {
   return out;
 }
 
+function normalizeAutoReceipt(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const status = String(raw.status || '').trim().toLowerCase();
+  const ruleId = String(raw.ruleId ?? raw.rule_id ?? '').trim();
+  const ruleTitle = String(raw.ruleTitle ?? raw.rule_title ?? '').trim();
+  const actionTaken = String(raw.actionTaken ?? raw.action_taken ?? '').trim();
+  const summary = String(raw.summary ?? '').trim();
+  const reason = String(raw.reason ?? '').trim();
+  const error = String(raw.error ?? '').trim();
+  const roomId = String(raw.roomId ?? raw.room_id ?? '').trim();
+  const messageId = String(raw.messageId ?? raw.message_id ?? '').trim();
+  const executedAt = raw.executedAt ?? raw.executed_at ?? null;
+  if (!status && !ruleId && !ruleTitle && !actionTaken && !summary && !reason && !error) return null;
+  return {
+    status: status || 'completed',
+    ruleId,
+    ruleTitle,
+    actionTaken,
+    summary,
+    reason,
+    error,
+    roomId,
+    messageId,
+    executedAt,
+  };
+}
+
+function resolveAutoReceiptMeta(receipt) {
+  if (!receipt || typeof receipt !== 'object') return null;
+  const st = String(receipt.status || '').toLowerCase();
+  if (st === 'completed') {
+    return {
+      pillCls: 'is-auto-ok',
+      pillText: '✦ 已自动处理',
+      cardCls: 'is-auto-ok',
+      icon: 'sparkles',
+      title: receipt.ruleTitle
+        ? `已按规则「${receipt.ruleTitle}」自动处理`
+        : '已按免审规则自动处理',
+    };
+  }
+  if (st === 'redline_blocked') {
+    return {
+      pillCls: 'is-auto-warn',
+      pillText: '⚠ 红线拦截',
+      cardCls: 'is-auto-warn',
+      icon: 'shield',
+      title: '触及高危红线，已暂停并等您确认',
+    };
+  }
+  return {
+    pillCls: 'is-auto-err',
+    pillText: '⚠ 自动处理需介入',
+    cardCls: 'is-auto-err',
+    icon: 'alert',
+    title:
+      st === 'budget_exceeded'
+        ? '自动处理未完成（已达每日免审上限），需您介入'
+        : '自动处理未完成，需您介入',
+  };
+}
+
+function renderAutoReceiptCardHtml(receipt) {
+  const meta = resolveAutoReceiptMeta(receipt);
+  if (!meta) return '';
+  const timeText = receipt.executedAt ? `${fmtDate(receipt.executedAt)} · ${fmtRelative(receipt.executedAt)}` : '';
+  return `
+    <section class="ibx-auto-receipt-card ${esc(meta.cardCls)}" aria-label="自动处理回执">
+      <div class="ibx-auto-receipt-head">
+        <div class="ibx-auto-receipt-title-wrap">
+          <span class="ibx-auto-receipt-ico" aria-hidden="true">${ico(meta.icon, 14)}</span>
+          <div class="ibx-auto-receipt-titles">
+            <div class="ibx-auto-receipt-kicker">
+              <span>自动处理回执</span>
+              ${receipt.ruleTitle && receipt.status !== 'completed' ? `<span class="ibx-auto-receipt-rule">规则：${esc(receipt.ruleTitle)}</span>` : ''}
+            </div>
+            <div class="ibx-auto-receipt-title">${esc(meta.title)}</div>
+          </div>
+        </div>
+        ${timeText ? `<span class="ibx-auto-receipt-time" title="${esc(fmtDate(receipt.executedAt))}">${esc(timeText)}</span>` : ''}
+      </div>
+      <div class="ibx-auto-receipt-body">
+        ${receipt.actionTaken ? `<div class="ibx-auto-receipt-action"><span class="ibx-auto-receipt-k">执行动作</span><span class="ibx-auto-receipt-v">${esc(receipt.actionTaken)}</span></div>` : ''}
+        ${receipt.summary ? `<div class="ibx-auto-receipt-summary">${renderMarkdownLite(receipt.summary)}</div>` : ''}
+        ${receipt.reason ? `<div class="ibx-auto-receipt-note"><span class="ibx-auto-receipt-k">说明</span><span>${esc(receipt.reason)}</span></div>` : ''}
+        ${receipt.error ? `<div class="ibx-auto-receipt-err">${ico('alert', 12)}<span>${esc(receipt.error)}</span></div>` : ''}
+      </div>
+      ${
+        receipt.roomId
+          ? `
+        <div class="ibx-auto-receipt-foot">
+          <button
+            type="button"
+            class="ibx-btn is-xs is-soft ibx-auto-receipt-btn"
+            data-ibx-act="open-receipt-room"
+            data-ibx-room="${esc(receipt.roomId)}"
+          >
+            <span>查看执行会话 ↗</span>
+          </button>
+        </div>
+      `
+          : ''
+      }
+    </section>
+  `;
+}
+
 function normalizeItem(raw = {}) {
   const thread = Array.isArray(raw.thread) ? raw.thread : [];
   const investigations = Array.isArray(raw.investigations) ? raw.investigations : [];
@@ -1392,6 +1673,9 @@ function normalizeItem(raw = {}) {
     updatedAt: raw.updatedAt || raw.createdAt || null,
     panelRoute: raw.panelRoute && raw.panelRoute.view ? raw.panelRoute : null,
     dotReport: raw.dotReport && typeof raw.dotReport === 'object' ? raw.dotReport : null,
+    autoReceipt: normalizeAutoReceipt(
+      raw.autoReceipt ?? raw.auto_receipt ?? raw.dotReport?.autoReceipt ?? raw.meta?.autoReceipt
+    ),
     proposal: raw.proposal && typeof raw.proposal === 'object' ? raw.proposal : null,
     investigations,
     nextActions,
@@ -3290,34 +3574,56 @@ export function renderView(hostEl, ctx = {}) {
     if (!drawerHostEl || !state.drawerAddOpen) return;
     const tEl = drawerHostEl.querySelector('[data-ibx-ca="title"]');
     const cEl = drawerHostEl.querySelector('[data-ibx-ca="criteria"]');
+    const fEl = drawerHostEl.querySelector('[data-ibx-ca="checkIntervalMinutes"]');
     const pEl = drawerHostEl.querySelector('[data-ibx-ca="priority"]');
     const nEl = drawerHostEl.querySelector('[data-ibx-ca="notifyLevel"]');
     const cdEl = drawerHostEl.querySelector('[data-ibx-ca="cooldownMinutes"]');
+    const maxAutoEl = drawerHostEl.querySelector('[data-ibx-ca="maxAutoRunsPerDay"]');
+    const fullAutoEl = drawerHostEl.querySelector('[data-ibx-ca="fullAutonomy"]');
     if (tEl) state.drawerAddDraft.title = tEl.value;
     if (cEl) state.drawerAddDraft.criteria = cEl.value;
+    if (fEl) {
+      state.drawerAddDraft.checkIntervalMinutes = snapToUnifiedFrequency(fEl.value);
+    }
     if (pEl) state.drawerAddDraft.priority = pEl.value;
     if (nEl) state.drawerAddDraft.notifyLevel = nEl.value;
     if (cdEl) {
       const n = Number(cdEl.value);
       if (Number.isFinite(n)) state.drawerAddDraft.cooldownMinutes = Math.round(n);
     }
+    if (maxAutoEl) {
+      const n = Number(maxAutoEl.value);
+      if (Number.isFinite(n)) state.drawerAddDraft.maxAutoRunsPerDay = n;
+    }
+    if (fullAutoEl) state.drawerAddDraft.fullAutonomy = Boolean(fullAutoEl.checked);
   }
 
   function syncConcernEditDraftFromDom() {
     if (!drawerHostEl || !state.drawerEditingConcernId || !state.drawerEditDraft) return;
     const tEl = drawerHostEl.querySelector('[data-ibx-ce="title"]');
     const cEl = drawerHostEl.querySelector('[data-ibx-ce="criteria"]');
+    const fEl = drawerHostEl.querySelector('[data-ibx-ce="checkIntervalMinutes"]');
     const pEl = drawerHostEl.querySelector('[data-ibx-ce="priority"]');
     const nEl = drawerHostEl.querySelector('[data-ibx-ce="notifyLevel"]');
     const cdEl = drawerHostEl.querySelector('[data-ibx-ce="cooldownMinutes"]');
+    const maxAutoEl = drawerHostEl.querySelector('[data-ibx-ce="maxAutoRunsPerDay"]');
+    const fullAutoEl = drawerHostEl.querySelector('[data-ibx-ce="fullAutonomy"]');
     if (tEl) state.drawerEditDraft.title = tEl.value;
     if (cEl) state.drawerEditDraft.criteria = cEl.value;
+    if (fEl) {
+      state.drawerEditDraft.checkIntervalMinutes = snapToUnifiedFrequency(fEl.value);
+    }
     if (pEl) state.drawerEditDraft.priority = pEl.value;
     if (nEl) state.drawerEditDraft.notifyLevel = nEl.value;
     if (cdEl) {
       const n = Number(cdEl.value);
       if (Number.isFinite(n)) state.drawerEditDraft.cooldownMinutes = Math.round(n);
     }
+    if (maxAutoEl) {
+      const n = Number(maxAutoEl.value);
+      if (Number.isFinite(n)) state.drawerEditDraft.maxAutoRunsPerDay = n;
+    }
+    if (fullAutoEl) state.drawerEditDraft.fullAutonomy = Boolean(fullAutoEl.checked);
   }
 
   function syncAllDrawerDraftsFromDom() {
@@ -3416,10 +3722,13 @@ export function renderView(hostEl, ctx = {}) {
     state.drawerAddDraft = {
       title: preset.title,
       criteria: preset.criteria,
-      sources: [...preset.sources],
+      sources: Array.isArray(preset.sources) && preset.sources.length ? [...preset.sources] : [...DEFAULT_CONCERN_SOURCES],
       priority: preset.priority || 'normal',
       notifyLevel: preset.notifyLevel || 'proactive_chat',
       cooldownMinutes: Number(preset.cooldownMinutes) || 360,
+      checkIntervalMinutes: snapToUnifiedFrequency(preset.checkIntervalMinutes ?? 0),
+      maxAutoRunsPerDay: clampMaxAutoRunsPerDay(preset.maxAutoRunsPerDay ?? 10),
+      fullAutonomy: Boolean(preset.fullAutonomy),
     };
     renderDrawer();
     const titleInput = drawerHostEl?.querySelector('[data-ibx-ca="title"]');
@@ -3432,27 +3741,45 @@ export function renderView(hostEl, ctx = {}) {
   function validateConcernDraft(draft) {
     const title = String(draft?.title || '').trim();
     const criteria = String(draft?.criteria || '').trim();
-    const sources = Array.isArray(draft?.sources) ? draft.sources.filter(Boolean) : [];
+    const rawSources = Array.isArray(draft?.sources) ? draft.sources.filter(Boolean) : [];
+    const sources = rawSources.length ? rawSources : [...DEFAULT_CONCERN_SOURCES];
     const priority = ['high', 'normal', 'low'].includes(draft?.priority) ? draft.priority : 'normal';
-    const notifyLevel = ['proactive_chat', 'digest_only', 'proposal'].includes(draft?.notifyLevel)
+    const notifyLevel = ['proactive_chat', 'digest_only', 'proposal', 'auto_execute'].includes(draft?.notifyLevel)
       ? draft.notifyLevel
       : 'proactive_chat';
     const cooldownMinutes = Math.round(Number(draft?.cooldownMinutes ?? 360));
+    const checkIntervalMinutes = snapToUnifiedFrequency(draft?.checkIntervalMinutes ?? 0);
+    const rawMaxAuto = Number(draft?.maxAutoRunsPerDay ?? 10);
 
     if (title.length < 2 || title.length > 60) {
       return { error: '请输入 2–60 字的规则标题' };
     }
-    if (criteria.length < 5 || criteria.length > 500) {
-      return { error: '请输入 5–500 字的匹配规则或关键词说明' };
-    }
-    if (!sources.length) {
-      return { error: '请至少选择一个关联来源' };
+    if (criteria.length < 5 || criteria.length > 2500) {
+      return { error: '请输入 5–2500 字的动态行为描述或匹配规则（支持 Markdown）' };
     }
     if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 30 || cooldownMinutes > 10080) {
       return { error: '冷却时间须在 30 分钟至 7 天之间' };
     }
+    if (
+      notifyLevel === 'auto_execute' &&
+      (!Number.isFinite(rawMaxAuto) || !Number.isInteger(rawMaxAuto) || rawMaxAuto < 1 || rawMaxAuto > 50)
+    ) {
+      return { error: '每日免审上限须为 1 至 50 的整数' };
+    }
+    const maxAutoRunsPerDay = clampMaxAutoRunsPerDay(rawMaxAuto);
+    const fullAutonomy = notifyLevel === 'auto_execute' ? Boolean(draft?.fullAutonomy) : false;
     return {
-      value: { title, criteria, sources, priority, notifyLevel, cooldownMinutes },
+      value: {
+        title,
+        criteria,
+        sources,
+        priority,
+        notifyLevel,
+        cooldownMinutes,
+        checkIntervalMinutes,
+        maxAutoRunsPerDay,
+        fullAutonomy,
+      },
     };
   }
 
@@ -3502,10 +3829,16 @@ export function renderView(hostEl, ctx = {}) {
     state.drawerEditDraft = {
       title: target.title,
       criteria: target.criteria,
-      sources: Array.isArray(target.sources) ? [...target.sources] : [],
+      sources:
+        Array.isArray(target.sources) && target.sources.length
+          ? [...target.sources]
+          : [...DEFAULT_CONCERN_SOURCES],
       priority: target.priority || 'normal',
       notifyLevel: target.notifyLevel || 'digest_only',
       cooldownMinutes: Number(target.cooldownMinutes) || 360,
+      checkIntervalMinutes: snapToUnifiedFrequency(target.checkIntervalMinutes ?? 0),
+      maxAutoRunsPerDay: clampMaxAutoRunsPerDay(target.maxAutoRunsPerDay ?? 10),
+      fullAutonomy: Boolean(target.fullAutonomy),
     };
     renderDrawer();
     const titleInput = drawerHostEl?.querySelector('[data-ibx-ce="title"]');
@@ -3952,6 +4285,7 @@ export function renderView(hostEl, ctx = {}) {
         const blockReason = getCompleteBlockReason(item);
         const srcMeta = resolveSourceBadge(item);
         const hasRunningInv = item.investigations.some((inv) => inv.state === 'running');
+        const autoReceiptMeta = resolveAutoReceiptMeta(item.autoReceipt);
         const relTime = fmtRelative(item.updatedAt || item.createdAt);
 
         const dotHtml = sessionBusy
@@ -4090,6 +4424,7 @@ export function renderView(hostEl, ctx = {}) {
                 <span class="ibx-src-badge ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
                 <span class="ibx-row-title" title="${esc(item.title)}">${esc(item.title)}</span>
                 <span class="ibx-row-chips">
+                  ${autoReceiptMeta ? `<span class="ibx-auto-pill is-micro ${esc(autoReceiptMeta.pillCls)}" title="${esc(autoReceiptMeta.title)}">${esc(autoReceiptMeta.pillText)}</span>` : ''}
                   ${taskChipHtml}
                   ${item.count > 1 ? `<span class="ibx-chip-micro is-dup" title="合并去重 ${esc(item.count)} 次">×${esc(item.count)}</span>` : ''}
                   ${hasRunningInv ? `<span class="ibx-chip-micro is-inv-run" title="子代理排查中">排查中</span>` : ''}
@@ -4178,7 +4513,7 @@ export function renderView(hostEl, ctx = {}) {
           content: '内容',
           criteria: '关注规则',
           sources: '关联来源',
-          notifyLevel: '触达方式',
+          notifyLevel: '处理权限',
         };
         payloadHtml = `
           <div class="ibx-proposal-payload">
@@ -4334,7 +4669,49 @@ export function renderView(hostEl, ctx = {}) {
       `;
     }
 
-    const itemsHtml = visibleMsgs
+    const orderedVisibleMsgs = (() => {
+      if (!Array.isArray(visibleMsgs) || visibleMsgs.length < 2) return visibleMsgs;
+      const agentIdx = new Map();
+      const guidedOwner = new Map();
+      for (let i = 0; i < visibleMsgs.length; i += 1) {
+        const msg = visibleMsgs[i];
+        if (!msg || !msg.id) continue;
+        if (msg.senderType === 'agent' || msg.role === 'assistant') {
+          agentIdx.set(msg.id, i);
+          if (Array.isArray(msg.meta?.guided_notes)) {
+            for (const g of msg.meta.guided_notes) {
+              const uid = String(g?.userMsgId || '').trim();
+              if (uid && !guidedOwner.has(uid)) guidedOwner.set(uid, msg.id);
+            }
+          }
+        }
+      }
+      if (!agentIdx.size) return visibleMsgs;
+      const moved = new Set();
+      const beforeAgent = new Map();
+      for (let i = 0; i < visibleMsgs.length; i += 1) {
+        const msg = visibleMsgs[i];
+        if (!msg || !(msg.senderType === 'user' || msg.role === 'user')) continue;
+        const targetId =
+          String(msg.meta?.steeringTargetMsgId || '').trim() ||
+          (msg.id ? guidedOwner.get(msg.id) || '' : '');
+        if (!targetId || !agentIdx.has(targetId) || i <= agentIdx.get(targetId)) continue;
+        moved.add(i);
+        if (!beforeAgent.has(targetId)) beforeAgent.set(targetId, []);
+        beforeAgent.get(targetId).push(msg);
+      }
+      if (!moved.size) return visibleMsgs;
+      const out = [];
+      for (let i = 0; i < visibleMsgs.length; i += 1) {
+        if (moved.has(i)) continue;
+        const msg = visibleMsgs[i];
+        if (msg?.id && beforeAgent.has(msg.id)) out.push(...beforeAgent.get(msg.id));
+        out.push(msg);
+      }
+      return out;
+    })();
+
+    const itemsHtml = orderedVisibleMsgs
       .map((m) => {
         const isUser = m.senderType === 'user' || m.role === 'user';
         if (isUser) {
@@ -4533,6 +4910,8 @@ export function renderView(hostEl, ctx = {}) {
     const optimisticPrompt = state.optimisticAskPrompt.get(item.key) || '';
 
     const mailDetail = isMail ? extractMailDetail(item) : null;
+    const autoReceiptMeta = resolveAutoReceiptMeta(item.autoReceipt);
+    const autoReceiptCardHtml = item.autoReceipt ? renderAutoReceiptCardHtml(item.autoReceipt) : '';
 
     /* ---- 1. Top Fixed Toolbar & Optional Task Tracking Banner ---- */
     const toolbarHtml = isMail
@@ -4958,6 +5337,7 @@ export function renderView(hostEl, ctx = {}) {
             <h3 class="ibx-mail-subject">${esc(mailDetail.subject)}</h3>
             <div class="ibx-mail-subject-pills">
               <span class="ibx-src-badge src-gmail">邮件</span>
+              ${autoReceiptMeta ? `<span class="ibx-auto-pill ${esc(autoReceiptMeta.pillCls)}" title="${esc(autoReceiptMeta.title)}">${esc(autoReceiptMeta.pillText)}</span>` : ''}
               ${stateBadge}
               ${mailDetail.reason ? `<span class="ibx-pill is-indigo" title="命中关注规则">${ico('sparkles', 10)} ${esc(mailDetail.reason)}</span>` : ''}
             </div>
@@ -4974,6 +5354,8 @@ export function renderView(hostEl, ctx = {}) {
               ${mailDetail.receivedAt ? `<span class="ibx-mail-time-exact">${esc(mailDetail.receivedAt)}</span>` : ''}
             </div>
           </div>
+
+          ${autoReceiptCardHtml}
 
           <div class="ibx-summary-callout">
             <div class="ibx-summary-callout-label">${ico('sparkles', 12)} <span>发生了什么</span></div>
@@ -5011,6 +5393,7 @@ export function renderView(hostEl, ctx = {}) {
                 ${esc(triage.label)}
               </span>
               <span class="ibx-src-badge ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
+              ${autoReceiptMeta ? `<span class="ibx-auto-pill ${esc(autoReceiptMeta.pillCls)}" title="${esc(autoReceiptMeta.title)}">${esc(autoReceiptMeta.pillText)}</span>` : ''}
               ${kindLabel && kindLabel !== srcMeta.label ? `<span class="ibx-pill">${esc(kindLabel)}</span>` : ''}
               ${item.count > 1 ? `<span class="ibx-pill is-warn">合并 ×${esc(item.count)}</span>` : ''}
               ${stateBadge}
@@ -5024,6 +5407,8 @@ export function renderView(hostEl, ctx = {}) {
             <h3 class="ibx-hero-title">${esc(heroTitle)}</h3>
             ${item.dotReport?.subtitle ? `<div class="ibx-hero-sub">${esc(item.dotReport.subtitle)}</div>` : ''}
           </div>
+
+          ${autoReceiptCardHtml}
 
           ${
             summaryText
@@ -5412,11 +5797,6 @@ export function renderView(hostEl, ctx = {}) {
   function renderConcernFormHtml({ mode, draft, error = '', saving = false, concernId = '' }) {
     const isEdit = mode === 'edit';
     const attrField = isEdit ? 'data-ibx-ce' : 'data-ibx-ca';
-    const attrSrc = isEdit ? 'data-ibx-ce-src' : 'data-ibx-ca-src';
-    const curSources = Array.isArray(draft?.sources) ? draft.sources : [];
-    const sourceChoices = curSources.includes('chat')
-      ? [...CONCERN_SOURCES, { key: 'chat', label: '小黑对话' }]
-      : CONCERN_SOURCES;
     const curCooldown = Math.round(Number(draft?.cooldownMinutes ?? 360)) || 360;
     const hasCooldownPreset = CONCERN_COOLDOWN_OPTIONS.some((opt) => opt.value === curCooldown);
     const cooldownOptions = hasCooldownPreset
@@ -5427,7 +5807,7 @@ export function renderView(hostEl, ctx = {}) {
       <div class="ibx-concern-form${isEdit ? ' is-edit-mode' : ' is-add-mode'}">
         <div class="ibx-field">
           <label class="ibx-label">
-            <span>规则标题</span>
+            <span>规则名称</span>
             <span class="ibx-label-hint">2–60 字</span>
           </label>
           <input
@@ -5442,48 +5822,110 @@ export function renderView(hostEl, ctx = {}) {
 
         <div class="ibx-field">
           <label class="ibx-label">
-            <span>匹配规则 / 关键词说明</span>
-            <span class="ibx-label-hint">5–500 字</span>
+            <span>动态行为规则（Markdown）</span>
+            <span class="ibx-label-hint">支持 Markdown · 5–2500 字</span>
           </label>
           <textarea
-            class="ibx-textarea ibx-textarea-sm"
-            rows="3"
+            class="ibx-textarea ibx-concern-criteria-textarea"
+            rows="7"
             ${attrField}="criteria"
-            placeholder="说明命中哪些关键词、发件人、域名或异常条件时提醒你…"
-            maxlength="500"
+            placeholder="支持 Markdown（### 标题、- 列表、**加粗**、\`代码\`），用自然语言说明要盯紧什么、忽略什么、遇到异常怎么提醒你…"
+            maxlength="2500"
           >${esc(draft?.criteria || '')}</textarea>
         </div>
 
         <div class="ibx-field">
           <label class="ibx-label">
-            <span>关联来源</span>
-            <span class="ibx-label-hint">至少选 1 个</span>
+            <span>触发频率</span>
+            <span class="ibx-label-hint">点选节奏，默认由小黑随事件自动触发</span>
           </label>
-          <div class="ibx-chip-group">
-            ${sourceChoices
-              .map((src) => {
-                const on = curSources.includes(src.key);
-                return `<button type="button" class="ibx-chip-toggle${on ? ' is-selected' : ''}" ${attrSrc}="${esc(src.key)}">${esc(src.label)}</button>`;
-              })
-              .join('')}
+          <div class="ibx-chip-group" role="radiogroup" aria-label="触发频率">
+            ${(() => {
+              const curFreq = snapToUnifiedFrequency(draft?.checkIntervalMinutes ?? 0);
+              return TRIGGER_FREQUENCY_OPTIONS
+                .map(
+                  (opt) => `
+                <button
+                  type="button"
+                  class="ibx-chip-toggle${curFreq === opt.value ? ' is-selected' : ''}"
+                  role="radio"
+                  aria-checked="${curFreq === opt.value ? 'true' : 'false'}"
+                  data-ibx-drawer-act="set-concern-freq"
+                  data-mode="${isEdit ? 'edit' : 'add'}"
+                  data-freq="${opt.value}"
+                >${esc(opt.label)}</button>
+              `
+                )
+                .join('');
+            })()}
           </div>
         </div>
 
-        <div class="ibx-grid-3">
+        <div class="ibx-field">
+          <label class="ibx-label">
+            <span>处理权限</span>
+            <span class="ibx-label-hint">点选触发后的执行级别</span>
+          </label>
+          <div class="ibx-chip-group" role="radiogroup" aria-label="处理权限">
+            ${CONCERN_NOTIFY_LEVELS.map((n) => {
+              const selected = (draft?.notifyLevel || 'proactive_chat') === n.key;
+              const isAuto = n.key === 'auto_execute';
+              return `
+                <button
+                  type="button"
+                  class="ibx-chip-toggle${selected ? ' is-selected' : ''}${isAuto ? ' is-auto' : ''}"
+                  role="radio"
+                  aria-checked="${selected ? 'true' : 'false'}"
+                  data-ibx-drawer-act="set-concern-notify"
+                  data-mode="${isEdit ? 'edit' : 'add'}"
+                  data-notify="${esc(n.key)}"
+                >${esc(n.label)}</button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <div class="ibx-autonomy-extra" data-ibx-autonomy-box="${isEdit ? 'edit' : 'add'}"${draft?.notifyLevel === 'auto_execute' ? '' : ' style="display:none;"'}>
+          <div class="ibx-autonomy-guardrail">
+            ${ico('shield', 13, 'ibx-autonomy-guardrail-ico')}
+            <span>${esc(AUTONOMY_GUARDRAIL_COPY)}</span>
+          </div>
+          <label class="ibx-full-autonomy-toggle${draft?.fullAutonomy ? ' is-checked' : ''}" data-ibx-full-auto-card="${isEdit ? 'edit' : 'add'}">
+            <span class="ibx-full-autonomy-head">
+              <input
+                type="checkbox"
+                class="ibx-full-autonomy-check"
+                ${attrField}="fullAutonomy"
+                ${draft?.fullAutonomy ? 'checked' : ''}
+              />
+              <span class="ibx-full-autonomy-title">${esc(FULL_AUTONOMY_LABEL)}</span>
+            </span>
+            <span class="ibx-full-autonomy-hint" data-ibx-full-auto-hint="${isEdit ? 'edit' : 'add'}">${esc(draft?.fullAutonomy ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF)}</span>
+          </label>
+          <div class="ibx-field">
+            <label class="ibx-label">
+              <span>每日免审上限</span>
+              <span class="ibx-label-hint">1–50 次/天 · 熔断保护</span>
+            </label>
+            <input
+              type="number"
+              class="ibx-input"
+              min="1"
+              max="50"
+              step="1"
+              ${attrField}="maxAutoRunsPerDay"
+              value="${esc(draft?.maxAutoRunsPerDay ?? 10)}"
+            />
+          </div>
+        </div>
+
+        <div class="ibx-grid-2">
           <div class="ibx-field">
             <label class="ibx-label">优先级</label>
             <select class="ibx-select" ${attrField}="priority">
               <option value="high"${draft?.priority === 'high' ? ' selected' : ''}>高优</option>
               <option value="normal"${(draft?.priority || 'normal') === 'normal' ? ' selected' : ''}>普通</option>
               <option value="low"${draft?.priority === 'low' ? ' selected' : ''}>低</option>
-            </select>
-          </div>
-          <div class="ibx-field">
-            <label class="ibx-label">触达级别</label>
-            <select class="ibx-select" ${attrField}="notifyLevel">
-              <option value="proactive_chat"${(draft?.notifyLevel || 'proactive_chat') === 'proactive_chat' ? ' selected' : ''}>主动提醒</option>
-              <option value="digest_only"${draft?.notifyLevel === 'digest_only' ? ' selected' : ''}>仅入收件箱</option>
-              <option value="proposal"${draft?.notifyLevel === 'proposal' ? ' selected' : ''}>生成确认建议</option>
             </select>
           </div>
           <div class="ibx-field">
@@ -5602,8 +6044,10 @@ export function renderView(hostEl, ctx = {}) {
                 `;
               }
 
+              const isAutoExecute = c.notifyLevel === 'auto_execute';
+              const isFullAuto = isAutoExecute && Boolean(c.fullAutonomy);
               return `
-                <div class="ibx-concern-card${c.enabled ? '' : ' is-paused'}" data-concern-id="${esc(c.id)}">
+                <div class="ibx-concern-card${c.enabled ? '' : ' is-paused'}${isAutoExecute ? ' is-auto-execute' : ''}${isFullAuto ? ' is-full-auto' : ''}" data-concern-id="${esc(c.id)}">
                   <div class="ibx-concern-top">
                     <div class="ibx-concern-head-left">
                       <span class="ibx-concern-title" title="${esc(c.title)}">${esc(c.title)}</span>
@@ -5615,18 +6059,20 @@ export function renderView(hostEl, ctx = {}) {
                     </label>
                   </div>
 
-                  ${c.criteria ? `<div class="ibx-concern-desc">${esc(c.criteria)}</div>` : ''}
+                  ${c.criteria ? `<div class="ibx-concern-desc ibx-md-body">${renderCriteriaMarkdownHtml(c.criteria)}</div>` : ''}
 
                   <div class="ibx-concern-foot">
                     <div class="ibx-concern-meta">
-                      ${c.sources
-                        .map((sk) => {
-                          const label = CONCERN_SOURCE_LABELS[sk] || SOURCE_META[sk]?.label || sk;
-                          const srcCls = SOURCE_META[sk]?.cls || '';
-                          return `<span class="ibx-src-badge ibx-concern-src ${esc(srcCls)}">${esc(label)}</span>`;
-                        })
-                        .join('')}
-                      <span class="ibx-pill ibx-pill-micro is-${esc(notifyMeta.tone)}">${esc(notifyMeta.label)}</span>
+                      <span class="ibx-pill ibx-pill-micro ${c.checkIntervalMinutes > 0 ? 'is-teal' : 'is-accent'}" title="触发频率">
+                        ${ico('clock', 10)} ${esc(formatTriggerFrequency(c.checkIntervalMinutes))}
+                      </span>
+                      ${
+                        isFullAuto
+                          ? `<span class="ibx-pill ibx-pill-micro is-full-auto" title="最高权限自主处理今日执行额度">✦ 最高权限自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                          : isAutoExecute
+                            ? `<span class="ibx-pill ibx-pill-micro is-auto" title="自主免审今日执行额度">✦ 免审自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                            : `<span class="ibx-pill ibx-pill-micro is-${esc(notifyMeta.tone)}">${esc(notifyMeta.label)}</span>`
+                      }
                       <span class="ibx-pill ibx-pill-micro">冷却 ${esc(formatCooldownShort(c.cooldownMinutes))}</span>
                     </div>
                     <div class="ibx-concern-actions">
@@ -5955,6 +6401,40 @@ export function renderView(hostEl, ctx = {}) {
         renderDrawer();
       } else if (act === 'confirm-del' && id) {
         removeConcern(id);
+      } else if (act === 'set-concern-freq') {
+        const mode = drawerBtn.getAttribute('data-mode') === 'edit' ? 'edit' : 'add';
+        const nextFreq = snapToUnifiedFrequency(drawerBtn.getAttribute('data-freq'));
+        syncAllDrawerDraftsFromDom();
+        const targetDraft = mode === 'edit' ? state.drawerEditDraft : state.drawerAddDraft;
+        if (targetDraft) {
+          targetDraft.checkIntervalMinutes = nextFreq;
+          drawerHostEl
+            ?.querySelectorAll(`[data-ibx-drawer-act="set-concern-freq"][data-mode="${mode}"]`)
+            .forEach((el) => {
+              const active = Math.round(Number(el.getAttribute('data-freq')) || 0) === nextFreq;
+              el.classList.toggle('is-selected', active);
+              el.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+        }
+      } else if (act === 'set-concern-notify') {
+        const mode = drawerBtn.getAttribute('data-mode') === 'edit' ? 'edit' : 'add';
+        const nextNotify = drawerBtn.getAttribute('data-notify');
+        if (nextNotify && CONCERN_NOTIFY_META[nextNotify]) {
+          syncAllDrawerDraftsFromDom();
+          const targetDraft = mode === 'edit' ? state.drawerEditDraft : state.drawerAddDraft;
+          if (targetDraft) {
+            targetDraft.notifyLevel = nextNotify;
+            drawerHostEl
+              ?.querySelectorAll(`[data-ibx-drawer-act="set-concern-notify"][data-mode="${mode}"]`)
+              .forEach((el) => {
+                const active = el.getAttribute('data-notify') === nextNotify;
+                el.classList.toggle('is-selected', active);
+                el.setAttribute('aria-checked', active ? 'true' : 'false');
+              });
+            const box = drawerHostEl?.querySelector(`[data-ibx-autonomy-box="${mode}"]`);
+            if (box) box.style.display = nextNotify === 'auto_execute' ? '' : 'none';
+          }
+        }
       } else if (act === 'toggle-focus-note') {
         syncAllDrawerDraftsFromDom();
         state.drawerFocusNoteExpanded = !state.drawerFocusNoteExpanded;
@@ -6282,6 +6762,11 @@ export function renderView(hostEl, ctx = {}) {
             ctx.navigate(curItem.panelRoute.view, curItem.panelRoute.params || {});
           }
           break;
+        case 'open-receipt-room': {
+          const roomId = String(actBtn.getAttribute('data-ibx-room') || curItem?.autoReceipt?.roomId || '').trim();
+          if (roomId) openChatRoom(roomId);
+          break;
+        }
         case 'investigate':
           if (state.selectedKey) investigateItem(state.selectedKey);
           break;
@@ -6375,11 +6860,27 @@ export function renderView(hostEl, ctx = {}) {
 
     if (target.matches('[data-ibx-ca]')) {
       syncConcernAddDraftFromDom();
+      if (target.matches('[data-ibx-ca="fullAutonomy"]')) {
+        const checked = Boolean(target.checked);
+        state.drawerAddDraft.fullAutonomy = checked;
+        const card = drawerHostEl?.querySelector('[data-ibx-full-auto-card="add"]');
+        if (card) card.classList.toggle('is-checked', checked);
+        const hint = drawerHostEl?.querySelector('[data-ibx-full-auto-hint="add"]');
+        if (hint) hint.textContent = checked ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF;
+      }
       return;
     }
 
     if (target.matches('[data-ibx-ce]')) {
       syncConcernEditDraftFromDom();
+      if (target.matches('[data-ibx-ce="fullAutonomy"]')) {
+        const checked = Boolean(target.checked);
+        if (state.drawerEditDraft) state.drawerEditDraft.fullAutonomy = checked;
+        const card = drawerHostEl?.querySelector('[data-ibx-full-auto-card="edit"]');
+        if (card) card.classList.toggle('is-checked', checked);
+        const hint = drawerHostEl?.querySelector('[data-ibx-full-auto-hint="edit"]');
+        if (hint) hint.textContent = checked ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF;
+      }
     }
   }
 
