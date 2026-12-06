@@ -47,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v65';
+} from './views/agent-chat.js?v=20261206v66';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -80,6 +80,8 @@ const SUN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const MOON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 const CHEVRON_SVG = `<svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 const SCHED_ICON_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6"/><path d="M9 2h6"/><path d="M19.5 6.5L21 5"/></svg>`;
+const INBOX_ICON_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`;
+const CHIEF_INBOX_ROOM_ID = 'room-chief-inbox';
 const MODE_CHAT_SVG = `<svg class="mode-btn-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M12 7.5v2M11 8.5h2M9 13h6"/></svg>`;
 const MODE_WORK_SVG = `<svg class="mode-btn-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/></svg>`;
 const FOOT_ARTIFACTS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`;
@@ -260,7 +262,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v65'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v66'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v62'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v62'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261206v62'),
@@ -604,9 +606,22 @@ function getSidebarSessionTitle(room, roleObj = null) {
   return nm || '新对话';
 }
 
+function isInboxRoom(room) {
+  return Boolean(room && (room.id === CHIEF_INBOX_ROOM_ID || room.isInbox || room.origin === 'inbox'));
+}
+
+function isInboxCurrentlyActive(state = store.get()) {
+  if (state.currentView !== 'agent-chat') return false;
+  if (state.activeChannelId === CHIEF_INBOX_ROOM_ID) return true;
+  const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
+  return isInboxRoom(activeRm);
+}
+
 function getActiveAssistantSessions(state = store.get()) {
   return sortSidebarSessions(
-    getEffectiveChannelsList(state).filter((r) => isAssistantRoom(r) && !isSubagentRoom(r) && !r.archived)
+    getEffectiveChannelsList(state).filter(
+      (r) => isAssistantRoom(r) && !isInboxRoom(r) && !isSubagentRoom(r) && !r.archived
+    )
   );
 }
 
@@ -624,13 +639,13 @@ function getActiveDmSessionsForRole(roleId, state = store.get()) {
 
 function isAssistantCurrentlyActive(state = store.get()) {
   if (state.currentView !== 'agent-chat') return false;
+  if (isInboxCurrentlyActive(state)) return false;
   const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
   return (
     state.activeChannelId === ASSISTANT_ROOM_ID ||
-    state.activeChannelId === 'room-chief-inbox' ||
     !state.activeChannelId ||
     String(state.activeChannelId || '').startsWith('room-chief-s-') ||
-    isAssistantRoom(activeRm)
+    (isAssistantRoom(activeRm) && !isInboxRoom(activeRm))
   );
 }
 
@@ -837,7 +852,9 @@ async function handleArchiveSidebarSession(sessionId) {
 
     if (wasActive && (isAsst || isDm)) {
       const remaining = isAsst
-        ? sortSidebarSessions(nextRooms.filter((r) => isAssistantRoom(r) && !r.archived && r.id !== cleanId))
+        ? sortSidebarSessions(
+            nextRooms.filter((r) => isAssistantRoom(r) && !isInboxRoom(r) && !r.archived && r.id !== cleanId)
+          )
         : sortSidebarSessions(
             nextRooms.filter(
               (r) =>
@@ -1295,7 +1312,7 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
           await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
           const curState = store.get();
           const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== roomId);
-          const fallbackId = nextRooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
+          const fallbackId = nextRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r))?.id || ASSISTANT_ROOM_ID;
           store.set({
             channelsList: nextRooms,
             activeChannelId: fallbackId,
@@ -1565,6 +1582,47 @@ function applyNotifPayload(res) {
   }
 }
 
+function syncSidebarInboxBadge(state = store.get()) {
+  const inboxNavBtn = document.getElementById('navChatInbox');
+  const inboxBadgeEl = document.getElementById('sidebarInboxBadge');
+  if (!inboxNavBtn && !inboxBadgeEl) return;
+
+  const isInboxActive = isInboxCurrentlyActive(state);
+  const rooms = getEffectiveChannelsList(state);
+  const inboxRoom = rooms.find((r) => isInboxRoom(r));
+  const roomUnread = isInboxActive ? 0 : Math.max(0, Number(inboxRoom?.unreadCount || 0));
+  const pendingNotifs = Math.max(0, Number(notifItems.length || 0));
+  const unreadNotifs = Math.max(0, Number(notifUnreadCount || 0));
+  const pendingCount = Math.max(roomUnread, pendingNotifs, unreadNotifs, Math.max(0, Number(notifBadgeCount || 0)));
+  const urgentCount = Math.max(
+    0,
+    Number(notifUnreadActionRequiredCount || 0),
+    Number(notifActionRequiredCount || 0)
+  );
+
+  if (inboxNavBtn) {
+    inboxNavBtn.classList.toggle('active', isInboxActive);
+    inboxNavBtn.classList.toggle('has-unread', pendingCount > 0);
+    inboxNavBtn.classList.toggle('has-urgent', urgentCount > 0);
+    inboxNavBtn.title =
+      pendingCount > 0
+        ? `收件箱 · ${pendingCount} 条待处理/未读动态${urgentCount > 0 ? `（含 ${urgentCount} 条高危）` : ''}`
+        : '收件箱 · 动态与告警流';
+  }
+  if (inboxBadgeEl) {
+    if (pendingCount > 0) {
+      inboxBadgeEl.textContent = formatUnreadBadge(pendingCount);
+      inboxBadgeEl.title = `${pendingCount} 条待处理或未读动态`;
+      inboxBadgeEl.classList.toggle('is-urgent', urgentCount > 0);
+      inboxBadgeEl.style.display = 'inline-flex';
+    } else {
+      inboxBadgeEl.textContent = '';
+      inboxBadgeEl.classList.remove('is-urgent');
+      inboxBadgeEl.style.display = 'none';
+    }
+  }
+}
+
 function syncTopbarNotifBadge() {
   const btn = document.getElementById('btnTopbarNotif');
   const badge = document.getElementById('topbarNotifBadge');
@@ -1595,6 +1653,7 @@ function syncTopbarNotifBadge() {
       badge.classList.remove('is-urgent');
     }
   }
+  syncSidebarInboxBadge();
 }
 
 function renderTopbarNotifCardHtml(item, { resolved = false } = {}) {
@@ -2293,7 +2352,7 @@ function bindSidebarChannelsEvents(host) {
         const curState = store.get();
         const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== dmRoomId);
         const needSwitch = curState.activeChannelId === dmRoomId;
-        const fallbackId = nextRooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
+        const fallbackId = nextRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r))?.id || ASSISTANT_ROOM_ID;
         store.set({
           channelsList: nextRooms,
           ...(needSwitch ? { activeChannelId: fallbackId } : {}),
@@ -3540,6 +3599,13 @@ function openCommandPalette() {
       run: () => handleSelectChannelFromShell(ASSISTANT_ROOM_ID, { focusComposer: true }),
     },
     {
+      id: 'act:chief-inbox',
+      title: '前往 收件箱 · 动态与告警流',
+      sub: '集中处理小黑主动巡检、告警通知与早安补送',
+      tag: 'Inbox',
+      run: () => handleSelectChannelFromShell(CHIEF_INBOX_ROOM_ID, { focusComposer: false, explicitSession: true }),
+    },
+    {
       id: 'act:assistant-drawer',
       title: '唤醒 / 聚焦 AI 助理 · 小黑 (Ctrl+J)',
       sub: '在 Panel 页面滑出右侧悬浮助理边栏，或在 Chat 页面聚焦主助理',
@@ -3805,6 +3871,13 @@ function resolveTopbarMeta(state) {
   if (state.currentView === 'agent-chat') {
     const rooms = getEffectiveChannelsList(state);
     const activeRoom = rooms.find((r) => r.id === state.activeChannelId);
+    if (state.activeChannelId === CHIEF_INBOX_ROOM_ID || isInboxRoom(activeRoom)) {
+      return {
+        groupTitle: 'Chat',
+        label: '收件箱',
+        desc: '动态与告警流',
+      };
+    }
     if (!activeRoom || isAssistantRoom(activeRoom)) {
       return {
         groupTitle: 'Chat',
@@ -3833,14 +3906,8 @@ function buildShellHtml(state) {
   const isDark = getTheme() === 'dark';
   const isAiSpace = state.navSpace === 'ai';
   const ctxEnabled = Boolean(state.copilotContextAware);
-  const activeRoomForShell = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
-  const isAssistantActive =
-    state.currentView === 'agent-chat' &&
-    (state.activeChannelId === ASSISTANT_ROOM_ID ||
-      state.activeChannelId === 'room-chief-inbox' ||
-      !state.activeChannelId ||
-      String(state.activeChannelId || '').startsWith('room-chief-s-') ||
-      isAssistantRoom(activeRoomForShell));
+  const isInboxActive = isInboxCurrentlyActive(state);
+  const isAssistantActive = isAssistantCurrentlyActive(state);
 
   return `
     <div class="app-shell ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''}" id="appShell">
@@ -3928,6 +3995,17 @@ function buildShellHtml(state) {
                 <span class="nav-badge" id="sidebarAssistantBadge" style="display:none;"></span>
                 <span class="chat-sb-unread mono" id="sidebarAssistantUnread" style="display:none;"></span>
                 <span class="chat-hero-cue" id="sidebarAssistantCue" aria-hidden="true">${SPARKLE_HERO_SVG}</span>
+              </button>
+
+              <button
+                type="button"
+                class="chat-sb-nav-item chat-sb-inbox-item ${isInboxActive ? 'active' : ''}"
+                id="navChatInbox"
+                title="收件箱 · 动态与告警流"
+              >
+                <span class="chat-sb-nav-ic" aria-hidden="true">${INBOX_ICON_SVG}</span>
+                <span class="chat-sb-nav-label">收件箱</span>
+                <span class="chat-sb-inbox-badge mono" id="sidebarInboxBadge" style="display:none;"></span>
               </button>
 
               <button
@@ -4271,6 +4349,7 @@ function updateShellChrome(state) {
   if (asstNavBtn) {
     asstNavBtn.classList.toggle('active', isAsstActive);
   }
+  syncSidebarInboxBadge(state);
 
   const asstBadge = document.getElementById('sidebarAssistantBadge');
   const asstUnreadEl = document.getElementById('sidebarAssistantUnread');
@@ -4562,6 +4641,13 @@ function mountShell(state) {
         })
       );
     }
+  });
+
+  document.getElementById('navChatInbox')?.addEventListener('click', () => {
+    handleSelectChannelFromShell(CHIEF_INBOX_ROOM_ID, {
+      focusComposer: false,
+      explicitSession: true,
+    });
   });
 
   document.getElementById('btnSidebarNewChannel')?.addEventListener('click', () => {

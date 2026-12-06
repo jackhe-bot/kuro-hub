@@ -8565,7 +8565,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ? `<button type="button" class="ac-sess-sub-fold" data-toggle-sub-tree="${esc(s.id)}" aria-expanded="${String(subsExpanded)}" title="${subsExpanded ? '收起子代理' : `展开 ${subs.length} 个子代理`}">${subsExpanded ? '▾' : '▸'}</button>`
               : ''
           }
-          <button type="button" class="ac-sess-row-main ${hasSubs ? 'has-fold' : ''}" data-select-session="${esc(s.id)}" title="${esc(title)}">
+          <button type="button" class="ac-sess-row-main ${hasSubs ? 'has-fold' : ''}" data-select-session="${esc(s.id)}" title="${esc([title, rawPreview ? rawPreview.slice(0, 60) : ''].filter(Boolean).join(' · '))}">
             <div class="ac-sess-row-top">
               ${statusIconHtml}
               <span class="ac-sess-row-title">${esc(title)}</span>
@@ -8576,10 +8576,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   : ''
               }
               <span class="ac-sess-row-time mono">${esc(timeBadgeText)}</span>
-            </div>
-            <div class="ac-sess-row-sub">
-              <span class="ac-sess-row-preview">${esc(rawPreview || (msgCnt > 0 ? `${msgCnt} 条消息` : '空白对话'))}</span>
-              ${msgCnt > 0 ? `<span class="ac-sess-row-cnt mono">${msgCnt}</span>` : ''}
             </div>
           </button>
           <div class="ac-sess-row-actions">
