@@ -4546,6 +4546,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     runningAlertSessionIds.delete(roomId);
+    const patchFinishedRoom = (r) =>
+      r && r.id === roomId
+        ? {
+            ...r,
+            runningCount: 0,
+            lastMessageStatus: status,
+            updatedAt: new Date().toISOString(),
+          }
+        : r;
+    rooms = rooms.map(patchFinishedRoom);
+    sessionPopData = {
+      ...sessionPopData,
+      sessions: (sessionPopData.sessions || []).map(patchFinishedRoom),
+      active: (sessionPopData.active || []).map(patchFinishedRoom),
+      archived: (sessionPopData.archived || []).map(patchFinishedRoom),
+    };
 
     const targetRoom =
       rooms.find((r) => r.id === roomId) ||
@@ -4556,7 +4572,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     if (isOtherRoom) {
       completedAlertSessionIds.add(roomId);
-      syncSessionPopoverInPlace();
       if (targetRoom) {
         showSessionCompletionBanner(targetRoom, status);
       }
@@ -4567,6 +4582,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         document.title = `${status === 'failed' ? '⚠️ 执行异常' : '✓ 回复已完成'} · ${origDocTitle || 'Kuro Hub'}`;
       }
     }
+    syncSessionPopoverInPlace();
 
     if (isTabHidden && typeof Notification !== 'undefined' && Notification.permission === 'granted' && targetRoom) {
       try {
@@ -6251,6 +6267,44 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
         messages = nextMsgs;
         activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
+        const liveRunningCnt = nextMsgs.filter(
+          (m) => m && m.senderType === 'agent' && (m.status === 'running' || m.status === 'queued')
+        ).length;
+        const livePendingApprovalCnt = nextMsgs.filter(
+          (m) => m && m.senderType === 'agent' && (m.status === 'approval_required' || m.status === 'waiting_approval')
+        ).length;
+        const liveNonDividerCnt = nextMsgs.filter((m) => m && m.senderType !== 'divider').length;
+        let lastNonDiv = null;
+        for (let idx = nextMsgs.length - 1; idx >= 0; idx -= 1) {
+          if (nextMsgs[idx] && nextMsgs[idx].senderType !== 'divider') {
+            lastNonDiv = nextMsgs[idx];
+            break;
+          }
+        }
+        if (liveRunningCnt === 0) {
+          runningAlertSessionIds.delete(reqRoomId);
+        } else if (!getSubagentById(reqRoomId)) {
+          runningAlertSessionIds.add(reqRoomId);
+        }
+        const syncActiveStats = (r) =>
+          r && r.id === reqRoomId
+            ? {
+                ...r,
+                runningCount: liveRunningCnt,
+                pendingApprovalCount: livePendingApprovalCnt,
+                messageCount: Math.max(liveNonDividerCnt, Number(data?.room?.messageCount || 0)),
+                ...(lastNonDiv?.content ? { lastMessagePreview: String(lastNonDiv.content).slice(0, 120) } : {}),
+                ...(lastNonDiv?.status ? { lastMessageStatus: lastNonDiv.status } : {}),
+              }
+            : r;
+        rooms = rooms.map(syncActiveStats);
+        sessionPopData = {
+          ...sessionPopData,
+          sessions: (sessionPopData.sessions || []).map(syncActiveStats),
+          active: (sessionPopData.active || []).map(syncActiveStats),
+          archived: (sessionPopData.archived || []).map(syncActiveStats),
+        };
+        syncSessionPopoverInPlace();
         contextStats = data.contextStats || null;
         artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
         if (Array.isArray(data.todos)) {
@@ -24816,23 +24870,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       finishStreamRevealNow(ev.messageId);
     }
 
-    if (ev.type === 'message_updated' && ev.roomId && evStatusLower === 'cancelled') {
-      if (runningAlertSessionIds.delete(ev.roomId)) {
+    if (ev.type === 'message_updated' && ev.roomId && isTerminalMsgStatus) {
+      const wasRunning = runningAlertSessionIds.delete(ev.roomId);
+      const zeroRunning = (r) =>
+        r && r.id === ev.roomId ? { ...r, runningCount: 0, lastMessageStatus: evStatusLower } : r;
+      rooms = rooms.map(zeroRunning);
+      sessionPopData = {
+        ...sessionPopData,
+        sessions: (sessionPopData.sessions || []).map(zeroRunning),
+        active: (sessionPopData.active || []).map(zeroRunning),
+        archived: (sessionPopData.archived || []).map(zeroRunning),
+      };
+      if (evStatusLower === 'completed' || evStatusLower === 'failed' || evStatusLower === 'error') {
+        if (!getSubagentById(ev.roomId)) {
+          handleSessionCompletionSignal({
+            roomId: ev.roomId,
+            messageId: ev.messageId,
+            status: evStatusLower === 'error' ? 'failed' : evStatusLower,
+          });
+          if (ev.roomId !== activeRoomId) {
+            fetchSessionsForCurrentGroup({ silent: true });
+          }
+        }
+      } else if (wasRunning) {
         syncSessionPopoverInPlace();
       }
-    }
-
-    if (ev.type === 'message_updated' && ev.roomId && (ev.status === 'completed' || ev.status === 'failed')) {
-      if (!getSubagentById(ev.roomId)) {
-        handleSessionCompletionSignal({
-          roomId: ev.roomId,
-          messageId: ev.messageId,
-          status: ev.status,
-        });
-        if (ev.roomId !== activeRoomId) {
-          fetchSessionsForCurrentGroup({ silent: true });
-        }
-      }
+      syncSessionPopoverInPlace();
     }
 
     if (
