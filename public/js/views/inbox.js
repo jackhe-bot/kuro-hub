@@ -36,6 +36,29 @@ const SSE_REFRESH_EVENTS = new Set([
   'proactive_updated',
 ]);
 
+const LINKED_ROOM_SSE_EVENTS = new Set([
+  'message_created',
+  'message_updated',
+  'message_delta',
+  'message_handoff',
+  'room_updated',
+]);
+
+const LINKED_ROOM_POLL_INTERVAL_MS = 2500;
+const LINKED_ROOM_STALE_MS = 12000;
+
+const LINKED_ROLE_LABELS = {
+  chief: '小黑',
+  assistant: '小黑',
+  developer: '开发专家',
+  devops: '运维专家',
+  security: '安全专家',
+  researcher: '调研专家',
+  reviewer: '审核专家',
+  planner: '规划专家',
+  writer: '文案专家',
+};
+
 const VIEW_TABS = [
   { key: 'all', label: '全部收件', countKey: 'all' },
   { key: 'unread', label: '未读', countKey: 'unread', hot: true },
@@ -521,6 +544,61 @@ function stripPlainText(raw) {
     .replace(/[#*`>_~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function shortModelLabel(rawModel) {
+  const clean = String(rawModel || '').trim();
+  if (!clean) return '';
+  const parts = clean.split('/');
+  return parts[parts.length - 1] || clean;
+}
+
+function isPlaceholderRoomContent(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  return /^(?:正在(?:思考|处理|排查|执行|分析|生成|排队|等待|回复)[….\s]*|思考中[….\s]*|处理中[….\s]*)$/.test(s);
+}
+
+function isRoomMessageInFlight(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  return msg.status === 'queued' || msg.status === 'running';
+}
+
+function isRoomMessageFailed(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  return msg.status === 'failed' || msg.status === 'error' || msg.status === 'expired';
+}
+
+function extractLiveThinkingSnippet(msg) {
+  const thinking = String(msg?.thinkingText || msg?.meta?.thinkingText || '').trim();
+  if (thinking) {
+    const lines = thinking
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const tail = lines[lines.length - 1] || '';
+    if (tail) return tail.length > 96 ? `${tail.slice(0, 95)}…` : tail;
+  }
+  const traces = Array.isArray(msg?.traces) ? msg.traces : [];
+  for (let i = traces.length - 1; i >= 0; i -= 1) {
+    const t = traces[i];
+    if (!t || typeof t !== 'object') continue;
+    const text = String(t.summary || t.title || t.label || t.tool || t.step || t.message || '').trim();
+    if (text) return text.length > 96 ? `${text.slice(0, 95)}…` : text;
+  }
+  return '';
+}
+
+function resolveRoomRoleDisplay(msg) {
+  const roleId = String(msg?.roleId || '').trim().toLowerCase();
+  const senderName = String(msg?.senderName || '').trim();
+  const fallbackName = LINKED_ROLE_LABELS[roleId] || '小黑';
+  const name = senderName || fallbackName;
+  const isSpecialist = Boolean(roleId && roleId !== 'chief' && roleId !== 'assistant');
+  const charMatch = name.match(/[\p{L}\p{N}]/u);
+  const avatarChar = name === '小黑' ? '黑' : charMatch ? charMatch[0].toUpperCase() : '专';
+  const roleBadge = isSpecialist ? LINKED_ROLE_LABELS[roleId] || roleId : '';
+  return { name, isSpecialist, avatarChar, roleBadge };
 }
 
 function toMs(raw) {
@@ -1325,7 +1403,11 @@ function isEditableProposal(proposal) {
 export function renderView(hostEl, ctx = {}) {
   let destroyed = false;
   let sseDebounceTimer = null;
+  let linkedRoomPollTimer = null;
+  let linkedRoomSseDebounceTimer = null;
+  let linkedRoomDeltaRafId = null;
   let fetchSeq = 0;
+  const linkedRoomFetchSeq = new Map();
   let askImeComposing = false;
 
   const initialSplit = loadSavedSplitPct();
@@ -1378,9 +1460,17 @@ export function renderView(hostEl, ctx = {}) {
     askingKeys: new Set(),
     optimisticAskPrompt: new Map(),
     askDrafts: new Map(),
+    linkedRoomMessages: new Map(),
+    linkedRoomFetchedAt: new Map(),
+    linkedRoomErrors: new Map(),
+    linkedRoomLoading: new Set(),
+    sendingLinkedRoomKeys: new Set(),
+    retryingRoomMsgIds: new Set(),
+    optimisticRoomPrompt: new Map(),
     suggestCollapsedOverrides: new Map(),
     lastRenderedChatFootKey: null,
     lastRenderedChatFootAsking: false,
+    lastRenderedChatFootHasLinkedRoom: false,
     editingProposalId: null,
     proposalEditDraft: null,
     // Slide-over drawer state
@@ -1536,6 +1626,133 @@ export function renderView(hostEl, ctx = {}) {
   function getSelectedItem() {
     if (!state.selectedKey) return null;
     return state.items.find((it) => it.key === state.selectedKey) || null;
+  }
+
+  function getVisibleLinkedRoomMessages(roomId) {
+    if (!roomId || !state.linkedRoomMessages.has(roomId)) return [];
+    const list = state.linkedRoomMessages.get(roomId);
+    if (!Array.isArray(list)) return [];
+    return list.filter((m) => m && m.routeMode !== 'notification_brief' && m.senderType !== 'divider');
+  }
+
+  function hasLinkedRoomInFlight(roomId, item = null) {
+    if (!roomId) return false;
+    if (state.linkedRoomMessages.has(roomId)) {
+      const msgs = state.linkedRoomMessages.get(roomId);
+      if (Array.isArray(msgs) && msgs.some((m) => isRoomMessageInFlight(m))) {
+        return true;
+      }
+      return false;
+    }
+    return Boolean(item?.linkedSession?.roomId === roomId && item.linkedSession.isBusy);
+  }
+
+  function hasItemConversation(item) {
+    if (!item) return false;
+    const linkedRoomId = item.linkedSession?.roomId || '';
+    if (linkedRoomId) {
+      if (getVisibleLinkedRoomMessages(linkedRoomId).length > 0) return true;
+      if (state.linkedRoomLoading.has(linkedRoomId)) return true;
+      if (state.sendingLinkedRoomKeys.has(item.key)) return true;
+      if (state.optimisticRoomPrompt.has(linkedRoomId)) return true;
+    }
+    return (Array.isArray(item.thread) && item.thread.length > 0) || state.askingKeys.has(item.key);
+  }
+
+  function stopLinkedRoomPolling() {
+    if (linkedRoomPollTimer) {
+      clearInterval(linkedRoomPollTimer);
+      linkedRoomPollTimer = null;
+    }
+  }
+
+  function syncLinkedRoomPolling() {
+    if (destroyed) {
+      stopLinkedRoomPolling();
+      return;
+    }
+    const item = getSelectedItem();
+    const roomId = item?.linkedSession?.roomId || '';
+    const shouldPoll = Boolean(roomId && hasLinkedRoomInFlight(roomId, item));
+    if (!shouldPoll) {
+      stopLinkedRoomPolling();
+      return;
+    }
+    if (linkedRoomPollTimer) return;
+    linkedRoomPollTimer = setInterval(() => {
+      if (destroyed) {
+        stopLinkedRoomPolling();
+        return;
+      }
+      const cur = getSelectedItem();
+      const curRoomId = cur?.linkedSession?.roomId || '';
+      if (!curRoomId || !hasLinkedRoomInFlight(curRoomId, cur)) {
+        stopLinkedRoomPolling();
+        return;
+      }
+      loadLinkedRoomMessages(curRoomId, { silent: true, force: true });
+    }, LINKED_ROOM_POLL_INTERVAL_MS);
+  }
+
+  async function loadLinkedRoomMessages(
+    roomId,
+    { silent = false, force = false, scrollToBottom = false } = {}
+  ) {
+    const cleanRoomId = String(roomId || '').trim();
+    if (!cleanRoomId || destroyed) return;
+
+    const fetchedAt = state.linkedRoomFetchedAt.get(cleanRoomId) || 0;
+    const isFresh = state.linkedRoomMessages.has(cleanRoomId) && Date.now() - fetchedAt < LINKED_ROOM_STALE_MS;
+    if (!force && isFresh) {
+      syncLinkedRoomPolling();
+      return;
+    }
+
+    const seq = (linkedRoomFetchSeq.get(cleanRoomId) || 0) + 1;
+    linkedRoomFetchSeq.set(cleanRoomId, seq);
+
+    const prevMsgs = state.linkedRoomMessages.get(cleanRoomId);
+    const wasInFlight = Array.isArray(prevMsgs) && prevMsgs.some((m) => isRoomMessageInFlight(m));
+
+    if (!silent && !state.linkedRoomMessages.has(cleanRoomId)) {
+      state.linkedRoomLoading.add(cleanRoomId);
+      const cur = getSelectedItem();
+      if (cur?.linkedSession?.roomId === cleanRoomId && state.detailTab === 'chat') {
+        renderDetail({ preserveChatFootInput: true });
+      }
+    }
+
+    try {
+      const res = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}/messages`);
+      if (destroyed || linkedRoomFetchSeq.get(cleanRoomId) !== seq) return;
+
+      const messages = Array.isArray(res?.messages) ? res.messages : [];
+      state.linkedRoomMessages.set(cleanRoomId, messages);
+      state.linkedRoomFetchedAt.set(cleanRoomId, Date.now());
+      state.linkedRoomErrors.delete(cleanRoomId);
+      state.linkedRoomLoading.delete(cleanRoomId);
+
+      const nowInFlight = messages.some((m) => isRoomMessageInFlight(m));
+      const cur = getSelectedItem();
+      if (cur?.linkedSession?.roomId === cleanRoomId) {
+        renderDetail({ preserveChatFootInput: true, stickToBottom: scrollToBottom });
+      }
+      syncLinkedRoomPolling();
+
+      // When a linked session finishes running, refresh feed once so isBusy & canComplete update
+      if (wasInFlight && !nowInFlight) {
+        loadFeed({ silent: true });
+      }
+    } catch (err) {
+      if (destroyed || linkedRoomFetchSeq.get(cleanRoomId) !== seq) return;
+      state.linkedRoomLoading.delete(cleanRoomId);
+      state.linkedRoomErrors.set(cleanRoomId, err?.data?.error || err?.message || '加载追踪会话消息失败');
+      const cur = getSelectedItem();
+      if (cur?.linkedSession?.roomId === cleanRoomId && state.detailTab === 'chat') {
+        renderDetail({ preserveChatFootInput: true });
+      }
+      syncLinkedRoomPolling();
+    }
   }
 
   function ensureSelectionInCurrentView() {
@@ -1711,6 +1928,7 @@ export function renderView(hostEl, ctx = {}) {
     renderFilters();
     renderQueue();
     renderDetail({ forceChatFoot: true });
+    syncLinkedRoomPolling();
     if (scroll) scrollSelectedRowIntoView();
   }
 
@@ -1769,6 +1987,7 @@ export function renderView(hostEl, ctx = {}) {
       ensureSelectionInCurrentView();
       syncMobileDetailClass();
       renderAll({ preserveChatFootInput: true });
+      syncLinkedRoomPolling();
     } catch (err) {
       if (destroyed || seq !== fetchSeq) return;
       state.loading = false;
@@ -2109,6 +2328,99 @@ export function renderView(hostEl, ctx = {}) {
     }
   }
 
+  async function sendToLinkedRoom(itemKey, roomId, rawPrompt) {
+    const prompt = String(rawPrompt || '').trim();
+    const cleanRoomId = String(roomId || '').trim();
+    if (!itemKey || !cleanRoomId || !prompt || state.sendingLinkedRoomKeys.has(itemKey) || destroyed) return;
+
+    state.sendingLinkedRoomKeys.add(itemKey);
+    state.optimisticRoomPrompt.set(cleanRoomId, prompt);
+    state.askDrafts.set(itemKey, '');
+    if (state.selectedKey === itemKey) {
+      state.detailTab = 'chat';
+      state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
+    }
+    renderDetail({ forceChatFoot: true, stickToBottom: true });
+    scrollChatToBottom();
+
+    try {
+      await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}/messages`, {
+        content: prompt,
+        inFlightPolicy: 'auto',
+      });
+      if (destroyed) return;
+
+      state.items = state.items.map((it) => {
+        if (it.key !== itemKey || !it.linkedSession) return it;
+        return {
+          ...it,
+          status: 'in_progress',
+          taskState: 'in_progress',
+          linkedSession: {
+            ...it.linkedSession,
+            archived: false,
+            isBusy: true,
+            canComplete: false,
+            blockReason:
+              it.linkedSession.blockReason ||
+              '关联的总助理追踪会话仍有任务在执行或待审批，结束后才可标记完成',
+          },
+          canComplete: false,
+          completeBlockReason:
+            it.completeBlockReason ||
+            '关联的总助理追踪会话仍有任务在执行或待审批，结束后才可标记完成',
+        };
+      });
+      persistSwrCache();
+      state.optimisticRoomPrompt.delete(cleanRoomId);
+      await loadLinkedRoomMessages(cleanRoomId, { silent: true, force: true, scrollToBottom: true });
+      notifyGlobalInboxUpdated();
+    } catch (err) {
+      if (destroyed) return;
+      state.optimisticRoomPrompt.delete(cleanRoomId);
+      state.askDrafts.set(itemKey, prompt);
+      toast(`发送失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.sendingLinkedRoomKeys.delete(itemKey);
+      if (!destroyed) {
+        renderQueue();
+        renderDetail({ forceChatFoot: true });
+        syncLinkedRoomPolling();
+        if (state.selectedKey === itemKey && state.detailTab === 'chat') {
+          scrollChatToBottom();
+        }
+      }
+    }
+  }
+
+  async function retryLinkedRoomMessage(roomId, msgId) {
+    const cleanRoomId = String(roomId || '').trim();
+    const cleanMsgId = String(msgId || '').trim();
+    if (!cleanRoomId || !cleanMsgId || state.retryingRoomMsgIds.has(cleanMsgId) || destroyed) return;
+
+    state.retryingRoomMsgIds.add(cleanMsgId);
+    renderDetail({ preserveChatFootInput: true });
+
+    try {
+      await apiPost(
+        `/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}/messages/${encodeURIComponent(cleanMsgId)}/retry`,
+        {}
+      );
+      if (destroyed) return;
+      toast('已重新发起执行，实时进度同步中', 'ok', 2400);
+      await loadLinkedRoomMessages(cleanRoomId, { silent: true, force: true, scrollToBottom: true });
+      syncLinkedRoomPolling();
+    } catch (err) {
+      if (destroyed) return;
+      toast(`重试失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.retryingRoomMsgIds.delete(cleanMsgId);
+      if (!destroyed) {
+        renderDetail({ preserveChatFootInput: true });
+      }
+    }
+  }
+
   async function runSuggestedAction(itemKey, action) {
     if (!itemKey || !action || destroyed) return;
     if (action.mode === 'ask') {
@@ -2119,9 +2431,17 @@ export function renderView(hostEl, ctx = {}) {
     if (state.forkingKeys.has(itemKey) || state.executingActionMap.has(itemKey)) return;
     state.forkingKeys.add(itemKey);
     state.executingActionMap.set(itemKey, action.id);
+    if (state.viewTab === 'unread' && state.selectedKey === itemKey) {
+      state.justReadSelectedKey = itemKey;
+    }
+    if (state.selectedKey === itemKey) {
+      state.detailTab = 'chat';
+      state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
+    }
     renderQueue();
     renderDetail({ preserveChatFootInput: true });
 
+    let resolvedRoomId = '';
     try {
       // 1. Create or reuse linked tracking session & task (without injecting duplicate static user bubble)
       const forkRes = await apiPost(`/api/inbox/items/${encodeURIComponent(itemKey)}/fork`, {});
@@ -2132,6 +2452,7 @@ export function renderView(hostEl, ctx = {}) {
         loadFeed({ silent: true });
         return;
       }
+      resolvedRoomId = roomId;
 
       const baseLinked = forkRes?.linkedSession
         ? {
@@ -2146,7 +2467,28 @@ export function renderView(hostEl, ctx = {}) {
           }
         : { roomId, archived: false, isBusy: false, canComplete: true, blockReason: '' };
 
-      // 2. Immediately send the real prompt into the room so 小黑 begins executing right away
+      // Show optimistic in-place progress immediately while dispatching prompt to linked room
+      state.optimisticRoomPrompt.set(roomId, action.prompt);
+      state.items = state.items.map((it) =>
+        it.key === itemKey
+          ? {
+              ...it,
+              status: 'in_progress',
+              unread: false,
+              taskState: 'in_progress',
+              linkedSession: { ...baseLinked, roomId, archived: false },
+            }
+          : it
+      );
+      if (state.selectedKey === itemKey) {
+        state.detailTab = 'chat';
+        state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
+      }
+      renderQueue();
+      renderDetail({ forceChatFoot: true, stickToBottom: true });
+      scrollChatToBottom();
+
+      // 2. Immediately send the real prompt into the room so 小黑 begins executing right away (in-place!)
       let sentOk = false;
       let sendErrMsg = '';
       try {
@@ -2156,7 +2498,7 @@ export function renderView(hostEl, ctx = {}) {
         });
         sentOk = true;
       } catch (msgErr) {
-        sendErrMsg = msgErr?.data?.error || msgErr?.message || '请进入后手动发送';
+        sendErrMsg = msgErr?.data?.error || msgErr?.message || '请在下方重试发送';
       }
       if (destroyed) return;
 
@@ -2193,21 +2535,31 @@ export function renderView(hostEl, ctx = {}) {
       persistSwrCache();
       notifyGlobalInboxUpdated();
 
-      if (sentOk) {
-        toast(`已启动任务「${action.title}」，正在进入小黑会话…`, 'ok');
-      } else {
-        toast(`已开启小黑会话，但自动发送指令失败（${sendErrMsg}），请进入后手动发送`, 'warn', 4200);
+      state.optimisticRoomPrompt.delete(roomId);
+      if (state.selectedKey === itemKey) {
+        state.detailTab = 'chat';
+        state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
       }
-      openChatRoom(roomId);
+
+      if (sentOk) {
+        toast(`已在当前页启动「${action.title}」，实时进度同步中（点右上角可全屏查看）`, 'ok', 3400);
+      } else {
+        toast(`已在当前页开启追踪会话，但自动发送指令失败（${sendErrMsg}），可在下方继续发送`, 'warn', 4200);
+      }
+
+      await loadLinkedRoomMessages(roomId, { silent: true, force: true, scrollToBottom: true });
+      syncLinkedRoomPolling();
     } catch (err) {
       if (destroyed) return;
+      if (resolvedRoomId) state.optimisticRoomPrompt.delete(resolvedRoomId);
       toast(`启动任务失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
     } finally {
       state.forkingKeys.delete(itemKey);
       state.executingActionMap.delete(itemKey);
       if (!destroyed) {
         renderQueue();
-        renderDetail({ preserveChatFootInput: true });
+        renderDetail({ forceChatFoot: true });
+        syncLinkedRoomPolling();
       }
     }
   }
@@ -3299,6 +3651,7 @@ export function renderView(hostEl, ctx = {}) {
   function renderRightEmptyState() {
     state.lastRenderedChatFootKey = null;
     state.lastRenderedChatFootAsking = false;
+    state.lastRenderedChatFootHasLinkedRoom = false;
     state.lastRenderedDetailTab = null;
     detailShellEl.style.display = 'none';
     rightEmptyEl.style.display = 'flex';
@@ -3331,6 +3684,223 @@ export function renderView(hostEl, ctx = {}) {
         <div class="ibx-right-empty-title">${esc(copy.title)}</div>
         <div class="ibx-right-empty-sub">${esc(copy.sub)}</div>
         <div class="ibx-right-empty-actions">${actionHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderLinkedRoomMessagesHtml(item, roomId) {
+    const rawMsgs = state.linkedRoomMessages.get(roomId);
+    const hasLoaded = Array.isArray(rawMsgs);
+    const isLoading = state.linkedRoomLoading.has(roomId);
+    const loadErr = state.linkedRoomErrors.get(roomId) || '';
+    const optimisticPrompt = state.optimisticRoomPrompt.get(roomId) || '';
+    const hasBriefCard = hasLoaded && rawMsgs.some((m) => m?.routeMode === 'notification_brief');
+    const visibleMsgs = hasLoaded
+      ? rawMsgs.filter((m) => m && m.routeMode !== 'notification_brief' && m.senderType !== 'divider')
+      : [];
+
+    if (!hasLoaded && isLoading && !optimisticPrompt) {
+      return `
+        <div class="ibx-room-loading">
+          ${ico('refresh', 13, 'ibx-spin')}
+          <span>正在同步追踪会话实时记录…</span>
+        </div>
+      `;
+    }
+
+    if (!hasLoaded && loadErr && !optimisticPrompt) {
+      return `
+        <div class="ibx-room-error-banner">
+          <span>加载追踪会话失败：${esc(loadErr)}</span>
+          <button type="button" class="ibx-btn is-xs is-soft" data-ibx-act="reload-linked-room">
+            ${ico('refresh', 11)} <span>重试加载</span>
+          </button>
+        </div>
+      `;
+    }
+
+    if (!visibleMsgs.length && !optimisticPrompt) {
+      return `
+        ${
+          hasBriefCard
+            ? `<div class="ibx-room-ctx-pill">${ico('sparkles', 11)} <span>已自动带入本条收件上下文，可在下方直接下达指令或点选建议卡片</span></div>`
+            : ''
+        }
+        <div class="ibx-chat-empty-minimal">
+          <span class="ibx-chat-spark" aria-hidden="true">✦</span>
+          <span>追踪会话已就绪，可直接点选下方建议卡片或在底部输入指令原地推进。</span>
+        </div>
+      `;
+    }
+
+    const itemsHtml = visibleMsgs
+      .map((m) => {
+        const isUser = m.senderType === 'user' || m.role === 'user';
+        if (isUser) {
+          return `
+            <div class="ibx-msg is-user">
+              <div class="ibx-msg-col">
+                <div class="ibx-msg-meta">
+                  <span>杰</span>
+                  ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
+                </div>
+                <div class="ibx-msg-bubble ibx-msg-user-text">${esc(m.content || '')}</div>
+              </div>
+            </div>
+          `;
+        }
+
+        const roleInfo = resolveRoomRoleDisplay(m);
+        const inFlight = isRoomMessageInFlight(m);
+        const failed = isRoomMessageFailed(m);
+        const waitingApproval = m.status === 'waiting_approval' || m.approval?.status === 'pending';
+        const cancelled = m.status === 'cancelled';
+        const modelTag = shortModelLabel(m.modelUsed);
+        const thinkingSnippet = inFlight ? extractLiveThinkingSnippet(m) : '';
+        const hasRealContent = !isPlaceholderRoomContent(m.content);
+        const retrying = state.retryingRoomMsgIds.has(m.id);
+
+        const statusBadgeHtml =
+          m.status === 'queued'
+            ? `<span class="ibx-msg-status is-queued"><span class="ibx-micro-pulse" aria-hidden="true"></span>排队中</span>`
+            : m.status === 'running'
+              ? `<span class="ibx-msg-status is-running"><span class="ibx-micro-pulse" aria-hidden="true"></span>执行中…</span>`
+              : waitingApproval
+                ? `<span class="ibx-msg-status is-warn">待审批</span>`
+                : failed
+                  ? `<span class="ibx-msg-status is-failed">执行失败</span>`
+                  : cancelled
+                    ? `<span class="ibx-msg-status is-muted">已取消</span>`
+                    : '';
+
+        let bodyHtml = '';
+        if (inFlight) {
+          bodyHtml = `
+            ${thinkingSnippet ? `<div class="ibx-msg-thinking">${ico('sparkles', 11)} <span>${esc(thinkingSnippet)}</span></div>` : ''}
+            ${hasRealContent ? `<div class="ibx-msg-md-stream">${renderMarkdownLite(m.content)}</div>` : ''}
+            <div class="ibx-msg-live-foot">
+              <span class="ibx-typing-dots"><span></span><span></span><span></span></span>
+              <span class="ibx-msg-live-label">${m.status === 'queued' ? '等待调度执行…' : hasRealContent ? '持续输出中…' : '正在分析与执行…'}</span>
+            </div>
+          `;
+        } else {
+          bodyHtml = hasRealContent ? renderMarkdownLite(m.content) : `<p class="ibx-md-p">${esc(m.content || '（无正文输出）')}</p>`;
+        }
+
+        const errorNoticeHtml = failed
+          ? `
+            <div class="ibx-msg-error-box">
+              <div class="ibx-msg-error-text">${esc(m.error || '本次执行异常中断，可直接原地重试或全屏查看详情。')}</div>
+              <div class="ibx-msg-error-actions">
+                <button
+                  type="button"
+                  class="ibx-btn is-xs is-soft"
+                  data-ibx-retry-room-msg="${esc(m.id)}"
+                  data-ibx-room="${esc(roomId)}"
+                  ${retrying ? 'disabled' : ''}
+                >
+                  ${ico('refresh', 11, retrying ? 'ibx-spin' : '')}
+                  <span>${retrying ? '重试中…' : '重试执行'}</span>
+                </button>
+                <button type="button" class="ibx-btn is-xs is-ghost" data-ibx-open-room="${esc(roomId)}">
+                  <span>全屏查看 ↗</span>
+                </button>
+              </div>
+            </div>
+          `
+          : '';
+
+        const approvalNoticeHtml = waitingApproval
+          ? `
+            <div class="ibx-msg-approval-note">
+              <span>${esc(m.approval?.desc || '该步骤需要你的执行审批确认')}</span>
+              <button type="button" class="ibx-btn is-xs is-primary" data-ibx-open-room="${esc(roomId)}">
+                <span>全屏处理审批 ↗</span>
+              </button>
+            </div>
+          `
+          : '';
+
+        const spawnedHtml =
+          m.spawnedChannel?.roomId && m.spawnedChannel.roomId !== roomId
+            ? `
+              <div class="ibx-msg-spawn-bar">
+                <span>${ico('fork', 11)} 已派发专责通道：<strong>${esc(m.spawnedChannel.name || '专项处理')}</strong></span>
+                <button type="button" class="ibx-btn is-xs is-soft" data-ibx-open-room="${esc(m.spawnedChannel.roomId)}">
+                  <span>查看 ↗</span>
+                </button>
+              </div>
+            `
+            : '';
+
+        const msgCls = [
+          'ibx-msg',
+          'is-assistant',
+          'is-room-msg',
+          inFlight ? 'is-running' : '',
+          failed ? 'is-failed' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        return `
+          <div class="${msgCls}" data-ibx-room-msg-id="${esc(m.id)}">
+            <div class="ibx-bot-avatar${roleInfo.isSpecialist ? ' is-specialist' : ''}${inFlight ? ' is-thinking' : ''}" aria-hidden="true">${esc(roleInfo.avatarChar)}</div>
+            <div class="ibx-msg-col">
+              <div class="ibx-msg-meta">
+                <span class="ibx-msg-sender">${esc(roleInfo.name)}</span>
+                ${roleInfo.roleBadge && roleInfo.roleBadge !== roleInfo.name ? `<span class="ibx-msg-role-badge">${esc(roleInfo.roleBadge)}</span>` : ''}
+                ${modelTag ? `<span class="ibx-msg-model">${esc(modelTag)}</span>` : ''}
+                ${statusBadgeHtml}
+                ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
+              </div>
+              <div class="ibx-msg-bubble">
+                ${bodyHtml}
+                ${approvalNoticeHtml}
+                ${errorNoticeHtml}
+                ${spawnedHtml}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const optimisticHtml = optimisticPrompt
+      ? `
+        <div class="ibx-msg is-user">
+          <div class="ibx-msg-col">
+            <div class="ibx-msg-meta"><span>杰</span><span>刚刚</span></div>
+            <div class="ibx-msg-bubble ibx-msg-user-text">${esc(optimisticPrompt)}</div>
+          </div>
+        </div>
+        <div class="ibx-msg is-assistant is-room-msg is-running">
+          <div class="ibx-bot-avatar is-thinking" aria-hidden="true">黑</div>
+          <div class="ibx-msg-col">
+            <div class="ibx-msg-meta">
+              <span class="ibx-msg-sender">小黑</span>
+              <span class="ibx-msg-status is-running"><span class="ibx-micro-pulse" aria-hidden="true"></span>启动中…</span>
+            </div>
+            <div class="ibx-msg-bubble">
+              <div class="ibx-msg-live-foot">
+                <span class="ibx-typing-dots"><span></span><span></span><span></span></span>
+                <span class="ibx-msg-live-label">正在派发指令并同步实时进度…</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
+    return `
+      ${
+        hasBriefCard
+          ? `<div class="ibx-room-ctx-pill">${ico('sparkles', 11)} <span>已注入本条收件上下文 · 与追踪会话实时双向同步</span></div>`
+          : ''
+      }
+      <div class="ibx-thread-list">
+        ${itemsHtml}
+        ${optimisticHtml}
       </div>
     `;
   }
@@ -3369,8 +3939,8 @@ export function renderView(hostEl, ctx = {}) {
         </button>
         ${
           hasActiveSession
-            ? `<button type="button" class="ibx-btn is-sm is-primary" data-ibx-open-room="${esc(linkedRoomId)}">
-                ${ico('external', 13)} <span>查看追踪会话 ↗</span>
+            ? `<button type="button" class="ibx-btn is-sm is-primary" data-ibx-open-room="${esc(linkedRoomId)}" title="全屏查看追踪会话">
+                ${ico('external', 13)} <span>全屏查看 ↗</span>
               </button>`
             : `<button type="button" class="ibx-btn is-sm is-primary" data-ibx-act="fork" ${forking ? 'disabled' : ''}>
                 ${ico(forking ? 'refresh' : 'msg', 13, forking ? 'ibx-spin' : '')}
@@ -3428,8 +3998,8 @@ export function renderView(hostEl, ctx = {}) {
         </button>
         ${
           hasActiveSession
-            ? `<button type="button" class="ibx-btn is-sm is-primary" data-ibx-open-room="${esc(linkedRoomId)}">
-                ${ico('external', 13)} <span>查看追踪会话 ↗</span>
+            ? `<button type="button" class="ibx-btn is-sm is-primary" data-ibx-open-room="${esc(linkedRoomId)}" title="全屏查看追踪会话">
+                ${ico('external', 13)} <span>全屏查看 ↗</span>
               </button>`
             : `<button type="button" class="ibx-btn is-sm is-primary" data-ibx-act="fork" ${forking ? 'disabled' : ''}>
                 ${ico(forking ? 'refresh' : 'fork', 13, forking ? 'ibx-spin' : '')}
@@ -3507,7 +4077,7 @@ export function renderView(hostEl, ctx = {}) {
             ${
               linkedRoomId
                 ? `<button type="button" class="ibx-btn is-xs ${sessionBusy ? 'is-primary' : 'is-soft'}" data-ibx-open-room="${esc(linkedRoomId)}">
-                    <span>${linkedSession?.archived ? '查看归档 ↗' : '进入追踪会话 ↗'}</span>
+                    <span>${linkedSession?.archived ? '查看归档 ↗' : '全屏查看会话 ↗'}</span>
                   </button>`
                 : ''
             }
@@ -3873,14 +4443,23 @@ export function renderView(hostEl, ctx = {}) {
 
     /* ---- 3. Unified Main Group Card (Tab 1: Detail | Tab 2: 小黑对话) ---- */
     const threadMsgs = Array.isArray(item.thread) ? item.thread : [];
-    const totalTurns = threadMsgs.length;
-    const hasConversation = totalTurns > 0 || asking;
+    const hasLinkedRoom = Boolean(linkedRoomId);
+    const visibleRoomMsgs = hasLinkedRoom ? getVisibleLinkedRoomMessages(linkedRoomId) : [];
+    const linkedRoomInFlight = hasLinkedRoom ? hasLinkedRoomInFlight(linkedRoomId, item) : false;
+    const sendingToLinkedRoom = state.sendingLinkedRoomKeys.has(item.key);
+    const totalTurns = hasLinkedRoom
+      ? state.linkedRoomMessages.has(linkedRoomId)
+        ? visibleRoomMsgs.length
+        : threadMsgs.length
+      : threadMsgs.length;
+    const hasConversation = hasItemConversation(item);
     const activeDetailTab = state.detailTab === 'chat' ? 'chat' : 'detail';
     const detailTabLabel = isMail ? '邮件原文' : '事件详情';
     const ctxSenderText = isMail
       ? mailDetail?.senderProfile?.displayName || mailDetail?.sender || '邮件'
       : srcMeta.label;
     const ctxRelTime = fmtRelative(item.updatedAt || item.createdAt);
+    const chatLivePulse = asking || sendingToLinkedRoom || linkedRoomInFlight || sessionBusy;
 
     groupHeadEl.innerHTML = `
       <div class="ibx-group-tabs" role="tablist" aria-label="切换原文与小黑对话">
@@ -3904,8 +4483,8 @@ export function renderView(hostEl, ctx = {}) {
           <span class="ibx-chat-spark" aria-hidden="true">✦</span>
           <span>小黑对话</span>
           ${
-            asking
-              ? '<span class="ibx-tab-pulse" title="小黑思考中"></span>'
+            chatLivePulse
+              ? '<span class="ibx-tab-pulse" title="小黑执行中"></span>'
               : totalTurns > 0
                 ? `<span class="ibx-group-tab-cnt">${esc(totalTurns)}</span>`
                 : ''
@@ -3923,74 +4502,108 @@ export function renderView(hostEl, ctx = {}) {
       groupBodyEl.innerHTML = readerContentHtml;
     } else {
       groupBodyEl.classList.add('is-chat-tab');
-      const chatBodyContentHtml = hasConversation
-        ? `
-          <div class="ibx-thread-list">
-            ${threadMsgs
-              .map((m) => {
-                const isUser = m.role === 'user';
-                return `
-                  <div class="ibx-msg ${isUser ? 'is-user' : 'is-assistant'}">
-                    ${
-                      isUser
-                        ? `
-                          <div class="ibx-msg-col">
-                            <div class="ibx-msg-meta">
-                              <span>杰</span>
-                              ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
+
+      // Lazy-fetch linked tracking session messages when viewing chat tab
+      if (hasLinkedRoom) {
+        const fetchedAt = state.linkedRoomFetchedAt.get(linkedRoomId) || 0;
+        const stale = !state.linkedRoomMessages.has(linkedRoomId) || Date.now() - fetchedAt > LINKED_ROOM_STALE_MS;
+        if (stale && !state.linkedRoomLoading.has(linkedRoomId) && !state.linkedRoomErrors.has(linkedRoomId)) {
+          loadLinkedRoomMessages(linkedRoomId, {
+            silent: state.linkedRoomMessages.has(linkedRoomId),
+            force: true,
+          });
+        }
+      }
+
+      const chatBodyContentHtml = hasLinkedRoom
+        ? renderLinkedRoomMessagesHtml(item, linkedRoomId)
+        : hasConversation
+          ? `
+            <div class="ibx-thread-list">
+              ${threadMsgs
+                .map((m) => {
+                  const isUser = m.role === 'user';
+                  return `
+                    <div class="ibx-msg ${isUser ? 'is-user' : 'is-assistant'}">
+                      ${
+                        isUser
+                          ? `
+                            <div class="ibx-msg-col">
+                              <div class="ibx-msg-meta">
+                                <span>杰</span>
+                                ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
+                              </div>
+                              <div class="ibx-msg-bubble">${esc(m.content)}</div>
                             </div>
-                            <div class="ibx-msg-bubble">${esc(m.content)}</div>
-                          </div>
-                        `
-                        : `
-                          <div class="ibx-bot-avatar" aria-hidden="true">黑</div>
-                          <div class="ibx-msg-col">
-                            <div class="ibx-msg-meta">
-                              <span>小黑</span>
-                              ${m.modelUsed ? `<span class="ibx-msg-model">${esc(m.modelUsed)}</span>` : ''}
-                              ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
+                          `
+                          : `
+                            <div class="ibx-bot-avatar" aria-hidden="true">黑</div>
+                            <div class="ibx-msg-col">
+                              <div class="ibx-msg-meta">
+                                <span>小黑</span>
+                                ${m.modelUsed ? `<span class="ibx-msg-model">${esc(m.modelUsed)}</span>` : ''}
+                                ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
+                              </div>
+                              <div class="ibx-msg-bubble">${renderMarkdownLite(m.content)}</div>
                             </div>
-                            <div class="ibx-msg-bubble">${renderMarkdownLite(m.content)}</div>
-                          </div>
-                        `
-                    }
+                          `
+                      }
+                    </div>
+                  `;
+                })
+                .join('')}
+              ${
+                asking && optimisticPrompt
+                  ? `
+                <div class="ibx-msg is-user">
+                  <div class="ibx-msg-col">
+                    <div class="ibx-msg-meta"><span>杰</span><span>刚刚</span></div>
+                    <div class="ibx-msg-bubble">${esc(optimisticPrompt)}</div>
                   </div>
-                `;
-              })
-              .join('')}
-            ${
-              asking && optimisticPrompt
-                ? `
-              <div class="ibx-msg is-user">
-                <div class="ibx-msg-col">
-                  <div class="ibx-msg-meta"><span>杰</span><span>刚刚</span></div>
-                  <div class="ibx-msg-bubble">${esc(optimisticPrompt)}</div>
                 </div>
-              </div>
-              <div class="ibx-msg is-assistant">
-                <div class="ibx-bot-avatar is-thinking" aria-hidden="true">黑</div>
-                <div class="ibx-msg-col">
-                  <div class="ibx-msg-meta"><span>小黑</span><span>思考中…</span></div>
-                  <div class="ibx-msg-bubble"><span class="ibx-typing-dots"><span></span><span></span><span></span></span></div>
+                <div class="ibx-msg is-assistant">
+                  <div class="ibx-bot-avatar is-thinking" aria-hidden="true">黑</div>
+                  <div class="ibx-msg-col">
+                    <div class="ibx-msg-meta"><span>小黑</span><span>思考中…</span></div>
+                    <div class="ibx-msg-bubble"><span class="ibx-typing-dots"><span></span><span></span><span></span></span></div>
+                  </div>
                 </div>
-              </div>
-            `
-                : ''
-            }
+              `
+                  : ''
+              }
+            </div>
+          `
+          : `
+            <div class="ibx-chat-empty-minimal">
+              <span class="ibx-chat-spark" aria-hidden="true">✦</span>
+              <span>尚未发起对话，可直接点下方建议卡片或在底部输入追问。</span>
+            </div>
+          `;
+
+      const ctxStripRightHtml = hasLinkedRoom
+        ? `
+          <div class="ibx-chat-ctx-right">
+            <span class="ibx-chat-sync-badge${linkedRoomInFlight || sessionBusy ? ' is-live' : ''}">
+              ${
+                linkedSession?.archived
+                  ? '已归档会话'
+                  : linkedRoomInFlight || sessionBusy
+                    ? '<span class="ibx-micro-pulse" aria-hidden="true"></span>实时同步中'
+                    : '追踪会话已同步'
+              }
+            </span>
+            <button type="button" class="ibx-btn is-xs is-ghost" data-ibx-open-room="${esc(linkedRoomId)}">
+              <span>全屏查看 ↗</span>
+            </button>
           </div>
         `
-        : `
-          <div class="ibx-chat-empty-minimal">
-            <span class="ibx-chat-spark" aria-hidden="true">✦</span>
-            <span>尚未发起对话，可直接点下方「问小黑」建议或在底部输入追问。</span>
-          </div>
-        `;
+        : `<span class="ibx-chat-ctx-note">本区追问不污染主会话</span>`;
 
       groupBodyEl.innerHTML = `
         <div class="ibx-chat-pane-inner">
           <div class="ibx-chat-ctx-strip">
             <span class="ibx-chat-ctx-topic" title="${esc(heroTitle)}">围绕：<strong>${esc(heroTitle)}</strong></span>
-            <span class="ibx-chat-ctx-note">本区追问不污染主会话</span>
+            ${ctxStripRightHtml}
           </div>
           ${chatBodyContentHtml}
         </div>
@@ -4037,7 +4650,6 @@ export function renderView(hostEl, ctx = {}) {
                     >
                       ${ico(isRunningThis ? 'refresh' : act.icon, 11, isRunningThis ? 'ibx-spin' : '')}
                       <span>${esc(act.title)}</span>
-                      ${isTask ? '<span class="ibx-mini-arrow" aria-hidden="true">↗</span>' : ''}
                     </button>
                   `;
                 })
@@ -4063,7 +4675,7 @@ export function renderView(hostEl, ctx = {}) {
               ${hasAiAction ? '<span class="ibx-ai-badge">AI 定制</span>' : ''}
             </div>
             <div class="ibx-suggest-head-right">
-              <span class="ibx-suggest-head-hint">去执行开任务会话 · 问小黑原位速答</span>
+              <span class="ibx-suggest-head-hint">点选后直接在右侧推进 · 需要全屏时点顶部「全屏查看 ↗」</span>
               <button
                 type="button"
                 class="ibx-suggest-toggle-btn"
@@ -4097,8 +4709,8 @@ export function renderView(hostEl, ctx = {}) {
                           isRunningThis
                             ? '启动中…'
                             : isTask
-                              ? '去执行 <span class="ibx-suggest-arrow" aria-hidden="true">↗</span>'
-                              : '问小黑'
+                              ? '原地推进'
+                              : '原地速答'
                         }
                       </span>
                     </div>
@@ -4113,14 +4725,21 @@ export function renderView(hostEl, ctx = {}) {
     }
 
     // 5. Pinned Bottom Composer Dock (preserve IME & focus!)
+    const composerBusy = hasActiveSession ? sendingToLinkedRoom || forking : asking;
     if (
       forceChatFoot ||
       state.lastRenderedChatFootKey !== item.key ||
-      state.lastRenderedChatFootAsking !== asking
+      state.lastRenderedChatFootAsking !== composerBusy ||
+      state.lastRenderedChatFootHasLinkedRoom !== hasActiveSession
     ) {
       state.lastRenderedChatFootKey = item.key;
-      state.lastRenderedChatFootAsking = asking;
+      state.lastRenderedChatFootAsking = composerBusy;
+      state.lastRenderedChatFootHasLinkedRoom = hasActiveSession;
       const draft = state.askDrafts.get(item.key) || '';
+      const placeholder = hasActiveSession
+        ? '在当前追踪会话中继续发指令或补充信息…（Enter 发送）'
+        : '围绕这条收件向小黑追问…（Enter 发送）';
+      const busyLabel = hasActiveSession ? '发送中' : '思考中';
       chatFootEl.innerHTML = `
         <form class="ibx-ask-form" id="ibxAskForm">
           <input
@@ -4128,20 +4747,20 @@ export function renderView(hostEl, ctx = {}) {
             class="ibx-ask-input"
             id="ibxAskInput"
             value="${esc(draft)}"
-            placeholder="围绕这条收件向小黑追问…（Enter 发送）"
+            placeholder="${esc(placeholder)}"
             autocomplete="off"
-            ${asking ? 'disabled' : ''}
+            ${composerBusy ? 'disabled' : ''}
           />
-          <button type="submit" class="ibx-btn is-primary ibx-ask-send" ${asking ? 'disabled' : ''}>
-            ${ico(asking ? 'refresh' : 'send', 14, asking ? 'ibx-spin' : '')}
-            <span>${asking ? '思考中' : '发送'}</span>
+          <button type="submit" class="ibx-btn is-primary ibx-ask-send" ${composerBusy ? 'disabled' : ''}>
+            ${ico(composerBusy ? 'refresh' : 'send', 14, composerBusy ? 'ibx-spin' : '')}
+            <span>${composerBusy ? busyLabel : '发送'}</span>
           </button>
         </form>
       `;
     }
   }
 
-  function renderDetail({ forceChatFoot = false, preserveChatFootInput = false } = {}) {
+  function renderDetail({ forceChatFoot = false, preserveChatFootInput = false, stickToBottom = false } = {}) {
     if (destroyed) return;
     const item = getSelectedItem();
     if (!item) {
@@ -4152,13 +4771,23 @@ export function renderView(hostEl, ctx = {}) {
     const sameItem = state.lastRenderedChatFootKey === item.key;
     const sameTab = state.lastRenderedDetailTab === state.detailTab;
     const prevScroll = sameItem && sameTab && groupBodyEl ? groupBodyEl.scrollTop : 0;
+    const wasNearBottom =
+      sameItem &&
+      sameTab &&
+      state.detailTab === 'chat' &&
+      groupBodyEl &&
+      groupBodyEl.scrollHeight - groupBodyEl.scrollTop - groupBodyEl.clientHeight < 84;
 
     renderSelectedDetail(item, { forceChatFoot: forceChatFoot || !preserveChatFootInput });
     state.lastRenderedDetailTab = state.detailTab;
 
     if (groupBodyEl) {
       if (sameItem && sameTab) {
-        if (prevScroll > 0) groupBodyEl.scrollTop = prevScroll;
+        if (stickToBottom || wasNearBottom) {
+          groupBodyEl.scrollTop = groupBodyEl.scrollHeight;
+        } else if (prevScroll > 0) {
+          groupBodyEl.scrollTop = prevScroll;
+        }
       } else if (state.detailTab === 'chat') {
         groupBodyEl.scrollTop = groupBodyEl.scrollHeight;
       } else {
@@ -4996,9 +5625,26 @@ export function renderView(hostEl, ctx = {}) {
       const nextDetailTab = detailTabBtn.getAttribute('data-ibx-detail-tab');
       if ((nextDetailTab === 'detail' || nextDetailTab === 'chat') && nextDetailTab !== state.detailTab) {
         state.detailTab = nextDetailTab;
+        const curItem = getSelectedItem();
+        if (nextDetailTab === 'chat' && curItem?.linkedSession?.roomId) {
+          loadLinkedRoomMessages(curItem.linkedSession.roomId, {
+            silent: state.linkedRoomMessages.has(curItem.linkedSession.roomId),
+            force: false,
+            scrollToBottom: true,
+          });
+        }
         renderDetail({ preserveChatFootInput: true });
         if (nextDetailTab === 'chat') scrollChatToBottom();
       }
+      return;
+    }
+
+    // Retry a failed message inside the linked room directly from Inbox
+    const retryRoomMsgBtn = target.closest('[data-ibx-retry-room-msg]');
+    if (retryRoomMsgBtn) {
+      const msgId = retryRoomMsgBtn.getAttribute('data-ibx-retry-room-msg');
+      const roomId = retryRoomMsgBtn.getAttribute('data-ibx-room');
+      if (roomId && msgId) retryLinkedRoomMessage(roomId, msgId);
       return;
     }
 
@@ -5053,13 +5699,21 @@ export function renderView(hostEl, ctx = {}) {
         case 'fork':
           if (state.selectedKey) forkItemToSession(state.selectedKey);
           break;
+        case 'reload-linked-room':
+          if (curItem?.linkedSession?.roomId) {
+            state.linkedRoomErrors.delete(curItem.linkedSession.roomId);
+            loadLinkedRoomMessages(curItem.linkedSession.roomId, {
+              silent: false,
+              force: true,
+              scrollToBottom: true,
+            });
+          }
+          break;
         case 'toggle-suggest': {
           if (!curItem) break;
           const activeTab = state.detailTab === 'chat' ? 'chat' : 'detail';
           const ovKey = `${curItem.key}:${activeTab}`;
-          const hasConv =
-            (Array.isArray(curItem.thread) && curItem.thread.length > 0) ||
-            state.askingKeys.has(curItem.key);
+          const hasConv = hasItemConversation(curItem);
           const curCollapsed = state.suggestCollapsedOverrides.has(ovKey)
             ? Boolean(state.suggestCollapsedOverrides.get(ovKey))
             : activeTab === 'chat' && hasConv;
@@ -5185,7 +5839,12 @@ export function renderView(hostEl, ctx = {}) {
     const input = form.querySelector('#ibxAskInput');
     const prompt = String(input?.value || '').trim();
     if (!prompt) return;
-    askOnItem(state.selectedKey, prompt);
+    const curItem = getSelectedItem();
+    if (curItem && hasActiveLinkedSession(curItem)) {
+      sendToLinkedRoom(curItem.key, curItem.linkedSession.roomId, prompt);
+    } else {
+      askOnItem(state.selectedKey, prompt);
+    }
   }
 
   function onCompositionStart(e) {
@@ -5321,11 +5980,65 @@ export function renderView(hostEl, ctx = {}) {
     }, 320);
   }
 
+  function scheduleLinkedRoomRefresh(roomId) {
+    if (destroyed || !roomId) return;
+    if (linkedRoomSseDebounceTimer) clearTimeout(linkedRoomSseDebounceTimer);
+    linkedRoomSseDebounceTimer = setTimeout(() => {
+      linkedRoomSseDebounceTimer = null;
+      if (destroyed) return;
+      const cur = getSelectedItem();
+      if (cur?.linkedSession?.roomId === roomId) {
+        loadLinkedRoomMessages(roomId, { silent: true, force: true });
+      }
+    }, 220);
+  }
+
   function onSseEvent(e) {
-    const evType = e?.detail?.type || '';
+    const payload = e?.detail || {};
+    const evType = payload.type || '';
+    const evRoomId = String(payload.roomId || '').trim();
+
     if (SSE_REFRESH_EVENTS.has(evType)) {
       scheduleSseRefresh();
+    } else if (evType === 'room_updated' && evRoomId && state.items.some((it) => it.linkedSession?.roomId === evRoomId)) {
+      scheduleSseRefresh();
     }
+
+    if (!LINKED_ROOM_SSE_EVENTS.has(evType)) return;
+    const activeItem = getSelectedItem();
+    const activeRoomId = activeItem?.linkedSession?.roomId || '';
+    if (!activeRoomId || (evRoomId && evRoomId !== activeRoomId)) return;
+
+    if ((evType === 'message_delta' || evType === 'message_handoff') && payload.messageId) {
+      const cached = state.linkedRoomMessages.get(activeRoomId);
+      const target = Array.isArray(cached) ? cached.find((m) => m.id === payload.messageId) : null;
+      if (target && isRoomMessageInFlight(target)) {
+        if (payload.resetStream) {
+          target.content = typeof payload.content === 'string' ? payload.content : '';
+        } else if (typeof payload.content === 'string') {
+          target.content = payload.content;
+        }
+        if (typeof payload.thinkingText === 'string') target.thinkingText = payload.thinkingText;
+        if (Array.isArray(payload.traces)) target.traces = payload.traces;
+        if (typeof payload.modelUsed === 'string' && payload.modelUsed) target.modelUsed = payload.modelUsed;
+        target.status = 'running';
+        if (payload.at) target.updatedAt = payload.at;
+
+        if (state.detailTab === 'chat' && linkedRoomDeltaRafId === null) {
+          linkedRoomDeltaRafId = requestAnimationFrame(() => {
+            linkedRoomDeltaRafId = null;
+            if (destroyed || state.detailTab !== 'chat') return;
+            const cur = getSelectedItem();
+            if (cur?.linkedSession?.roomId !== activeRoomId) return;
+            renderDetail({ preserveChatFootInput: true });
+          });
+        }
+        syncLinkedRoomPolling();
+        return;
+      }
+    }
+
+    scheduleLinkedRoomRefresh(activeRoomId);
   }
 
   function onProactiveUpdated(e) {
@@ -5375,9 +6088,18 @@ export function renderView(hostEl, ctx = {}) {
   /* ---- Cleanup Lifecycle Hook ---- */
   return function cleanup() {
     destroyed = true;
+    stopLinkedRoomPolling();
     if (sseDebounceTimer) {
       clearTimeout(sseDebounceTimer);
       sseDebounceTimer = null;
+    }
+    if (linkedRoomSseDebounceTimer) {
+      clearTimeout(linkedRoomSseDebounceTimer);
+      linkedRoomSseDebounceTimer = null;
+    }
+    if (linkedRoomDeltaRafId !== null) {
+      cancelAnimationFrame(linkedRoomDeltaRafId);
+      linkedRoomDeltaRafId = null;
     }
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('homenet:sse-event', onSseEvent);

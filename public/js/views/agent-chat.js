@@ -4565,10 +4565,42 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
   }
 
+  const WORKING_CLOSE_GUARD_TOOLTIP = 'Agent 或子代理仍在运行，返回结果前不可结束对话';
+  const WORKING_CLOSE_GUARD_TOAST = '当前仍有 Agent 或子代理未返回结果，请等待完成或先停止任务';
+
   function getSubagentsForParent(parentId) {
     if (!parentId) return [];
     const list = subagentsByParent.get(parentId);
     return Array.isArray(list) ? list : [];
+  }
+
+  function getRunningChildSubagents(parentId) {
+    if (!parentId) return [];
+    return getSubagentsForParent(parentId).filter(
+      (s) => s && !s.archived && (s.subagentState === 'running' || Number(s.runningCount || 0) > 0)
+    );
+  }
+
+  function isRoomCurrentlyWorking(roomId = activeRoomId) {
+    if (!roomId) return false;
+    const targetRoom =
+      (roomId === activeRoomId ? activeRoom() : null) ||
+      rooms.find((r) => r.id === roomId) ||
+      sessionPopData.sessions.find((s) => s.id === roomId) ||
+      sessionPopData.active.find((s) => s.id === roomId) ||
+      null;
+    if (isSubagentRoom(targetRoom)) {
+      return (
+        targetRoom?.subagentState === 'running' ||
+        Number(targetRoom?.runningCount || 0) > 0 ||
+        (roomId === activeRoomId && activeSubagents.length > 0)
+      );
+    }
+    const ownRunning =
+      (roomId === activeRoomId && activeSubagents.length > 0) ||
+      Number(targetRoom?.runningCount || 0) > 0 ||
+      runningAlertSessionIds.has(roomId);
+    return ownRunning || getRunningChildSubagents(roomId).length > 0;
   }
 
   function getSubagentById(subagentId) {
@@ -4819,6 +4851,27 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     runningAlertSessionIds.delete(roomId);
+    if (getRunningChildSubagents(roomId).length > 0) {
+      const patchWaitingRoom = (r) =>
+        r && r.id === roomId
+          ? {
+              ...r,
+              runningCount: 0,
+              lastMessageStatus: status,
+              updatedAt: new Date().toISOString(),
+            }
+          : r;
+      rooms = rooms.map(patchWaitingRoom);
+      sessionPopData = {
+        ...sessionPopData,
+        sessions: (sessionPopData.sessions || []).map(patchWaitingRoom),
+        active: (sessionPopData.active || []).map(patchWaitingRoom),
+        archived: (sessionPopData.archived || []).map(patchWaitingRoom),
+      };
+      syncSessionPopoverInPlace();
+      broadcastChannelsSync('agent-chat');
+      return;
+    }
     const isOtherRoom = roomId !== activeRoomId;
     const patchFinishedRoom = (r) =>
       r && r.id === roomId
@@ -5263,7 +5316,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     let runningCount = prev.runningCount ?? 0;
     if (pageMode === 'chat' || rooms.length > 0) {
       const roomsRun = rooms.reduce((acc, rm) => acc + Number(rm.runningCount || 0), 0);
-      runningCount = Math.max(activeSubagents.length, roomsRun);
+      let childSubsRun = 0;
+      for (const list of subagentsByParent.values()) {
+        if (!Array.isArray(list)) continue;
+        for (const s of list) {
+          if (s && !s.archived && (s.subagentState === 'running' || Number(s.runningCount || 0) > 0)) {
+            childSubsRun += 1;
+          }
+        }
+      }
+      runningCount = Math.max(activeSubagents.length, roomsRun + childSubsRun);
     }
 
     let schedulesLabel = prev.schedulesLabel ?? '';
@@ -6032,6 +6094,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (destroyed || pageMode !== 'chat' || !activeRoomId) return;
     const hasActive =
       activeSubagents.length > 0 ||
+      (!isSubagentRoom(activeRoom()) && getRunningChildSubagents(activeRoomId).length > 0) ||
       messages.some(
         (m) =>
           m.status === 'queued' ||
@@ -8178,11 +8241,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const roleId = inDm ? getDmRoleIdFromRoom(curRoom) : undefined;
     sessionActionBusy = true;
     try {
+      const safeArchivePrevId =
+        archivePreviousRoomId && !isRoomCurrentlyWorking(archivePreviousRoomId) ? archivePreviousRoomId : '';
       const payload = {
         kind,
         ...(roleId ? { roleId } : {}),
         ...(String(name || '').trim() ? { name: String(name || '').trim() } : {}),
-        ...(archivePreviousRoomId ? { archivePreviousRoomId } : {}),
+        ...(safeArchivePrevId ? { archivePreviousRoomId: safeArchivePrevId } : {}),
       };
       const res = await apiPost('/api/agent-chat/sessions', payload);
       if (destroyed) return null;
@@ -8816,6 +8881,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function renderSessionStatusIconHtml({
     isRunning = false,
+    isWaitingChildren = false,
     hasPendingApproval = false,
     isDoneUnread = false,
     isLastFailed = false,
@@ -8824,6 +8890,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   } = {}) {
     if (isRunning) {
       return `<span class="ac-sess-st-ico is-running" title="正在执行" aria-label="正在执行"><svg class="ac-sess-st-svg ac-sess-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" opacity="0.26"/><path d="M20.5 12a8.5 8.5 0 0 0-8.5-8.5"/></svg></span>`;
+    }
+    if (isWaitingChildren) {
+      return `<span class="ac-sess-st-ico is-waiting-children" title="等待子代理返回结果" aria-label="等待子代理返回结果"><span class="ac-sess-wfc-orbital" aria-hidden="true"></span></span>`;
     }
     if (hasPendingApproval) {
       return `<span class="ac-sess-st-ico is-approval" title="待审批" aria-label="待审批"><svg class="ac-sess-st-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8.5" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>`;
@@ -8858,17 +8927,28 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const subs = isSingleChatParentRoom(s) ? getSubagentsForParent(s.id) : [];
     const hasSubs = subs.length > 0;
     const subsExpanded = hasSubs && isParentSubagentsExpanded(s.id, subs);
-    const anySubRunning = subs.some((sub) => sub.subagentState === 'running');
+    const runningChildSubs = isSingleChatParentRoom(s) ? getRunningChildSubagents(s.id) : [];
+    const anySubRunning = runningChildSubs.length > 0;
     const anySubUnreadDone = subs.some((sub) => sub.id !== activeRoomId && unreadDoneSubagentIds.has(sub.id));
-    const isRunning = Number(s.runningCount || 0) > 0 || runningAlertSessionIds.has(s.id) || (!subsExpanded && anySubRunning);
+    const ownRunning =
+      Number(s.runningCount || 0) > 0 ||
+      runningAlertSessionIds.has(s.id) ||
+      (isCur && activeSubagents.length > 0);
+    const isWaitingChildren = !ownRunning && anySubRunning;
+    const isRunning = ownRunning;
+    const isRowWorking = ownRunning || anySubRunning;
     const hasPendingApproval = Number(s.pendingApprovalCount || 0) > 0;
-    const isDoneAlert = !isCur && (completedAlertSessionIds.has(s.id) || Number(s.unreadCount || 0) > 0 || (!subsExpanded && anySubUnreadDone));
+    const isDoneAlert =
+      !isRowWorking &&
+      !isCur &&
+      (completedAlertSessionIds.has(s.id) || Number(s.unreadCount || 0) > 0 || (!subsExpanded && anySubUnreadDone));
     const lastStatusNorm = String(s.lastMessageStatus || s.lastStatus || '').trim().toLowerCase();
     const isLastFailed = lastStatusNorm === 'failed' || lastStatusNorm === 'error';
     const isArchived = Boolean(s.archived);
     const isSettled = !isArchived && Boolean(s.settled);
     const statusIconHtml = renderSessionStatusIconHtml({
       isRunning,
+      isWaitingChildren,
       hasPendingApproval,
       isDoneUnread: isDoneAlert,
       isLastFailed,
@@ -8877,13 +8957,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
     const timeBadgeText = isRunning
       ? '运行中'
-      : hasPendingApproval
-        ? '待审批'
-        : isDoneAlert
-          ? '已完成'
-          : isLastFailed
-            ? '失败'
-            : relTime;
+      : isWaitingChildren
+        ? '等待子代理'
+        : hasPendingApproval
+          ? '待审批'
+          : isDoneAlert
+            ? '已完成'
+            : isLastFailed
+              ? '失败'
+              : relTime;
+    const timeBadgeHtml = isWaitingChildren
+      ? `<span class="ac-sess-row-time ac-sess-status-waiting mono" title="${runningChildSubs.length} 个子代理仍在运行，返回前对话不会结束"><span class="ac-sess-waiting-ring" aria-hidden="true"></span>等待子代理</span>`
+      : `<span class="ac-sess-row-time mono">${esc(timeBadgeText)}</span>`;
+    const settleGuarded = !isSettled && isRowWorking;
+    const archiveGuarded = !isArchived && isRowWorking;
 
     const subTreeHtml =
       subsExpanded
@@ -8896,7 +8983,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     return `
       <div class="ac-sess-node ${hasSubs ? 'has-subagents' : ''} ${subsExpanded ? 'is-sub-expanded' : ''}">
-        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${isArchived ? 'is-archived' : ''} ${isSettled ? 'is-settled' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''} ${hasPendingApproval ? 'is-approval' : ''} ${isLastFailed ? 'is-failed' : ''} ${isInbox ? 'is-inbox-session' : ''}" data-sess-row-id="${esc(s.id)}">
+        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${isArchived ? 'is-archived' : ''} ${isSettled ? 'is-settled' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''} ${isWaitingChildren ? 'is-waiting-children' : ''} ${hasPendingApproval ? 'is-approval' : ''} ${isLastFailed ? 'is-failed' : ''} ${isInbox ? 'is-inbox-session' : ''}" data-sess-row-id="${esc(s.id)}">
           ${
             hasSubs
               ? `<button type="button" class="ac-sess-sub-fold" data-toggle-sub-tree="${esc(s.id)}" aria-expanded="${String(subsExpanded)}" title="${subsExpanded ? '收起子代理' : `展开 ${subs.length} 个子代理`}">${subsExpanded ? '▾' : '▸'}</button>`
@@ -8909,20 +8996,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ${isInbox ? `<span class="ac-sess-inbox-badge">收件箱</span>` : ''}
               ${
                 hasSubs
-                  ? `<span class="ac-sess-sub-badge mono ${anySubRunning ? 'is-running' : ''}" title="${subs.length} 个子代理">⑂ ${subs.length}</span>`
+                  ? `<span class="ac-sess-sub-badge mono ${anySubRunning ? 'is-running' : ''} ${isWaitingChildren ? 'is-waiting' : ''}" title="${subs.length} 个子代理${anySubRunning ? `（${runningChildSubs.length} 个运行中）` : ''}">⑂ ${subs.length}</span>`
                   : ''
               }
-              <span class="ac-sess-row-time mono">${esc(timeBadgeText)}</span>
+              ${timeBadgeHtml}
             </div>
           </button>
           <div class="ac-sess-row-actions">
             <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名" aria-label="重命名会话">${AC_ICONS.pencil}</button>
             ${
               !isArchived
-                ? `<button type="button" class="ac-sess-act-btn ${isSettled ? 'is-unfold' : 'is-fold'}" data-toggle-settle-session="${esc(s.id)}" data-next-settled="${isSettled ? '0' : '1'}" title="${isSettled ? '移回活跃会话' : '收起会话（保留活跃，不归档）'}" aria-label="${isSettled ? '移回活跃会话' : '收起会话（保留活跃，不归档）'}">${isSettled ? AC_ICONS.unfoldUp : AC_ICONS.foldDown}</button>`
+                ? `<button type="button" class="ac-sess-act-btn ${isSettled ? 'is-unfold' : 'is-fold'} ${settleGuarded ? 'is-working-guarded' : ''}" data-toggle-settle-session="${esc(s.id)}" data-next-settled="${isSettled ? '0' : '1'}" ${settleGuarded ? 'aria-disabled="true"' : ''} title="${settleGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : isSettled ? '移回活跃会话' : '收起会话（保留活跃，不归档）'}" aria-label="${settleGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : isSettled ? '移回活跃会话' : '收起会话（保留活跃，不归档）'}">${isSettled ? AC_ICONS.unfoldUp : AC_ICONS.foldDown}</button>`
                 : ''
             }
-            <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${isArchived ? '0' : '1'}" title="${isArchived ? '恢复到活跃会话' : '归档会话'}" aria-label="${isArchived ? '恢复为活跃会话' : '归档会话'}">${isArchived ? AC_ICONS.reply : AC_ICONS.archive}</button>
+            <button type="button" class="ac-sess-act-btn ${archiveGuarded ? 'is-working-guarded' : ''}" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${isArchived ? '0' : '1'}" ${archiveGuarded ? 'aria-disabled="true"' : ''} title="${archiveGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : isArchived ? '恢复到活跃会话' : '归档会话'}" aria-label="${archiveGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : isArchived ? '恢复为活跃会话' : '归档会话'}">${isArchived ? AC_ICONS.reply : AC_ICONS.archive}</button>
             ${
               isMainProtected
                 ? ''
@@ -9282,6 +9369,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function handleSettleSession(sessionId, nextSettled) {
     if (!sessionId || sessionActionBusy) return;
+    if (nextSettled && isRoomCurrentlyWorking(sessionId)) {
+      toast(WORKING_CLOSE_GUARD_TOAST, 'warn');
+      return;
+    }
     sessionActionBusy = true;
     try {
       const res = await apiPatch(`/api/agent-chat/rooms/${encodeURIComponent(sessionId)}`, {
@@ -9318,6 +9409,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function handleArchiveSession(sessionId, nextArchived) {
     if (!sessionId || sessionActionBusy) return;
+    if (nextArchived && isRoomCurrentlyWorking(sessionId)) {
+      toast(WORKING_CLOSE_GUARD_TOAST, 'warn');
+      return;
+    }
     const targetRoom =
       sessionPopData.sessions.find((s) => s.id === sessionId) ||
       rooms.find((r) => r.id === sessionId) ||
@@ -16711,8 +16806,81 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>`;
         })();
 
-    const activityBannerHtml = activeSubagents.length
-      ? `
+    const runningChildSubagents = !inSubagent && room?.id ? getRunningChildSubagents(room.id) : [];
+    const isWaitingForChildren = activeSubagents.length === 0 && runningChildSubagents.length > 0;
+    const isRoomStillWorking =
+      activeSubagents.length > 0 ||
+      runningChildSubagents.length > 0 ||
+      (inSubagent && room?.subagentState === 'running');
+
+    const renderWaitingChildrenBarHtml = () => {
+      if (runningChildSubagents.length === 0) return '';
+      const count = runningChildSubagents.length;
+      const titleText = isWaitingForChildren ? '等待子代理返回结果' : '主回复与子代理并行推进中';
+      const countPill = isWaitingForChildren ? `${count} 个运行中` : `${count} 个子代理`;
+      const hintText = isWaitingForChildren
+        ? '全部子代理完成后本次对话才结束'
+        : `${activeSubagents[0]?.roleName || activeSubagents[0]?.senderName || activeSubagents[0]?.roleId || '主回复'}同步输出中`;
+      const chipsHtml = runningChildSubagents
+        .map((sub) => {
+          const subTitle = String(sub.name || '子代理').trim() || '子代理';
+          const roleKey = String(
+            sub.defaultRoleId ||
+              sub.dmRoleId ||
+              (Array.isArray(sub.members) && sub.members[0]) ||
+              sub.subagentRoleKey ||
+              ''
+          ).trim();
+          const subRoleObj = roleKey ? rMap.get(roleKey) : null;
+          const avatarHtml = subRoleObj
+            ? renderRoleAvatar(subRoleObj, 'xs')
+            : `<span class="ac-wfc-chip-dot" aria-hidden="true"></span>`;
+          return `
+            <button
+              type="button"
+              class="ac-wfc-chip"
+              data-open-subagent="${esc(sub.id)}"
+              title="点击查看子代理「${esc(subTitle)}」执行进度"
+            >
+              ${avatarHtml}
+              <span class="ac-wfc-chip-name">${esc(subTitle)}</span>
+              <span class="ac-wfc-chip-state">
+                <span class="ac-wfc-chip-spin" aria-hidden="true"></span>
+                <span>运行中</span>
+              </span>
+            </button>
+          `;
+        })
+        .join('');
+
+      return `
+        <div
+          class="ac-waiting-children-bar ${isWaitingForChildren ? 'is-waiting-only' : 'is-parallel'}"
+          data-work-state="${isWaitingForChildren ? 'waiting_for_children' : 'working'}"
+          role="status"
+          aria-live="polite"
+        >
+          <div class="ac-wfc-head">
+            <span class="ac-wfc-pulse" aria-hidden="true">
+              <span class="ac-wfc-pulse-ring"></span>
+              <span class="ac-wfc-pulse-core"></span>
+            </span>
+            <span class="ac-wfc-title">${esc(titleText)}</span>
+            <span class="ac-wfc-count mono">${esc(countPill)}</span>
+            <span class="ac-wfc-hint">${esc(hintText)}</span>
+          </div>
+          <div class="ac-wfc-chips">
+            ${chipsHtml}
+          </div>
+        </div>
+      `;
+    };
+
+    const activityBannerHtml =
+      runningChildSubagents.length > 0
+        ? renderWaitingChildrenBarHtml()
+        : activeSubagents.length
+          ? `
         <div class="ac-activity-banner">
           <span class="ac-shimmer">✦ ${esc(
             hasConcurrentSubagents
@@ -16721,7 +16889,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           )}</span>
         </div>
       `
-      : '';
+          : '';
 
     const renderSubagentBreadcrumbHtml = () => {
       if (!inSubagent || !room) return '';
@@ -16820,14 +16988,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ? '<span class="ac-pill warn ac-sess-arch-pill">已归档</span>'
         : '';
 
+    const headerArchiveGuarded = !room?.archived && isRoomStillWorking;
     const sessionActionBtnsHtml =
       (inAssistant && !inInbox) || inDm
         ? `
           <button
             type="button"
-            class="ac-btn subtle sm ac-stage-sess-btn"
+            class="ac-btn subtle sm ac-stage-sess-btn ${headerArchiveGuarded ? 'is-working-guarded' : ''}"
             id="acBtnArchiveSession"
-            title="${room?.archived ? '将当前已归档会话恢复为活跃会话' : '归档当前会话并移入归档箱'}"
+            title="${headerArchiveGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : room?.archived ? '将当前已归档会话恢复为活跃会话' : '归档当前会话并移入归档箱'}"
+            ${headerArchiveGuarded ? 'aria-disabled="true" data-working-guarded="1"' : ''}
             ${sessionActionBusy ? 'disabled' : ''}
           ><span>${room?.archived ? '↩ 恢复' : '📦 归档'}</span></button>
         `
@@ -16965,7 +17135,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
             <button type="button" class="ac-btn subtle sm ac-stage-ico-btn ${room?.pinned ? 'is-pinned' : ''}" id="acBtnPinChannel" title="${room?.pinned ? '取消置顶' : '置顶频道'}" aria-label="${room?.pinned ? '取消置顶' : '置顶频道'}">${AC_ICONS.pin}</button>
-            <button type="button" class="ac-btn subtle sm ac-stage-ico-btn" id="acBtnArchiveChannel" title="${room?.archived ? '恢复活跃' : '归档频道'}" aria-label="${room?.archived ? '恢复活跃' : '归档频道'}">${AC_ICONS.archive}</button>
+            <button type="button" class="ac-btn subtle sm ac-stage-ico-btn ${headerArchiveGuarded ? 'is-working-guarded' : ''}" id="acBtnArchiveChannel" ${headerArchiveGuarded ? 'aria-disabled="true" data-working-guarded="1"' : ''} title="${headerArchiveGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : room?.archived ? '恢复活跃' : '归档频道'}" aria-label="${headerArchiveGuarded ? WORKING_CLOSE_GUARD_TOOLTIP : room?.archived ? '恢复活跃' : '归档频道'}">${AC_ICONS.archive}</button>
             <button type="button" class="ac-btn danger-subtle sm ac-stage-ico-btn" id="acBtnDisbandRoom" title="解散当前频道（历史产物完整保留）" aria-label="解散频道">${AC_ICONS.trash}</button>
             <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
@@ -21674,6 +21844,54 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return true;
   }
 
+  function bindWaitingChildrenEvents(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-open-subagent]').forEach((btn) => {
+      if (btn.dataset.wfcOpenBound) return;
+      btn.dataset.wfcOpenBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-open-subagent') || '';
+        if (subId) enterSubagentView(subId, { focusComposer: false });
+      });
+    });
+  }
+
+  function syncHeaderCloseGuardInPlace() {
+    if (!hostEl) return;
+    const rm = activeRoom();
+    const guarded = Boolean(rm && !rm.archived && isRoomCurrentlyWorking(rm.id));
+    const sessBtn = hostEl.querySelector('#acBtnArchiveSession');
+    if (sessBtn) {
+      sessBtn.classList.toggle('is-working-guarded', guarded);
+      if (guarded) {
+        sessBtn.setAttribute('aria-disabled', 'true');
+        sessBtn.setAttribute('data-working-guarded', '1');
+        sessBtn.title = WORKING_CLOSE_GUARD_TOOLTIP;
+      } else {
+        sessBtn.removeAttribute('aria-disabled');
+        sessBtn.removeAttribute('data-working-guarded');
+        sessBtn.title = rm?.archived ? '将当前已归档会话恢复为活跃会话' : '归档当前会话并移入归档箱';
+      }
+    }
+    const chBtn = hostEl.querySelector('#acBtnArchiveChannel');
+    if (chBtn) {
+      chBtn.classList.toggle('is-working-guarded', guarded);
+      if (guarded) {
+        chBtn.setAttribute('aria-disabled', 'true');
+        chBtn.setAttribute('data-working-guarded', '1');
+        chBtn.title = WORKING_CLOSE_GUARD_TOOLTIP;
+        chBtn.setAttribute('aria-label', WORKING_CLOSE_GUARD_TOOLTIP);
+      } else {
+        chBtn.removeAttribute('aria-disabled');
+        chBtn.removeAttribute('data-working-guarded');
+        const lbl = rm?.archived ? '恢复活跃' : '归档频道';
+        chBtn.title = lbl;
+        chBtn.setAttribute('aria-label', lbl);
+      }
+    }
+  }
+
   function bindSubagentDelegationEvents(scopeEl) {
     if (!scopeEl) return;
     scopeEl.querySelectorAll('[data-enter-subagent]').forEach((btn) => {
@@ -22559,7 +22777,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const actSlot = hostEl.querySelector('#acActivitySlot');
     if (actSlot && actSlot.innerHTML !== parts.activityBannerHtml) {
       actSlot.innerHTML = parts.activityBannerHtml;
+      bindWaitingChildrenEvents(actSlot);
     }
+    syncHeaderCloseGuardInPlace();
 
     const ctxSlot = hostEl.querySelector('#acStageCtxSlot');
     if (ctxSlot && ctxSlot.innerHTML !== parts.stageCtxStripHtml) {
@@ -23712,6 +23932,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const rm = activeRoom();
       if (!rm || isAssistantRoom(rm)) return;
       const nextArchived = !rm.archived;
+      if (nextArchived && isRoomCurrentlyWorking(rm.id)) {
+        toast(WORKING_CLOSE_GUARD_TOAST, 'warn');
+        return;
+      }
       handlePatchRoom(
         rm.id,
         { archived: nextArchived },
@@ -24285,6 +24509,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     bindSubagentBreadcrumbEvents(hostEl.querySelector('#acSubagentBreadcrumbSlot'));
     bindSubagentDelegationEvents(hostEl.querySelector('#acStream'));
+    bindWaitingChildrenEvents(hostEl.querySelector('#acActivitySlot'));
     bindInboxWorkbenchEvents();
 
     hostEl.querySelector('#acBtnDispatchSubagent')?.addEventListener('click', (e) => {

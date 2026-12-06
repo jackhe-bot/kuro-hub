@@ -172,6 +172,65 @@ function isLifecycleOnlyTraceEntry(tr) {
   return !tr.args && (!out || out === toolName || LIFECYCLE_ONLY_TRACE_TOOLS.has(out));
 }
 
+export const TRUNCATED_DSH_PREAMBLE_NOTE =
+  '\n\n> ⚠️ 本次执行在工具调用阶段被提前中断，未返回完整排查结论；请点击「重试」或补充上下文继续。';
+
+const NON_TOOL_METADATA_TRACE_TOOLS = new Set([
+  'dispatch',
+  'dsh_handoff',
+  'model_handoff',
+  'model_switch',
+]);
+
+const DSH_ACTIONABLE_EXECUTION_DIRECTIVE =
+  '[DSH 执行要求] 本任务已路由至 12 号机执行引擎，请直接调用工具完成实际查询/排查/操作并在最终回复中给出完整结论与依据；切勿仅输出“我先检查一下/先尝试读取”等开场白就结束回复。';
+
+const TRUNCATED_PREAMBLE_CONCLUSION_GUARD_RE =
+  /(?:已完成|已修复|已解决|已处理|已确认|已更新|已删除|已重启|已部署|搞定|完成啦|没问题|没有问题|可以的|没发现|没有发现|运行正常|状态正常|结论|原因(?:是|为)|根因(?:是|为)|结果(?:是|为)|答案(?:是|为)|如下|报错(?:是|为)|显示为|状态(?:是|为)|查了一下|看了一下|检查了|确认了|核查了|\b(?:done|completed|fixed|resolved|success|root\s+cause|conclusion)\b)/i;
+
+const TRUNCATED_PREAMBLE_ZH_RE =
+  /^(?:(?:好(?:的)?|收到|明白|了解|行|嗯)[，,、\s]*)?(?:(?:我|咱|这边)(?:先来|先去|先帮(?:你|您)|先尝试|先试着|先开始|先|来先?|这就|马上)|让(?:我|咱)(?:先来|先去|先尝试|先试着|先|来先?|去先?)|先(?:来|去|帮(?:你|您)|尝试|试着)?)(?:查(?:看|询|找|一下|一查)?|检查|核查|排查|读取|拉取|获取|检索|搜索|定位|分析|看(?:一下|看)|翻(?:一下|看)|确认(?:一下)?|测试(?:一下)?|运行|执行|登录|连接|扫描|验证|梳理|追踪|比对|核对|收集)[^。！？!?\r\n]{0,36}[。….\s]*$/;
+
+const TRUNCATED_PREAMBLE_EN_RE =
+  /^(?:(?:ok(?:ay)?|sure|got it)[,.\s]+)?(?:let\s+me|i(?:'ll|\s+will|\s+am\s+going\s+to|\s+am\s+about\s+to))\s+(?:first\s+)?(?:check|inspect|look\s+(?:at|into)|read|fetch|pull|search|investigate|verify|trace|diagnose|review|run)\b[^.!?\r\n]{0,36}[.…\s]*$/i;
+
+function isNonToolExecutionTraceEntry(tr) {
+  if (!tr || typeof tr !== 'object') return true;
+  if (isLifecycleOnlyTraceEntry(tr)) return true;
+  const toolName = String(tr.tool || tr.name || tr.status || '').trim().toLowerCase();
+  if (!toolName) return true;
+  if (NON_TOOL_METADATA_TRACE_TOOLS.has(toolName)) return true;
+  if (LIFECYCLE_ONLY_TRACE_TOOLS.has(toolName)) {
+    const out = String(tr.output ?? tr.detail ?? tr.content ?? '').trim().toLowerCase();
+    return !tr.args && (!out || out === toolName || LIFECYCLE_ONLY_TRACE_TOOLS.has(out));
+  }
+  return false;
+}
+
+export function detectTruncatedDshPreamble(text, traces = []) {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length >= 48) return false;
+  if (clean.includes('本次执行在工具调用阶段被提前中断')) return false;
+  if (/[\r\n]/.test(clean)) return false;
+  if (/```|`[^`]+`/.test(clean)) return false;
+  if (/^\s*(?:[-*•#]|\d+[.)、])\s*/.test(clean)) return false;
+  if (/\d/.test(clean)) return false;
+  if (/[？?]\s*$/.test(clean)) return false;
+  if (TRUNCATED_PREAMBLE_CONCLUSION_GUARD_RE.test(clean)) return false;
+
+  const sentences = clean
+    .split(/(?:[。！？!?]+|\.(?=\s|$))/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length !== 1) return false;
+
+  const traceList = Array.isArray(traces) ? traces : [];
+  const hasRealToolTrace = traceList.some((tr) => !isNonToolExecutionTraceEntry(tr));
+  if (hasRealToolTrace) return false;
+
+  return TRUNCATED_PREAMBLE_ZH_RE.test(clean) || TRUNCATED_PREAMBLE_EN_RE.test(clean);
+}
+
 export function shouldInjectGenUiPrompt(query, { panelCards = [] } = {}) {
   if (Array.isArray(panelCards) && panelCards.length > 0) return true;
   const clean = String(query || '').trim();
@@ -8099,11 +8158,16 @@ async function dispatchRoleMessagesInRoom({
 
     if (liveReady && !useModelGateway) {
       try {
+        const isSemanticDshActionable =
+          String(semanticDecision?.executionTarget || '').trim().toLowerCase() === 'dsh_agent';
+        const dshPromptContext = isSemanticDshActionable
+          ? [promptContext, DSH_ACTIONABLE_EXECUTION_DIRECTIVE].filter(Boolean).join('\n\n')
+          : promptContext;
         let spec;
         if (effectiveExecMode === 'dsh_acp') {
           spec = buildAcpTaskSpec({
             role: roleObj,
-            promptContext,
+            promptContext: dshPromptContext,
             userContent: effectiveUserContent,
             acpModelId: selectedAcpModel,
             ttl: 900,
@@ -8111,7 +8175,7 @@ async function dispatchRoleMessagesInRoom({
           });
         } else if (useTeam) {
           const fullPrompt = buildTailPreservingPrompt(
-            promptContext,
+            dshPromptContext,
             `[当前指令]\n${effectiveUserContent}`,
             12000
           );
@@ -8127,7 +8191,7 @@ async function dispatchRoleMessagesInRoom({
           !seqAlloc.isConcurrent
         ) {
           const fullPrompt = buildTailPreservingPrompt(
-            promptContext,
+            dshPromptContext,
             `[当前指令]\n${effectiveUserContent}`,
             12000
           );
@@ -8138,7 +8202,7 @@ async function dispatchRoleMessagesInRoom({
           };
         } else {
           const fullPrompt = buildTailPreservingPrompt(
-            promptContext,
+            dshPromptContext,
             `[当前指令]\n${effectiveUserContent}`,
             12000
           );
@@ -8450,6 +8514,19 @@ function enrichRoomCounts(db, room, precomputedUnreadCount = undefined) {
         "SELECT COUNT(*) AS cnt FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'agent' AND status IN ('approval_required', 'waiting_approval')"
       )
       .get(room.id)?.cnt || 0;
+  const runningChildSubagentCount = Number(
+    db.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM agent_chat_rooms WHERE kind = 'subagent' AND archived = 0 AND subagent_state = 'running' AND parent_room_id = ?"
+      )
+      .get(room.id)?.cnt || 0
+  );
+  const workState =
+    runningCount > 0
+      ? 'working'
+      : runningChildSubagentCount > 0
+        ? 'waiting_for_children'
+        : 'idle';
   let unreadCount = precomputedUnreadCount;
   if (unreadCount === undefined) {
     const lastRead = String(room.lastReadAt || '');
@@ -8470,6 +8547,8 @@ function enrichRoomCounts(db, room, precomputedUnreadCount = undefined) {
     messageCount: msgCount,
     runningCount,
     pendingApprovalCount,
+    runningChildSubagentCount,
+    workState,
     activeSubagentCount: runningCount + pendingApprovalCount,
     unreadCount: Number(unreadCount || 0),
   };
@@ -8584,6 +8663,16 @@ function enrichRoomsWithSessionStats(db, rooms, precomputedUnreadMap = null) {
     .all(...roomIds);
   const lastMsgMap = new Map(lastMsgRows.map((r) => [r.room_id, r]));
 
+  const childSubRows = db.db
+    .prepare(`
+      SELECT parent_room_id, COUNT(*) AS cnt
+      FROM agent_chat_rooms
+      WHERE kind = 'subagent' AND archived = 0 AND subagent_state = 'running' AND parent_room_id IN (${placeholders})
+      GROUP BY parent_room_id
+    `)
+    .all(...roomIds);
+  const childSubMap = new Map(childSubRows.map((r) => [r.parent_room_id, Number(r.cnt || 0)]));
+
   const unreadMap = precomputedUnreadMap || getRoomUnreadCountMap(db);
   return rooms.map((room) => {
     const stats = countMap.get(room.id);
@@ -8591,12 +8680,21 @@ function enrichRoomsWithSessionStats(db, rooms, precomputedUnreadMap = null) {
     const messageCount = Number(stats?.message_count || 0);
     const runningCount = Number(stats?.running_count || 0);
     const pendingApprovalCount = Number(stats?.pending_approval_count || 0);
+    const runningChildSubagentCount = Number(childSubMap.get(room.id) || 0);
+    const workState =
+      runningCount > 0
+        ? 'working'
+        : runningChildSubagentCount > 0
+          ? 'waiting_for_children'
+          : 'idle';
     const unreadCount = Number(unreadMap.get(room.id) || 0);
     return {
       ...room,
       messageCount,
       runningCount,
       pendingApprovalCount,
+      runningChildSubagentCount,
+      workState,
       activeSubagentCount: runningCount + pendingApprovalCount,
       unreadCount,
       lastMessagePreview: lastMsg ? stripPreviewSnippet(lastMsg.content, 60) : '',
@@ -11976,7 +12074,7 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
           }
 
           const extractedLiveUi = extractGenUiFromText(nextContent);
-          const liveContent = extractedLiveUi.cleanedContent || nextContent;
+          let liveContent = extractedLiveUi.cleanedContent || nextContent;
           const liveUiBlocks = extractedLiveUi.uiBlocks;
           const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
           if (liveUiBlocks.length > 0) {
@@ -11984,6 +12082,15 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = 
           }
           if (isFailureStatus) {
             curLiveMeta.error = failureErrDetail || liveContent;
+          }
+          if (
+            nextStatus === 'completed' &&
+            !isPlaceholderAgentContent(liveContent) &&
+            liveUiBlocks.length === 0 &&
+            detectTruncatedDshPreamble(liveContent, nextTraces)
+          ) {
+            liveContent = `${liveContent.trimEnd()}${TRUNCATED_DSH_PREAMBLE_NOTE}`;
+            curLiveMeta.truncatedPreamble = true;
           }
           if (TERMINAL_STATUSES.has(nextStatus) && !curLiveMeta.elapsedMs) {
             const eventTimes = (Array.isArray(nextTraces) ? nextTraces : [])
@@ -14299,11 +14406,14 @@ function scheduleModelGatewayExecution(
         });
 
         try {
+          const dshHandoffPromptContext = [promptContext, DSH_ACTIONABLE_EXECUTION_DIRECTIVE]
+            .filter(Boolean)
+            .join('\n\n');
           let spec;
           if (dshExecMode === 'dsh_acp') {
             spec = buildAcpTaskSpec({
               role,
-              promptContext,
+              promptContext: dshHandoffPromptContext,
               userContent: effectiveContent,
               acpModelId: dshModel,
               ttl: 900,
@@ -14314,18 +14424,18 @@ function scheduleModelGatewayExecution(
               role: 'chief',
               team: true,
               ...(reviewMode === 'egm' ? { review_mode: 'egm' } : {}),
-              prompt: buildTailPreservingPrompt(promptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              prompt: buildTailPreservingPrompt(dshHandoffPromptContext, `[当前指令]\n${effectiveContent}`, 12000),
             };
           } else if (role?.id === 'chief' && room?.dshConversationId && !isConcurrent) {
             spec = {
               role: 'chief',
               conversation: room.dshConversationId,
-              prompt: buildTailPreservingPrompt(promptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              prompt: buildTailPreservingPrompt(dshHandoffPromptContext, `[当前指令]\n${effectiveContent}`, 12000),
             };
           } else {
             spec = {
               role: role?.id || 'developer',
-              prompt: buildTailPreservingPrompt(promptContext, `[当前指令]\n${effectiveContent}`, 12000),
+              prompt: buildTailPreservingPrompt(dshHandoffPromptContext, `[当前指令]\n${effectiveContent}`, 12000),
               ttl: 900,
             };
           }
@@ -18093,6 +18203,13 @@ export async function handleAgentChatRoutes(ctx) {
         : body.settled !== undefined
           ? parseBool(body.settled, existing.settled)
           : Boolean(existing.settled);
+      if (
+        body.settled !== undefined &&
+        settled === true &&
+        (Number(existing.runningCount || 0) > 0 || Number(existing.runningChildSubagentCount || 0) > 0)
+      ) {
+        return sendError(res, 409, 'Agent 或子代理仍在运行中，请等待返回结果后再收起或结束对话');
+      }
       let nextModelOverride = existing.modelOverride || '';
       if (body.modelOverride !== undefined) {
         const rawMo = String(body.modelOverride ?? '').trim();

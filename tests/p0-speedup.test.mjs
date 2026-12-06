@@ -8,7 +8,9 @@ import path from 'node:path';
 import { HubDatabase } from '../server/db.mjs';
 import { DshAdapter, resolveDshSchedulableModelAndEffort } from '../server/adapters/dsh.mjs';
 import {
+  TRUNCATED_DSH_PREAMBLE_NOTE,
   cleanupAgentChatTimers,
+  detectTruncatedDshPreamble,
   ensureAgentChatSchema,
   handleAgentChatRoutes,
 } from '../server/routes/agent-chat.mjs';
@@ -429,4 +431,279 @@ test('P0-6: resolveDshSchedulableModelAndEffort maps canonical gateway/router ID
   });
   assert.equal(r6.model, 'deepseek-v4-pro');
   assert.equal(r6.effort, null);
+});
+
+test('P0-7: detectTruncatedDshPreamble catches short 1-sentence preambles without tool traces and ignores normal replies', () => {
+  const lifecycleOnlyTraces = [
+    { tool: 'dispatch', output: '路由说明' },
+    { tool: 'queued', output: 'queued' },
+    { tool: 'running', output: 'running' },
+    { tool: 'completed', output: 'completed' },
+  ];
+
+  // Positive cases: short (< 48 chars) opening preamble with zero real tool traces
+  assert.equal(detectTruncatedDshPreamble('我先尝试读取公开来源核查这次失败。', lifecycleOnlyTraces), true);
+  assert.equal(detectTruncatedDshPreamble('我先检查一下...', []), true);
+  assert.equal(detectTruncatedDshPreamble('让我先查看...', [{ tool: 'dsh_handoff', output: '已切换 DSH 12' }]), true);
+  assert.equal(detectTruncatedDshPreamble('好的，我先排查一下这次构建失败。', [{ status: 'queued' }, { status: 'completed' }]), true);
+  assert.equal(detectTruncatedDshPreamble('先看一下仓库配置和报错详情。', null), true);
+  assert.equal(detectTruncatedDshPreamble('Let me check the workflow logs first.', lifecycleOnlyTraces), true);
+
+  // Negative cases: real tool traces present
+  assert.equal(
+    detectTruncatedDshPreamble('我先尝试读取公开来源核查这次失败。', [
+      ...lifecycleOnlyTraces,
+      { tool: 'bash', output: 'gh run view --log-failed' },
+    ]),
+    false
+  );
+  assert.equal(
+    detectTruncatedDshPreamble('我先检查一下...', [
+      { tool: 'running', output: '正在拉取 GitHub Actions 运行日志' },
+      { tool: 'completed', output: 'completed' },
+    ]),
+    false
+  );
+
+  // Negative cases: normal short answers, greetings, conclusions, bullets, code, numbers, >= 48 chars
+  assert.equal(detectTruncatedDshPreamble('你好！', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('OK', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('已完成', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('当前服务运行正常。', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('我先检查一下日志，结论是超时了。', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('我先查一下，一共 3 个失败用例。', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('我先检查一下 `server.mjs`。', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('- 我先检查一下日志', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('我先检查一下日志。\n再核对配置。', lifecycleOnlyTraces), false);
+  assert.equal(detectTruncatedDshPreamble('我先查一下哪个仓库？', lifecycleOnlyTraces), false);
+  assert.equal(
+    detectTruncatedDshPreamble(
+      '我先尝试读取公开来源核查这次失败，然后结合最近提交记录、构建日志和环境变量配置给出完整根因分析报告。',
+      lifecycleOnlyTraces
+    ),
+    false
+  );
+  assert.equal(
+    detectTruncatedDshPreamble(`我先尝试读取公开来源核查这次失败。${TRUNCATED_DSH_PREAMBLE_NOTE}`, lifecycleOnlyTraces),
+    false
+  );
+});
+
+test('P0-8: syncLiveRoomTasks appends non-destructive note and meta.truncatedPreamble on premature DSH preamble completion', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-preamble-');
+  const mockDsh = {
+    isConfigured: () => true,
+    isLiveReady: () => true,
+    getHealth: () => ({ status: 'online' }),
+    fetchRoles: async () => [{ id: 'developer', name: '开发员' }],
+    fetchModels: async () => [],
+    listGatewayModels: async () => ({ available: false, models: [] }),
+    getTask: async (tid) => ({
+      id: tid,
+      status: 'completed',
+      result: {
+        answer: tid === 'tid-trunc-1' ? '我先尝试读取公开来源核查这次失败。' : '已完成。',
+      },
+    }),
+    getTaskEvents: async () => {
+      const sec = Math.floor(Date.now() / 1000);
+      return [
+        { seq: 1, status: 'queued', detail: 'queued', at: sec },
+        { seq: 2, status: 'running', detail: 'running', at: sec },
+        { seq: 3, status: 'completed', detail: 'completed', at: sec },
+      ];
+    },
+    getTaskUsage: async () => ({ totalTokens: 42 }),
+    getTaskArtifacts: async () => [],
+  };
+
+  const roomId = 'room-p0-preamble-test';
+  const now = new Date().toISOString();
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, created_at, updated_at)
+       VALUES (?, ?, 'dm', ?, ?)`
+    )
+    .run(roomId, 'Preamble Test', now, now);
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_messages (id, room_id, sender_type, sender_id, sender_name, content, status, dsh_task_id, created_at, updated_at)
+       VALUES (?, ?, 'agent', 'developer', '开发员', '正在思考中…', 'running', 'tid-trunc-1', ?, ?)`
+    )
+    .run('msg-trunc-1', roomId, now, now);
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_messages (id, room_id, sender_type, sender_id, sender_name, content, status, dsh_task_id, created_at, updated_at)
+       VALUES (?, ?, 'agent', 'developer', '开发员', '正在思考中…', 'running', 'tid-normal-2', ?, ?)`
+    )
+    .run('msg-normal-2', roomId, now, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    const res = await sendHttp(port, { path: `/api/agent-chat/rooms/${roomId}/messages` });
+    assert.equal(res.status, 200);
+    const truncMsg = res.json?.messages?.find((m) => m.id === 'msg-trunc-1');
+    const normalMsg = res.json?.messages?.find((m) => m.id === 'msg-normal-2');
+
+    assert.equal(truncMsg?.status, 'completed');
+    assert.equal(
+      truncMsg?.content,
+      `我先尝试读取公开来源核查这次失败。${TRUNCATED_DSH_PREAMBLE_NOTE}`
+    );
+    assert.equal(truncMsg?.meta?.truncatedPreamble, true);
+
+    assert.equal(normalMsg?.status, 'completed');
+    assert.equal(normalMsg?.content, '已完成。');
+    assert.equal(normalMsg?.meta?.truncatedPreamble, undefined);
+  } finally {
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+test('P0-9: room workState reflects waiting_for_children/working/idle and PATCH settled=true returns 409 while active', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-workstate-');
+  const mockDsh = {
+    isConfigured: () => false,
+    isLiveReady: () => false,
+    getHealth: () => ({ status: 'offline' }),
+    fetchRoles: async () => [{ id: 'chief', name: '小黑' }, { id: 'developer', name: '开发员' }],
+    fetchModels: async () => [],
+    listGatewayModels: async () => ({ available: false, models: [] }),
+  };
+
+  const parentId = 'room-workstate-parent';
+  const childId = 'room-workstate-sub-1';
+  const now = new Date().toISOString();
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, created_at, updated_at)
+       VALUES (?, ?, 'dm', ?, ?)`
+    )
+    .run(parentId, 'Parent Room', now, now);
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, parent_room_id, subagent_state, archived, created_at, updated_at)
+       VALUES (?, ?, 'subagent', ?, 'running', 0, ?, ?)`
+    )
+    .run(childId, 'Child Subagent', parentId, now, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    // 1) Child subagent running -> waiting_for_children, and settled=true blocked with 409
+    const list1 = await sendHttp(port, { path: '/api/agent-chat/rooms' });
+    assert.equal(list1.status, 200);
+    const parent1 = list1.json?.rooms?.find((r) => r.id === parentId);
+    assert.equal(parent1?.runningCount, 0);
+    assert.equal(parent1?.runningChildSubagentCount, 1);
+    assert.equal(parent1?.workState, 'waiting_for_children');
+
+    const settleBlockedChild = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${parentId}`,
+      body: { settled: true },
+    });
+    assert.equal(settleBlockedChild.status, 409);
+    assert.equal(
+      settleBlockedChild.json?.error,
+      'Agent 或子代理仍在运行中，请等待返回结果后再收起或结束对话'
+    );
+
+    // 2) Child finishes, but parent itself has a running agent message -> working, still blocked with 409
+    db.db
+      .prepare("UPDATE agent_chat_rooms SET subagent_state = 'standby' WHERE id = ?")
+      .run(childId);
+    db.db
+      .prepare(
+        `INSERT INTO agent_chat_messages (id, room_id, sender_type, sender_id, sender_name, content, status, created_at, updated_at)
+         VALUES (?, ?, 'agent', 'chief', '小黑', '正在思考中…', 'running', ?, ?)`
+      )
+      .run('msg-workstate-run', parentId, now, now);
+
+    const list2 = await sendHttp(port, { path: '/api/agent-chat/rooms' });
+    const parent2 = list2.json?.rooms?.find((r) => r.id === parentId);
+    assert.equal(parent2?.runningCount, 1);
+    assert.equal(parent2?.runningChildSubagentCount, 0);
+    assert.equal(parent2?.workState, 'working');
+
+    const settleBlockedAgent = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${parentId}`,
+      body: { settled: true },
+    });
+    assert.equal(settleBlockedAgent.status, 409);
+
+    // 3) Agent finishes -> idle, settled=true succeeds with 200
+    db.db
+      .prepare("UPDATE agent_chat_messages SET status = 'completed', content = '已完成。' WHERE id = ?")
+      .run('msg-workstate-run');
+
+    const list3 = await sendHttp(port, { path: '/api/agent-chat/rooms' });
+    const parent3 = list3.json?.rooms?.find((r) => r.id === parentId);
+    assert.equal(parent3?.runningCount, 0);
+    assert.equal(parent3?.runningChildSubagentCount, 0);
+    assert.equal(parent3?.workState, 'idle');
+
+    const settleOk = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${parentId}`,
+      body: { settled: true },
+    });
+    assert.equal(settleOk.status, 200);
+    assert.equal(settleOk.json?.room?.settled, true);
+    assert.equal(settleOk.json?.room?.workState, 'idle');
+  } finally {
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
 });

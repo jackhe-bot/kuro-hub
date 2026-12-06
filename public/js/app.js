@@ -47,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v75';
+} from './views/agent-chat.js?v=20261206v76';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261206v73';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -262,8 +262,8 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v75'),
-  'agent-inbox': () => import('./views/inbox.js?v=20261206v78'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v76'),
+  'agent-inbox': () => import('./views/inbox.js?v=20261206v80'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v69'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v69'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261206v69'),

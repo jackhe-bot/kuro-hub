@@ -26332,3 +26332,385 @@ body.ac-pane-resizing-body * {
   border-color: transparent;
   color: #93c5fd;
 }
+
+/* ============================================================================
+   T3-Style "Waiting for Subagents" Banner, Session Rail Badge & Close Guard
+   ============================================================================ */
+
+@keyframes acWfcPulseRing {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes acWfcCoreBreath {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.84);
+    opacity: 0.72;
+  }
+}
+
+@keyframes acWfcHalo {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 0 4.5px rgba(99, 102, 241, 0.08);
+  }
+}
+
+/* Bottom Dock Dedicated Waiting-For-Children Card */
+.ac-waiting-children-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 14px;
+  border-top: 1px solid rgba(99, 102, 241, 0.2);
+  background: linear-gradient(
+    90deg,
+    rgba(124, 58, 237, 0.055) 0%,
+    rgba(99, 102, 241, 0.04) 55%,
+    rgba(99, 102, 241, 0.015) 100%
+  );
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.ac-wfc-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ac-wfc-pulse {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ac-wfc-pulse-ring {
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  border: 1.5px solid #7c3aed;
+  animation: acWfcPulseRing 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ac-wfc-pulse-core {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #7c3aed, #4f46e5);
+  box-shadow: 0 0 0 2.5px rgba(124, 58, 237, 0.16);
+  animation: acWfcCoreBreath 2s ease-in-out infinite;
+}
+
+.ac-wfc-title {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #4338ca;
+}
+
+.ac-wfc-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 620;
+  color: #5b21b6;
+  background: rgba(124, 58, 237, 0.11);
+  border: 1px solid rgba(124, 58, 237, 0.22);
+  line-height: 1.45;
+}
+
+.ac-wfc-hint {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-wfc-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-wfc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 3.5px 9px 3.5px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--text-primary, #0f172a);
+  font-size: 11.5px;
+  font-weight: 540;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.ac-wfc-chip:hover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(124, 58, 237, 0.45);
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.14);
+  transform: translateY(-0.5px);
+}
+
+.ac-wfc-chip:active {
+  transform: translateY(0);
+}
+
+.ac-wfc-chip .ac-av {
+  width: 16px;
+  height: 16px;
+  font-size: 9px;
+  flex-shrink: 0;
+}
+
+.ac-wfc-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7c3aed;
+  box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.18);
+  flex-shrink: 0;
+}
+
+.ac-wfc-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-wfc-chip-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: #6d28d9;
+  padding-left: 5px;
+  border-left: 1px solid rgba(99, 102, 241, 0.18);
+}
+
+.ac-wfc-chip-spin {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(124, 58, 237, 0.24);
+  border-top-color: #7c3aed;
+  animation: acSessSpin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+
+/* Dark Theme: Waiting-For-Children Bar */
+[data-theme='dark'] .ac-waiting-children-bar {
+  border-top-color: rgba(139, 92, 246, 0.28);
+  background: linear-gradient(
+    90deg,
+    rgba(139, 92, 246, 0.13) 0%,
+    rgba(99, 102, 241, 0.085) 55%,
+    rgba(15, 23, 42, 0.35) 100%
+  );
+}
+
+[data-theme='dark'] .ac-wfc-pulse-ring {
+  border-color: #a78bfa;
+}
+
+[data-theme='dark'] .ac-wfc-pulse-core {
+  background: linear-gradient(135deg, #a78bfa, #818cf8);
+  box-shadow: 0 0 0 2.5px rgba(167, 139, 250, 0.22);
+}
+
+[data-theme='dark'] .ac-wfc-title {
+  color: #ddd6fe;
+}
+
+[data-theme='dark'] .ac-wfc-count {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(167, 139, 250, 0.34);
+}
+
+[data-theme='dark'] .ac-wfc-hint {
+  color: #94a3b8;
+}
+
+[data-theme='dark'] .ac-wfc-chip {
+  background: rgba(30, 41, 59, 0.72);
+  border-color: rgba(139, 92, 246, 0.32);
+  color: #e2e8f0;
+}
+
+[data-theme='dark'] .ac-wfc-chip:hover {
+  background: rgba(51, 65, 85, 0.86);
+  border-color: rgba(167, 139, 250, 0.56);
+  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.24);
+}
+
+[data-theme='dark'] .ac-wfc-chip-dot {
+  background: #a78bfa;
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.24);
+}
+
+[data-theme='dark'] .ac-wfc-chip-state {
+  color: #c4b5fd;
+  border-left-color: rgba(167, 139, 250, 0.24);
+}
+
+[data-theme='dark'] .ac-wfc-chip-spin {
+  border-color: rgba(167, 139, 250, 0.26);
+  border-top-color: #c4b5fd;
+}
+
+/* Left Session Rail: Calm Violet/Indigo "等待子代理" Status */
+.ac-sess-st-ico.is-waiting-children {
+  border-radius: 50%;
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.12);
+  border-color: rgba(124, 58, 237, 0.36);
+  animation: acWfcHalo 1.9s ease-in-out infinite;
+}
+
+.ac-sess-wfc-orbital {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #7c3aed, #4f46e5);
+  display: inline-block;
+  animation: acWfcCoreBreath 1.9s ease-in-out infinite;
+}
+
+.ac-sess-wfc-orbital::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(124, 58, 237, 0.65);
+  animation: acWfcPulseRing 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ac-session-rail-body .ac-sess-row.is-waiting-children {
+  box-shadow: inset 3px 0 0 #7c3aed;
+}
+
+.ac-session-rail-body .ac-sess-row.is-waiting-children .ac-sess-status-waiting,
+.ac-sess-status-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.11);
+  border: 1px solid rgba(124, 58, 237, 0.22);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 10px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.ac-sess-waiting-ring {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #7c3aed;
+  box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.24);
+  animation: acDotPulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.ac-sess-sub-badge.is-waiting {
+  background: rgba(124, 58, 237, 0.13);
+  color: #6d28d9;
+}
+
+[data-theme='dark'] .ac-sess-st-ico.is-waiting-children {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.24);
+  border-color: rgba(167, 139, 250, 0.5);
+}
+
+[data-theme='dark'] .ac-sess-wfc-orbital {
+  background: linear-gradient(135deg, #a78bfa, #818cf8);
+}
+
+[data-theme='dark'] .ac-sess-wfc-orbital::after {
+  border-color: rgba(196, 181, 253, 0.72);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-waiting-children {
+  box-shadow: inset 3px 0 0 #a78bfa;
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-waiting-children .ac-sess-status-waiting,
+[data-theme='dark'] .ac-sess-status-waiting {
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.24);
+  border-color: rgba(167, 139, 250, 0.36);
+}
+
+[data-theme='dark'] .ac-sess-waiting-ring {
+  background: #a78bfa;
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.28);
+}
+
+[data-theme='dark'] .ac-sess-sub-badge.is-waiting {
+  background: rgba(139, 92, 246, 0.24);
+  color: #ddd6fe;
+}
+
+/* Anti-Early-Close Guarded Button Style (Tooltip + Toast Feedback) */
+.ac-stage-sess-btn.is-working-guarded,
+.ac-stage-ico-btn.is-working-guarded,
+.ac-sess-act-btn.is-working-guarded {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.ac-stage-sess-btn.is-working-guarded:hover,
+.ac-stage-ico-btn.is-working-guarded:hover,
+.ac-sess-act-btn.is-working-guarded:hover {
+  opacity: 0.56;
+  background: transparent;
+  color: inherit;
+}
+
+@media (max-width: 640px) {
+  .ac-wfc-hint {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+}

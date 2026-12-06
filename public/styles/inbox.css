@@ -2255,6 +2255,218 @@
   40% { transform: scale(1.05); opacity: 1; }
 }
 
+/* Live Linked Tracking Session Messages inside Chat Tab */
+.ibx-chat-ctx-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ibx-chat-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--ios-surface-container);
+  border: 1px solid var(--ios-divider);
+  white-space: nowrap;
+}
+
+.ibx-chat-sync-badge.is-live {
+  color: var(--accent-text);
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+}
+
+.ibx-room-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--ios-surface-low) 78%, transparent);
+  border: 1px dashed var(--ios-outline-variant);
+}
+
+.ibx-room-loading,
+.ibx-room-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--ios-surface-low) 72%, transparent);
+  border: 1px solid var(--ios-divider);
+}
+
+.ibx-room-loading {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.ibx-room-error-banner {
+  color: var(--danger-text);
+  background: var(--danger-dim);
+  border-color: var(--danger-border);
+}
+
+.ibx-bot-avatar.is-specialist {
+  background: linear-gradient(135deg, #4338CA, #1E1B4B);
+  color: #EEF2FF;
+  border-color: rgba(129, 140, 248, 0.36);
+}
+
+.ibx-msg-meta {
+  flex-wrap: wrap;
+}
+
+.ibx-msg-sender {
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+
+.ibx-msg-role-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  background: var(--indigo-dim);
+  color: var(--indigo-text);
+  border: 1px solid var(--indigo-border);
+}
+
+.ibx-msg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-container);
+  color: var(--text-secondary);
+}
+
+.ibx-msg-status.is-running,
+.ibx-msg-status.is-queued {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.ibx-msg-status.is-warn {
+  background: var(--warn-dim);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.ibx-msg-status.is-failed {
+  background: var(--danger-dim);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.ibx-msg-user-text {
+  white-space: pre-wrap;
+}
+
+.ibx-msg.is-room-msg.is-running .ibx-msg-bubble {
+  border-color: color-mix(in srgb, var(--accent-border) 72%, var(--ios-divider));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-dim) 65%, transparent);
+}
+
+.ibx-msg.is-room-msg.is-failed .ibx-msg-bubble {
+  border-color: color-mix(in srgb, var(--danger-border) 72%, var(--ios-divider));
+}
+
+.ibx-msg-thinking {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  margin-bottom: 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--accent-dim) 42%, var(--ios-surface-glass-strong));
+  border: 1px solid color-mix(in srgb, var(--accent-border) 48%, transparent);
+}
+
+.ibx-msg-live-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+}
+
+.ibx-msg-live-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ibx-msg-error-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--danger-dim);
+  border: 1px solid var(--danger-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ibx-msg-error-text {
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--danger-text);
+}
+
+.ibx-msg-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ibx-msg-approval-note,
+.ibx-msg-spawn-bar {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-glass-strong);
+  color: var(--text-secondary);
+}
+
+.ibx-msg-approval-note {
+  background: var(--warn-dim);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
 /* Card 2: Independent Compact 「✦ 小黑 · 下一步建议」 Glass Card */
 .ibx-card-suggest {
   flex: 0 0 auto;
