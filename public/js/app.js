@@ -263,7 +263,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
   'agent-chat': () => import('./views/agent-chat.js?v=20261206v82'),
-  'agent-inbox': () => import('./views/inbox.js?v=20261206v82'),
+  'agent-inbox': () => import('./views/inbox.js?v=20261206v84'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v69'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v69'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261206v69'),

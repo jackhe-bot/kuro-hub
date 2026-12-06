@@ -2,7 +2,7 @@
  * HomeNet Hub — Zero-Dependency ACP Client Engine
  * Ported & distilled from WSL Hermes `antigravity-t3` optimizations:
  * 1. Slim profile + `--include-default-customizations=false --disable-telemetry`
- * 2. Dual-tier warm process pool: sessionPool (LRU max 8, TTL 180s) + warmPool (max 4, pre-initialized)
+ * 2. Dual-tier warm process pool: sessionPool (LRU max 8, TTL 900s) + proactive warmPool (max 4, pre-initialized + pre-created session, auto-replenishing)
  * 3. Session recovery (`session/resume` -> `session/load` -> `session/new`) + prefix-hash incremental delta
  * 4. Strict model & `thought_level` confirmation, skip redundant `set_config_option`, low-thought for aux tasks
  * 5. Dispatch fence (`preparing` -> `dispatched` -> `settled`) preventing unsafe replay after `session/prompt`
@@ -19,7 +19,7 @@ import readline from 'node:readline';
 
 const DEFAULT_SESSION_POOL_MAX = 8;
 const DEFAULT_WARM_POOL_MAX = 4;
-const DEFAULT_IDLE_TTL_MS = 180_000;
+const DEFAULT_IDLE_TTL_MS = 900_000;
 const DEFAULT_CANCEL_GRACE_MS = 2000;
 const STDERR_RING_LIMIT = 40;
 
@@ -247,6 +247,8 @@ export class AcpWire {
     this.initialized = false;
     this.agentCapabilities = {};
     this.currentSessionId = null;
+    this.currentSessionCwd = null;
+    this._sessionUsed = false;
     this.currentModel = null;
     this.currentThoughtLevel = null;
     this.lastConfigOptions = [];
@@ -254,6 +256,8 @@ export class AcpWire {
     this.exited = false;
     this.exitCode = null;
     this.updateHandler = null;
+    this.permissionHandler = null;
+    this._stopPromise = null;
   }
 
   _buildArgs() {
@@ -408,15 +412,53 @@ export class AcpWire {
       return;
     }
 
-    // Server -> client RPC request: reject cleanly so subprocess never stalls (Hermes bridge pattern)
+    // Server -> client RPC request: delegate permission hook if provided, else reply cleanly so subprocess never stalls
     if (msg.id !== undefined && msg.method) {
       try {
         if (msg.method === 'session/request_permission') {
-          this._sendRaw({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: { outcome: { outcome: 'cancelled' } },
-          });
+          if (typeof this.permissionHandler === 'function') {
+            const handler = this.permissionHandler;
+            const reqId = msg.id;
+            const params = msg.params || {};
+            Promise.resolve()
+              .then(() => handler(params))
+              .then((res) => {
+                let result;
+                if (res && typeof res === 'object') {
+                  if (res.outcome && typeof res.outcome === 'object') {
+                    result = res;
+                  } else if (typeof res.outcome === 'string') {
+                    result = { outcome: res };
+                  } else {
+                    result = { outcome: { outcome: 'cancelled' } };
+                  }
+                } else {
+                  result = { outcome: { outcome: 'cancelled' } };
+                }
+                try {
+                  this._sendRaw({ jsonrpc: '2.0', id: reqId, result });
+                } catch {
+                  // ignore write failure during teardown
+                }
+              })
+              .catch(() => {
+                try {
+                  this._sendRaw({
+                    jsonrpc: '2.0',
+                    id: reqId,
+                    result: { outcome: { outcome: 'cancelled' } },
+                  });
+                } catch {
+                  // ignore write failure during teardown
+                }
+              });
+          } else {
+            this._sendRaw({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { outcome: { outcome: 'cancelled' } },
+            });
+          }
         } else {
           this._sendRaw({
             jsonrpc: '2.0',
@@ -431,45 +473,86 @@ export class AcpWire {
   }
 
   /**
-   * Ensure session via resume -> load -> new fallback.
+   * Ensure session via 3-step recovery (`in_memory` -> `session/resume` -> `session/load`)
+   * with zero-RTT reuse of pre-created warm session before falling back to `session/new`.
    */
   async ensureSession({ nativeSessionId = null, cwd = this.cwd, deadlineMs }) {
     const caps = this.agentCapabilities?.sessionCapabilities || {};
     if (nativeSessionId && this.currentSessionId === nativeSessionId) {
-      return { sessionId: nativeSessionId, resumed: true, configOptions: this.lastConfigOptions };
+      return {
+        sessionId: nativeSessionId,
+        resumed: true,
+        prewarmedSession: false,
+        recoveryMethod: 'in_memory',
+        configOptions: this.lastConfigOptions,
+      };
     }
-    if (nativeSessionId && (caps.resume || caps.load || this.agentCapabilities?.loadSession)) {
-      const method = caps.resume ? 'session/resume' : 'session/load';
-      try {
-        const res = await this.request(method, { sessionId: nativeSessionId, cwd, mcpServers: [] }, deadlineMs);
-        this.currentSessionId = res?.sessionId || nativeSessionId;
-        this.lastConfigOptions = res?.configOptions || this.lastConfigOptions;
-        return {
-          sessionId: this.currentSessionId,
-          resumed: true,
-          configOptions: this.lastConfigOptions,
-        };
-      } catch {
-        // Fall through cleanly to session/new
+
+    if (nativeSessionId) {
+      const methods = [];
+      if (caps.resume) methods.push({ rpc: 'session/resume', tag: 'resume' });
+      if (caps.load || this.agentCapabilities?.loadSession) methods.push({ rpc: 'session/load', tag: 'load' });
+      for (const { rpc, tag } of methods) {
+        try {
+          const res = await this.request(rpc, { sessionId: nativeSessionId, cwd, mcpServers: [] }, deadlineMs);
+          this.currentSessionId = res?.sessionId || nativeSessionId;
+          this.currentSessionCwd = cwd;
+          this._sessionUsed = true;
+          if (Array.isArray(res?.configOptions) && res.configOptions.length > 0) {
+            this.lastConfigOptions = res.configOptions;
+          } else if (res?.configOptions) {
+            this.lastConfigOptions = res.configOptions;
+          }
+          return {
+            sessionId: this.currentSessionId,
+            resumed: true,
+            prewarmedSession: false,
+            recoveryMethod: tag,
+            configOptions: this.lastConfigOptions,
+          };
+        } catch (err) {
+          if (this.exited || err instanceof AcpProcessCrashedError) {
+            throw err;
+          }
+          // Try next recovery method before falling through to prewarmed / session/new
+        }
       }
+    }
+
+    if (this.currentSessionId && this.currentSessionCwd === cwd && !this._sessionUsed) {
+      return {
+        sessionId: this.currentSessionId,
+        resumed: false,
+        prewarmedSession: true,
+        recoveryMethod: 'prewarmed',
+        configOptions: this.lastConfigOptions,
+      };
     }
 
     const res = await this.request('session/new', { cwd, mcpServers: [] }, deadlineMs);
     this.currentSessionId = res?.sessionId || res?.id || crypto.randomUUID();
+    this.currentSessionCwd = cwd;
+    this._sessionUsed = false;
+    this.currentModel = null;
+    this.currentThoughtLevel = null;
     this.lastConfigOptions = res?.configOptions || [];
     return {
       sessionId: this.currentSessionId,
       resumed: false,
+      prewarmedSession: false,
+      recoveryMethod: 'new',
       configOptions: this.lastConfigOptions,
     };
   }
 
   /**
    * Apply model & thought_level only when different from currentValue (saves 1-2 RTTs).
+   * Refreshes activeConfigOptions after `model` change before checking `thought_level`.
    * Auto-downgrades `xhigh` -> `high` when model does not support `xhigh`.
    */
   async ensureConfigOptions({ sessionId, model, thoughtLevel, configOptions = [], deadlineMs }) {
-    const findOpt = (id) => (Array.isArray(configOptions) ? configOptions.find((o) => o?.id === id) : null);
+    let activeConfigOptions = Array.isArray(configOptions) ? configOptions : [];
+    const findOpt = (id) => (Array.isArray(activeConfigOptions) ? activeConfigOptions.find((o) => o?.id === id) : null);
     let confirmedModel = this.currentModel;
     let confirmedThought = this.currentThoughtLevel;
 
@@ -482,7 +565,12 @@ export class AcpWire {
           { sessionId, configId: 'model', value: model },
           deadlineMs
         );
-        const updated = (res?.configOptions || []).find((o) => o?.id === 'model');
+        activeConfigOptions =
+          Array.isArray(res?.configOptions) && res.configOptions.length > 0
+            ? res.configOptions
+            : activeConfigOptions;
+        this.lastConfigOptions = activeConfigOptions;
+        const updated = findOpt('model');
         confirmedModel = updated?.currentValue || model;
       } else {
         confirmedModel = curVal;
@@ -493,7 +581,9 @@ export class AcpWire {
     if (thoughtLevel) {
       const opt = findOpt('thought_level');
       const curVal = opt?.currentValue ?? this.currentThoughtLevel;
-      const availableValues = Array.isArray(opt?.options) ? opt.options.map((x) => x?.value || x) : null;
+      const availableValues = Array.isArray(opt?.options)
+        ? opt.options.map((x) => (typeof x === 'string' ? x : x?.value ?? x?.id ?? x))
+        : null;
       let target = thoughtLevel;
       if (target === 'xhigh' && availableValues && !availableValues.includes('xhigh') && availableValues.includes('high')) {
         target = 'high';
@@ -505,7 +595,12 @@ export class AcpWire {
             { sessionId, configId: 'thought_level', value: target },
             deadlineMs
           );
-          const updated = (res?.configOptions || []).find((o) => o?.id === 'thought_level');
+          activeConfigOptions =
+            Array.isArray(res?.configOptions) && res.configOptions.length > 0
+              ? res.configOptions
+              : activeConfigOptions;
+          this.lastConfigOptions = activeConfigOptions;
+          const updated = findOpt('thought_level');
           confirmedThought = updated?.currentValue || target;
         } catch {
           confirmedThought = curVal || target;
@@ -520,41 +615,51 @@ export class AcpWire {
   }
 
   /**
-   * Escalating graceful teardown: stdin.end (500ms) -> SIGTERM (500ms) -> SIGKILL
+   * Escalating graceful teardown: stdin.end (450ms) -> SIGTERM (450ms) -> SIGKILL
    */
   async stop() {
     this.healthy = false;
     this.updateHandler = null;
-    if (!this.proc || this.exited) return;
-    const proc = this.proc;
-    try {
-      proc.stdin?.end();
-    } catch {
-      // ignore
-    }
-    const waitExit = (ms) =>
-      new Promise((resolve) => {
-        if (this.exited) return resolve(true);
-        const t = setTimeout(() => resolve(false), ms);
-        t.unref?.();
-        proc.once('exit', () => {
-          clearTimeout(t);
-          resolve(true);
+    this.permissionHandler = null;
+    if (this._stopPromise) return this._stopPromise;
+    this._stopPromise = (async () => {
+      try {
+        this.rl?.close();
+      } catch {
+        // ignore
+      }
+      if (!this.proc || this.exited) return;
+      const proc = this.proc;
+      try {
+        proc.stdin?.end();
+      } catch {
+        // ignore
+      }
+      const waitExit = (ms) =>
+        new Promise((resolve) => {
+          if (this.exited) return resolve(true);
+          const t = setTimeout(() => resolve(false), ms);
+          t.unref?.();
+          proc.once('exit', () => {
+            clearTimeout(t);
+            resolve(true);
+          });
         });
-      });
 
-    if (await waitExit(450)) return;
-    try {
-      proc.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-    if (await waitExit(450)) return;
-    try {
-      proc.kill('SIGKILL');
-    } catch {
-      // ignore
-    }
+      if (await waitExit(450)) return;
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (await waitExit(450)) return;
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    })();
+    return this._stopPromise;
   }
 }
 
@@ -569,20 +674,219 @@ export class AcpPoolManager {
     sessionPoolMax = DEFAULT_SESSION_POOL_MAX,
     warmPoolMax = DEFAULT_WARM_POOL_MAX,
     idleTtlMs = DEFAULT_IDLE_TTL_MS,
+    enableAutoReplenish = true,
   } = {}) {
     this.sessionPoolMax = sessionPoolMax;
     this.warmPoolMax = warmPoolMax;
     this.idleTtlMs = idleTtlMs;
+    this.enableAutoReplenish = enableAutoReplenish;
 
     this.sessionPool = new Map(); // sessionKey -> { wire, timer }
     this.warmPool = new Map(); // bucketKey -> Array<{ wire, timer }>
+    this.warmSpecs = new Map(); // bucketKey -> { command, args, cwd, env, slim, targetCount, precreateSession, timeoutMs }
+    this._prewarmInFlight = new Map(); // bucketKey -> Promise<{ warmed, failed, poolSize }>
+    this._replenishPending = new Set(); // bucketKeys needing another fill pass after current in-flight completes
+    this._inFlightWires = new Set(); // wires currently spawning/prewarming
+    this._stoppingWires = new Set(); // background teardown promises awaited by shutdown()
+    this._generation = 0;
+
     this.sessionState = new Map(); // sessionKey -> { nativeSessionId, prefixHash, lastMessageCount }
     this.sessionLocks = new Map(); // sessionKey -> Promise tail (per-session mutex)
     this.activeRuns = new Map(); // runId -> { wire, sessionId, cancelRequested }
+
+    this._stats = {
+      hits: {
+        sessionPool: 0,
+        warmPoolSession: 0,
+        warmPool: 0,
+        fresh: 0,
+      },
+      recovery: {
+        inMemory: 0,
+        resume: 0,
+        load: 0,
+        prewarmed: 0,
+        created: 0,
+      },
+      deltaHits: 0,
+    };
   }
 
   _bucketKey({ command, args = [], cwd = '' }) {
     return sha256Hex(JSON.stringify([command, args, cwd]));
+  }
+
+  _stopDetached(wire) {
+    if (!wire) return;
+    const p = Promise.resolve()
+      .then(() => wire.stop())
+      .catch(() => {})
+      .finally(() => {
+        this._stoppingWires.delete(p);
+      });
+    this._stoppingWires.add(p);
+  }
+
+  _liveWarmCount(bucketKey) {
+    const list = this.warmPool.get(bucketKey);
+    if (!list || !list.length) return 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const entry = list[i];
+      if (!entry?.wire || entry.wire.exited || !entry.wire.healthy) {
+        clearTimeout(entry?.timer);
+        list.splice(i, 1);
+      }
+    }
+    if (list.length === 0) {
+      this.warmPool.delete(bucketKey);
+    }
+    return list.length;
+  }
+
+  _recordHit(wireSource) {
+    if (wireSource === 'session_pool') this._stats.hits.sessionPool += 1;
+    else if (wireSource === 'warm_pool_session') this._stats.hits.warmPoolSession += 1;
+    else if (wireSource === 'warm_pool') this._stats.hits.warmPool += 1;
+    else this._stats.hits.fresh += 1;
+  }
+
+  _recordRecovery(method) {
+    if (method === 'in_memory') this._stats.recovery.inMemory += 1;
+    else if (method === 'resume') this._stats.recovery.resume += 1;
+    else if (method === 'load') this._stats.recovery.load += 1;
+    else if (method === 'prewarmed') this._stats.recovery.prewarmed += 1;
+    else if (method === 'new') this._stats.recovery.created += 1;
+  }
+
+  /**
+   * Proactively warm a bucket of ACP subprocesses (optionally pre-creating a ready `session/new`).
+   * Deduplicates concurrent fills and never throws unhandled rejections.
+   */
+  async prewarm({
+    command,
+    args = [],
+    cwd = process.cwd(),
+    env = {},
+    slim = true,
+    count = 1,
+    precreateSession = true,
+    timeoutMs = 15_000,
+  } = {}) {
+    if (!command || this.warmPoolMax <= 0) {
+      return { warmed: 0, failed: 0, poolSize: 0 };
+    }
+    const bucketKey = this._bucketKey({ command, args, cwd });
+    const targetCount = Math.min(this.warmPoolMax, Math.max(1, Number(count) || 1));
+    this.warmSpecs.set(bucketKey, {
+      command,
+      args: Array.isArray(args) ? [...args] : [],
+      cwd,
+      env: env && typeof env === 'object' ? { ...env } : {},
+      slim: Boolean(slim),
+      targetCount,
+      precreateSession: Boolean(precreateSession),
+      timeoutMs,
+    });
+    const first = await this._fillBucket(bucketKey);
+    if (first.failed === 0 && this._liveWarmCount(bucketKey) < targetCount) {
+      const second = await this._fillBucket(bucketKey);
+      return {
+        warmed: first.warmed + second.warmed,
+        failed: first.failed + second.failed,
+        poolSize: second.poolSize,
+      };
+    }
+    return first;
+  }
+
+  async _fillBucket(bucketKey) {
+    const existing = this._prewarmInFlight.get(bucketKey);
+    if (existing) return existing;
+
+    let hadFailure = false;
+    const gen = this._generation;
+    const run = (async () => {
+      const spec = this.warmSpecs.get(bucketKey);
+      if (!spec || this.warmPoolMax <= 0) {
+        return { warmed: 0, failed: 0, poolSize: this._liveWarmCount(bucketKey) };
+      }
+      const target = Math.min(this.warmPoolMax, Math.max(1, spec.targetCount || 1));
+      const liveNow = this._liveWarmCount(bucketKey);
+      const needed = Math.max(0, target - liveNow);
+      if (needed === 0) {
+        return { warmed: 0, failed: 0, poolSize: liveNow };
+      }
+
+      let warmed = 0;
+      let failed = 0;
+
+      const spawnOne = async () => {
+        if (gen !== this._generation) return;
+        const deadlineMs = Date.now() + Math.max(2000, spec.timeoutMs || 15_000);
+        const wire = new AcpWire({
+          command: spec.command,
+          args: spec.args,
+          cwd: spec.cwd,
+          env: spec.env,
+          slim: spec.slim,
+        });
+        this._inFlightWires.add(wire);
+        try {
+          await wire.spawnAndInitialize(deadlineMs);
+          if (gen !== this._generation || wire.exited || !wire.healthy) {
+            this._stopDetached(wire);
+            return;
+          }
+          if (spec.precreateSession) {
+            await wire.ensureSession({ cwd: spec.cwd, deadlineMs });
+          }
+          if (gen !== this._generation || wire.exited || !wire.healthy) {
+            this._stopDetached(wire);
+            return;
+          }
+          this._returnWarmWire(bucketKey, wire);
+          warmed += 1;
+        } catch {
+          failed += 1;
+          hadFailure = true;
+          wire.healthy = false;
+          this._stopDetached(wire);
+        } finally {
+          this._inFlightWires.delete(wire);
+        }
+      };
+
+      await Promise.all(Array.from({ length: needed }, () => spawnOne()));
+      return { warmed, failed, poolSize: this._liveWarmCount(bucketKey) };
+    })().finally(() => {
+      if (this._prewarmInFlight.get(bucketKey) === run) {
+        this._prewarmInFlight.delete(bucketKey);
+      }
+      if (this._replenishPending.delete(bucketKey) && !hadFailure && gen === this._generation) {
+        this._scheduleReplenish(bucketKey);
+      }
+    });
+
+    this._prewarmInFlight.set(bucketKey, run);
+    return run;
+  }
+
+  _scheduleReplenish(bucketKey) {
+    if (!this.enableAutoReplenish) return;
+    const spec = this.warmSpecs.get(bucketKey);
+    if (!spec || this.warmPoolMax <= 0) return;
+    if (this._prewarmInFlight.has(bucketKey)) {
+      this._replenishPending.add(bucketKey);
+      return;
+    }
+    const target = Math.min(this.warmPoolMax, Math.max(1, spec.targetCount || 1));
+    if (this._liveWarmCount(bucketKey) >= target) return;
+    const gen = this._generation;
+    setImmediate(() => {
+      if (gen !== this._generation) return;
+      if (!this.enableAutoReplenish || !this.warmSpecs.has(bucketKey)) return;
+      void this._fillBucket(bucketKey).catch(() => {});
+    });
   }
 
   _takeSessionWire(sessionKey) {
@@ -596,13 +900,13 @@ export class AcpPoolManager {
 
   _returnSessionWire(sessionKey, wire) {
     if (!wire || wire.exited || !wire.healthy) {
-      wire?.stop?.();
+      this._stopDetached(wire);
       return;
     }
     const existing = this.sessionPool.get(sessionKey);
     if (existing) {
       clearTimeout(existing.timer);
-      existing.wire.stop();
+      this._stopDetached(existing.wire);
       this.sessionPool.delete(sessionKey);
     }
     while (this.sessionPool.size >= this.sessionPoolMax) {
@@ -610,13 +914,13 @@ export class AcpPoolManager {
       const oldest = this.sessionPool.get(oldestKey);
       this.sessionPool.delete(oldestKey);
       clearTimeout(oldest.timer);
-      oldest.wire.stop();
+      this._stopDetached(oldest.wire);
     }
     const timer = setTimeout(() => {
       const cur = this.sessionPool.get(sessionKey);
       if (cur && cur.wire === wire) {
         this.sessionPool.delete(sessionKey);
-        wire.stop();
+        this._stopDetached(wire);
       }
     }, this.idleTtlMs);
     timer.unref?.();
@@ -626,31 +930,84 @@ export class AcpPoolManager {
   _takeWarmWire(bucketKey) {
     const list = this.warmPool.get(bucketKey);
     if (!list || !list.length) return null;
-    while (list.length) {
-      const entry = list.pop();
-      clearTimeout(entry.timer);
-      if (!entry.wire.exited && entry.wire.healthy) return entry.wire;
+    let picked = null;
+    // Prefer a healthy wire that already has an unused pre-created session
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const entry = list[i];
+      if (!entry?.wire || entry.wire.exited || !entry.wire.healthy) {
+        clearTimeout(entry?.timer);
+        list.splice(i, 1);
+        continue;
+      }
+      if (entry.wire.currentSessionId && !entry.wire._sessionUsed) {
+        clearTimeout(entry.timer);
+        list.splice(i, 1);
+        picked = entry.wire;
+        break;
+      }
     }
-    return null;
+    if (!picked) {
+      while (list.length) {
+        const entry = list.pop();
+        clearTimeout(entry.timer);
+        if (entry?.wire && !entry.wire.exited && entry.wire.healthy) {
+          picked = entry.wire;
+          break;
+        }
+      }
+    }
+    if (list.length === 0) {
+      this.warmPool.delete(bucketKey);
+    }
+    if (picked) {
+      this._scheduleReplenish(bucketKey);
+    }
+    return picked;
   }
 
   _returnWarmWire(bucketKey, wire) {
-    if (!wire || wire.exited || !wire.healthy) {
-      wire?.stop?.();
+    if (!wire || wire.exited || !wire.healthy || this.warmPoolMax <= 0) {
+      this._stopDetached(wire);
       return;
     }
     const list = this.warmPool.get(bucketKey) || [];
-    while (list.length >= this.warmPoolMax) {
-      const oldest = list.shift();
-      clearTimeout(oldest.timer);
-      oldest.wire.stop();
+    // Prune dead wires first
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (!list[i]?.wire || list[i].wire.exited || !list[i].wire.healthy) {
+        clearTimeout(list[i]?.timer);
+        list.splice(i, 1);
+      }
+    }
+    if (list.length >= this.warmPoolMax) {
+      const incomingHasPrewarmed = Boolean(wire.currentSessionId && !wire._sessionUsed);
+      if (!incomingHasPrewarmed) {
+        const usedIdx = list.findIndex((x) => !x.wire.currentSessionId || x.wire._sessionUsed);
+        if (usedIdx < 0) {
+          // Pool is already full of fresh pre-created warm wires; don't evict one for a used wire
+          this._stopDetached(wire);
+          this.warmPool.set(bucketKey, list);
+          return;
+        }
+        const [evicted] = list.splice(usedIdx, 1);
+        clearTimeout(evicted.timer);
+        this._stopDetached(evicted.wire);
+      } else {
+        while (list.length >= this.warmPoolMax) {
+          const usedIdx = list.findIndex((x) => !x.wire.currentSessionId || x.wire._sessionUsed);
+          const evictIdx = usedIdx >= 0 ? usedIdx : 0;
+          const [oldest] = list.splice(evictIdx, 1);
+          clearTimeout(oldest.timer);
+          this._stopDetached(oldest.wire);
+        }
+      }
     }
     const timer = setTimeout(() => {
       const arr = this.warmPool.get(bucketKey) || [];
       const idx = arr.findIndex((x) => x.wire === wire);
       if (idx >= 0) {
         arr.splice(idx, 1);
-        wire.stop();
+        if (arr.length === 0) this.warmPool.delete(bucketKey);
+        this._stopDetached(wire);
       }
     }, this.idleTtlMs);
     timer.unref?.();
@@ -688,6 +1045,7 @@ export class AcpPoolManager {
   async runPrompt({
     runId = crypto.randomUUID(),
     sessionKey = null,
+    nativeSessionId = null,
     command,
     args = [],
     cwd = process.cwd(),
@@ -703,11 +1061,14 @@ export class AcpPoolManager {
     onChunk = null,
     onThought = null,
     onToolUpdate = null,
+    onPermissionRequest = null,
   }) {
     const execute = async () => {
+      const runStart = performance.now();
       const deadlineMs = Date.now() + Math.max(2000, timeoutMs);
       const bucketKey = this._bucketKey({ command, args, cwd });
       const saved = sessionKey ? this.sessionState.get(sessionKey) : null;
+      const targetNativeSessionId = saved?.nativeSessionId || nativeSessionId || null;
 
       let wire = sessionKey ? this._takeSessionWire(sessionKey) : null;
       let wireSource = wire ? 'session_pool' : 'fresh';
@@ -717,11 +1078,15 @@ export class AcpPoolManager {
       }
       if (!wire) {
         wire = new AcpWire({ command, args, cwd, env, slim });
+        if (this.warmSpecs.has(bucketKey)) {
+          this._scheduleReplenish(bucketKey);
+        }
       }
 
       let phase = 'preparing';
       let sessionId = null;
       let resumed = false;
+      let recoveryMethod = 'new';
       let usedIncrementalDelta = false;
       let confirmedModel = model;
       let confirmedThoughtLevel = thoughtLevel;
@@ -731,16 +1096,39 @@ export class AcpPoolManager {
       const openTools = new Map();
       const toolTraces = [];
 
+      let promptStart = 0;
+      let ttftMs = null;
+      const markFirstToken = () => {
+        if (ttftMs === null && promptStart > 0) {
+          ttftMs = Math.max(0, Math.round(performance.now() - promptStart));
+        }
+      };
+
       try {
+        wire.permissionHandler = typeof onPermissionRequest === 'function' ? onPermissionRequest : null;
+
+        const spawnStart = performance.now();
         await wire.spawnAndInitialize(deadlineMs);
+        const spawnInitMs = Math.max(0, Math.round(performance.now() - spawnStart));
+
+        const sessionStart = performance.now();
         const sess = await wire.ensureSession({
-          nativeSessionId: saved?.nativeSessionId || null,
+          nativeSessionId: targetNativeSessionId,
           cwd,
           deadlineMs,
         });
+        const sessionMs = Math.max(0, Math.round(performance.now() - sessionStart));
+
         sessionId = sess.sessionId;
         resumed = sess.resumed;
+        recoveryMethod = sess.recoveryMethod || (resumed ? 'resume' : 'new');
+        if (wireSource === 'warm_pool' && sess.prewarmedSession) {
+          wireSource = 'warm_pool_session';
+        }
+        this._recordHit(wireSource);
+        this._recordRecovery(recoveryMethod);
 
+        const configStart = performance.now();
         const cfg = await wire.ensureConfigOptions({
           sessionId,
           model,
@@ -748,6 +1136,7 @@ export class AcpPoolManager {
           configOptions: sess.configOptions,
           deadlineMs,
         });
+        const configMs = Math.max(0, Math.round(performance.now() - configStart));
         confirmedModel = cfg.confirmedModel;
         confirmedThoughtLevel = cfg.confirmedThoughtLevel;
 
@@ -763,6 +1152,9 @@ export class AcpPoolManager {
           Boolean(resumed);
         const promptToSend = canDelta ? deltaPrompt : fullPrompt;
         usedIncrementalDelta = canDelta;
+        if (usedIncrementalDelta) {
+          this._stats.deltaHits += 1;
+        }
 
         wire.updateHandler = (params) => {
           const update = params?.update || params || {};
@@ -770,12 +1162,14 @@ export class AcpPoolManager {
           if (kind === 'agent_message_chunk') {
             const txt = update.content?.text ?? update.text ?? '';
             if (txt) {
+              markFirstToken();
               textChunks.push(txt);
               onChunk?.(txt);
             }
           } else if (kind === 'agent_thought_chunk') {
             const txt = update.content?.text ?? update.text ?? '';
             if (txt) {
+              markFirstToken();
               thoughtChunks.push(txt);
               onThought?.(txt);
             }
@@ -816,6 +1210,8 @@ export class AcpPoolManager {
 
         // Cross the dispatch fence: after this line, never silently replay!
         phase = 'dispatched';
+        wire._sessionUsed = true;
+        promptStart = performance.now();
         this.activeRuns.set(runId, { wire, sessionId, cancelRequested: false });
 
         const result = await wire.request(
@@ -826,6 +1222,7 @@ export class AcpPoolManager {
           },
           deadlineMs
         );
+        const promptMs = Math.max(0, Math.round(performance.now() - promptStart));
         phase = 'settled';
 
         // Flush any unclosed tool calls so UI never hangs in loading state
@@ -872,6 +1269,8 @@ export class AcpPoolManager {
           this._returnWarmWire(bucketKey, wire);
         }
 
+        const totalMs = Math.max(0, Math.round(performance.now() - runStart));
+
         return {
           text: finalText,
           thinkingText: thoughtChunks.join(''),
@@ -879,14 +1278,23 @@ export class AcpPoolManager {
           stopReason,
           sessionId,
           wireSource,
+          recoveryMethod,
           usedIncrementalDelta,
           nextPrefixHash: computedNextPrefixHash,
           confirmedModel,
           confirmedThoughtLevel,
+          timings: {
+            totalMs,
+            spawnInitMs,
+            sessionMs,
+            configMs,
+            ttftMs,
+            promptMs,
+          },
         };
       } catch (err) {
         wire.healthy = false;
-        await wire.stop();
+        this._stopDetached(wire);
         if (phase === 'dispatched') {
           throw new AcpDispatchUncertainError(
             `ACP 提示已派发但结果未确认: ${err?.message || err}`,
@@ -896,6 +1304,7 @@ export class AcpPoolManager {
         throw err;
       } finally {
         wire.updateHandler = null;
+        wire.permissionHandler = null;
         this.activeRuns.delete(runId);
       }
     };
@@ -931,11 +1340,16 @@ export class AcpPoolManager {
 
   getStats() {
     let warmCount = 0;
-    for (const arr of this.warmPool.values()) warmCount += arr.length;
+    for (const bucketKey of [...this.warmPool.keys()]) {
+      warmCount += this._liveWarmCount(bucketKey);
+    }
     return {
       sessionPoolSize: this.sessionPool.size,
       warmPoolSize: warmCount,
       activeRuns: this.activeRuns.size,
+      hits: { ...this._stats.hits },
+      recovery: { ...this._stats.recovery },
+      deltaHits: this._stats.deltaHits,
     };
   }
 
@@ -963,6 +1377,9 @@ export class AcpPoolManager {
   }
 
   async shutdown() {
+    this._generation += 1;
+    this.warmSpecs.clear();
+    this._replenishPending.clear();
     const stops = [];
     for (const [, entry] of this.sessionPool) {
       clearTimeout(entry.timer);
@@ -980,6 +1397,13 @@ export class AcpPoolManager {
       stops.push(active.wire.stop());
     }
     this.activeRuns.clear();
+    for (const wire of this._inFlightWires) {
+      stops.push(wire.stop());
+    }
+    this._inFlightWires.clear();
+    for (const p of this._stoppingWires) {
+      stops.push(p);
+    }
     await Promise.allSettled(stops);
   }
 }

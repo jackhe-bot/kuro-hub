@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 
+import { DshAdapter } from '../server/adapters/dsh.mjs';
 import {
   SEMANTIC_DSH_HANDOFF_SENTINEL,
   buildSemanticHandoffDirectivePrompt,
@@ -78,10 +80,10 @@ test('1. Zero-keyword colloquial task routes via lightweight LLM to dsh_agent + 
   });
 
   assert.ok(capturedCall, 'Expected lightweight LLM caller to be invoked');
-  assert.equal(capturedCall.model, 'codex/gpt-5.6-luna');
+  assert.equal(capturedCall.model, 'deepseek-flash');
   assert.equal(capturedCall.reasoningEffort, 'none');
   assert.equal(capturedCall.temperature, 0);
-  assert.equal(capturedCall.maxTokens, 240);
+  assert.equal(capturedCall.maxTokens, 140);
   assert.ok(capturedCall.messages[0].content.includes('reviewer'));
   assert.ok(capturedCall.messages[1].content.includes('developer'));
 
@@ -540,12 +542,336 @@ test('8. Architecture floor L4, directive /deep & /max floors, and dsh.chatCompl
   });
 
   assert.equal(gatewayCalls.length, 1);
-  // Cached models didn't include codex/gpt-5.6-luna, so picked antigravity/gemini-4-hydrogen
-  assert.equal(gatewayCalls[0].model, 'antigravity/gemini-4-hydrogen');
+  // deepseek-flash is #1 candidate with reasoningEffort='none'
+  assert.equal(gatewayCalls[0].model, 'deepseek-flash');
+  assert.equal(gatewayCalls[0].reasoningEffort, 'none');
+  assert.equal(gatewayCalls[0].maxTokens, 140);
   assert.equal(res.source, 'llm');
   // architecture is not in DIRECT_CHAT_SAFE_TASK_KINDS -> Tool-First routes to dsh_agent when liveReady
   assert.equal(res.executionTarget, 'dsh_agent');
   // architecture + /deep enforces >= L4
   assert.equal(res.minTier, 'L4');
   assert.equal(res.modelTier, 'L4');
+});
+
+test('9. DshAdapter chatCompletionViaGateway sends reasoning_effort=none with temperature for deepseek-flash', async () => {
+  const receivedBodies = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    receivedBodies.push(body);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-ds-test',
+        model: body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: '{"ok":true}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      })
+    );
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  const dsh = new DshAdapter({
+    dsh: {
+      modelGatewayUrl: `http://127.0.0.1:${port}`,
+      modelGatewayKey: 'sk-test-deepseek',
+      timeoutMs: 3000,
+    },
+  });
+
+  try {
+    await dsh.chatCompletionViaGateway({
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      temperature: 0,
+      reasoningEffort: 'none',
+      maxTokens: 140,
+    });
+    assert.equal(receivedBodies.length, 1);
+    assert.equal(receivedBodies[0].model, 'deepseek-flash');
+    assert.equal(receivedBodies[0].reasoning_effort, 'none');
+    assert.equal(receivedBodies[0].temperature, 0);
+    assert.equal(receivedBodies[0].max_tokens, 140);
+
+    // Codex reasoning model with effort=low still omits non-1 temperature
+    await dsh.chatCompletionViaGateway({
+      model: 'codex/gpt-5.6-luna',
+      messages: [{ role: 'user', content: 'hi' }],
+      temperature: 0.2,
+      reasoningEffort: 'low',
+      maxTokens: 140,
+    });
+    assert.equal(receivedBodies[1].reasoning_effort, 'low');
+    assert.equal('temperature' in receivedBodies[1], false);
+
+    // Antigravity model still rejects 'none' and accepts 'low'
+    await dsh.chatCompletionViaGateway({
+      model: 'antigravity/gemini-4-hydrogen',
+      messages: [{ role: 'user', content: 'hi' }],
+      temperature: 0,
+      reasoningEffort: 'none',
+      maxTokens: 140,
+    });
+    assert.equal('reasoning_effort' in receivedBodies[2], false);
+    assert.equal(receivedBodies[2].temperature, 0);
+  } finally {
+    dsh._httpAgent?.destroy();
+    dsh._secureAgent?.destroy();
+    dsh._insecureAgent?.destroy();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('10. DshAdapter True SWR metadata caches return stale immediately, refresh in background, and forceRefresh bypasses SWR', async () => {
+  let profileHits = 0;
+  let planHits = 0;
+  let gwHits = 0;
+
+  const dshServer = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    if (body.op === 'profiles') {
+      profileHits += 1;
+      const version = profileHits;
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([{ id: 'developer', name: `Dev-v${version}` }]));
+      }, version === 1 ? 5 : 60);
+      return;
+    }
+    if (body.op === 'plan-models') {
+      planHits += 1;
+      const version = planHits;
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            options: [{ id: `antigravity/gemini-4-neon`, label: `Neon-v${version}`, available: true }],
+          })
+        );
+      }, version === 1 ? 5 : 60);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  const gwServer = http.createServer((req, res) => {
+    gwHits += 1;
+    const version = gwHits;
+    setTimeout(() => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          data: [{ model_name: `deepseek-flash-v${version}`, litellm_params: { model: `deepseek-flash-v${version}` } }],
+        })
+      );
+    }, version === 1 ? 5 : 60);
+  });
+
+  await new Promise((r) => dshServer.listen(0, '127.0.0.1', r));
+  await new Promise((r) => gwServer.listen(0, '127.0.0.1', r));
+  const dshPort = dshServer.address().port;
+  const gwPort = gwServer.address().port;
+
+  const dsh = new DshAdapter({
+    dsh: {
+      url: `http://127.0.0.1:${dshPort}`,
+      apiToken: 'swr-token',
+      modelGatewayUrl: `http://127.0.0.1:${gwPort}`,
+      modelGatewayKey: 'sk-swr-key',
+      timeoutMs: 3000,
+    },
+  });
+
+  try {
+    // Seed caches (v1)
+    const p1 = await dsh.listProfiles();
+    assert.equal(p1[0].name, 'Dev-v1');
+    const g1 = await dsh.listGatewayModels();
+    assert.equal(g1.models[0].modelName, 'deepseek-flash-v1');
+    const m1 = await dsh.fetchModels();
+    assert.equal(m1[0].id, 'antigravity/gemini-4-neon');
+    assert.equal(profileHits, 1);
+    assert.equal(gwHits, 1);
+    assert.equal(planHits, 1);
+
+    // Age caches past fresh TTL (45s) but inside SWR window (5m)
+    const staleAt = Date.now() - 45_000;
+    dsh._profilesCache.at = staleAt;
+    dsh._gatewayModelsInfoCache.at = staleAt;
+    dsh._planModelsCache.at = staleAt;
+
+    // Stale SWR hits return immediately (<35ms, not waiting for 60ms server delay) and deduplicate background refresh
+    const t0 = Date.now();
+    const [pStaleA, pStaleB, gStaleA, gStaleB, mStale] = await Promise.all([
+      dsh.listProfiles(),
+      dsh.listProfiles(),
+      dsh.listGatewayModels(),
+      dsh.listGatewayModels(),
+      dsh.fetchModels(),
+    ]);
+    const swrElapsed = Date.now() - t0;
+    assert.ok(swrElapsed < 45, `SWR stale hits must return immediately without blocking, took ${swrElapsed}ms`);
+    assert.equal(pStaleA[0].name, 'Dev-v1');
+    assert.equal(pStaleB[0].name, 'Dev-v1');
+    assert.equal(gStaleA.models[0].modelName, 'deepseek-flash-v1');
+    assert.equal(gStaleA.stale, true);
+    assert.equal(gStaleB.stale, true);
+    assert.equal(mStale.length >= 1, true);
+
+    // Wait for background refreshes to complete (60ms server delay)
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(profileHits, 2, 'deduplicated single background refresh for profiles');
+    assert.equal(gwHits, 2, 'deduplicated single background refresh for gateway models');
+    assert.equal(planHits, 2, 'deduplicated single background refresh for plan models');
+
+    // Subsequent call sees fresh v2 data immediately
+    const p2 = await dsh.listProfiles();
+    assert.equal(p2[0].name, 'Dev-v2');
+    const g2 = await dsh.listGatewayModels();
+    assert.equal(g2.models[0].modelName, 'deepseek-flash-v2');
+    assert.equal(g2.cached, true);
+
+    // forceRefresh ALWAYS bypasses SWR and fetches v3 synchronously
+    const p3 = await dsh.listProfiles({}, { forceRefresh: true });
+    assert.equal(p3[0].name, 'Dev-v3');
+    const g3 = await dsh.listGatewayModels({ forceRefresh: true });
+    assert.equal(g3.models[0].modelName, 'deepseek-flash-v3');
+    assert.equal(profileHits, 3);
+    assert.equal(gwHits, 3);
+  } finally {
+    dsh._httpAgent?.destroy();
+    dsh._secureAgent?.destroy();
+    dsh._insecureAgent?.destroy();
+    await new Promise((r) => dshServer.close(r));
+    await new Promise((r) => gwServer.close(r));
+  }
+});
+
+test('11. DshAdapter desk retries stale keep-alive socket once for read-only ops, never for mutating ops', async () => {
+  const hitsByOp = new Map();
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    const op = String(body.op || '');
+    const count = (hitsByOp.get(op) || 0) + 1;
+    hitsByOp.set(op, count);
+    if (count === 1) {
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, op, attempt: count }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  const dsh = new DshAdapter({
+    dsh: {
+      url: `http://127.0.0.1:${port}`,
+      apiToken: 'desk-retry-token',
+      timeoutMs: 3000,
+    },
+  });
+
+  try {
+    const ro = await dsh.desk('profiles', {});
+    assert.equal(ro.ok, true);
+    assert.equal(ro.attempt, 2);
+    assert.equal(hitsByOp.get('profiles'), 2, 'read-only desk op should retry once on stale socket drop');
+
+    await assert.rejects(() => dsh.desk('task-guide', { id: 't1', text: 'continue' }), /socket hang up|ECONNRESET/i);
+    assert.equal(hitsByOp.get('task-guide'), 1, 'mutating desk op must NEVER retry');
+  } finally {
+    dsh._httpAgent?.destroy();
+    dsh._secureAgent?.destroy();
+    dsh._insecureAgent?.destroy();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('12. Stage-1 Zero-RTT deterministic shortcuts for inbox_task and single-role DM/subagent skip gateway LLM', async () => {
+  let gatewayCalls = 0;
+  const mockDsh = {
+    isModelGatewayChatReady: () => true,
+    getCachedGatewayModels: () => ({ ids: ['deepseek-flash', 'codex/gpt-5.6-luna'] }),
+    chatCompletionViaGateway: async () => {
+      gatewayCalls += 1;
+      throw new Error('Gateway LLM should not be invoked for Stage-1 deterministic shortcuts');
+    },
+  };
+
+  // 12a: inbox_task with CI/code cue -> developer, dsh_agent, single, L3, 0ms shortcut
+  const inboxDev = await dispatchSemantics({
+    text: '请你排查这次 GitHub Actions CI 构建失败并修复代码',
+    roomKind: 'assistant',
+    roomOrigin: 'inbox_task',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDsh,
+  });
+  assert.equal(gatewayCalls, 0);
+  assert.equal(inboxDev.source, 'shortcut');
+  assert.equal(inboxDev.executionTarget, 'dsh_agent');
+  assert.equal(inboxDev.dispatchMode, 'single');
+  assert.equal(inboxDev.primaryRoleId, 'developer');
+  assert.equal(inboxDev.minTier, 'L3');
+  assert.equal(inboxDev.modelTier, 'L3');
+
+  // 12b: inbox_task with ops cue -> operator
+  const inboxOps = await dispatchSemantics({
+    text: '宿主机 nginx 反代报 502，检查容器状态',
+    roomKind: 'assistant',
+    roomOrigin: 'inbox_task',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDsh,
+  });
+  assert.equal(gatewayCalls, 0);
+  assert.equal(inboxOps.source, 'shortcut');
+  assert.equal(inboxOps.primaryRoleId, 'operator');
+  assert.equal(inboxOps.executionTarget, 'dsh_agent');
+
+  // 12c: Single-role DM with image/text attachment -> fixed sole role, dsh_agent, 0ms shortcut
+  const dmAttach = await dispatchSemantics({
+    text: '帮我看下这张截图里哪里不对',
+    roomKind: 'dm',
+    roles: [{ id: 'operator', name: '运维工程师', desc: '宿主机与网络排障' }],
+    availableRoleIds: ['operator'],
+    hasImages: true,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDsh,
+  });
+  assert.equal(gatewayCalls, 0);
+  assert.equal(dmAttach.source, 'shortcut');
+  assert.equal(dmAttach.executionTarget, 'dsh_agent');
+  assert.equal(dmAttach.dispatchMode, 'single');
+  assert.equal(dmAttach.primaryRoleId, 'operator');
+  assert.equal(dmAttach.minTier, 'L3');
+
+  // 12d: Single-role subagent with external env cue -> fixed sole role, dsh_agent, L3, 0ms shortcut
+  const subagentEnv = await dispatchSemantics({
+    text: '检查宿主机 docker 日志为什么启动失败',
+    roomKind: 'subagent',
+    roles: [{ id: 'developer', name: '开发工程师', desc: '代码与测试' }],
+    availableRoleIds: ['developer'],
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDsh,
+  });
+  assert.equal(gatewayCalls, 0);
+  assert.equal(subagentEnv.source, 'shortcut');
+  assert.equal(subagentEnv.executionTarget, 'dsh_agent');
+  assert.equal(subagentEnv.dispatchMode, 'single');
+  assert.equal(subagentEnv.primaryRoleId, 'developer');
+  assert.equal(subagentEnv.minTier, 'L3');
 });

@@ -18,11 +18,15 @@ import {
 } from '../server/lib/inbox-aggregator.mjs';
 import { ensureProactiveSchema } from '../server/lib/proactive-assistant.mjs';
 import {
+  ROOM_LIVE_SYNC_COALESCE_MS,
   TRUNCATED_DSH_PREAMBLE_NOTE,
+  acpPool,
   cleanupAgentChatTimers,
+  computeLiveDshSyncDelayMs,
   detectTruncatedDshPreamble,
   ensureAgentChatSchema,
   handleAgentChatRoutes,
+  maybePrewarmLocalAcp,
 } from '../server/routes/agent-chat.mjs';
 
 function createTempDb(prefix = 'kuro-p0-speedup-') {
@@ -1072,6 +1076,545 @@ test('P0-11: deleting a linked tracking room clears inbox_item_state.linked_room
     assert.equal(row2?.linked_todo_id, '');
   } finally {
     closeAllAgentChatSseClients();
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+test('P0-12: adaptive fast-polling (120ms first tick, 250/450/800ms backoff, 180ms coalesce), parallel multi-room sync & message_delta SSE', async () => {
+  assert.equal(ROOM_LIVE_SYNC_COALESCE_MS, 180);
+  assert.equal(computeLiveDshSyncDelayMs({ now: 10_000, startedAt: 8_000, lastDeltaAt: 0 }), 250);
+  assert.equal(computeLiveDshSyncDelayMs({ now: 20_000, startedAt: 10_000, lastDeltaAt: 0 }), 450);
+  assert.equal(computeLiveDshSyncDelayMs({ now: 40_000, startedAt: 10_000, lastDeltaAt: 0 }), 800);
+  // Recent delta resets adaptive delay back to fast 250ms
+  assert.equal(computeLiveDshSyncDelayMs({ now: 40_000, startedAt: 10_000, lastDeltaAt: 38_000 }), 250);
+
+  const { db, cleanup } = createTempDb('kuro-p0-adaptive-pump-');
+  const sse = createMockSseRecorder();
+  const inFlightTasks = new Set();
+  let maxParallelGetTask = 0;
+  let firstTickAt = 0;
+
+  const mockDsh = {
+    isConfigured: () => true,
+    isLiveReady: () => true,
+    isModelGatewayChatReady: () => false,
+    getHealth: () => ({ status: 'online' }),
+    fetchRoles: async () => [{ id: 'developer', name: '开发员', defaultModel: 'antigravity/gemini-4-neon' }],
+    fetchModels: async () => [{ id: 'antigravity/gemini-4-neon', available: true, isDshSchedulable: true }],
+    resolveAcpModel: async () => 'antigravity/gemini-4-neon',
+    listGatewayModels: async () => ({ available: false, models: [] }),
+    createTask: async () => ({ id: 'tid-pump-room-a' }),
+    getTask: async (tid) => {
+      if (!firstTickAt) firstTickAt = Date.now();
+      inFlightTasks.add(tid);
+      if (inFlightTasks.size > maxParallelGetTask) {
+        maxParallelGetTask = inFlightTasks.size;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      inFlightTasks.delete(tid);
+      return { id: tid, status: 'running', summary: '' };
+    },
+    getTaskEvents: async (tid, after = 0) => {
+      if (after > 0) return [];
+      const sec = Math.floor(Date.now() / 1000);
+      return [
+        {
+          seq: 1,
+          status: 'progress',
+          detail: JSON.stringify({ title: `处理 ${tid}`, detail: '正在执行中' }),
+          at: sec,
+        },
+      ];
+    },
+    getTaskUsage: async () => null,
+    getTaskArtifacts: async () => [],
+  };
+
+  const now = new Date().toISOString();
+  const roomA = 'room-pump-a';
+  const roomB = 'room-pump-b';
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, default_role_id, created_at, updated_at)
+       VALUES (?, ?, 'dm', 'developer', ?, ?)`
+    )
+    .run(roomA, 'Pump Room A', now, now);
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, default_role_id, created_at, updated_at)
+       VALUES (?, ?, 'dm', 'developer', ?, ?)`
+    )
+    .run(roomB, 'Pump Room B', now, now);
+  // Seed already-active DSH task in Room B before triggering Room A
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_messages (id, room_id, sender_type, sender_id, sender_name, role_id, content, status, dsh_task_id, created_at, updated_at)
+       VALUES (?, ?, 'agent', 'developer', '开发员', 'developer', '正在思考中…', 'running', 'tid-pump-room-b', ?, ?)`
+    )
+    .run('msg-pump-b', roomB, now, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    const t0 = Date.now();
+    const postRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${roomA}/messages`,
+      body: { content: '检查节点状态', disableSemanticDispatch: true },
+    });
+    assert.equal(postRes.status, 201);
+    const createdMsgId = postRes.json?.agentMessages?.[0]?.id;
+    assert.ok(createdMsgId);
+
+    // Wait up to 450ms (well under legacy 900ms setInterval!) for first fast tick to sync BOTH rooms in parallel
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline) {
+      const deltas = sse.frames.filter((f) => f.event === 'message_delta');
+      if (deltas.length >= 2) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.ok(firstTickAt > 0, 'adaptive pump should fire first tick promptly');
+    assert.ok(
+      firstTickAt - t0 < 500,
+      `Expected initial tick around ~120ms (far below 900ms), got ${firstTickAt - t0}ms`
+    );
+    assert.equal(maxParallelGetTask, 2, 'active rooms should sync in parallel inside runLiveDshSyncTick');
+
+    const deltaForA = sse.frames.find(
+      (f) => f.event === 'message_delta' && f.data?.messageId === createdMsgId
+    );
+    assert.ok(deltaForA, 'running DSH task with progress delta must emit lightweight message_delta SSE');
+    assert.equal(deltaForA.data.status, 'running');
+    assert.equal(deltaForA.data.liveStage, '处理 tid-pump-room-a');
+    assert.equal(deltaForA.data.content, undefined, 'placeholder content should be omitted from message_delta');
+
+    const updatedForA = sse.frames.find(
+      (f) => f.event === 'message_updated' && f.data?.messageId === createdMsgId
+    );
+    assert.ok(updatedForA, 'message_updated SSE should be emitted');
+    assert.equal(typeof updatedForA.data.content, 'string');
+    assert.equal(updatedForA.data.meta?.liveStage, '处理 tid-pump-room-a');
+  } finally {
+    closeAllAgentChatSseClients();
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+test('P0-13: syncLiveRoomTasks delivers terminal content immediately without blocking on slow getTaskUsage/getTaskArtifacts', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-nonblocking-terminal-');
+  const sse = createMockSseRecorder();
+  let usageStarted = false;
+  let artifactsStarted = false;
+
+  const mockDsh = {
+    isConfigured: () => true,
+    isLiveReady: () => true,
+    getHealth: () => ({ status: 'online' }),
+    fetchRoles: async () => [{ id: 'developer', name: '开发员' }],
+    fetchModels: async () => [],
+    listGatewayModels: async () => ({ available: false, models: [] }),
+    getTask: async (tid) => ({
+      id: tid,
+      status: 'completed',
+      result: { answer: '极速终态交付内容，无需等待慢速 usage/artifacts 查询。' },
+    }),
+    getTaskEvents: async () => [{ seq: 1, status: 'completed', detail: 'completed', at: Math.floor(Date.now() / 1000) }],
+    getTaskUsage: async () => {
+      usageStarted = true;
+      await new Promise((r) => setTimeout(r, 320));
+      return { totalTokens: 777, inputTokens: 500, outputTokens: 277 };
+    },
+    getTaskArtifacts: async () => {
+      artifactsStarted = true;
+      await new Promise((r) => setTimeout(r, 320));
+      return [{ title: 'Async Remote Report', kind: 'markdown', content: '# Report\nOK' }];
+    },
+  };
+
+  const roomId = 'room-nonblocking-term';
+  const now = new Date().toISOString();
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, created_at, updated_at)
+       VALUES (?, ?, 'dm', ?, ?)`
+    )
+    .run(roomId, 'Nonblocking Terminal', now, now);
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_messages (id, room_id, sender_type, sender_id, sender_name, role_id, content, status, dsh_task_id, created_at, updated_at)
+       VALUES (?, ?, 'agent', 'developer', '开发员', 'developer', '正在思考中…', 'running', 'tid-nb-1', ?, ?)`
+    )
+    .run('msg-nb-1', roomId, now, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    const t0 = Date.now();
+    const r1 = await sendHttp(port, { path: `/api/agent-chat/rooms/${roomId}/messages` });
+    const elapsed = Date.now() - t0;
+
+    assert.equal(r1.status, 200);
+    assert.ok(elapsed < 220, `Terminal delivery must NOT block on 320ms usage/artifacts, took ${elapsed}ms`);
+    assert.equal(usageStarted, true);
+    assert.equal(artifactsStarted, true);
+    const m1 = r1.json?.messages?.find((m) => m.id === 'msg-nb-1');
+    assert.equal(m1?.status, 'completed');
+    assert.equal(m1?.content, '极速终态交付内容，无需等待慢速 usage/artifacts 查询。');
+
+    const immediateEvt = sse.frames.find(
+      (f) => f.event === 'message_updated' && f.data?.messageId === 'msg-nb-1' && f.data?.status === 'completed'
+    );
+    assert.ok(immediateEvt, 'immediate terminal message_updated SSE must be emitted');
+    assert.equal(immediateEvt.data.content, '极速终态交付内容，无需等待慢速 usage/artifacts 查询。');
+    assert.ok(immediateEvt.data.meta && typeof immediateEvt.data.meta === 'object');
+
+    // Wait for background post-hooks to persist usage + remote artifact and emit follow-up SSE
+    await new Promise((r) => setTimeout(r, 420));
+    const rowAfter = db.db
+      .prepare('SELECT usage_json FROM agent_chat_messages WHERE id = ?')
+      .get('msg-nb-1');
+    assert.equal(JSON.parse(rowAfter.usage_json)?.totalTokens, 777);
+    const artRow = db.db
+      .prepare('SELECT title FROM agent_chat_artifacts WHERE message_id = ?')
+      .get('msg-nb-1');
+    assert.equal(artRow?.title, 'Async Remote Report');
+    const enrichedEvt = sse.frames.find(
+      (f) => f.event === 'message_updated' && f.data?.messageId === 'msg-nb-1' && f.data?.usage?.totalTokens === 777
+    );
+    assert.ok(enrichedEvt, 'background enrichment should emit follow-up message_updated with usage');
+  } finally {
+    closeAllAgentChatSseClients();
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+test('P0-14: pre-dispatch overlaps semantic + models prefetch (reusing preloadedModels), records timings, and parallelizes multi-role createTask', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-overlap-parallel-');
+  let fetchModelsCalls = 0;
+  let preflightInFlight = 0;
+  let maxPreflightConcurrency = 0;
+  let createTaskInFlight = 0;
+  let maxCreateTaskConcurrency = 0;
+  const createTaskRoles = [];
+
+  const mockDsh = {
+    isConfigured: () => true,
+    isLiveReady: () => true,
+    isModelGatewayChatReady: () => false,
+    getHealth: () => ({ status: 'online' }),
+    fetchRoles: async () => [
+      { id: 'developer', name: '开发员', defaultModel: 'antigravity/gemini-4-neon', enabled: true },
+      { id: 'operator', name: '运维员', defaultModel: 'antigravity/gemini-4-neon', enabled: true },
+    ],
+    fetchModels: async () => {
+      fetchModelsCalls += 1;
+      preflightInFlight += 1;
+      if (preflightInFlight > maxPreflightConcurrency) {
+        maxPreflightConcurrency = preflightInFlight;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      preflightInFlight -= 1;
+      return [{ id: 'antigravity/gemini-4-neon', available: true, isDshSchedulable: true }];
+    },
+    resolveAcpModel: async () => 'antigravity/gemini-4-neon',
+    listGatewayModels: async () => ({ available: false, models: [] }),
+    createTask: async (spec) => {
+      createTaskInFlight += 1;
+      if (createTaskInFlight > maxCreateTaskConcurrency) {
+        maxCreateTaskConcurrency = createTaskInFlight;
+      }
+      const roleHint = spec?.role || (String(spec?.prompt || '').includes('运维员') ? 'operator' : 'developer');
+      createTaskRoles.push(roleHint);
+      await new Promise((r) => setTimeout(r, 90));
+      createTaskInFlight -= 1;
+      return { id: `tid-${roleHint}-${createTaskRoles.length}` };
+    },
+  };
+
+  const roomId = 'room-overlap-multi-role';
+  const now = new Date().toISOString();
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, default_role_id, member_role_ids_json, created_at, updated_at)
+       VALUES (?, ?, 'channel', 'developer', ?, ?, ?)`
+    )
+    .run(roomId, 'Multi-Role Parallel', JSON.stringify(['developer', 'operator']), now, now);
+
+  const semanticCaller = async () => {
+    preflightInFlight += 1;
+    if (preflightInFlight > maxPreflightConcurrency) {
+      maxPreflightConcurrency = preflightInFlight;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    preflightInFlight -= 1;
+    return JSON.stringify({
+      dispatchMode: 'single_1v1',
+      executionTarget: 'dsh_agent',
+      primaryRoleId: 'developer',
+      supportRoleIds: ['operator'],
+      modelTier: 'L2',
+      taskKind: 'ops',
+      needsPostReview: false,
+      reason: 'parallel_overlap_test',
+    });
+  };
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+        semanticDispatchLlmCaller: semanticCaller,
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    const t0 = Date.now();
+    const res = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${roomId}/messages`,
+      body: { content: '@开发员 @运维员 请协同排查网关超时与内存占用' },
+    });
+    const totalElapsed = Date.now() - t0;
+
+    assert.equal(res.status, 201);
+    assert.equal(fetchModelsCalls, 1, 'preloadedModels must be reused without a second fetchModels() call');
+    assert.equal(maxPreflightConcurrency, 2, 'fetchModels and dispatchSemantics must overlap concurrently');
+    assert.equal(maxCreateTaskConcurrency, 2, 'multi-role dsh.createTask calls must run concurrently');
+    assert.ok(totalElapsed < 800, `Expected bounded overlapped preflight + parallel createTask, got ${totalElapsed}ms`);
+
+    const agentMsgs = res.json?.agentMessages || [];
+    assert.equal(agentMsgs.length, 2);
+    assert.deepEqual(
+      agentMsgs.map((m) => m.roleId),
+      ['developer', 'operator'],
+      'agentMessages order must stay deterministic'
+    );
+    for (const m of agentMsgs) {
+      assert.equal(m.status, 'queued');
+      assert.ok(m.meta?.timings && typeof m.meta.timings === 'object', 'meta.timings must be recorded');
+      assert.ok(Number.isFinite(m.meta.timings.semanticMs));
+      assert.ok(Number.isFinite(m.meta.timings.preflightMs));
+      assert.ok(m.meta.timings.createTaskMs >= 70, `Expected createTaskMs >= 70, got ${m.meta.timings.createTaskMs}`);
+    }
+  } finally {
+    await new Promise((r) => appServer.close(r));
+    cleanup();
+  }
+});
+
+test('P0-15: local_acp is reachable even when liveReady=true, rehydrates nativeSessionId across turns, persists acpTimings, and guards prewarm by execution_mode', async () => {
+  const { db, cleanup } = createTempDb('kuro-p0-local-acp-wire-');
+  let dshCreateTaskCalls = 0;
+
+  const mockDsh = {
+    isConfigured: () => true,
+    isLiveReady: () => true,
+    isModelGatewayChatReady: () => false,
+    getEffectiveConfig: () => ({ executionMode: 'dsh_acp' }),
+    getPublicConfig: () => ({ mode: 'live', executionMode: 'dsh_acp' }),
+    getHealth: () => ({ status: 'online' }),
+    fetchRoles: async () => [{ id: 'developer', name: '开发员', defaultModel: 'antigravity/gemini-4-neon', enabled: true }],
+    fetchModels: async () => [{ id: 'antigravity/gemini-4-neon', available: true, isDshSchedulable: true }],
+    resolveAcpModel: async () => 'antigravity/gemini-4-neon',
+    listGatewayModels: async () => ({ available: false, models: [] }),
+    createTask: async () => {
+      dshCreateTaskCalls += 1;
+      return { id: 'should-never-be-called' };
+    },
+  };
+
+  // Prewarm safety: NEVER prewarm in dsh_acp / dsh_role mode
+  assert.equal(maybePrewarmLocalAcp(db, mockDsh), false);
+
+  const origRunPrompt = acpPool.runPrompt.bind(acpPool);
+  const origPrewarm = typeof acpPool.prewarm === 'function' ? acpPool.prewarm.bind(acpPool) : null;
+  const capturedRunArgs = [];
+  let prewarmCalls = 0;
+
+  acpPool.prewarm = async () => {
+    prewarmCalls += 1;
+    return { warmed: 1 };
+  };
+  acpPool.runPrompt = async (opts) => {
+    capturedRunArgs.push({
+      sessionKey: opts.sessionKey,
+      nativeSessionId: opts.nativeSessionId || '',
+    });
+    return {
+      text: `Local ACP Reply #${capturedRunArgs.length}`,
+      thinkingText: '',
+      traces: [],
+      stopReason: 'end_turn',
+      sessionId: opts.nativeSessionId || 'native-rehydrate-sid-42',
+      wireSource: capturedRunArgs.length === 1 ? 'warm_pool' : 'session_pool',
+      usedIncrementalDelta: capturedRunArgs.length > 1,
+      confirmedModel: 'gemini-4-neon',
+      confirmedThoughtLevel: 'medium',
+      timings: { totalMs: 37, spawnMs: 0, promptMs: 35 },
+    };
+  };
+
+  const roomId = 'room-local-acp-live-override';
+  const now = new Date().toISOString();
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (id, name, kind, default_role_id, created_at, updated_at)
+       VALUES (?, ?, 'dm', 'developer', ?, ?)`
+    )
+    .run(roomId, 'Local ACP Live Override', now, now);
+
+  const appServer = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const handled = await handleAgentChatRoutes({
+        req,
+        res,
+        url,
+        pathname: url.pathname,
+        db,
+        dsh: mockDsh,
+        user: { username: 'tester' },
+      });
+      if (!handled && !res.writableEnded) {
+        res.writeHead(404);
+        res.end('not found');
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || String(err) }));
+      }
+    }
+  });
+  await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+  const { port } = appServer.address();
+
+  try {
+    // Switch executionMode to local_acp via PUT /config -> triggers non-blocking prewarm
+    const cfgRes = await sendHttp(port, {
+      method: 'PUT',
+      path: '/api/agent-chat/config',
+      body: { executionMode: 'local_acp' },
+    });
+    assert.equal(cfgRes.status, 200);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(prewarmCalls >= 1, 'switching executionMode to local_acp should trigger prewarm');
+
+    // Turn 1: liveReady is TRUE, but explicit local_acp must route to local_acp and NOT call dsh.createTask!
+    const t1 = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${roomId}/messages`,
+      body: { content: '帮我分析当前项目目录结构', disableSemanticDispatch: true },
+    });
+    assert.equal(t1.status, 201);
+    assert.equal(dshCreateTaskCalls, 0, 'local_acp mode must NOT fall into DSH createTask even when liveReady=true');
+    const msg1Id = t1.json?.agentMessages?.[0]?.id;
+    assert.equal(t1.json?.agentMessages?.[0]?.meta?.executionMode, 'local_acp');
+
+    // Wait for async scheduleLocalAcpExecution to complete
+    await new Promise((r) => setTimeout(r, 60));
+    const poll1 = await sendHttp(port, { path: `/api/agent-chat/rooms/${roomId}/messages` });
+    const done1 = poll1.json?.messages?.find((m) => m.id === msg1Id);
+    assert.equal(done1?.status, 'completed');
+    assert.equal(done1?.content, 'Local ACP Reply #1');
+    assert.equal(done1?.meta?.acpSessionId, 'native-rehydrate-sid-42');
+    assert.equal(done1?.meta?.acpTimings?.totalMs, 37);
+    assert.equal(capturedRunArgs[0]?.nativeSessionId, '');
+
+    // Turn 2: must rehydrate persisted nativeSessionId from SQLite!
+    const t2 = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${roomId}/messages`,
+      body: { content: '继续补充模块依赖图', disableSemanticDispatch: true },
+    });
+    assert.equal(t2.status, 201);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(capturedRunArgs.length, 2);
+    assert.equal(
+      capturedRunArgs[1]?.nativeSessionId,
+      'native-rehydrate-sid-42',
+      'Turn 2 must pass persisted nativeSessionId to acpPool.runPrompt'
+    );
+    assert.equal(capturedRunArgs[1]?.sessionKey, capturedRunArgs[0]?.sessionKey);
+    assert.equal(dshCreateTaskCalls, 0);
+  } finally {
+    acpPool.runPrompt = origRunPrompt;
+    if (origPrewarm) {
+      acpPool.prewarm = origPrewarm;
+    } else {
+      delete acpPool.prewarm;
+    }
     await new Promise((r) => appServer.close(r));
     cleanup();
   }

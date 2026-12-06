@@ -12,6 +12,19 @@ const DEFAULT_DSH_TIMEOUT_MS = 15000;
 const DEFAULT_GATEWAY_PROBE_TIMEOUT_MS = 4000;
 const GATEWAY_MODELS_CACHE_TTL_MS = 15_000;
 const PROFILES_CACHE_TTL_MS = 30_000;
+const PLAN_MODELS_CACHE_TTL_MS = 30_000;
+const METADATA_SWR_MAX_AGE_MS = 5 * 60_000;
+const READ_ONLY_DESK_OPS = Object.freeze(
+  new Set([
+    'bootstrap',
+    'profiles',
+    'plan-models',
+    'rules',
+    'task-detail',
+    'task-usage',
+    'task-artifacts',
+  ])
+);
 const VALID_USAGE_DAYS = new Set([7, 30, 90]);
 export const GEMINI_QUOTA_COOLDOWN_MS = 30_000;
 export const GEMINI_QUOTA_CACHE_TTL_MS = 5 * 60_000;
@@ -1478,21 +1491,29 @@ export class DshAdapter {
       maxSockets: 24,
       maxFreeSockets: 8,
     });
-    this._planModelsCache = { at: 0, options: null };
+    this._planModelsCache = { at: 0, url: '', options: null };
     this._profilesCache = { at: 0, url: '', data: null };
+    this._profilesCacheGen = 0;
+    this._gatewayModelsCacheGen = 0;
+    this._planModelsCacheGen = 0;
     this._geminiQuotaState = { cache: null, cachedAt: 0, lastManualAt: 0 };
     this._deepseekBalanceCache = { at: 0, data: null };
     this._host12QuotaCache = { at: 0, data: null };
     this._gatewayModelsCache = { at: 0, ids: null, url: '' };
     this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
+    this._inFlightProfiles = new Map();
     this._inFlightRoles = new Map();
     this._inFlightPlanModels = new Map();
     this._inFlightGatewayModels = new Map();
     this._inFlightHost12Quota = new Map();
+    this._readConfigStmt = null;
+    this._readConfigStmtDb = null;
   }
 
   invalidateProfilesCache() {
+    this._profilesCacheGen += 1;
     this._profilesCache = { at: 0, url: '', data: null };
+    this._inFlightProfiles.clear();
     this._inFlightRoles.clear();
   }
 
@@ -1504,25 +1525,44 @@ export class DshAdapter {
     return this._host12QuotaCache?.data || null;
   }
 
+  invalidatePlanModelsCache() {
+    this._planModelsCacheGen += 1;
+    this._planModelsCache = { at: 0, url: '', options: null };
+    this._inFlightPlanModels.clear();
+  }
+
   invalidateGatewayModelsCache() {
+    this._gatewayModelsCacheGen += 1;
+    this._planModelsCacheGen += 1;
     this._gatewayModelsCache = { at: 0, ids: null, url: '' };
     this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
-    this._planModelsCache = { at: 0, options: null };
+    this._planModelsCache = { at: 0, url: '', options: null };
     this._inFlightGatewayModels.clear();
     this._inFlightPlanModels.clear();
   }
 
+  invalidateModelsCache() {
+    this.invalidateGatewayModelsCache();
+  }
+
   _readDbConfigMap() {
     const map = {};
-    if (!this.db?.db) return map;
+    const sqliteDb = this.db?.db;
+    if (!sqliteDb) return map;
     try {
-      const rows = this.db.db.prepare('SELECT key, value FROM agent_chat_config').all();
+      if (this._readConfigStmtDb !== sqliteDb || !this._readConfigStmt) {
+        this._readConfigStmt = sqliteDb.prepare('SELECT key, value FROM agent_chat_config');
+        this._readConfigStmtDb = sqliteDb;
+      }
+      const rows = this._readConfigStmt.all();
       for (const row of rows) {
         if (row && typeof row.key === 'string') {
           map[row.key] = String(row.value ?? '');
         }
       }
     } catch {
+      this._readConfigStmt = null;
+      this._readConfigStmtDb = null;
       // agent_chat_config table may not be initialized yet
     }
     return map;
@@ -1765,6 +1805,7 @@ export class DshAdapter {
       }
       upsert.run('dsh_url', cleanUrl, ts);
       this.invalidateProfilesCache();
+      this.invalidatePlanModelsCache();
     }
     if (patch.modelGatewayUrl !== undefined) {
       const cleanGwUrl = String(patch.modelGatewayUrl ?? '').trim().replace(/\/+$/, '');
@@ -1788,6 +1829,7 @@ export class DshAdapter {
     if (patch.clearToken === true) {
       upsert.run('dsh_api_token', '', ts);
       this.invalidateProfilesCache();
+      this.invalidatePlanModelsCache();
     } else if (typeof patch.apiToken === 'string' && patch.apiToken.trim()) {
       const cleanTok = patch.apiToken.trim();
       if (cleanTok.length > 512 || /[\x00-\x1f\x7f\s]/.test(cleanTok)) {
@@ -1795,6 +1837,7 @@ export class DshAdapter {
       }
       upsert.run('dsh_api_token', cleanTok, ts);
       this.invalidateProfilesCache();
+      this.invalidatePlanModelsCache();
     }
     if (patch.tlsInsecure !== undefined) {
       upsert.run('dsh_tls_insecure', parseBoolStrict(patch.tlsInsecure, true) ? 'true' : 'false', ts);
@@ -1831,7 +1874,11 @@ export class DshAdapter {
     return this.getPublicConfig();
   }
 
-  async _request(method, apiPath, { body = undefined, idempotencyKey = undefined, override = null, timeoutMs = undefined } = {}) {
+  async _request(
+    method,
+    apiPath,
+    { body = undefined, idempotencyKey = undefined, override = null, timeoutMs = undefined, idempotent = undefined } = {}
+  ) {
     const cfg = this.getEffectiveConfig(override);
     if (!cfg.url || !isValidHttpUrl(cfg.url, { allowEmpty: false })) {
       throw createHttpError(400, 'DSH 服务地址无效');
@@ -1861,7 +1908,7 @@ export class DshAdapter {
     }
 
     const reqTimeout = parseIntClamped(timeoutMs, cfg.timeoutMs, 1000, 120000);
-    const isIdempotent = upperMethod === 'GET' || upperMethod === 'HEAD';
+    const isIdempotent = upperMethod === 'GET' || upperMethod === 'HEAD' || idempotent === true;
 
     const executeAttempt = (allowRetry) =>
       new Promise((resolve, reject) => {
@@ -1961,11 +2008,45 @@ export class DshAdapter {
       idempotencyKey: opts.idempotencyKey || makeIdempotencyKey(`desk-${cleanOp}`),
       override: opts.override || null,
       timeoutMs: opts.timeoutMs,
+      idempotent: READ_ONLY_DESK_OPS.has(cleanOp),
     });
   }
 
   async bootstrap(override = null) {
     return this.desk('bootstrap', {}, { override });
+  }
+
+  _fetchProfilesAndCache(currentUrl, opts = {}, { force = false } = {}) {
+    const forceKey = `${currentUrl}|force`;
+    const key = `${currentUrl}|${force ? 'force' : 'normal'}`;
+    const existing =
+      this._inFlightProfiles.get(key) ||
+      (!force ? this._inFlightProfiles.get(forceKey) : null);
+    if (existing) {
+      return existing;
+    }
+    const gen = this._profilesCacheGen;
+    const promise = Promise.resolve()
+      .then(() => this.desk('profiles', {}, opts))
+      .then((data) => {
+        if (this._profilesCacheGen === gen) {
+          this._profilesCache = { at: Date.now(), url: currentUrl, data };
+        }
+        return data;
+      })
+      .finally(() => {
+        if (this._inFlightProfiles.get(key) === promise) {
+          this._inFlightProfiles.delete(key);
+        }
+      });
+    this._inFlightProfiles.set(key, promise);
+    return promise;
+  }
+
+  _refreshProfilesInBackground(currentUrl) {
+    const promise = this._fetchProfilesAndCache(currentUrl, {}, { force: false });
+    promise.catch(() => {});
+    return promise;
   }
 
   async listProfiles(args = {}, opts = {}) {
@@ -1977,16 +2058,21 @@ export class DshAdapter {
       !opts.forceRefresh &&
       !opts.override &&
       this._profilesCache.data &&
-      this._profilesCache.url === currentUrl &&
-      now - this._profilesCache.at < PROFILES_CACHE_TTL_MS
+      this._profilesCache.url === currentUrl
     ) {
-      return this._profilesCache.data;
+      const age = now - this._profilesCache.at;
+      if (age < PROFILES_CACHE_TTL_MS) {
+        return this._profilesCache.data;
+      }
+      if (age < METADATA_SWR_MAX_AGE_MS) {
+        this._refreshProfilesInBackground(currentUrl);
+        return this._profilesCache.data;
+      }
     }
-    const data = await this.desk('profiles', args, opts);
     if (isDefaultQuery && !opts.override) {
-      this._profilesCache = { at: Date.now(), url: currentUrl, data };
+      return this._fetchProfilesAndCache(currentUrl, opts, { force: Boolean(opts.forceRefresh) });
     }
-    return data;
+    return this.desk('profiles', args, opts);
   }
 
   async saveProfile({ id, name, definition, desc, avatar }, opts = {}) {
@@ -2794,8 +2880,10 @@ export class DshAdapter {
       /^codex\//i.test(requestedModel) ||
       /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(requestedModel);
     const isAntigravityModel = /^antigravity\//i.test(requestedModel);
+    const isDeepSeekModel = /(?:^|\/)deepseek/i.test(requestedModel);
     const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
-    const mappedEffort = cleanEffort === 'minimal' ? (isReasoningModel ? 'none' : 'low') : cleanEffort;
+    const mappedEffort =
+      cleanEffort === 'minimal' ? (isReasoningModel || isDeepSeekModel ? 'none' : 'low') : cleanEffort;
     const validEffort = ['none', 'low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
     const agyValidEffort = ['low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
     const safeTemp = Number.isFinite(Number(temperature))
@@ -2834,6 +2922,8 @@ export class DshAdapter {
         payload.temperature = safeTemp;
         if (isAntigravityModel && agyValidEffort) {
           payload.reasoning_effort = agyValidEffort;
+        } else if (isDeepSeekModel && validEffort) {
+          payload.reasoning_effort = validEffort;
         }
       }
       if (Array.isArray(tools) && tools.length > 0) {
@@ -3162,13 +3252,14 @@ export class DshAdapter {
 
     const now = Date.now();
     const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
-    if (
+    const cacheMatches =
       !forceRefresh &&
+      !override &&
       this._gatewayModelsInfoCache.data &&
       this._gatewayModelsInfoCache.url === gwUrl &&
-      this._gatewayModelsInfoCache.keyHash === keyHash &&
-      now - this._gatewayModelsInfoCache.at < GATEWAY_MODELS_CACHE_TTL_MS
-    ) {
+      this._gatewayModelsInfoCache.keyHash === keyHash;
+    const cacheAge = now - this._gatewayModelsInfoCache.at;
+    if (cacheMatches && cacheAge < GATEWAY_MODELS_CACHE_TTL_MS) {
       return { ...this._gatewayModelsInfoCache.data, cached: true };
     }
 
@@ -3179,14 +3270,7 @@ export class DshAdapter {
     };
 
     const dedupKey = !override ? `${gwUrl}|${keyHash}|${forceRefresh ? 'force' : 'normal'}` : '';
-    if (dedupKey) {
-      const existing =
-        this._inFlightGatewayModels.get(dedupKey) ||
-        (!forceRefresh ? this._inFlightGatewayModels.get(`${gwUrl}|${keyHash}|force`) : null);
-      if (existing) {
-        return existing;
-      }
-    }
+    const cacheGen = this._gatewayModelsCacheGen;
 
     const executeFetch = async () => {
       try {
@@ -3195,6 +3279,7 @@ export class DshAdapter {
           res = await this._rawHttpRequest('GET', `${gwUrl}/v1/model/info`, reqOpts);
         }
 
+        const fetchedAtMs = Date.now();
         if (res.statusCode >= 200 && res.statusCode < 300) {
           const rawList = Array.isArray(res.json?.data)
             ? res.json.data
@@ -3210,11 +3295,6 @@ export class DshAdapter {
             if (m.modelName) activeIds.push(m.modelName);
             if (m.providerModel) activeIds.push(m.providerModel);
           }
-          this._gatewayModelsCache = {
-            at: now,
-            ids: [...new Set(activeIds)],
-            url: gwUrl,
-          };
           const result = {
             ok: true,
             synced: true,
@@ -3222,9 +3302,16 @@ export class DshAdapter {
             url: gwUrl,
             models,
             error: '',
-            fetchedAt: new Date(now).toISOString(),
+            fetchedAt: new Date(fetchedAtMs).toISOString(),
           };
-          this._gatewayModelsInfoCache = { at: now, url: gwUrl, keyHash, data: result };
+          if (!override && this._gatewayModelsCacheGen === cacheGen) {
+            this._gatewayModelsCache = {
+              at: fetchedAtMs,
+              ids: [...new Set(activeIds)],
+              url: gwUrl,
+            };
+            this._gatewayModelsInfoCache = { at: fetchedAtMs, url: gwUrl, keyHash, data: result };
+          }
           return result;
         }
 
@@ -3240,7 +3327,7 @@ export class DshAdapter {
           statusCode: res.statusCode,
           models: [],
           error: errMsg,
-          fetchedAt: new Date(now).toISOString(),
+          fetchedAt: new Date(fetchedAtMs).toISOString(),
         };
       } catch (err) {
         const statusCode = Number(err?.statusCode) === 504 ? 504 : 502;
@@ -3258,21 +3345,36 @@ export class DshAdapter {
           statusCode,
           models: [],
           error: errMsg,
-          fetchedAt: new Date(now).toISOString(),
+          fetchedAt: new Date().toISOString(),
         };
       }
     };
 
-    if (!dedupKey) {
-      return executeFetch();
-    }
-    const promise = executeFetch().finally(() => {
-      if (this._inFlightGatewayModels.get(dedupKey) === promise) {
-        this._inFlightGatewayModels.delete(dedupKey);
+    const startDedupedFetch = () => {
+      if (!dedupKey) {
+        return executeFetch();
       }
-    });
-    this._inFlightGatewayModels.set(dedupKey, promise);
-    return promise;
+      const existing =
+        this._inFlightGatewayModels.get(dedupKey) ||
+        (!forceRefresh ? this._inFlightGatewayModels.get(`${gwUrl}|${keyHash}|force`) : null);
+      if (existing) {
+        return existing;
+      }
+      const promise = executeFetch().finally(() => {
+        if (this._inFlightGatewayModels.get(dedupKey) === promise) {
+          this._inFlightGatewayModels.delete(dedupKey);
+        }
+      });
+      this._inFlightGatewayModels.set(dedupKey, promise);
+      return promise;
+    };
+
+    if (cacheMatches && cacheAge < METADATA_SWR_MAX_AGE_MS) {
+      startDedupedFetch().catch(() => {});
+      return { ...this._gatewayModelsInfoCache.data, cached: true, stale: true };
+    }
+
+    return startDedupedFetch();
   }
 
   async addGatewayModel(payload = {}, opts = {}) {
@@ -4025,15 +4127,35 @@ export class DshAdapter {
     const now = Date.now();
 
     let planModelsPromise;
+    const planCacheMatches =
+      !forceRefresh &&
+      this._planModelsCache.options &&
+      (!this._planModelsCache.url || this._planModelsCache.url === cfg.url);
+    const planAge = now - this._planModelsCache.at;
     if (!liveReady) {
       planModelsPromise = Promise.resolve(decoratePlanModels(DEMO_ACP_MODELS));
-    } else if (!forceRefresh && this._planModelsCache.options && now - this._planModelsCache.at < 30_000) {
+    } else if (planCacheMatches && planAge < PLAN_MODELS_CACHE_TTL_MS) {
+      planModelsPromise = Promise.resolve(this._planModelsCache.options);
+    } else if (planCacheMatches && planAge < METADATA_SWR_MAX_AGE_MS) {
+      const gen = this._planModelsCacheGen;
+      const expectedUrl = cfg.url;
+      this.listPlanModels({ forceRefresh: false })
+        .then((raw) => {
+          if (this._planModelsCacheGen !== gen) return;
+          const decorated = decoratePlanModels(raw);
+          this._planModelsCache = { at: Date.now(), url: expectedUrl, options: decorated };
+        })
+        .catch(() => {});
       planModelsPromise = Promise.resolve(this._planModelsCache.options);
     } else {
+      const gen = this._planModelsCacheGen;
+      const expectedUrl = cfg.url;
       planModelsPromise = this.listPlanModels({ forceRefresh })
         .then((raw) => {
           const decorated = decoratePlanModels(raw);
-          this._planModelsCache = { at: Date.now(), options: decorated };
+          if (this._planModelsCacheGen === gen) {
+            this._planModelsCache = { at: Date.now(), url: expectedUrl, options: decorated };
+          }
           return decorated;
         })
         .catch(() => this._planModelsCache.options || []);

@@ -38,9 +38,9 @@ const VALID_INTENTS = Object.freeze([
 const VALID_INTENT_SET = new Set(VALID_INTENTS);
 
 const LIGHTWEIGHT_MODEL_CANDIDATES = Object.freeze([
+  Object.freeze({ model: 'deepseek-flash', reasoningEffort: 'none' }),
   Object.freeze({ model: 'codex/gpt-5.6-luna', reasoningEffort: 'none' }),
   Object.freeze({ model: 'antigravity/gemini-4-hydrogen', reasoningEffort: 'low' }),
-  Object.freeze({ model: 'deepseek-flash', reasoningEffort: '' }),
 ]);
 
 const LEADING_MENTIONS_RE = /^(?:@[a-zA-Z0-9_\u4e00-\u9fa5-]+\s+)+/;
@@ -51,9 +51,15 @@ const SHORTCUT_GREETING_RE =
 const SHORTCUT_ARITHMETIC_RE =
   /^\s*-?\d+(?:\.\d+)?\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?)*\s*(?:等于几|是多少|=|\?|？|=\s*\?|=\s*？)?\s*$/;
 
-// 仅用于保护 /fast /free 捷径不把明显外部环境/工具排查任务误判成纯直通
+// 仅用于保护 /fast /free 捷径不把明显外部环境/工具排查任务误判成纯直通，以及单角色/inbox_task 零耗时直派
 const EXTERNAL_ENV_CUE_RE =
   /(?:仓库|代码库|源码|分支|提交|commit|\bpr\b|\bmr\b|github|gitlab|actions|\bci\b|工作流|workflow|流水线|构建失败|测试失败|宿主机|主机|服务器|容器|docker|nginx|systemd|反代|端口|日志|堆栈|报错|异常|终端|命令行|shell|脚本执行|落盘|本地文件|目录|路径|[a-z]:\\|\/(?:etc|var|opt|home|usr|srv|root)\/|挂了|报错了|启动失败|连不上|502|503|504|500)/i;
+
+const FAST_DEV_CUE_RE =
+  /(?:仓库|代码库|源码|代码|分支|提交|commit|\bpr\b|\bmr\b|github|gitlab|actions|\bci\b|工作流|workflow|流水线|构建失败|构建|测试失败|测试|单测|lint|编译|bug|堆栈)/i;
+const FAST_CI_CUE_RE = /(?:actions|\bci\b|工作流|workflow|流水线|构建|github|gitlab|\bpr\b|\bmr\b)/i;
+const FAST_OPS_CUE_RE =
+  /(?:宿主机|主机|服务器|容器|docker|nginx|systemd|反代|端口|502|503|504|500|连不上|网络|磁盘|重启|防火墙|tailscale|wireguard)/i;
 
 // 显式审核任务词（仅在允许 reviewer 一轮介入的严格判断中使用）
 const EXPLICIT_REVIEW_TEXT_RE =
@@ -306,50 +312,45 @@ function buildDispatcherMessages({
   const rosterLines =
     effectiveRoles.length > 0
       ? effectiveRoles
-          .slice(0, 16)
-          .map((r) => `- ${r.id} | ${r.name}${r.desc ? ` | ${r.desc}` : ''}`)
+          .slice(0, 14)
+          .map((r) => `${r.id}:${r.name}${r.desc ? `(${r.desc.slice(0, 40)})` : ''}`)
           .join('\n')
-      : '- chief | 首席助手 | 通用问答与协调\n- developer | 开发工程师 | 代码实现、测试、CI/工作流与缺陷修复\n- operator | 运维工程师 | 主机、容器、反代、网络与日志排障\n- reviewer | 自动审核员 | 交付后质量复核';
+      : 'chief:首席助手(问答/协调)\ndeveloper:开发(代码/测试/CI修复)\noperator:运维(主机/容器/网络排障)\nreviewer:审核员(交付后复核)';
 
   const systemPrompt = [
-    '你是 Kuro Hub 统一语义调度器，负责根据用户真实意图一次输出最准确的执行目标、角色分派与模型定档。',
-    '必须严格遵守以下 4 条铁律：',
-    '1. 执行目标(executionTarget)：只要任务可能涉及读取/修改代码仓库、查看 GitHub/GitLab CI 日志、执行命令、检查真实主机/容器/反代/网络状态或落盘文件，哪怕用户一句话里没提任何技术词，也必须设为 "dsh_agent"；只有纯闲聊、概念解释、通用写作且无需外部实时状态时才给 "direct_chat"。',
-    '2. 协作模式(dispatchMode)：单领域任务保持 "single"；仅当任务横跨 2 个以上独立专业领域或用户明确要求拉群/多角色协作时才给 "collab_channel"。',
-    '3. 审核员铁律(reviewer)：reviewer（自动审核员）只用于交付后质量复核（设置 "needsPostReview": true），严禁把 reviewer 当成第一轮排查/开发/定根因的 primaryRoleId 或 supportRoleIds（除非用户显式 @reviewer 或显式仅要求代码审查/复核）；代码、测试、CI/工作流修复主责永远是 developer。',
-    '4. 难度定档(modelTier/minTier)：按真实任务难度定档而非字数：闲聊/改写 L0-L1，常规问答 L2，凡涉及代码/排错/CI修复/命令工具执行最低 L3，系统架构/复杂排障/安全审计 L4，极限重构 L5。',
-    '严格只输出单个合法 JSON 对象，不要输出 Markdown 代码块或任何额外文字：',
-    '{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0|L1|L2|L3|L4|L5","minTier":"L0|L1|L2|L3|L4|L5","intent":"chat_quick|coding_ui|debug_ops|architecture|writing_vision","reason":"20字以内中文理由"}',
+    'Kuro Hub 统一语义调度器。严格遵循4条铁律，仅输出单个合法JSON(无Markdown/多余文字)：',
+    '1.executionTarget: 凡可能涉及代码/仓库/CI日志/命令/主机容器网络状态/文件读写(即使无技术词)一律"dsh_agent"；仅纯闲聊/概念问答/通用写作给"direct_chat"。',
+    '2.dispatchMode: 单领域"single"；跨>=2专业领域或明确要求拉群协作才给"collab_channel"。',
+    '3.reviewer铁律: reviewer仅用于交付后复核(needsPostReview=true)，严禁设为首轮primaryRoleId/supportRoleIds(除非显式@reviewer或仅要求审查)；代码/测试/CI主责为developer。',
+    '4.定档(modelTier/minTier): 闲聊改写L0-L1，常规问答L2，代码/排错/CI/工具执行>=L3，架构/复杂排障/安全L4，极限重构L5。',
+    'JSON:{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0-L5","minTier":"L0-L5","intent":"chat_quick|coding_ui|debug_ops|architecture|writing_vision","reason":"15字内中文"}',
   ].join('\n');
 
-  const metaParts = [`roomKind=${roomKind || 'assistant'}`];
-  if (roomOrigin) metaParts.push(`roomOrigin=${roomOrigin}`);
-  if (hasImages) metaParts.push('hasImages=true');
-  if (hasTextAttachments) metaParts.push('hasTextAttachments=true');
-  if (explicitRoleIds.length > 0) metaParts.push(`explicitRoles=${explicitRoleIds.join(',')}`);
+  const metaParts = [`room=${roomKind || 'assistant'}`];
+  if (roomOrigin) metaParts.push(`origin=${roomOrigin}`);
+  if (hasImages) metaParts.push('images=1');
+  if (hasTextAttachments) metaParts.push('files=1');
+  if (explicitRoleIds.length > 0) metaParts.push(`@${explicitRoleIds.join(',')}`);
   if (pageContext) {
     const pageSummary =
       typeof pageContext === 'string'
-        ? pageContext.trim().slice(0, 160)
-        : JSON.stringify(pageContext).slice(0, 160);
+        ? pageContext.trim().slice(0, 120)
+        : JSON.stringify(pageContext).slice(0, 120);
     if (pageSummary && pageSummary !== '{}') {
-      metaParts.push(`pageContext=${pageSummary}`);
+      metaParts.push(`ctx=${pageSummary}`);
     }
   }
 
-  const userParts = [
-    `[可用角色]\n${rosterLines}`,
-    `[环境与上下文]\n${metaParts.join(' | ')}`,
-  ];
-  const cleanHistory = String(historySummary || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const userParts = [`[角色]\n${rosterLines}`, `[环境] ${metaParts.join(' | ')}`];
+  const cleanHistory = String(historySummary || '').replace(/\s+/g, ' ').trim().slice(0, 260);
   if (cleanHistory) {
-    userParts.push(`[近期摘要]\n${cleanHistory}`);
+    userParts.push(`[近况] ${cleanHistory}`);
   }
-  userParts.push(`[用户消息]\n${String(cleanText || '').trim().slice(0, 1200)}`);
+  userParts.push(`[消息]\n${String(cleanText || '').trim().slice(0, 900)}`);
 
   return [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: userParts.join('\n\n') },
+    { role: 'user', content: userParts.join('\n') },
   ];
 }
 
@@ -681,6 +682,8 @@ export async function dispatchSemantics({
   // =========================================================================
   // Stage 1: 零耗时确定性捷径（仅用于 100% 无歧义场景）
   // =========================================================================
+  const hasCustomCaller = typeof llmCaller === 'function';
+
   if (
     !isInboxTask &&
     !hasImages &&
@@ -742,10 +745,101 @@ export async function dispatchSemantics({
     };
   }
 
+  // Stage-1 Zero-RTT fast-path for live gateway mode: inbox_task (always dsh_agent + single)
+  if (!hasCustomCaller && isInboxTask && liveReady && validExplicitRoles.length <= 1) {
+    const hasEnvCue = EXTERNAL_ENV_CUE_RE.test(cleanText);
+    const isDevCue = FAST_DEV_CUE_RE.test(cleanText);
+    const isOpsCue = FAST_OPS_CUE_RE.test(cleanText);
+    const preferred = isDevCue
+      ? ['developer', 'operator', 'chief']
+      : isOpsCue
+        ? ['operator', 'developer', 'chief']
+        : hasEnvCue
+          ? ['developer', 'operator', 'chief']
+          : ['chief', 'developer', 'operator'];
+    const primaryRoleId =
+      validExplicitRoles[0] ||
+      pickFirstValidRole(preferred, validRoleIds, {
+        avoidReviewer: !explicitIncludesReviewer,
+      });
+    const taskKind = isDevCue
+      ? FAST_CI_CUE_RE.test(cleanText)
+        ? 'repo_ci'
+        : 'code_fix'
+      : 'debug_ops';
+    const intent = isDevCue ? 'coding_ui' : 'debug_ops';
+    const minTier = directive === 'max' ? 'L5' : directive === 'deep' ? 'L4' : 'L3';
+    return {
+      source: 'shortcut',
+      executionTarget: 'dsh_agent',
+      confidence: 0.96,
+      taskKind,
+      dispatchMode: 'single',
+      primaryRoleId,
+      supportRoleIds: [],
+      needsPostReview: false,
+      modelTier: minTier,
+      minTier,
+      intent,
+      reason: '收件箱追踪任务确定性直派 DSH',
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
+  // Stage-1 Zero-RTT fast-path for live gateway mode: single-role DM/subagent with attachments or external env cues
+  if (!hasCustomCaller && (roomKind === 'dm' || roomKind === 'subagent') && validRoleIds.size === 1 && liveReady) {
+    const soleRoleId = [...validRoleIds][0];
+    if (hasImages || hasTextAttachments) {
+      const isDevCue = FAST_DEV_CUE_RE.test(cleanText);
+      const taskKind = hasImages ? 'office' : isDevCue ? 'code_fix' : 'debug_ops';
+      const intent = hasImages ? 'writing_vision' : isDevCue ? 'coding_ui' : 'debug_ops';
+      const minTier = directive === 'max' ? 'L5' : directive === 'deep' ? 'L4' : 'L3';
+      return {
+        source: 'shortcut',
+        executionTarget: 'dsh_agent',
+        confidence: 0.96,
+        taskKind,
+        dispatchMode: 'single',
+        primaryRoleId: soleRoleId,
+        supportRoleIds: [],
+        needsPostReview: false,
+        modelTier: minTier,
+        minTier,
+        intent,
+        reason: '单角色会话含附件确定性直派 DSH',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+    if (EXTERNAL_ENV_CUE_RE.test(cleanText)) {
+      const isDevCue = FAST_DEV_CUE_RE.test(cleanText);
+      const taskKind = isDevCue
+        ? FAST_CI_CUE_RE.test(cleanText)
+          ? 'repo_ci'
+          : 'code_fix'
+        : 'debug_ops';
+      const intent = isDevCue ? 'coding_ui' : 'debug_ops';
+      const minTier = directive === 'max' ? 'L5' : directive === 'deep' ? 'L4' : 'L3';
+      return {
+        source: 'shortcut',
+        executionTarget: 'dsh_agent',
+        confidence: 0.96,
+        taskKind,
+        dispatchMode: 'single',
+        primaryRoleId: soleRoleId,
+        supportRoleIds: [],
+        needsPostReview: false,
+        modelTier: minTier,
+        minTier,
+        intent,
+        reason: '单角色会话外部环境线索直派 DSH',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+  }
+
   // =========================================================================
   // Stage 2: 轻量 LLM 一次 JSON 语义判定（带 AbortController 超时保护）
   // =========================================================================
-  const hasCustomCaller = typeof llmCaller === 'function';
   const hasGatewayCaller =
     gatewayAvailable === true &&
     typeof dsh?.chatCompletionViaGateway === 'function' &&
@@ -794,7 +888,7 @@ export async function dispatchSemantics({
           reasoningEffort: primary.reasoningEffort,
           messages,
           temperature: 0,
-          maxTokens: 240,
+          maxTokens: 140,
           timeoutMs: safeTimeoutMs,
           signal: controller.signal,
         });
@@ -813,7 +907,7 @@ export async function dispatchSemantics({
             messages,
             temperature: 0,
             reasoningEffort: cand.reasoningEffort,
-            maxTokens: 240,
+            maxTokens: 140,
             timeoutMs: Math.max(100, remainingMs),
             totalTimeoutMs: Math.max(200, remainingMs),
             signal: controller.signal,

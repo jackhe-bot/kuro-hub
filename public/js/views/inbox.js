@@ -300,6 +300,10 @@ function ico(name, size = 14, extraCls = '') {
       return `<svg ${attrs}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
     case 'file':
       return `<svg ${attrs}><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>`;
+    case 'filter':
+      return `<svg ${attrs}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`;
+    case 'check-square':
+      return `<svg ${attrs}><rect width="6" height="6" x="3" y="4" rx="1.2"/><path d="m3 16 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>`;
     default:
       return `<svg ${attrs}><circle cx="12" cy="12" r="9"/></svg>`;
   }
@@ -1646,6 +1650,12 @@ export function renderView(hostEl, ctx = {}) {
     overview: __inboxSwrCache.data ? __inboxSwrCache.data.overview : {},
     viewTab: 'all',
     searchQuery: '',
+    filterPanelOpen: false,
+    sourceFilter: 'all',
+    severityFilter: 'all',
+    readFilter: 'all',
+    sortBy: 'smart',
+    batchMode: false,
     selectedKey: '',
     detailTab: 'detail',
     lastRenderedDetailTab: null,
@@ -1711,19 +1721,23 @@ export function renderView(hostEl, ctx = {}) {
         </header>
 
         <div class="ibx-filters">
-          <div class="ibx-search-wrap">
-            <span class="ibx-search-ico">${ico('search', 13)}</span>
-            <input
-              type="text"
-              class="ibx-search-input"
-              id="ibxSearchInput"
-              placeholder="搜索发件人、标题或正文…"
-              autocomplete="off"
-              spellcheck="false"
-              aria-label="搜索发件人、标题或正文"
-            />
-            <button type="button" class="ibx-search-clear" id="ibxSearchClear" style="display:none;" aria-label="清空搜索">×</button>
+          <div class="ibx-search-row">
+            <div class="ibx-search-wrap">
+              <span class="ibx-search-ico">${ico('search', 13)}</span>
+              <input
+                type="text"
+                class="ibx-search-input"
+                id="ibxSearchInput"
+                placeholder="搜索发件人、标题或正文…"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="搜索发件人、标题或正文"
+              />
+              <button type="button" class="ibx-search-clear" id="ibxSearchClear" style="display:none;" aria-label="清空搜索">×</button>
+            </div>
+            <div class="ibx-tools-inline" id="ibxToolsInline"></div>
           </div>
+          <div class="ibx-filter-panel" id="ibxFilterPanel"></div>
           <div class="ibx-seg-strip" id="ibxSegStrip" role="tablist" aria-label="收件箱视图切换"></div>
         </div>
 
@@ -1778,6 +1792,8 @@ export function renderView(hostEl, ctx = {}) {
   const headerBadgeEl = hostEl.querySelector('#ibxHeaderBadge');
   const headerActionsEl = hostEl.querySelector('#ibxHeaderActions');
   const segStripEl = hostEl.querySelector('#ibxSegStrip');
+  const toolsInlineEl = hostEl.querySelector('#ibxToolsInline');
+  const filterPanelEl = hostEl.querySelector('#ibxFilterPanel');
   const searchInputEl = hostEl.querySelector('#ibxSearchInput');
   const searchClearEl = hostEl.querySelector('#ibxSearchClear');
   const batchBarEl = hostEl.querySelector('#ibxBatchBar');
@@ -1795,8 +1811,65 @@ export function renderView(hostEl, ctx = {}) {
 
   /* ---- Helpers ---- */
 
+  function normalizeItemSourceGroup(item) {
+    const src = String(item?.source || '').trim().toLowerCase();
+    if (isMailItem(item) || src === 'gmail' || src === 'mail') return 'gmail';
+    if (src === 'open_loop' || src === 'task') return 'task';
+    if (src === 'infra' || src === 'proposal' || src === 'schedule' || src === 'notes' || src === 'ledger') {
+      return src;
+    }
+    return src || 'other';
+  }
+
+  function matchesExtraFilters(item) {
+    if (state.sourceFilter !== 'all') {
+      if (normalizeItemSourceGroup(item) !== state.sourceFilter) return false;
+    }
+    if (state.readFilter === 'unread' && !isUnreadItem(item)) return false;
+    if (state.readFilter === 'read' && isUnreadItem(item)) return false;
+    if (state.severityFilter !== 'all') {
+      const sev = String(item?.severity || '').toLowerCase();
+      const tri = String(item?.triageLevel || '').toLowerCase();
+      if (state.severityFilter === 'high') {
+        if (sev !== 'critical' && sev !== 'high' && tri !== 'action_required') return false;
+      } else if (state.severityFilter === 'warn') {
+        if (sev !== 'warn' && tri !== 'alert') return false;
+      } else if (state.severityFilter === 'info') {
+        if (sev === 'critical' || sev === 'high' || sev === 'warn' || tri === 'action_required' || tri === 'alert') {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function getActiveFilterCount() {
+    let n = 0;
+    if (state.sourceFilter !== 'all') n += 1;
+    if (state.readFilter !== 'all') n += 1;
+    if (state.severityFilter !== 'all') n += 1;
+    if (state.sortBy !== 'smart') n += 1;
+    return n;
+  }
+
+  function resetExtraFilters() {
+    state.sourceFilter = 'all';
+    state.readFilter = 'all';
+    state.severityFilter = 'all';
+    state.sortBy = 'smart';
+  }
+
   function sortItemsForView(list) {
     return list.slice().sort((a, b) => {
+      if (state.sortBy === 'newest') {
+        const diff = toMs(b.updatedAt || b.createdAt) - toMs(a.updatedAt || a.createdAt);
+        return diff !== 0 ? diff : String(b.key).localeCompare(String(a.key));
+      }
+      if (state.sortBy === 'oldest') {
+        const diff = toMs(a.updatedAt || a.createdAt) - toMs(b.updatedAt || b.createdAt);
+        return diff !== 0 ? diff : String(a.key).localeCompare(String(b.key));
+      }
+
       // 1) Archived items always below active items
       const aDone = a.status === 'done' ? 1 : 0;
       const bDone = b.status === 'done' ? 1 : 0;
@@ -1822,7 +1895,8 @@ export function renderView(hostEl, ctx = {}) {
     const matched = state.items.filter(
       (it) =>
         matchesViewTab(it, state.viewTab, { keptUnreadKey: state.justReadSelectedKey }) &&
-        matchesSearch(it, state.searchQuery)
+        matchesSearch(it, state.searchQuery) &&
+        matchesExtraFilters(it)
     );
     return sortItemsForView(matched);
   }
@@ -2147,6 +2221,9 @@ export function renderView(hostEl, ctx = {}) {
         if (searchInputEl) searchInputEl.value = '';
         if (searchClearEl) searchClearEl.style.display = 'none';
       }
+      if (!matchesExtraFilters(found)) {
+        resetExtraFilters();
+      }
     }
 
     const changedItem = state.selectedKey !== found.key;
@@ -2341,6 +2418,7 @@ export function renderView(hostEl, ctx = {}) {
         ? res.archivedRoomIds.filter(Boolean)
         : [];
       const keySet = new Set(cleanKeys);
+      const nowStr = new Date().toISOString();
       const nextStatus =
         action === 'done'
           ? 'done'
@@ -2350,7 +2428,13 @@ export function renderView(hostEl, ctx = {}) {
               ? 'pending'
               : null;
 
-      if (nextStatus) {
+      if (action === 'ignore_delete') {
+        state.items = state.items.filter((it) => !keySet.has(it.key));
+      } else if (action === 'read') {
+        state.items = state.items.map((it) =>
+          keySet.has(it.key) ? { ...it, unread: false, readAt: it.readAt || nowStr } : it
+        );
+      } else if (nextStatus) {
         state.items = state.items.map((it) => {
           if (!keySet.has(it.key)) return it;
           const nextLinked =
@@ -2374,6 +2458,9 @@ export function renderView(hostEl, ctx = {}) {
       for (const k of cleanKeys) {
         state.checkedKeys.delete(k);
         if (state.justReadSelectedKey === k) state.justReadSelectedKey = '';
+      }
+      if (state.batchMode && state.checkedKeys.size === 0) {
+        state.batchMode = false;
       }
 
       persistSwrCache();
@@ -2400,9 +2487,14 @@ export function renderView(hostEl, ctx = {}) {
         const labelMap = {
           done: cleanKeys.length > 1 ? `已归档 ${cleanKeys.length} 项` : '已标记完成并归档',
           dismissed: cleanKeys.length > 1 ? `已忽略 ${cleanKeys.length} 项` : '已忽略',
-          reopen: '已恢复至收件箱',
+          ignore_delete: cleanKeys.length > 1 ? `已忽略并删除 ${cleanKeys.length} 封邮件` : '已忽略并删除邮件',
+          read: cleanKeys.length > 1 ? `已将 ${cleanKeys.length} 项标为已读` : '已标为已读',
+          reopen: cleanKeys.length > 1 ? `已恢复 ${cleanKeys.length} 项至收件箱` : '已恢复至收件箱',
         };
-        toast(labelMap[action] || '操作成功', action === 'dismissed' ? 'info' : 'ok');
+        toast(
+          labelMap[action] || '操作成功',
+          action === 'dismissed' || action === 'ignore_delete' ? 'info' : 'ok'
+        );
       }
 
       syncMobileDetailClass();
@@ -3475,6 +3567,149 @@ export function renderView(hostEl, ctx = {}) {
 
   function renderFilters() {
     if (destroyed) return;
+    const activeFilterCnt = getActiveFilterCount();
+
+    if (toolsInlineEl) {
+      toolsInlineEl.innerHTML = `
+        <button
+          type="button"
+          class="ibx-tool-btn${state.filterPanelOpen || activeFilterCnt > 0 ? ' is-active' : ''}"
+          data-ibx-act="toggle-filter"
+          aria-expanded="${state.filterPanelOpen ? 'true' : 'false'}"
+          title="按来源、已读状态、级别与排序筛选收件"
+        >
+          ${ico('filter', 12)}
+          <span>筛选</span>
+          ${activeFilterCnt > 0 ? `<span class="ibx-tool-badge">${esc(activeFilterCnt)}</span>` : ''}
+        </button>
+        <button
+          type="button"
+          class="ibx-tool-btn${state.batchMode ? ' is-active' : ''}"
+          data-ibx-act="toggle-batch"
+          aria-pressed="${state.batchMode ? 'true' : 'false'}"
+          title="${state.batchMode ? '退出批量选择模式 (Esc)' : '开启批量操作，勾选多条收件统一处理'}"
+        >
+          ${ico('check-square', 12)}
+          <span>${state.batchMode ? '退出批量' : '批量操作'}</span>
+        </button>
+      `;
+    }
+
+    if (filterPanelEl) {
+      const presentSources = new Set(state.items.map((it) => normalizeItemSourceGroup(it)));
+      const sourceChoices = [
+        { key: 'all', label: '全部' },
+        { key: 'gmail', label: '邮件' },
+        { key: 'infra', label: '基础设施' },
+        ...(presentSources.has('proposal') ? [{ key: 'proposal', label: '建议' }] : []),
+        ...(presentSources.has('task') ? [{ key: 'task', label: '任务' }] : []),
+        ...(presentSources.has('schedule') ? [{ key: 'schedule', label: '巡检' }] : []),
+        ...(presentSources.has('notes') ? [{ key: 'notes', label: '随手记' }] : []),
+        ...(presentSources.has('ledger') ? [{ key: 'ledger', label: '记账' }] : []),
+      ];
+      const readChoices = [
+        { key: 'all', label: '全部' },
+        { key: 'unread', label: '未读' },
+        { key: 'read', label: '已读' },
+      ];
+      const sevChoices = [
+        { key: 'all', label: '全部' },
+        { key: 'high', label: '高优/严重' },
+        { key: 'warn', label: '预警' },
+        { key: 'info', label: '常规' },
+      ];
+      const sortChoices = [
+        { key: 'smart', label: '智能优先' },
+        { key: 'newest', label: '最新优先' },
+        { key: 'oldest', label: '最早优先' },
+      ];
+
+      if (state.filterPanelOpen) {
+        filterPanelEl.classList.add('is-open');
+        filterPanelEl.classList.remove('is-summary');
+        filterPanelEl.innerHTML = `
+          <div class="ibx-fp-inner">
+            <div class="ibx-fp-row">
+              <span class="ibx-fp-lbl">来源</span>
+              <div class="ibx-fp-chips">
+                ${sourceChoices
+                  .map(
+                    (c) =>
+                      `<button type="button" class="ibx-fp-chip${state.sourceFilter === c.key ? ' is-on' : ''}" data-ibx-filter-src="${esc(c.key)}">${esc(c.label)}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="ibx-fp-row">
+              <span class="ibx-fp-lbl">状态</span>
+              <div class="ibx-fp-chips">
+                ${readChoices
+                  .map(
+                    (c) =>
+                      `<button type="button" class="ibx-fp-chip${state.readFilter === c.key ? ' is-on' : ''}" data-ibx-filter-read="${esc(c.key)}">${esc(c.label)}</button>`
+                  )
+                  .join('')}
+              </div>
+              <span class="ibx-fp-sep" aria-hidden="true"></span>
+              <span class="ibx-fp-lbl">级别</span>
+              <div class="ibx-fp-chips">
+                ${sevChoices
+                  .map(
+                    (c) =>
+                      `<button type="button" class="ibx-fp-chip${state.severityFilter === c.key ? ' is-on' : ''}" data-ibx-filter-sev="${esc(c.key)}">${esc(c.label)}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="ibx-fp-row ibx-fp-row-foot">
+              <span class="ibx-fp-lbl">排序</span>
+              <div class="ibx-fp-chips">
+                ${sortChoices
+                  .map(
+                    (c) =>
+                      `<button type="button" class="ibx-fp-chip${state.sortBy === c.key ? ' is-on' : ''}" data-ibx-filter-sort="${esc(c.key)}">${esc(c.label)}</button>`
+                  )
+                  .join('')}
+              </div>
+              ${
+                activeFilterCnt > 0
+                  ? `<button type="button" class="ibx-fp-reset" data-ibx-act="reset-filters">重置筛选</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        `;
+      } else if (activeFilterCnt > 0) {
+        const pills = [];
+        if (state.sourceFilter !== 'all') {
+          const lbl = sourceChoices.find((c) => c.key === state.sourceFilter)?.label || state.sourceFilter;
+          pills.push(`<button type="button" class="ibx-fp-active-pill" data-ibx-filter-src="all" title="移除来源筛选">来源: ${esc(lbl)} ×</button>`);
+        }
+        if (state.readFilter !== 'all') {
+          const lbl = readChoices.find((c) => c.key === state.readFilter)?.label || state.readFilter;
+          pills.push(`<button type="button" class="ibx-fp-active-pill" data-ibx-filter-read="all" title="移除状态筛选">${esc(lbl)} ×</button>`);
+        }
+        if (state.severityFilter !== 'all') {
+          const lbl = sevChoices.find((c) => c.key === state.severityFilter)?.label || state.severityFilter;
+          pills.push(`<button type="button" class="ibx-fp-active-pill" data-ibx-filter-sev="all" title="移除级别筛选">${esc(lbl)} ×</button>`);
+        }
+        if (state.sortBy !== 'smart') {
+          const lbl = sortChoices.find((c) => c.key === state.sortBy)?.label || state.sortBy;
+          pills.push(`<button type="button" class="ibx-fp-active-pill" data-ibx-filter-sort="smart" title="恢复智能排序">${esc(lbl)} ×</button>`);
+        }
+        filterPanelEl.classList.add('is-open', 'is-summary');
+        filterPanelEl.innerHTML = `
+          <div class="ibx-fp-summary-bar">
+            <div class="ibx-fp-chips">${pills.join('')}</div>
+            <button type="button" class="ibx-fp-reset" data-ibx-act="reset-filters">清除</button>
+          </div>
+        `;
+      } else {
+        filterPanelEl.classList.remove('is-open', 'is-summary');
+        filterPanelEl.innerHTML = '';
+      }
+    }
+
     segStripEl.innerHTML = VIEW_TABS.map((tab) => {
       const cnt = Number(state.counts[tab.countKey]) || 0;
       const isActive = state.viewTab === tab.key;
@@ -3496,25 +3731,42 @@ export function renderView(hostEl, ctx = {}) {
 
   function renderBatchBar(filteredItems) {
     if (destroyed) return;
-    const count = state.checkedKeys.size;
-    batchBarEl.classList.toggle('is-open', count > 0);
-    if (count === 0) {
+    const isOpen = Boolean(state.batchMode);
+    batchBarEl.classList.toggle('is-open', isOpen);
+    if (!isOpen) {
       batchBarEl.innerHTML = '';
       return;
     }
 
-    const allChecked =
-      filteredItems.length > 0 && filteredItems.every((it) => state.checkedKeys.has(it.key));
+    const visibleKeys = new Set(filteredItems.map((it) => it.key));
+    const selectedVisible = filteredItems.filter((it) => state.checkedKeys.has(it.key));
+    const count = selectedVisible.length;
+    const allChecked = filteredItems.length > 0 && count === filteredItems.length;
+    const hasUnreadSelected = selectedVisible.some((it) => isUnreadItem(it));
+    const allSelectedMail = count > 0 && selectedVisible.every((it) => isMailItem(it));
+    const isArchivedView = state.viewTab === 'archived';
+    const disabledAttr = count === 0 ? 'disabled' : '';
 
     batchBarEl.innerHTML = `
       <div class="ibx-batch-left">
-        <input type="checkbox" class="ibx-check" data-ibx-batch-all="1" ${allChecked ? 'checked' : ''} aria-label="全选当前列表" />
-        <span class="ibx-batch-count">已选 ${esc(count)} 项</span>
+        <label class="ibx-batch-all-lbl">
+          <input type="checkbox" class="ibx-check" data-ibx-batch-all="1" ${allChecked ? 'checked' : ''} ${filteredItems.length === 0 ? 'disabled' : ''} aria-label="全选当前列表" />
+          <span class="ibx-batch-count">${count > 0 ? `已选 ${esc(count)} / ${esc(visibleKeys.size)} 项` : `全选 (${esc(visibleKeys.size)})`}</span>
+        </label>
       </div>
       <div class="ibx-batch-right">
-        <button type="button" class="ibx-btn is-xs is-ok" data-ibx-batch-act="done">${ico('check', 12)} 批量归档</button>
-        <button type="button" class="ibx-btn is-xs is-danger" data-ibx-batch-act="dismissed">${ico('x', 12)} 批量忽略</button>
-        <button type="button" class="ibx-btn is-xs is-ghost" data-ibx-batch-act="clear">取消</button>
+        ${
+          !isArchivedView
+            ? `<button type="button" class="ibx-btn is-xs is-soft" data-ibx-batch-act="read" ${!hasUnreadSelected ? 'disabled' : ''} title="将已选未读条目标为已读">${ico('mail-open', 12)} 标已读</button>`
+            : ''
+        }
+        ${
+          isArchivedView
+            ? `<button type="button" class="ibx-btn is-xs is-ok" data-ibx-batch-act="reopen" ${disabledAttr}>${ico('undo', 12)} 恢复</button>`
+            : `<button type="button" class="ibx-btn is-xs is-ok" data-ibx-batch-act="done" ${disabledAttr}>${ico('check', 12)} 归档</button>`
+        }
+        <button type="button" class="ibx-btn is-xs is-danger" data-ibx-batch-act="${allSelectedMail ? 'ignore_delete' : 'dismissed'}" ${disabledAttr}>${ico(allSelectedMail ? 'trash' : 'x', 12)} ${allSelectedMail ? '忽略删除' : '忽略'}</button>
+        <button type="button" class="ibx-btn is-xs is-ghost" data-ibx-batch-act="clear">完成</button>
       </div>
     `;
   }
@@ -3528,7 +3780,7 @@ export function renderView(hostEl, ctx = {}) {
       footStatusEl.textContent = filtered.length ? `共 ${filtered.length} 条` : '';
     }
 
-    queueListEl.classList.toggle('is-selecting', state.checkedKeys.size > 0);
+    queueListEl.classList.toggle('is-selecting', Boolean(state.batchMode));
 
     if (state.loading && !state.items.length) {
       queueListEl.innerHTML = `
@@ -3558,13 +3810,15 @@ export function renderView(hostEl, ctx = {}) {
 
     if (!filtered.length) {
       const hasSearch = Boolean(state.searchQuery.trim());
-      if (hasSearch) {
+      const hasExtraFilter = getActiveFilterCount() > 0;
+      if (hasSearch || hasExtraFilter) {
         queueListEl.innerHTML = `
           <div class="ibx-empty-zero">
             <div class="ibx-empty-title">未找到匹配的收件</div>
-            <div class="ibx-empty-desc">尝试换个关键词，或清空搜索查看全部收件。</div>
+            <div class="ibx-empty-desc">尝试调整筛选条件或换个关键词，也可一键重置查看全部收件。</div>
             <div class="ibx-empty-actions">
-              <button type="button" class="ibx-btn is-sm is-soft" data-ibx-act="clear-search">清空搜索</button>
+              ${hasSearch ? `<button type="button" class="ibx-btn is-sm is-soft" data-ibx-act="clear-search">清空搜索</button>` : ''}
+              ${hasExtraFilter ? `<button type="button" class="ibx-btn is-sm is-soft" data-ibx-act="reset-filters">重置筛选</button>` : ''}
             </div>
           </div>
         `;
@@ -3743,9 +3997,13 @@ export function renderView(hostEl, ctx = {}) {
             <div class="ibx-row-gutter">
               <div class="ibx-check-wrap">
                 <span class="ibx-row-dot-box">${dotHtml}</span>
-                <span class="ibx-row-check-box">
-                  <input type="checkbox" class="ibx-check" data-ibx-check="${esc(item.key)}" ${checked ? 'checked' : ''} aria-label="选中 ${esc(item.title)}" />
-                </span>
+                ${
+                  state.batchMode
+                    ? `<span class="ibx-row-check-box">
+                        <input type="checkbox" class="ibx-check" data-ibx-check="${esc(item.key)}" ${checked ? 'checked' : ''} aria-label="选中 ${esc(item.title)}" />
+                      </span>`
+                    : ''
+                }
               </div>
             </div>
 
@@ -5787,15 +6045,72 @@ export function renderView(hostEl, ctx = {}) {
       return;
     }
 
+    // Extra filter chip clicks
+    const filterSrcBtn = target.closest('[data-ibx-filter-src]');
+    if (filterSrcBtn) {
+      const val = filterSrcBtn.getAttribute('data-ibx-filter-src') || 'all';
+      state.sourceFilter = val;
+      ensureSelectionInCurrentView();
+      renderFilters();
+      renderQueue();
+      renderDetail({ forceChatFoot: true });
+      return;
+    }
+
+    const filterReadBtn = target.closest('[data-ibx-filter-read]');
+    if (filterReadBtn) {
+      const val = filterReadBtn.getAttribute('data-ibx-filter-read') || 'all';
+      state.readFilter = val;
+      ensureSelectionInCurrentView();
+      renderFilters();
+      renderQueue();
+      renderDetail({ forceChatFoot: true });
+      return;
+    }
+
+    const filterSevBtn = target.closest('[data-ibx-filter-sev]');
+    if (filterSevBtn) {
+      const val = filterSevBtn.getAttribute('data-ibx-filter-sev') || 'all';
+      state.severityFilter = val;
+      ensureSelectionInCurrentView();
+      renderFilters();
+      renderQueue();
+      renderDetail({ forceChatFoot: true });
+      return;
+    }
+
+    const filterSortBtn = target.closest('[data-ibx-filter-sort]');
+    if (filterSortBtn) {
+      const val = filterSortBtn.getAttribute('data-ibx-filter-sort') || 'smart';
+      state.sortBy = val;
+      ensureSelectionInCurrentView();
+      renderFilters();
+      renderQueue();
+      renderDetail({ forceChatFoot: true });
+      return;
+    }
+
     // Batch actions
     const batchBtn = target.closest('[data-ibx-batch-act]');
     if (batchBtn) {
       const act = batchBtn.getAttribute('data-ibx-batch-act');
       if (act === 'clear') {
+        state.batchMode = false;
         state.checkedKeys.clear();
+        renderFilters();
         renderQueue();
-      } else if (act === 'done' || act === 'dismissed') {
-        runItemAction(Array.from(state.checkedKeys), act);
+      } else if (
+        act === 'done' ||
+        act === 'dismissed' ||
+        act === 'reopen' ||
+        act === 'read' ||
+        act === 'ignore_delete'
+      ) {
+        const visibleSet = new Set(getFilteredItems().map((it) => it.key));
+        const targetKeys = Array.from(state.checkedKeys).filter((k) => visibleSet.has(k));
+        if (targetKeys.length > 0) {
+          runItemAction(targetKeys, act);
+        }
       }
       return;
     }
@@ -5823,10 +6138,16 @@ export function renderView(hostEl, ctx = {}) {
       return;
     }
 
-    // Queue row click -> select item + silently mark read if unread
+    // Queue row click -> in batch mode toggle checkbox; otherwise select item + silently mark read
     const rowEl = target.closest('.ibx-row[data-ibx-key]');
     if (rowEl) {
       const key = rowEl.dataset.ibxKey;
+      if (state.batchMode && key) {
+        if (state.checkedKeys.has(key)) state.checkedKeys.delete(key);
+        else state.checkedKeys.add(key);
+        renderQueue();
+        return;
+      }
       selectItemByKey(key, {
         ensureVisible: false,
         scroll: false,
@@ -5950,6 +6271,23 @@ export function renderView(hostEl, ctx = {}) {
           break;
         case 'refresh':
           loadFeed({ silent: false, resetSessionRead: true });
+          break;
+        case 'toggle-filter':
+          state.filterPanelOpen = !state.filterPanelOpen;
+          renderFilters();
+          break;
+        case 'reset-filters':
+          resetExtraFilters();
+          ensureSelectionInCurrentView();
+          renderFilters();
+          renderQueue();
+          renderDetail({ forceChatFoot: true });
+          break;
+        case 'toggle-batch':
+          state.batchMode = !state.batchMode;
+          if (!state.batchMode) state.checkedKeys.clear();
+          renderFilters();
+          renderQueue();
           break;
         case 'clear-search':
           state.searchQuery = '';
@@ -6174,6 +6512,20 @@ export function renderView(hostEl, ctx = {}) {
       if (state.drawerOpen) {
         e.preventDefault();
         closeDrawer();
+        return;
+      }
+      if (state.batchMode) {
+        e.preventDefault();
+        state.batchMode = false;
+        state.checkedKeys.clear();
+        renderFilters();
+        renderQueue();
+        return;
+      }
+      if (state.filterPanelOpen) {
+        e.preventDefault();
+        state.filterPanelOpen = false;
+        renderFilters();
         return;
       }
       if (isTypingTarget(e.target)) {
