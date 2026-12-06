@@ -69,16 +69,31 @@ export function normalizeViewName(raw) {
   return VALID_VIEWS.has(mapped) ? mapped : 'home';
 }
 
+export function isSubagentRoom(room) {
+  return Boolean(room && room.kind === 'subagent');
+}
+
 export function isAssistantRoom(room) {
-  return Boolean(room && (room.id === ASSISTANT_ROOM_ID || room.kind === 'assistant'));
+  return Boolean(room && !isSubagentRoom(room) && (room.id === ASSISTANT_ROOM_ID || room.kind === 'assistant'));
 }
 
 export function isDmRoom(room) {
-  return Boolean(room && !isAssistantRoom(room) && (room.kind === 'dm' || String(room.id || '').startsWith('room-dm-')));
+  return Boolean(
+    room &&
+      !isSubagentRoom(room) &&
+      !isAssistantRoom(room) &&
+      (room.kind === 'dm' || String(room.id || '').startsWith('room-dm-'))
+  );
 }
 
 export function isSpawnedChannel(room) {
-  return Boolean(room && !isAssistantRoom(room) && !isDmRoom(room) && room.origin === 'assistant_spawn');
+  return Boolean(
+    room &&
+      !isSubagentRoom(room) &&
+      !isAssistantRoom(room) &&
+      !isDmRoom(room) &&
+      room.origin === 'assistant_spawn'
+  );
 }
 
 export function buildSpaceStateForView(targetView, prevState = {}) {

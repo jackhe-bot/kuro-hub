@@ -8,9 +8,9 @@
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
-import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v9';
+import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261206v51';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
-import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v45';
+import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v47';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -56,6 +56,8 @@ const AC_ICONS = Object.freeze({
   check: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
   reply: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`,
   gitBranch: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+  arrowLeft: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`,
+  externalLink: `<svg class="ac-ico" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>`,
   stopSquare: `<svg class="ac-ico" width="12.5" height="12.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>`,
   alert: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
   play: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>`,
@@ -306,6 +308,7 @@ const ROUTE_MODE_LABELS = {
   broadcast_all: { text: '全员响应', cls: 'indigo' },
   break_sticky: { text: '群管家重派', cls: 'ok' },
   llm_judge: { text: '群管家裁判', cls: 'indigo' },
+  auto_age_fold: { text: '按天自动归档', cls: 'teal' },
 };
 
 export function fmtClock(isoOrMs) {
@@ -957,6 +960,17 @@ function saveCustomSkills(list = []) {
 }
 
 const LIFECYCLE_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
+const INTERNAL_META_TRACE_TOOLS = new Set([
+  'dispatch',
+  'model_gateway_chat',
+  'model_gateway_error',
+  'model_switch',
+  'cancel',
+  'interrupt_merge',
+  'guided_note',
+  'local_acp_fallback',
+  'context_loader',
+]);
 
 function isPlaceholderStreamingText(raw) {
   const s = String(raw || '').trim();
@@ -999,6 +1013,21 @@ function isLifecycleOnlyTrace(tr) {
   if (!LIFECYCLE_TRACE_TOOLS.has(name)) return false;
   const out = String(tr.output || '').trim().toLowerCase();
   return !tr.args && (!out || out === name || LIFECYCLE_TRACE_TOOLS.has(out));
+}
+
+function isInternalMetaTrace(tr) {
+  if (!tr || typeof tr !== 'object') return false;
+  const toolKey = String(tr.tool || '').trim().toLowerCase();
+  const nameKey = String(tr.name || '').trim().toLowerCase();
+  return (
+    (Boolean(toolKey) && INTERNAL_META_TRACE_TOOLS.has(toolKey)) ||
+    (Boolean(nameKey) && INTERNAL_META_TRACE_TOOLS.has(nameKey))
+  );
+}
+
+function isNonToolTrace(tr) {
+  if (!tr || typeof tr !== 'object') return true;
+  return isLifecycleOnlyTrace(tr) || isInternalMetaTrace(tr);
 }
 
 export function classifyReplyStyle(m, content, role = null) {
@@ -1732,6 +1761,7 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
 const ASSISTANT_SESSION_GROUP_ID = ASSISTANT_ROOM_ID;
 
 const BUILTIN_SLASH_COMMANDS = Object.freeze([
+  { id: 'cmd-subagent', command: '/subagent', title: '派发或复用子代理', description: '派发或复用子代理处理子任务（加 --new 强制新开）', argsHint: '[--new] <任务>', singleChatOnly: true },
   { id: 'cmd-btw', command: '/btw', title: '临时旁白快问', description: '右下角弹出独立小窗追问，只读继承上下文，不污染主会话', argsHint: '[问题]' },
   { id: 'cmd-clear', command: '/clear', title: '清空上下文并折叠', description: '插入上下文分割线，丢弃旧上下文并默认折叠上方对话', argsHint: '' },
   { id: 'cmd-new', command: '/new', title: '新建空白会话', description: '助手/私聊保留旧会话并新建空白对话；频道开启新话题段', argsHint: '[标题]' },
@@ -1792,11 +1822,14 @@ function highlightSearchSnippet(snippet, query) {
 export function normalizeRoomContract(rawRoom) {
   if (!rawRoom || typeof rawRoom !== 'object') return null;
   const rawSg = String(rawRoom.sessionGroupId || '').trim();
+  const isSubagent = rawRoom.kind === 'subagent';
   const isAsst =
-    rawRoom.id === ASSISTANT_ROOM_ID ||
-    rawRoom.kind === 'assistant' ||
-    rawSg === ASSISTANT_SESSION_GROUP_ID;
+    !isSubagent &&
+    (rawRoom.id === ASSISTANT_ROOM_ID ||
+      rawRoom.kind === 'assistant' ||
+      rawSg === ASSISTANT_SESSION_GROUP_ID);
   const isDm =
+    !isSubagent &&
     !isAsst &&
     (rawRoom.kind === 'dm' ||
       String(rawRoom.id || '').startsWith('room-dm-') ||
@@ -1828,12 +1861,27 @@ export function normalizeRoomContract(rawRoom) {
         : isDm && dmRoleId
           ? [dmRoleId]
           : [];
+  const subagentExtras = isSubagent
+    ? {
+        parentRoomId: String(rawRoom.parentRoomId || rawRoom.parent_room_id || '').trim(),
+        spawnedByMsgId: String(rawRoom.spawnedByMsgId || rawRoom.spawned_by_msg_id || '').trim(),
+        subagentSource:
+          String(rawRoom.subagentSource || rawRoom.subagent_source || 'kuro_native').trim() || 'kuro_native',
+        subagentRoleKey: String(rawRoom.subagentRoleKey || rawRoom.subagent_role_key || '').trim(),
+        subagentState:
+          String(rawRoom.subagentState || rawRoom.subagent_state || 'standby').trim() || 'standby',
+        subagentSummary: String(rawRoom.subagentSummary || rawRoom.subagent_summary || '').trim(),
+        reuseCount: Math.max(0, Number(rawRoom.reuseCount ?? rawRoom.reuse_count ?? 0)),
+        modelOverride: String(rawRoom.modelOverride || rawRoom.model_override || '').trim(),
+      }
+    : {};
   return {
     ...rawRoom,
-    kind: isAsst ? 'assistant' : isDm ? 'dm' : 'channel',
-    origin: rawRoom.origin || (isAsst ? 'system' : isDm ? 'dm' : 'manual'),
+    kind: isSubagent ? 'subagent' : isAsst ? 'assistant' : isDm ? 'dm' : 'channel',
+    origin: rawRoom.origin || (isSubagent ? 'subagent' : isAsst ? 'system' : isDm ? 'dm' : 'manual'),
     sessionGroupId,
     ...(dmRoleId ? { dmRoleId } : {}),
+    ...subagentExtras,
     archived: Boolean(rawRoom.archived),
     pinned: Boolean(rawRoom.pinned),
     messageCount: Math.max(0, Number(rawRoom.messageCount ?? 0)),
@@ -1846,7 +1894,7 @@ export function normalizeRoomContract(rawRoom) {
 export function normalizeRoomsList(rawRooms = []) {
   const list = (Array.isArray(rawRooms) ? rawRooms : [])
     .map(normalizeRoomContract)
-    .filter(Boolean);
+    .filter((r) => Boolean(r && !isSubagentRoom(r)));
   if (!list.some((r) => isAssistantRoom(r))) {
     list.unshift({
       id: ASSISTANT_ROOM_ID,
@@ -2375,6 +2423,152 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   const runningAlertSessionIds = new Set();
   const origDocTitle = typeof document !== 'undefined' ? document.title : '';
 
+  // Single-Chat Subagent Tree, Navigation & Reuse State (T3-style)
+  const subagentsByParent = new Map(); // parentRoomId -> SubagentRoom[]
+  const expandedSubagentParents = new Set(); // parentRoomId explicitly expanded
+  const collapsedSubagentParents = new Set(); // parentRoomId explicitly collapsed by user
+  const unreadDoneSubagentIds = new Set(); // subagentId completed in background (green dot)
+  const notifiedSubagentDoneKeys = new Set(); // dedupe completion toast
+  const parentScrollMemory = new Map(); // parentRoomId -> scrollTop
+  const syncedSubagentKeys = new Set(); // `${subagentId}:${lastMsgId}`
+  let activeSubagentParentId = '';
+  let subagentActionBusyId = '';
+
+  function isSingleChatParentRoom(roomObj) {
+    return Boolean(roomObj && !isSubagentRoom(roomObj) && (isAssistantRoom(roomObj) || isDmRoom(roomObj)));
+  }
+
+  function isBuiltinCommandAllowedInRoom(cmd, roomObj = activeRoom()) {
+    if (!cmd) return false;
+    if (cmd.singleChatOnly) return isSingleChatParentRoom(roomObj);
+    return true;
+  }
+
+  function sortSubagentRooms(list = []) {
+    return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+      const ta = Date.parse(a?.createdAt || a?.updatedAt || '') || 0;
+      const tb = Date.parse(b?.createdAt || b?.updatedAt || '') || 0;
+      return tb - ta;
+    });
+  }
+
+  function getSubagentsForParent(parentId) {
+    if (!parentId) return [];
+    const list = subagentsByParent.get(parentId);
+    return Array.isArray(list) ? list : [];
+  }
+
+  function getSubagentById(subagentId) {
+    if (!subagentId) return null;
+    for (const list of subagentsByParent.values()) {
+      if (!Array.isArray(list)) continue;
+      const found = list.find((s) => s && s.id === subagentId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function setSubagentsForParent(parentId, rawList) {
+    const cleanPid = String(parentId || '').trim();
+    if (!cleanPid || !Array.isArray(rawList)) return [];
+    const normList = sortSubagentRooms(
+      rawList
+        .map((item) =>
+          normalizeRoomContract({
+            ...(item || {}),
+            kind: 'subagent',
+            parentRoomId: item?.parentRoomId || item?.parent_room_id || cleanPid,
+          })
+        )
+        .filter((s) => s && s.id && !s.archived)
+    );
+    subagentsByParent.set(cleanPid, normList);
+    return normList;
+  }
+
+  function hydrateSubagentsByParent(rawMap) {
+    if (!rawMap || typeof rawMap !== 'object') return;
+    for (const [pid, arr] of Object.entries(rawMap)) {
+      if (pid && Array.isArray(arr)) {
+        setSubagentsForParent(pid, arr);
+      }
+    }
+  }
+
+  function upsertSubagentRoom(rawSub) {
+    if (!rawSub || typeof rawSub !== 'object') return null;
+    const norm = normalizeRoomContract({ ...rawSub, kind: 'subagent' });
+    if (!norm || !norm.id) return null;
+    const pid = norm.parentRoomId || activeSubagentParentId || '';
+    if (!pid) return norm;
+    norm.parentRoomId = pid;
+    const prevList = getSubagentsForParent(pid);
+    const idx = prevList.findIndex((s) => s.id === norm.id);
+    const merged = idx >= 0 ? { ...prevList[idx], ...norm } : norm;
+    const nextList = idx >= 0 ? prevList.map((s, i) => (i === idx ? merged : s)) : [merged, ...prevList];
+    subagentsByParent.set(pid, sortSubagentRooms(nextList));
+    return merged;
+  }
+
+  function removeSubagentRoom(subagentId, parentIdHint = '') {
+    if (!subagentId) return;
+    unreadDoneSubagentIds.delete(subagentId);
+    const targetPids = parentIdHint ? [parentIdHint] : Array.from(subagentsByParent.keys());
+    for (const pid of targetPids) {
+      const list = subagentsByParent.get(pid);
+      if (!Array.isArray(list)) continue;
+      const next = list.filter((s) => s.id !== subagentId);
+      if (next.length !== list.length) {
+        subagentsByParent.set(pid, next);
+      }
+    }
+  }
+
+  function isParentSubagentsExpanded(parentId, subList = getSubagentsForParent(parentId)) {
+    if (!parentId || !Array.isArray(subList) || subList.length === 0) return false;
+    if (collapsedSubagentParents.has(parentId)) return false;
+    if (expandedSubagentParents.has(parentId)) return true;
+    const curRoom = activeRoom();
+    const curParentId = isSubagentRoom(curRoom) ? curRoom.parentRoomId || activeSubagentParentId : activeRoomId;
+    return parentId === curParentId || subList.some((s) => s.subagentState === 'running');
+  }
+
+  function getEffectiveParentRoom(roomObj = activeRoom()) {
+    if (!roomObj) return null;
+    if (!isSubagentRoom(roomObj)) return roomObj;
+    const pid = roomObj.parentRoomId || activeSubagentParentId || '';
+    if (!pid) return null;
+    return (
+      rooms.find((r) => r.id === pid) ||
+      sessionPopData.sessions.find((s) => s.id === pid) ||
+      null
+    );
+  }
+
+  function getSubagentStateMeta(state, source = 'kuro_native', isUnreadDone = false) {
+    const st = String(state || '').trim().toLowerCase();
+    const isAcp = source === 'acp_observed';
+    if (st === 'running') {
+      return { state: 'running', cls: 'is-running', dotCls: 'is-running', label: '运行中', railTag: '运行中' };
+    }
+    if (st === 'failed') {
+      return { state: 'failed', cls: 'is-failed', dotCls: 'is-failed', label: '失败', railTag: '失败' };
+    }
+    if (st === 'cancelled') {
+      return { state: 'cancelled', cls: 'is-cancelled', dotCls: 'is-idle', label: '已停止', railTag: '已停' };
+    }
+    if (st === 'readonly' || isAcp) {
+      return { state: 'readonly', cls: 'is-readonly', dotCls: 'is-acp', label: '只读', railTag: 'ACP' };
+    }
+    return {
+      state: 'standby',
+      cls: 'is-standby',
+      dotCls: isUnreadDone ? 'is-done' : 'is-standby',
+      label: '待命',
+      railTag: isUnreadDone ? '已完成' : '待命',
+    };
+  }
+
   function stripMarkdownForPreview(raw) {
     return String(raw || '')
       .replace(/```[\s\S]*?```/g, ' [代码] ')
@@ -2435,14 +2629,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function showSessionCompletionBanner(targetRoom, status = 'completed') {
     if (destroyed || !targetRoom?.id) return;
     const isErr = status === 'failed';
-    const title = getSessionDisplayTitle(targetRoom);
+    const isSub = isSubagentRoom(targetRoom);
+    const title = isSub ? String(targetRoom.name || '子代理').trim() : getSessionDisplayTitle(targetRoom);
+    const parentRm = isSub ? getEffectiveParentRoom(targetRoom) : null;
     const roleObj = roles.find((r) => r.id === targetRoom.defaultRoleId);
-    const label =
-      targetRoom.kind === 'assistant'
+    const label = isSub
+      ? `⑂ ${title}${parentRm ? ` · ${getSessionDisplayTitle(parentRm)}` : ''}`
+      : targetRoom.kind === 'assistant'
         ? `小黑 · ${title}`
         : roleObj?.name && !title.includes(roleObj.name)
           ? `${roleObj.name} · ${title}`
           : title;
+    const subText = isSub
+      ? isErr
+        ? '子代理执行失败，点击查看详情'
+        : '子代理执行完成，进入待命可继续追问'
+      : isErr
+        ? '执行中断或出错，点击查看详情'
+        : '本轮回复已完成';
 
     let stack = document.getElementById('acDoneToastStack');
     if (!stack) {
@@ -2458,7 +2662,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       <span class="ac-done-toast-dot" aria-hidden="true">${isErr ? '!' : AC_ICONS.check}</span>
       <div class="ac-done-toast-body">
         <div class="ac-done-toast-title">${esc(label)}</div>
-        <div class="ac-done-toast-sub">${isErr ? '执行中断或出错，点击查看详情' : '本轮回复已完成'}</div>
+        <div class="ac-done-toast-sub">${esc(subText)}</div>
       </div>
       <button type="button" class="ac-done-toast-go">查看</button>
       <button type="button" class="ac-done-toast-x" aria-label="关闭提醒">✕</button>
@@ -2475,12 +2679,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     card.querySelector('.ac-done-toast-go')?.addEventListener('click', () => {
       clearTimeout(timer);
       dismiss();
-      selectChannelInPlace(targetRoom.id, { focusComposer: true, roomObj: targetRoom });
+      if (isSub) {
+        enterSubagentView(targetRoom.id, { focusComposer: false, roomObj: targetRoom });
+      } else {
+        selectChannelInPlace(targetRoom.id, { focusComposer: true, roomObj: targetRoom });
+      }
     });
     stack.appendChild(card);
     while (stack.children.length > 3) {
       stack.firstElementChild?.remove();
     }
+  }
+
+  function showSessionDoneToast(targetRoom, status = 'completed') {
+    showSessionCompletionBanner(targetRoom, status);
   }
 
   function handleSessionCompletionSignal({ roomId, messageId, status = 'completed' }) {
@@ -2770,10 +2982,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function activeRoom() {
-    return rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
+    return getSubagentById(activeRoomId) || rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
   }
 
   function getRoomTypeForInspector(roomObj = activeRoom()) {
+    if (isSubagentRoom(roomObj)) return 'subagent';
     if (isAssistantRoom(roomObj) || (!roomObj && activeRoomId === ASSISTANT_ROOM_ID) || roomObj?.id === ASSISTANT_ROOM_ID) {
       return 'assistant';
     }
@@ -2783,7 +2996,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function getAllowedRightTabsForRoom(roomObj = activeRoom()) {
     const kind = getRoomTypeForInspector(roomObj);
-    if (kind === 'assistant' || kind === 'dm') return ['brain', 'tasks', 'artifacts', 'context'];
+    if (kind === 'assistant') return ['brain', 'tasks', 'artifacts', 'context'];
+    if (kind === 'dm' || kind === 'subagent') return ['tasks', 'artifacts', 'context'];
     return ['members', 'tasks', 'artifacts', 'context'];
   }
 
@@ -2793,7 +3007,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (allowed.includes(rightTab)) return rightTab;
     if (kind === 'assistant') {
       rightTab = 'brain';
-    } else if (kind === 'dm') {
+    } else if (kind === 'dm' || kind === 'subagent') {
       rightTab = 'tasks';
     } else {
       rightTab = 'members';
@@ -2832,8 +3046,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function syncBrainPaneMount(scopeEl = hostEl) {
     const curRoom = activeRoom();
     const roomKind = getRoomTypeForInspector(curRoom);
-    const supportsBrain = roomKind === 'assistant' || roomKind === 'dm';
-    if (pageMode === 'chat' && supportsBrain && rightTab === 'brain') {
+    if (pageMode === 'chat' && roomKind === 'assistant' && rightTab === 'brain') {
       const brainHost = scopeEl?.querySelector?.('#acBrainPaneHost');
       if (brainHost) {
         const { roleId, roleName } = resolveBrainRoleForRoom(curRoom);
@@ -2843,13 +3056,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           roleId,
           roleName,
           toast,
+          onOpenRoleMemories: (rid) => {
+            ctx?.navigate?.('agent-settings', { section: 'roles', focusRoleId: rid || 'chief' });
+          },
           onCountChange: (counts) => {
-            const curKind = getRoomTypeForInspector(activeRoom());
-            if (destroyed || (curKind !== 'assistant' && curKind !== 'dm')) return;
+            if (destroyed || getRoomTypeForInspector(activeRoom()) !== 'assistant') return;
             const nextCount = Number(counts?.totalAttention ?? 0);
             brainAttentionCount = nextCount;
             const tabBtn = hostEl.querySelector('.ac-right-tabs [data-right-tab="brain"]');
-            if (tabBtn) tabBtn.textContent = `记忆${nextCount > 0 ? `(${nextCount})` : ''}`;
+            if (tabBtn) tabBtn.textContent = `关注${nextCount > 0 ? `(${nextCount})` : ''}`;
           },
         });
       }
@@ -3413,17 +3628,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     const curRoom = activeRoom();
-    const inAsstNow = pageMode === 'chat' && (isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID);
-    const inDmNow = pageMode === 'chat' && isDmRoom(curRoom);
-    const curDmRoleId = inDmNow ? getDmRoleIdFromRoom(curRoom) : '';
+    const effectiveRoom = getEffectiveParentRoom(curRoom) || curRoom;
+    const inAsstNow =
+      pageMode === 'chat' && (isAssistantRoom(effectiveRoom) || effectiveRoom?.id === ASSISTANT_ROOM_ID);
+    const inDmNow = pageMode === 'chat' && isDmRoom(effectiveRoom);
+    const curDmRoleId = inDmNow ? getDmRoleIdFromRoom(effectiveRoom) : '';
 
-    // Highlight 小黑助手 even when viewing a secondary/archived assistant session + show subtle active session count badge
+    // Highlight 小黑助手 even when viewing a secondary/archived assistant session or its subagent + show subtle active session count badge
     const asstBtn = document.getElementById('navChatAssistantMain');
     if (asstBtn) {
       if (pageMode === 'chat') {
         asstBtn.classList.toggle('active', inAsstNow);
       }
-      const activeAsstCount = rooms.filter((r) => isAssistantRoom(r) && !r.archived).length;
+      const activeAsstCount = rooms.filter((r) => isAssistantRoom(r) && !isSubagentRoom(r) && !r.archived).length;
       let countBadge = asstBtn.querySelector('#acSidebarAsstSessCount');
       if (activeAsstCount > 1) {
         if (!countBadge) {
@@ -3442,7 +3659,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
 
-    // Highlight matching 角色私聊 entry in Left Rail even when viewing a secondary or archived DM session
+    // Highlight matching 角色私聊 entry in Left Rail even when viewing a secondary, archived, or subagent DM session
     if (pageMode === 'chat' && inDmNow && curDmRoleId) {
       document.querySelectorAll('.sidebar-dm-role-row').forEach((row) => {
         const rid = row.getAttribute('data-dm-role-row') || '';
@@ -3453,23 +3670,28 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function broadcastChannelsSync(source = 'agent-chat') {
     const curRoom = activeRoom();
-    if (curRoom && !curRoom.archived) {
-      const sg = getRoomSessionGroupId(curRoom);
-      if (sg) lastActiveSessionByGroup.set(sg, curRoom.id);
+    const topLevelRooms = rooms.filter((r) => !isSubagentRoom(r));
+    const effectiveRoom = getEffectiveParentRoom(curRoom) || curRoom;
+    const reportedActiveId = isSubagentRoom(curRoom)
+      ? curRoom.parentRoomId || activeSubagentParentId || ASSISTANT_ROOM_ID
+      : activeRoomId;
+    if (effectiveRoom && !isSubagentRoom(effectiveRoom) && !effectiveRoom.archived) {
+      const sg = getRoomSessionGroupId(effectiveRoom);
+      if (sg) lastActiveSessionByGroup.set(sg, effectiveRoom.id);
     }
     if (ctx?.store) {
       ctx.store.set({
-        channelsList: rooms,
+        channelsList: topLevelRooms,
         rolesList: roles,
-        ...(activeRoomId ? { activeChannelId: activeRoomId } : {}),
+        ...(reportedActiveId ? { activeChannelId: reportedActiveId } : {}),
       });
     }
     window.dispatchEvent(
       new CustomEvent('homenet:channels-sync', {
         detail: {
-          rooms,
+          rooms: topLevelRooms,
           roles,
-          activeRoomId,
+          activeRoomId: reportedActiveId,
           source,
         },
       })
@@ -3649,26 +3871,40 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function selectChannelInPlace(
     targetRoomId,
-    { jumpMsgId = '', focusComposer = false, roomObj = null, expandSegmentDividerId = '', useJumpHighlight = false } = {}
+    {
+      jumpMsgId = '',
+      focusComposer = false,
+      roomObj = null,
+      expandSegmentDividerId = '',
+      useJumpHighlight = false,
+      restoreScrollTop = null,
+    } = {}
   ) {
     if (!targetRoomId || pageMode !== 'chat') return;
     if (roomObj && typeof roomObj === 'object') {
       const normIncoming = normalizeRoomContract({ ...roomObj, id: targetRoomId });
       if (normIncoming) {
-        const existingIdx = rooms.findIndex((r) => r.id === targetRoomId);
-        if (existingIdx >= 0) rooms[existingIdx] = { ...rooms[existingIdx], ...normIncoming };
-        else rooms = [...rooms, normIncoming];
+        if (isSubagentRoom(normIncoming)) {
+          upsertSubagentRoom(normIncoming);
+        } else {
+          const existingIdx = rooms.findIndex((r) => r.id === targetRoomId);
+          if (existingIdx >= 0) rooms[existingIdx] = { ...rooms[existingIdx], ...normIncoming };
+          else rooms = [...rooms, normIncoming];
+        }
       }
     }
-    if (!rooms.some((r) => r.id === targetRoomId)) {
+    if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId)) {
       try {
         const boot = await apiGet('/api/agent-chat/bootstrap');
         if (destroyed) return;
+        if (boot?.subagentsByParent) {
+          hydrateSubagentsByParent(boot.subagentsByParent);
+        }
         if (Array.isArray(boot?.rooms)) {
           const bootList = normalizeRoomsList(boot.rooms);
           // Preserve any cached archived rooms that aren't in default bootstrap
           const bootIds = new Set(bootList.map((r) => r.id));
-          const extraCached = rooms.filter((r) => !bootIds.has(r.id));
+          const extraCached = rooms.filter((r) => !bootIds.has(r.id) && !isSubagentRoom(r));
           rooms = [...bootList, ...extraCached];
         }
       } catch {
@@ -3677,12 +3913,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     const changed = activeRoomId !== targetRoomId;
     activeRoomId = targetRoomId;
-    ensureValidRightTabForRoom(activeRoom());
-    if (getRoomTypeForInspector(activeRoom()) !== 'assistant' || rightTab !== 'brain') {
+    const nextActiveRoom = activeRoom();
+    if (isSubagentRoom(nextActiveRoom)) {
+      if (nextActiveRoom.parentRoomId) {
+        activeSubagentParentId = nextActiveRoom.parentRoomId;
+        collapsedSubagentParents.delete(nextActiveRoom.parentRoomId);
+        expandedSubagentParents.add(nextActiveRoom.parentRoomId);
+      }
+      unreadDoneSubagentIds.delete(targetRoomId);
+    } else {
+      activeSubagentParentId = '';
+    }
+    ensureValidRightTabForRoom(nextActiveRoom);
+    if (getRoomTypeForInspector(nextActiveRoom) !== 'assistant' || rightTab !== 'brain') {
       unmountBrainPane();
     }
     // Optimistically zero unread badge on target room immediately
-    rooms = rooms.map((r) => (r.id === targetRoomId ? { ...r, unreadCount: 0 } : r));
+    if (!isSubagentRoom(nextActiveRoom)) {
+      rooms = rooms.map((r) => (r.id === targetRoomId ? { ...r, unreadCount: 0 } : r));
+    }
     if (changed) {
       clearSsePendingTimers();
       stopStreamRevealEngine({ clearSession: true });
@@ -3706,9 +3955,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (expandSegmentDividerId) expandedSegmentIds.add(expandSegmentDividerId);
       resetBtwState();
       broadcastChannelsSync('agent-chat');
-      await fetchRoomMessages({ silent: false, scrollBottom: !jumpMsgId, markRead: true });
+      const shouldScrollToEnd = !jumpMsgId && restoreScrollTop === null;
+      await fetchRoomMessages({ silent: false, scrollBottom: shouldScrollToEnd, markRead: true });
       if (expandSegmentDividerId && ensureSegmentDividerVisible(expandSegmentDividerId)) {
         updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+      }
+      if (typeof restoreScrollTop === 'number' && Number.isFinite(restoreScrollTop)) {
+        const applySavedScroll = () => {
+          const sEl = hostEl.querySelector('#acStream');
+          if (sEl) sEl.scrollTop = restoreScrollTop;
+        };
+        applySavedScroll();
+        requestAnimationFrame(applySavedScroll);
       }
       schedulePoll();
     } else {
@@ -3732,6 +3990,66 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (jumpMsgId) {
       requestAnimationFrame(() => flashMessageInDom(jumpMsgId, { useJumpHighlight }));
     }
+  }
+
+  async function enterSubagentView(subagentId, { focusComposer = false, roomObj = null } = {}) {
+    const cleanId = String(subagentId || '').trim();
+    if (!cleanId || pageMode !== 'chat') return;
+    const curRm = activeRoom();
+    if (curRm && !isSubagentRoom(curRm)) {
+      const curStream = hostEl.querySelector('#acStream');
+      if (curStream) {
+        parentScrollMemory.set(curRm.id, curStream.scrollTop);
+      }
+    }
+    const existingSub = roomObj
+      ? upsertSubagentRoom({ ...roomObj, id: cleanId, kind: 'subagent' })
+      : getSubagentById(cleanId);
+    const parentId =
+      existingSub?.parentRoomId ||
+      (curRm && !isSubagentRoom(curRm) ? curRm.id : activeSubagentParentId) ||
+      '';
+    if (parentId) {
+      activeSubagentParentId = parentId;
+      collapsedSubagentParents.delete(parentId);
+      expandedSubagentParents.add(parentId);
+    }
+    unreadDoneSubagentIds.delete(cleanId);
+    const subStub = existingSub || {
+      id: cleanId,
+      kind: 'subagent',
+      parentRoomId: parentId,
+      name: '子代理',
+      subagentSource: 'kuro_native',
+      subagentState: 'standby',
+    };
+    await selectChannelInPlace(cleanId, { roomObj: subStub, focusComposer });
+  }
+
+  async function returnToParentRoom() {
+    const curRm = activeRoom();
+    const targetParentId =
+      (isSubagentRoom(curRm) ? curRm.parentRoomId : '') ||
+      activeSubagentParentId ||
+      ASSISTANT_ROOM_ID;
+    let resolvedParent = rooms.find((r) => r.id === targetParentId) || null;
+    if (!resolvedParent) {
+      resolvedParent =
+        rooms.find((r) => isAssistantRoom(r) && !r.archived) ||
+        rooms.find((r) => !r.archived) ||
+        rooms[0] ||
+        null;
+      if (resolvedParent && targetParentId && resolvedParent.id !== targetParentId) {
+        toast('原父会话已不可用，已返回活跃会话', 'info');
+      }
+    }
+    const nextId = resolvedParent?.id || ASSISTANT_ROOM_ID;
+    const savedScroll = parentScrollMemory.has(nextId) ? parentScrollMemory.get(nextId) : null;
+    await selectChannelInPlace(nextId, {
+      focusComposer: false,
+      roomObj: resolvedParent,
+      restoreScrollTop: savedScroll,
+    });
   }
 
   async function applyPendingChatNavigation() {
@@ -3824,10 +4142,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       roles = Array.isArray(data.roles) ? data.roles : [];
       models = Array.isArray(data.models) ? data.models : [];
+      if (data.subagentsByParent && typeof data.subagentsByParent === 'object') {
+        hydrateSubagentsByParent(data.subagentsByParent);
+      }
       rooms = normalizeRoomsList(data.rooms);
       if (Array.isArray(data.skills)) {
         skillsList = data.skills.map(normalizeServerSkill).filter(Boolean);
         skillsLoaded = true;
+        syncRolesSkillsFromSkillsList();
       } else if (!skillsLoaded) {
         fetchSkills({ silent: true });
       }
@@ -3938,7 +4260,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const roomHadUnread = Number(data.room?.unreadCount || 0) > 0;
         const autoMarkNow = isVisibleActive && !shouldMarkRead && (finishedAgentReply || nextMsgs.length > prevCount || roomHadUnread);
         if (data.room) {
-          const idx = rooms.findIndex((r) => r.id === data.room.id);
+          const isIncomingSub = data.room.kind === 'subagent';
+          const existingRm = isIncomingSub
+            ? getSubagentById(data.room.id) || {}
+            : rooms.find((r) => r.id === data.room.id) || {};
           const computedRunning = nextMsgs.filter(
             (m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running')
           ).length;
@@ -3948,16 +4273,52 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               (m.status === 'approval_required' || m.approval?.state === 'pending')
           ).length;
           const mergedRoom = normalizeRoomContract({
-            ...(idx >= 0 ? rooms[idx] : {}),
+            ...existingRm,
             ...data.room,
             runningCount: data.room.runningCount ?? computedRunning,
             pendingApprovalCount: data.room.pendingApprovalCount ?? computedPending,
             unreadCount: shouldMarkRead || autoMarkNow ? 0 : Number(data.room.unreadCount ?? 0),
           });
           if (mergedRoom) {
-            if (idx >= 0) rooms[idx] = mergedRoom;
-            else rooms = [...rooms, mergedRoom];
+            if (isSubagentRoom(mergedRoom)) {
+              upsertSubagentRoom(mergedRoom);
+              if (mergedRoom.parentRoomId) activeSubagentParentId = mergedRoom.parentRoomId;
+            } else {
+              const idx = rooms.findIndex((r) => r.id === mergedRoom.id);
+              if (idx >= 0) rooms[idx] = mergedRoom;
+              else rooms = [...rooms, mergedRoom];
+            }
           }
+        }
+        if (data.parentRoom && typeof data.parentRoom === 'object') {
+          const normParent = normalizeRoomContract(data.parentRoom);
+          if (normParent && normParent.id && !isSubagentRoom(normParent)) {
+            const pidx = rooms.findIndex((r) => r.id === normParent.id);
+            if (pidx >= 0) rooms[pidx] = { ...rooms[pidx], ...normParent };
+            else rooms = [...rooms, normParent];
+            activeSubagentParentId = normParent.id;
+          }
+        }
+        if (Array.isArray(data.subagents)) {
+          setSubagentsForParent(reqRoomId, data.subagents);
+        } else if (Array.isArray(data.siblingSubagents)) {
+          const sibParentId =
+            data.parentRoom?.id ||
+            data.room?.parentRoomId ||
+            activeSubagentParentId ||
+            '';
+          if (sibParentId) setSubagentsForParent(sibParentId, data.siblingSubagents);
+        } else if (isSingleChatParentRoom(activeRoom()) && !subagentsByParent.has(reqRoomId)) {
+          apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/subagents`)
+            .then((sRes) => {
+              if (destroyed || !Array.isArray(sRes?.subagents)) return;
+              setSubagentsForParent(reqRoomId, sRes.subagents);
+              refreshSessionRailDom();
+              if (activeRoomId === reqRoomId && pageMode === 'chat') {
+                updateChatStageInPlace({ scrollBottom: false, stickIfNearBottom: false });
+              }
+            })
+            .catch(() => {});
         }
         if (autoMarkNow) {
           markRoomRead(activeRoomId);
@@ -4008,6 +4369,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         syncRoomsFromSpawnedMessages(nextMsgs);
         broadcastChannelsSync('agent-chat');
         updateSidebarBadge();
+        refreshSessionRailDom();
 
         // Mode guard: only render chat stream when in chat mode
         if (pageMode !== 'chat') return;
@@ -4090,13 +4452,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const list = Array.isArray(res?.skills) ? res.skills.map(normalizeServerSkill).filter(Boolean) : [];
       skillsList = list;
       skillsLoaded = true;
+      syncRolesSkillsFromSkillsList();
       if (selectedSkillId && !skillsList.some((x) => x.id === selectedSkillId)) {
         selectedSkillId = skillsList[0]?.id || '';
       } else if (!selectedSkillId && skillsList.length) {
         selectedSkillId = skillsList[0].id;
       }
       if (!silent) render({ preserveFocus: true });
-      else if (pageMode === 'settings' && (settingsTab === 'skills' || settingsTab === 'roles')) {
+      else if (
+        (pageMode === 'settings' && (settingsTab === 'skills' || settingsTab === 'roles')) ||
+        (pageMode === 'chat' && messages.length === 0)
+      ) {
         render({ preserveFocus: true });
       }
     } catch {
@@ -4138,21 +4504,45 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return out;
   }
 
-  function getRoleBoundSkills(roleId) {
+  function syncRolesSkillsFromSkillsList() {
+    if (!skillsLoaded || !Array.isArray(roles)) return;
+    const activeSkills = skillsList.filter((sk) => sk && sk.enabled !== false);
+    roles = roles.map((r) => {
+      if (!r || !r.id) return r;
+      const bound = activeSkills
+        .filter((sk) => Array.isArray(sk.roleIds) && (sk.roleIds.includes('*') || sk.roleIds.includes(r.id)))
+        .map((sk) => ({
+          id: sk.id,
+          name: sk.name,
+          command: sk.command,
+          category: sk.category,
+          description: sk.description,
+          instruction: sk.instruction,
+          enabled: true,
+        }));
+      return { ...r, skills: bound };
+    });
+  }
+
+  function getRoleBoundSkills(roleId, { includeDisabled = false } = {}) {
     if (!roleId) return [];
     const out = [];
     const seen = new Set();
-    for (const sk of skillsList) {
-      if (Array.isArray(sk.roleIds) && (sk.roleIds.includes('*') || sk.roleIds.includes(roleId))) {
-        seen.add(sk.id);
-        out.push(sk);
+    if (skillsLoaded) {
+      for (const sk of skillsList) {
+        if (!includeDisabled && sk.enabled === false) continue;
+        if (Array.isArray(sk.roleIds) && (sk.roleIds.includes('*') || sk.roleIds.includes(roleId))) {
+          seen.add(sk.id);
+          out.push(sk);
+        }
       }
+      return out;
     }
     const roleObj = roles.find((r) => r.id === roleId);
     if (Array.isArray(roleObj?.skills)) {
       for (const rs of roleObj.skills) {
         const norm = normalizeServerSkill(rs);
-        if (norm && !seen.has(norm.id)) {
+        if (norm && (includeDisabled || norm.enabled !== false) && !seen.has(norm.id)) {
           seen.add(norm.id);
           out.push(norm);
         }
@@ -4185,16 +4575,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   async function handleDeleteSkill(skillId) {
     if (!skillId) return false;
     try {
-      await apiDelete(`/api/agent-chat/skills/${encodeURIComponent(skillId)}`);
+      const res = await apiDelete(`/api/agent-chat/skills/${encodeURIComponent(skillId)}`);
       if (destroyed) return false;
-      skillsList = skillsList.filter((x) => x.id !== skillId);
+      if (Array.isArray(res?.skills)) {
+        skillsList = res.skills.map(normalizeServerSkill).filter(Boolean);
+      } else {
+        skillsList = skillsList.filter((x) => x.id !== skillId);
+      }
+      skillsLoaded = true;
+      syncRolesSkillsFromSkillsList();
       if (selectedSkillId === skillId) {
         selectedSkillId = skillsList[0]?.id || '';
       }
       if (skillConfirmDeleteId === skillId) {
         skillConfirmDeleteId = '';
       }
-      toast('已删除 Skill', 'info');
+      toast('已删除 Skill 并同步移出关联角色', 'info');
       render({ preserveFocus: false });
       return true;
     } catch (err) {
@@ -4618,10 +5014,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         roleIds: nextRoleIds,
       });
       if (destroyed) return false;
-      const updated = normalizeServerSkill(res?.skill || { ...sk, roleIds: nextRoleIds });
-      if (updated) {
-        skillsList = skillsList.map((x) => (x.id === skillId ? updated : x));
+      if (Array.isArray(res?.skills)) {
+        skillsList = res.skills.map(normalizeServerSkill).filter(Boolean);
+      } else {
+        const updated = normalizeServerSkill(res?.skill || { ...sk, roleIds: nextRoleIds });
+        if (updated) {
+          skillsList = skillsList.map((x) => (x.id === skillId ? updated : x));
+        }
       }
+      skillsLoaded = true;
+      syncRolesSkillsFromSkillsList();
       toast(shouldBind ? `已装配 Skill「${sk.name}」` : `已卸下 Skill「${sk.name}」`, 'ok');
       render({ preserveFocus: true });
       return true;
@@ -5294,9 +5696,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function computeSlashCandidates(rawQuery = '') {
     const q = String(rawQuery || '').trim().toLowerCase().replace(/^\/+/, '');
+    const curRoom = activeRoom();
     const builtinsExact = [];
     const builtinsFuzzy = [];
     for (const cmd of BUILTIN_SLASH_COMMANDS) {
+      if (!isBuiltinCommandAllowedInRoom(cmd, curRoom)) continue;
       const cmdWord = cmd.command.slice(1).toLowerCase();
       if (!q) {
         builtinsExact.push({ ...cmd, itemType: 'builtin', fuzzyMatch: false, _score: 0 });
@@ -5466,8 +5870,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function handleCreateNewSession({ name = '', archivePreviousRoomId = '' } = {}) {
     if (sessionActionBusy) return null;
-    const curRoom = activeRoom();
-    const inAsst = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
+    const curRoom = getEffectiveParentRoom(activeRoom()) || activeRoom();
+    const inAsst = isAssistantRoom(curRoom) || curRoom?.id === ASSISTANT_ROOM_ID;
     const inDm = isDmRoom(curRoom);
     if (!inAsst && !inDm) {
       await handleClearContextCommand(name || '新话题 · 上下文已重置');
@@ -5524,7 +5928,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <div class="ac-help-modal">
           <div class="ac-help-sec-title">内置指令</div>
           <div class="ac-help-list">
-            ${BUILTIN_SLASH_COMMANDS.map(
+            ${BUILTIN_SLASH_COMMANDS.filter((c) => isBuiltinCommandAllowedInRoom(c, activeRoom())).map(
               (c) => `
               <div class="ac-help-row">
                 <div class="ac-help-cmd-col">
@@ -5574,9 +5978,406 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
   }
 
+  async function handleDispatchSubagent({
+    parentRoomId = '',
+    title = '',
+    roleId = '',
+    model = '',
+    prompt = '',
+    reuseSubagentId = '',
+    forceNew = false,
+    autoReuse = true,
+    enterAfterDispatch = false,
+  } = {}) {
+    const curRm = activeRoom();
+    const pid =
+      String(parentRoomId || '').trim() ||
+      (isSubagentRoom(curRm) ? curRm.parentRoomId || activeSubagentParentId : curRm?.id || '');
+    const parentRm = rooms.find((r) => r.id === pid) || curRm;
+    if (!pid || !isSingleChatParentRoom(parentRm)) {
+      toast('仅单聊会话支持派发子代理；群聊请直接 @ 对应角色协作', 'warn');
+      return null;
+    }
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      toast('请填写要交给子代理处理的任务内容', 'warn');
+      return null;
+    }
+    const cleanTitle = String(title || '').replace(/[\r\n\t]/g, ' ').trim();
+    if (cleanTitle.length > 32) {
+      toast('子代理名称不超过 32 个字符', 'warn');
+      return null;
+    }
+    try {
+      const payload = {
+        prompt: cleanPrompt,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+        ...(roleId ? { roleId } : {}),
+        ...(model ? { model } : {}),
+        ...(reuseSubagentId && !forceNew ? { reuseSubagentId } : {}),
+        forceNew: Boolean(forceNew),
+        autoReuse: forceNew ? false : Boolean(autoReuse),
+      };
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(pid)}/subagents`, payload);
+      if (destroyed) return null;
+      const sub = res?.subagent ? upsertSubagentRoom({ ...res.subagent, parentRoomId: pid }) : null;
+      collapsedSubagentParents.delete(pid);
+      expandedSubagentParents.add(pid);
+      refreshSessionRailDom();
+      if (sub) {
+        if (res?.reused) {
+          toast(`已唤醒子代理「${sub.name || '子代理'}」继续处理（第 ${Math.max(1, Number(sub.reuseCount || 1))} 次复用）`, 'ok');
+        } else {
+          toast(`已启动子代理「${sub.name || '子代理'}」`, 'ok');
+        }
+      } else {
+        toast('已派发子代理任务', 'ok');
+      }
+      if (enterAfterDispatch && sub?.id) {
+        await enterSubagentView(sub.id, { focusComposer: false, roomObj: sub });
+      } else if (activeRoomId === pid) {
+        await fetchRoomMessages({ silent: true, scrollBottom: true });
+        schedulePoll();
+      }
+      return res;
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '派发子代理失败', 'danger');
+      return null;
+    }
+  }
+
+  function openSubagentDispatchModal({
+    defaultForceNew = false,
+    parentRoomId = '',
+    initialPrompt = '',
+    enterAfterDispatch = false,
+  } = {}) {
+    const curRm = activeRoom();
+    const targetPid =
+      String(parentRoomId || '').trim() ||
+      (isSubagentRoom(curRm) ? curRm.parentRoomId || activeSubagentParentId : curRm?.id || '');
+    const parentRm = rooms.find((r) => r.id === targetPid) || null;
+    if (!targetPid || !isSingleChatParentRoom(parentRm)) {
+      toast('仅单聊会话支持派发子代理；群聊请直接 @ 对应角色协作', 'warn');
+      return;
+    }
+    const existingSubs = getSubagentsForParent(targetPid);
+    const reusableSubs = existingSubs.filter(
+      (s) => s && s.subagentSource !== 'acp_observed' && s.subagentState !== 'running'
+    );
+    const enabledRoles = roles.filter((r) => r && r.enabled !== false);
+    const parentDmRid = isDmRoom(parentRm) ? getDmRoleIdFromRoom(parentRm) : '';
+    const defaultRoleId =
+      enabledRoles.find((r) => r.id === 'researcher')?.id ||
+      (parentDmRid && enabledRoles.find((r) => r.id === parentDmRid)?.id) ||
+      enabledRoles[0]?.id ||
+      'chief';
+    const availModels = models.filter((m) => m && m.available !== false);
+    const canOfferReuse = reusableSubs.length > 0;
+    const initMode = defaultForceNew || !canOfferReuse ? 'new' : 'reuse';
+
+    openModal({
+      title: '⑂ 派发 / 复用子代理',
+      subtitle: `父会话：${getSessionDisplayTitle(parentRm)} · 独立子上下文执行，完成后待命可续聊`,
+      width: 520,
+      contentHtml: `
+        <form id="acSubDispatchForm" class="ac-sub-modal-form">
+          ${
+            canOfferReuse
+              ? `
+            <div class="ac-sub-modal-field">
+              <label class="ac-field-label">执行方式</label>
+              <div class="ac-sub-mode-seg" role="radiogroup" aria-label="子代理执行方式">
+                <button type="button" class="ac-sub-mode-btn ${initMode === 'reuse' ? 'active' : ''}" data-sub-mode="reuse">复用待命子代理 (${reusableSubs.length})</button>
+                <button type="button" class="ac-sub-mode-btn ${initMode === 'new' ? 'active' : ''}" data-sub-mode="new">新开独立子代理</button>
+              </div>
+            </div>
+            <div class="ac-sub-modal-field" id="acSubReusePickWrap" style="${initMode === 'reuse' ? '' : 'display:none;'}">
+              <label class="ac-field-label" for="acSubReuseSelect">选择复用目标</label>
+              <select id="acSubReuseSelect" class="ac-input">
+                <option value="">自动匹配最合适的待命子代理</option>
+                ${reusableSubs
+                  .map(
+                    (s) =>
+                      `<option value="${esc(s.id)}">${esc(s.name || '子代理')}${s.reuseCount > 0 ? `（已复用 ×${s.reuseCount}）` : ''}${s.subagentSummary ? ` · ${esc(s.subagentSummary.slice(0, 28))}` : ''}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          `
+              : ''
+          }
+          <div class="ac-sub-modal-row2">
+            <div class="ac-sub-modal-field">
+              <label class="ac-field-label" for="acSubTitleInp">子代理名称（可选）</label>
+              <input type="text" id="acSubTitleInp" class="ac-input" maxlength="32" placeholder="如：代码调研员（留空自动生成）" autocomplete="off" />
+            </div>
+            <div class="ac-sub-modal-field">
+              <label class="ac-field-label" for="acSubRoleSel">扮演角色</label>
+              <select id="acSubRoleSel" class="ac-input">
+                ${enabledRoles
+                  .map(
+                    (r) =>
+                      `<option value="${esc(r.id)}" ${r.id === defaultRoleId ? 'selected' : ''}>${esc(r.name || r.id)}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          ${
+            availModels.length
+              ? `
+            <div class="ac-sub-modal-field">
+              <label class="ac-field-label" for="acSubModelSel">指定模型（可选）</label>
+              <select id="acSubModelSel" class="ac-input">
+                <option value="">跟随所选角色默认模型</option>
+                ${availModels
+                  .map(
+                    (m) => `<option value="${esc(m.id)}">${esc(shortModelName(m.id))}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          `
+              : ''
+          }
+          <div class="ac-sub-modal-field">
+            <label class="ac-field-label" for="acSubPromptInp">委派任务内容 <span style="color:var(--danger);">*</span></label>
+            <textarea id="acSubPromptInp" class="ac-input ac-sub-prompt-ta" rows="4" required maxlength="8000" placeholder="描述希望子代理独立完成的调研、核查或分析任务…">${esc(initialPrompt)}</textarea>
+          </div>
+          <div class="ac-sub-modal-foot">
+            <button type="button" class="ac-btn subtle" id="acSubCancelBtn">取消</button>
+            <button type="submit" class="ac-btn primary" id="acSubSubmitBtn">${AC_ICONS.gitBranch}<span>派发子代理</span></button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl, { close }) {
+        let mode = initMode;
+        const promptEl = bodyEl.querySelector('#acSubPromptInp');
+        const reuseWrap = bodyEl.querySelector('#acSubReusePickWrap');
+        const submitBtn = bodyEl.querySelector('#acSubSubmitBtn');
+        promptEl?.focus();
+        bodyEl.querySelectorAll('[data-sub-mode]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            mode = btn.getAttribute('data-sub-mode') || 'new';
+            bodyEl.querySelectorAll('[data-sub-mode]').forEach((b) => {
+              b.classList.toggle('active', b === btn);
+            });
+            if (reuseWrap) reuseWrap.style.display = mode === 'reuse' ? '' : 'none';
+          });
+        });
+        bodyEl.querySelector('#acSubCancelBtn')?.addEventListener('click', close);
+        bodyEl.querySelector('#acSubDispatchForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const promptVal = String(promptEl?.value || '').trim();
+          if (!promptVal) {
+            toast('请填写要交给子代理处理的任务内容', 'warn');
+            promptEl?.focus();
+            return;
+          }
+          const titleVal = String(bodyEl.querySelector('#acSubTitleInp')?.value || '').trim();
+          const roleVal = String(bodyEl.querySelector('#acSubRoleSel')?.value || '').trim();
+          const modelVal = String(bodyEl.querySelector('#acSubModelSel')?.value || '').trim();
+          const reuseIdVal =
+            mode === 'reuse' ? String(bodyEl.querySelector('#acSubReuseSelect')?.value || '').trim() : '';
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<span>派发中…</span>';
+          }
+          const res = await handleDispatchSubagent({
+            parentRoomId: targetPid,
+            title: titleVal,
+            roleId: roleVal,
+            model: modelVal,
+            prompt: promptVal,
+            reuseSubagentId: reuseIdVal,
+            forceNew: mode === 'new',
+            autoReuse: mode === 'reuse',
+            enterAfterDispatch,
+          });
+          if (res?.ok !== false && res) {
+            close();
+          } else if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = `${AC_ICONS.gitBranch}<span>派发子代理</span>`;
+          }
+        });
+      },
+    });
+  }
+
+  async function handleStopSubagent(subagentId) {
+    const cleanId = String(subagentId || '').trim();
+    if (!cleanId || subagentActionBusyId === cleanId) return;
+    const sub = getSubagentById(cleanId);
+    subagentActionBusyId = cleanId;
+    try {
+      await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}/stop`, {});
+      if (destroyed) return;
+      if (sub) {
+        upsertSubagentRoom({ ...sub, subagentState: 'cancelled', runningCount: 0 });
+      }
+      toast(`已停止子代理「${sub?.name || '子代理'}」`, 'ok');
+      refreshSessionRailDom();
+      if (activeRoomId === cleanId) {
+        await fetchRoomMessages({ silent: true, scrollBottom: false });
+        render({ preserveFocus: true });
+      } else if (sub?.parentRoomId && activeRoomId === sub.parentRoomId) {
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+      }
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '停止子代理失败', 'danger');
+    } finally {
+      if (subagentActionBusyId === cleanId) subagentActionBusyId = '';
+    }
+  }
+
+  async function handleSyncSubagentToParent(subagentId) {
+    const cleanId = String(subagentId || '').trim();
+    if (!cleanId || subagentActionBusyId === cleanId) return;
+    const lastCompleted = [...messages]
+      .reverse()
+      .find((m) => m && m.senderType === 'agent' && m.status === 'completed' && String(m.content || '').trim());
+    subagentActionBusyId = cleanId;
+    const btnEl = hostEl.querySelector('#acBtnSubSyncParent');
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerHTML = '<span>同步中…</span>';
+    }
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}/sync-parent`, {
+        ...(lastCompleted?.id ? { messageId: lastCompleted.id } : {}),
+      });
+      if (destroyed) return;
+      const syncKey = `${cleanId}:${lastCompleted?.id || 'latest'}`;
+      syncedSubagentKeys.add(syncKey);
+      if (res?.alreadySynced) {
+        toast('该条结论已同步到父会话，无需重复同步', 'info');
+      } else {
+        toast('已将子代理结论同步回父会话', 'ok');
+      }
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.classList.remove('primary');
+        btnEl.classList.add('subtle');
+        btnEl.innerHTML = `${AC_ICONS.check}<span>已同步</span>`;
+      }
+    } catch (err) {
+      if (!destroyed) {
+        toast(err?.message || '同步结论失败，请重试', 'danger');
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.innerHTML = `${AC_ICONS.reply}<span>同步结论回父会话</span>`;
+        }
+      }
+    } finally {
+      if (subagentActionBusyId === cleanId) subagentActionBusyId = '';
+    }
+  }
+
+  async function handleConvertAcpToNative(subagentId) {
+    const cleanId = String(subagentId || '').trim();
+    if (!cleanId || subagentActionBusyId === cleanId) return;
+    subagentActionBusyId = cleanId;
+    const btnEl = hostEl.querySelector('#acBtnConvertAcpNative');
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerHTML = '<span>转换中…</span>';
+    }
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}/convert-native`, {});
+      if (destroyed) return;
+      const nextSub = res?.subagent ? upsertSubagentRoom(res.subagent) : null;
+      if (!nextSub || !nextSub.id) {
+        toast('创建原生子代理失败', 'danger');
+        return;
+      }
+      if (nextSub.parentRoomId) {
+        collapsedSubagentParents.delete(nextSub.parentRoomId);
+        expandedSubagentParents.add(nextSub.parentRoomId);
+      }
+      refreshSessionRailDom();
+      toast(`已基于原任务摘要创建可续聊子代理「${nextSub.name || '子代理'}」`, 'ok');
+      await enterSubagentView(nextSub.id, { focusComposer: true, roomObj: nextSub });
+    } catch (err) {
+      if (!destroyed) {
+        toast(err?.message || '转原生子代理失败', 'danger');
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.innerHTML = `${AC_ICONS.gitBranch}<span>转原生子代理继续</span>`;
+        }
+      }
+    } finally {
+      if (subagentActionBusyId === cleanId) subagentActionBusyId = '';
+    }
+  }
+
+  async function handleDeleteSubagent(subagentId) {
+    const cleanId = String(subagentId || '').trim();
+    if (!cleanId || subagentActionBusyId === cleanId) return;
+    const sub = getSubagentById(cleanId);
+    const title = sub?.name || '子代理';
+    const ok = await confirmAction({
+      title: '删除子代理',
+      message: `确定删除子代理「${title}」及其对话记录吗？此操作不可撤销。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok || destroyed) return;
+    subagentActionBusyId = cleanId;
+    try {
+      await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}`);
+      if (destroyed) return;
+      const parentId = sub?.parentRoomId || activeSubagentParentId || '';
+      removeSubagentRoom(cleanId, parentId);
+      toast(`已删除子代理「${title}」`, 'ok');
+      if (activeRoomId === cleanId) {
+        subagentActionBusyId = '';
+        await returnToParentRoom();
+        return;
+      }
+      refreshSessionRailDom();
+      if (parentId && activeRoomId === parentId) {
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+      }
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '删除子代理失败', 'danger');
+    } finally {
+      if (subagentActionBusyId === cleanId) subagentActionBusyId = '';
+    }
+  }
+
   async function executeBuiltinSlashCommand(command, args = '') {
     const key = String(command || '').trim().toLowerCase().replace(/^\/+/, '');
     const rest = String(args || '').trim();
+    if (key === 'subagent') {
+      const curRm = activeRoom();
+      if (isSubagentRoom(curRm)) {
+        toast('子代理内暂不支持嵌套派发孙代理，请返回父会话操作', 'warn');
+        return true;
+      }
+      if (!isSingleChatParentRoom(curRm)) {
+        toast('仅单聊会话支持子代理独立视图；群聊请直接 @ 对应角色协作', 'warn');
+        return true;
+      }
+      if (!rest) {
+        openSubagentDispatchModal();
+        return true;
+      }
+      let forceNew = false;
+      let promptPart = rest;
+      const flagMatch = rest.match(/^(--new|-n)(?:\s+([\s\S]*))?$/i);
+      if (flagMatch) {
+        forceNew = true;
+        promptPart = String(flagMatch[2] || '').trim();
+      }
+      if (!promptPart) {
+        openSubagentDispatchModal({ defaultForceNew: forceNew });
+        return true;
+      }
+      await handleDispatchSubagent({ prompt: promptPart, forceNew, autoReuse: !forceNew });
+      return true;
+    }
     if (key === 'btw') {
       openBtwWidget({ initialQuestion: rest });
       return true;
@@ -5615,7 +6416,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   async function fetchSessionsForCurrentGroup({ silent = false } = {}) {
-    const curRoom = activeRoom();
+    const curRoom = getEffectiveParentRoom(activeRoom()) || activeRoom();
     const groupId = getRoomSessionGroupId(curRoom);
     if (!groupId) return;
     if (!silent) {
@@ -5627,7 +6428,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         `/api/agent-chat/sessions?groupId=${encodeURIComponent(groupId)}&includeArchived=1`
       );
       if (destroyed) return;
-      const normList = (arr) => (Array.isArray(arr) ? arr.map(normalizeRoomContract).filter(Boolean) : []);
+      if (res?.subagentsByParent && typeof res.subagentsByParent === 'object') {
+        hydrateSubagentsByParent(res.subagentsByParent);
+      }
+      const normList = (arr) =>
+        (Array.isArray(arr) ? arr.map(normalizeRoomContract).filter((r) => Boolean(r && !isSubagentRoom(r))) : []);
       const active = normList(res?.active);
       const archived = normList(res?.archived);
       const sessions = normList(res?.sessions);
@@ -5653,16 +6458,84 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function renderSubagentRailItemHtml(sub) {
+    const isCur = sub.id === activeRoomId;
+    const isUnreadDone = !isCur && unreadDoneSubagentIds.has(sub.id);
+    const meta = getSubagentStateMeta(sub.subagentState, sub.subagentSource, isUnreadDone);
+    const isRunning = meta.state === 'running';
+    const isAcp = sub.subagentSource === 'acp_observed';
+    const title = String(sub.name || '子代理').trim();
+    const rightTag =
+      isRunning
+        ? '运行中'
+        : meta.state === 'failed'
+          ? '失败'
+          : isAcp
+            ? 'ACP'
+            : Number(sub.reuseCount || 0) > 0
+              ? `×${sub.reuseCount}`
+              : meta.railTag;
+    const tagToneCls =
+      isRunning
+        ? 'is-running'
+        : meta.state === 'failed'
+          ? 'is-failed'
+          : isAcp
+            ? 'is-acp'
+            : isUnreadDone
+              ? 'is-done'
+              : Number(sub.reuseCount || 0) > 0
+                ? 'is-reuse'
+                : 'is-standby';
+    const tooltip = [title, meta.label, sub.subagentSummary ? sub.subagentSummary.slice(0, 60) : '']
+      .filter(Boolean)
+      .join(' · ');
+
+    return `
+      <div
+        class="ac-sub-row ${isCur ? 'is-current' : ''} ${isRunning ? 'is-running' : ''} ${isUnreadDone ? 'is-done-unread' : ''} ${meta.cls}"
+        data-sub-row-id="${esc(sub.id)}"
+      >
+        <button
+          type="button"
+          class="ac-sub-row-main"
+          data-enter-subagent="${esc(sub.id)}"
+          title="${esc(tooltip)}"
+        >
+          <span class="ac-t3-dot ${meta.dotCls}" aria-hidden="true"></span>
+          <span class="ac-sub-row-name">${esc(title)}</span>
+          <span class="ac-sub-row-tag mono ${tagToneCls}">${esc(rightTag)}</span>
+        </button>
+        <div class="ac-sub-row-actions">
+          ${
+            isRunning
+              ? `<button type="button" class="ac-sess-act-btn is-danger" data-stop-subagent="${esc(sub.id)}" title="停止子代理" aria-label="停止子代理">${AC_ICONS.stopSquare}</button>`
+              : `<button type="button" class="ac-sess-act-btn is-danger" data-delete-subagent="${esc(sub.id)}" title="删除子代理" aria-label="删除子代理">${AC_ICONS.trash}</button>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
   function renderSessionRowItemHtml(s) {
+    const curRoom = activeRoom();
+    const curInSub = isSubagentRoom(curRoom);
     const isCur = s.id === activeRoomId;
+    const isParentOfActiveSub =
+      curInSub && (s.id === curRoom?.parentRoomId || s.id === activeSubagentParentId);
     const isMainProtected = s.id === ASSISTANT_ROOM_ID;
     const title = getSessionDisplayTitle(s);
     const rawPreview = stripMarkdownForPreview(s.lastMessagePreview || '');
     const msgCnt = Math.max(0, Number(s.messageCount || 0));
     const relTime = fmtShortRelTime(s.updatedAt || s.createdAt);
     const isForked = s.origin === 'fork';
-    const isRunning = Number(s.runningCount || 0) > 0 || runningAlertSessionIds.has(s.id);
-    const isDoneAlert = !isCur && (completedAlertSessionIds.has(s.id) || Number(s.unreadCount || 0) > 0);
+    const subs = isSingleChatParentRoom(s) ? getSubagentsForParent(s.id) : [];
+    const hasSubs = subs.length > 0;
+    const subsExpanded = hasSubs && isParentSubagentsExpanded(s.id, subs);
+    const anySubRunning = subs.some((sub) => sub.subagentState === 'running');
+    const anySubUnreadDone = subs.some((sub) => sub.id !== activeRoomId && unreadDoneSubagentIds.has(sub.id));
+    const isRunning = Number(s.runningCount || 0) > 0 || runningAlertSessionIds.has(s.id) || (!subsExpanded && anySubRunning);
+    const isDoneAlert = !isCur && (completedAlertSessionIds.has(s.id) || Number(s.unreadCount || 0) > 0 || (!subsExpanded && anySubUnreadDone));
     const statusDotHtml = isRunning
       ? `<span class="ac-t3-dot is-running" title="运行中"></span>`
       : isDoneAlert
@@ -5671,46 +6544,79 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           ? `<span class="ac-sess-fork-ico" title="分支会话">${AC_ICONS.gitBranch}</span>`
           : `<span class="ac-t3-dot is-idle" aria-hidden="true"></span>`;
 
+    const subTreeHtml =
+      subsExpanded
+        ? `
+          <div class="ac-sub-tree" data-sub-tree-parent="${esc(s.id)}">
+            ${subs.map((sub) => renderSubagentRailItemHtml(sub)).join('')}
+          </div>
+        `
+        : '';
+
     return `
-      <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${s.archived ? 'is-archived' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''}" data-sess-row-id="${esc(s.id)}">
-        <button type="button" class="ac-sess-row-main" data-select-session="${esc(s.id)}" title="${esc(title)}">
-          <div class="ac-sess-row-top">
-            ${statusDotHtml}
-            <span class="ac-sess-row-title">${esc(title)}</span>
-            <span class="ac-sess-row-time mono">${esc(isRunning ? '运行中' : isDoneAlert ? '已完成' : relTime)}</span>
-          </div>
-          <div class="ac-sess-row-sub">
-            <span class="ac-sess-row-preview">${esc(rawPreview || (msgCnt > 0 ? `${msgCnt} 条消息` : '空白对话'))}</span>
-            ${msgCnt > 0 ? `<span class="ac-sess-row-cnt mono">${msgCnt}</span>` : ''}
-          </div>
-        </button>
-        <div class="ac-sess-row-actions">
-          <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名" aria-label="重命名会话">${AC_ICONS.pencil}</button>
-          <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${s.archived ? '0' : '1'}" title="${s.archived ? '恢复到活跃会话' : '归档会话'}" aria-label="${s.archived ? '恢复为活跃会话' : '归档会话'}">${s.archived ? AC_ICONS.reply : AC_ICONS.archive}</button>
+      <div class="ac-sess-node ${hasSubs ? 'has-subagents' : ''} ${subsExpanded ? 'is-sub-expanded' : ''}">
+        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${s.archived ? 'is-archived' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''}" data-sess-row-id="${esc(s.id)}">
           ${
-            isMainProtected
-              ? ''
-              : `<button type="button" class="ac-sess-act-btn is-danger" data-delete-session="${esc(s.id)}" title="删除会话" aria-label="删除会话">${AC_ICONS.trash}</button>`
+            hasSubs
+              ? `<button type="button" class="ac-sess-sub-fold" data-toggle-sub-tree="${esc(s.id)}" aria-expanded="${String(subsExpanded)}" title="${subsExpanded ? '收起子代理' : `展开 ${subs.length} 个子代理`}">${subsExpanded ? '▾' : '▸'}</button>`
+              : ''
           }
+          <button type="button" class="ac-sess-row-main ${hasSubs ? 'has-fold' : ''}" data-select-session="${esc(s.id)}" title="${esc(title)}">
+            <div class="ac-sess-row-top">
+              ${statusDotHtml}
+              <span class="ac-sess-row-title">${esc(title)}</span>
+              ${
+                hasSubs
+                  ? `<span class="ac-sess-sub-badge mono ${anySubRunning ? 'is-running' : ''}" title="${subs.length} 个子代理">⑂ ${subs.length}</span>`
+                  : ''
+              }
+              <span class="ac-sess-row-time mono">${esc(isRunning ? '运行中' : isDoneAlert ? '已完成' : relTime)}</span>
+            </div>
+            <div class="ac-sess-row-sub">
+              <span class="ac-sess-row-preview">${esc(rawPreview || (msgCnt > 0 ? `${msgCnt} 条消息` : '空白对话'))}</span>
+              ${msgCnt > 0 ? `<span class="ac-sess-row-cnt mono">${msgCnt}</span>` : ''}
+            </div>
+          </button>
+          <div class="ac-sess-row-actions">
+            <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名" aria-label="重命名会话">${AC_ICONS.pencil}</button>
+            <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${s.archived ? '0' : '1'}" title="${s.archived ? '恢复到活跃会话' : '归档会话'}" aria-label="${s.archived ? '恢复为活跃会话' : '归档会话'}">${s.archived ? AC_ICONS.reply : AC_ICONS.archive}</button>
+            ${
+              isMainProtected
+                ? ''
+                : `<button type="button" class="ac-sess-act-btn is-danger" data-delete-session="${esc(s.id)}" title="删除会话" aria-label="删除会话">${AC_ICONS.trash}</button>`
+            }
+          </div>
         </div>
+        ${subTreeHtml}
       </div>
     `;
   }
 
   function renderSessionPopoverInnerHtml() {
-    const curRoom = activeRoom();
+    const curRoom = getEffectiveParentRoom(activeRoom()) || activeRoom();
     const curGroupId = getRoomSessionGroupId(curRoom);
     const localGroupRooms = rooms
-      .filter((r) => getRoomSessionGroupId(r) === curGroupId)
+      .filter((r) => !isSubagentRoom(r) && getRoomSessionGroupId(r) === curGroupId)
       .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0));
     const useFetched = sessionPopData.groupId === curGroupId && (sessionPopData.active.length || sessionPopData.archived.length || !sessionPopLoading);
     const activeList = useFetched ? sessionPopData.active : localGroupRooms.filter((r) => !r.archived);
     const archivedList = useFetched ? sessionPopData.archived : localGroupRooms.filter((r) => r.archived);
     const q = sessionPopFilter.trim().toLowerCase();
-    const matchFn = (s) =>
-      !q ||
-      String(s.name || '').toLowerCase().includes(q) ||
-      String(s.lastMessagePreview || '').toLowerCase().includes(q);
+    const matchFn = (s) => {
+      if (!q) return true;
+      if (
+        String(s.name || '').toLowerCase().includes(q) ||
+        String(s.lastMessagePreview || '').toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      const subs = getSubagentsForParent(s.id);
+      return subs.some(
+        (sub) =>
+          String(sub.name || '').toLowerCase().includes(q) ||
+          String(sub.subagentSummary || '').toLowerCase().includes(q)
+      );
+    };
     const filteredActive = activeList.filter(matchFn);
     const filteredArchived = archivedList.filter(matchFn);
 
@@ -5845,6 +6751,49 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (sid) handleDeleteSession(sid);
       });
     });
+    popEl.querySelectorAll('[data-toggle-sub-tree]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pid = btn.getAttribute('data-toggle-sub-tree') || '';
+        if (!pid) return;
+        const currentlyExp = isParentSubagentsExpanded(pid);
+        if (currentlyExp) {
+          expandedSubagentParents.delete(pid);
+          collapsedSubagentParents.add(pid);
+        } else {
+          collapsedSubagentParents.delete(pid);
+          expandedSubagentParents.add(pid);
+        }
+        refreshSessionRailDom();
+      });
+    });
+    popEl.querySelectorAll('[data-enter-subagent]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-enter-subagent') || '';
+        if (!subId) return;
+        sessionPopOpen = false;
+        enterSubagentView(subId, { focusComposer: false });
+      });
+    });
+    popEl.querySelectorAll('[data-stop-subagent]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-stop-subagent') || '';
+        if (subId) handleStopSubagent(subId);
+      });
+    });
+    popEl.querySelectorAll('[data-delete-subagent]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-delete-subagent') || '';
+        if (subId) handleDeleteSubagent(subId);
+      });
+    });
+  }
+
+  function refreshSessionRailDom(opts = {}) {
+    syncSessionPopoverInPlace(opts);
   }
 
   function syncSessionPopoverInPlace({ preserveFilterFocus = false, filterCaret = null } = {}) {
@@ -6673,6 +7622,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const cmdWord = slashMatch[1];
         const cmdLower = cmdWord.toLowerCase();
         const cmdArgs = String(slashMatch[2] || '').trim();
+        const curRmForSlash = activeRoom();
         const exactBuiltin = BUILTIN_SLASH_COMMANDS.find(
           (c) => c.command.slice(1).toLowerCase() === cmdLower
         );
@@ -6688,6 +7638,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           let bestBuiltin = null;
           let bestDist = Infinity;
           for (const c of BUILTIN_SLASH_COMMANDS) {
+            if (!isBuiltinCommandAllowedInRoom(c, curRmForSlash)) continue;
             const d = editDistance(cmdLower, c.command.slice(1).toLowerCase());
             if (d <= 2 && d < bestDist) {
               bestDist = d;
@@ -6725,13 +7676,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const prevAttachments = [...composerAttachments];
     const quoteIds = replyToMessages.map((q) => q.id).filter(Boolean);
 
+    const curRoom = activeRoom();
+    const inSubagent = isSubagentRoom(curRoom);
+    if (inSubagent && curRoom?.subagentSource === 'acp_observed') {
+      toast('底层 ACP 观测子代理暂不支持直接追问，请点击【转原生子代理继续】', 'warn');
+      return;
+    }
+    if (inSubagent && curRoom?.subagentState === 'running') {
+      toast(`「${curRoom.name || '子代理'}」正在运行中，请等待本轮完成或先点击停止`, 'warn');
+      return;
+    }
     sending = true;
     mentionOpen = false;
     skillMenuOpen = false;
-    const curRoom = activeRoom();
-    const inAssistant = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
-    const inDm = isDmRoom(curRoom);
-    const effectiveTeamEgm = !inAssistant && !inDm && Boolean(teamEgmMode);
+    const inAssistant = !inSubagent && (isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID);
+    const inDm = !inSubagent && isDmRoom(curRoom);
+    const effectiveTeamEgm = !inSubagent && !inAssistant && !inDm && Boolean(teamEgmMode);
 
     // If sending in an archived session, reactivate it immediately
     if (curRoom?.archived) {
@@ -6799,11 +7759,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (res?.room && res.room.id) {
         const normUpdatedRoom = normalizeRoomContract(res.room);
         if (normUpdatedRoom) {
-          const rIdx = rooms.findIndex((r) => r.id === normUpdatedRoom.id);
-          if (rIdx >= 0) rooms[rIdx] = { ...rooms[rIdx], ...normUpdatedRoom };
-          else rooms = [...rooms, normUpdatedRoom];
-          broadcastChannelsSync('agent-chat');
+          if (isSubagentRoom(normUpdatedRoom)) {
+            upsertSubagentRoom(normUpdatedRoom);
+            refreshSessionRailDom();
+          } else {
+            const rIdx = rooms.findIndex((r) => r.id === normUpdatedRoom.id);
+            if (rIdx >= 0) rooms[rIdx] = { ...rooms[rIdx], ...normUpdatedRoom };
+            else rooms = [...rooms, normUpdatedRoom];
+            broadcastChannelsSync('agent-chat');
+          }
         }
+      } else if (inSubagent && curRoom) {
+        upsertSubagentRoom({ ...curRoom, subagentState: 'running', runningCount: 1 });
+        refreshSessionRailDom();
       }
       if (Array.isArray(res?.autoJoinedRoleIds) && res.autoJoinedRoleIds.length > 0) {
         const rm = roleMap();
@@ -9143,8 +10111,240 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     `;
   }
 
+  function renderDelegatedSubagentsHtml(m, rMap, curRoom) {
+    if (!m || m.senderType === 'user' || !isSingleChatParentRoom(curRoom)) return '';
+    const rawList = Array.isArray(m.meta?.delegatedSubagents) ? m.meta.delegatedSubagents : [];
+    if (!rawList.length) return '';
+
+    const merged = rawList
+      .filter((d) => d && typeof d === 'object')
+      .map((d) => {
+        const subId = String(d.subagentId || d.id || '').trim();
+        const live = subId ? getSubagentById(subId) : null;
+        const source = String(live?.subagentSource || d.source || 'kuro_native').trim() || 'kuro_native';
+        const state = String(live?.subagentState || d.state || 'standby').trim() || 'standby';
+        const roleId = String(live?.defaultRoleId || live?.dmRoleId || d.roleId || '').trim();
+        const roleObj = roleId ? rMap.get(roleId) : null;
+        const title = String(live?.name || d.title || d.roleName || roleObj?.name || '子代理').trim();
+        const reuseCount = Math.max(Number(live?.reuseCount || 0), Number(d.reuseCount || 0));
+        const model = String(live?.modelOverride || d.model || '').trim();
+        const summary = String(live?.subagentSummary || d.summary || '').trim();
+        const promptPreview = String(d.promptPreview || '').trim();
+        const latestStep = String(
+          d.latestStep || (state === 'running' ? stripMarkdownForPreview(live?.lastMessagePreview || '') : '')
+        ).trim();
+        const startMs = Date.parse(d.startedAt || live?.createdAt || '');
+        const endMs = Date.parse(d.finishedAt || '');
+        const elapsedStr =
+          Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+            ? fmtElapsed(endMs - startMs)
+            : '';
+        return {
+          subagentId: subId,
+          title,
+          roleId,
+          roleName: String(d.roleName || roleObj?.name || '').trim(),
+          source,
+          state,
+          reuseCount,
+          model,
+          summary,
+          promptPreview,
+          latestStep,
+          elapsedStr,
+        };
+      });
+
+    if (!merged.length) return '';
+
+    const renderCard = (item) => {
+      const isAcp = item.source === 'acp_observed';
+      const meta = getSubagentStateMeta(item.state, item.source, false);
+      const isRunning = meta.state === 'running';
+      const isFailed = meta.state === 'failed';
+      const canReuse = !isAcp && !isRunning && Boolean(item.subagentId);
+      const bodyText = isRunning
+        ? item.latestStep || item.promptPreview || '正在独立上下文中执行子任务…'
+        : isFailed
+          ? item.summary || item.latestStep || '子代理执行失败，点击查看现场或重试'
+          : item.summary || item.promptPreview || '已完成本轮子任务，点击查看完整过程';
+
+      return `
+        <div class="ac-sub-card ${meta.cls}" data-sub-card-id="${esc(item.subagentId)}">
+          <div class="ac-sub-card-head">
+            <span class="ac-sub-card-ico" aria-hidden="true">${AC_ICONS.gitBranch}</span>
+            <button type="button" class="ac-sub-card-title" data-enter-subagent="${esc(item.subagentId)}" title="${esc(item.title)}">${esc(item.title)}</button>
+            <span class="ac-sub-src-badge ${isAcp ? 'is-acp' : 'is-native'}">${isAcp ? 'ACP' : '原生'}</span>
+            ${
+              item.reuseCount > 0
+                ? `<span class="ac-sub-reuse-pill mono" title="已复用 ${item.reuseCount} 次">复用 ×${item.reuseCount}</span>`
+                : ''
+            }
+            ${
+              item.model
+                ? `<span class="ac-sub-model-pill mono" title="${esc(item.model)}">${esc(shortModelName(item.model))}</span>`
+                : ''
+            }
+            <span class="ac-sub-state-pill ${meta.cls}">
+              ${isRunning ? '<span class="ac-t3-dot is-running" aria-hidden="true"></span>' : ''}
+              <span>${esc(meta.label)}${item.elapsedStr && !isRunning ? ` · ${esc(item.elapsedStr)}` : ''}</span>
+            </span>
+          </div>
+          <div class="ac-sub-card-body">${esc(bodyText)}</div>
+          <div class="ac-sub-card-actions">
+            ${
+              item.subagentId
+                ? `<button type="button" class="ac-sub-card-btn is-primary" data-enter-subagent="${esc(item.subagentId)}"><span>查看详情</span>${AC_ICONS.externalLink}</button>`
+                : ''
+            }
+            ${
+              canReuse
+                ? `<button type="button" class="ac-sub-card-btn" data-reuse-subagent="${esc(item.subagentId)}" title="进入子代理并聚焦输入框继续追问">${AC_ICONS.reply}<span>续聊复用</span></button>`
+                : ''
+            }
+            ${
+              isRunning && item.subagentId
+                ? `<button type="button" class="ac-sub-card-btn is-danger" data-stop-subagent="${esc(item.subagentId)}">${AC_ICONS.stopSquare}<span>停止</span></button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    };
+
+    const cardsHtml = merged.map(renderCard).join('');
+    if (merged.length > 1) {
+      const doneCount = merged.filter(
+        (x) => x.state === 'standby' || x.state === 'readonly' || x.state === 'completed'
+      ).length;
+      return `
+        <div class="ac-sub-group">
+          <div class="ac-sub-group-head">
+            <span class="ac-sub-group-ico" aria-hidden="true">${AC_ICONS.gitBranch}</span>
+            <span class="ac-sub-group-title">子代理协作</span>
+            <span class="ac-sub-group-stat mono">${doneCount}/${merged.length} 已完成</span>
+          </div>
+          <div class="ac-sub-group-list">${cardsHtml}</div>
+        </div>
+      `;
+    }
+    return `<div class="ac-sub-single-wrap">${cardsHtml}</div>`;
+  }
+
+  function renderSyncedFromSubagentHtml(m) {
+    const sf = m?.meta?.syncedFromSubagent;
+    if (!sf || typeof sf !== 'object') return '';
+    const subId = String(sf.subagentId || '').trim();
+    const subName = String(sf.subagentName || sf.roleName || '子代理').trim();
+    const reuseCnt = Math.max(0, Number(sf.reuseCount || 0));
+    return `
+      <div class="ac-sub-synced-banner">
+        <span class="ac-sub-synced-ico" aria-hidden="true">${AC_ICONS.gitBranch}</span>
+        <span class="ac-sub-synced-txt">来自子代理「<strong>${esc(subName)}</strong>」的同步结论${reuseCnt > 0 ? `<span class="ac-sub-reuse-pill mono">复用 ×${reuseCnt}</span>` : ''}</span>
+        ${
+          subId
+            ? `<button type="button" class="ac-sub-synced-jump" data-enter-subagent="${esc(subId)}">查看原对话 ↗</button>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function getAgeFoldDividerInfo(div, segMsgs = []) {
+    const meta = div?.meta && typeof div.meta === 'object' ? div.meta : {};
+    const isAgeFold = Boolean(
+      div &&
+        (div.routeMode === 'auto_age_fold' ||
+          meta.reason === 'age_fold' ||
+          meta.autoFold ||
+          meta.kind === 'auto_age_fold')
+    );
+    if (!isAgeFold) {
+      return {
+        isAgeFold: false,
+        dateLabel: '',
+        segCount: segMsgs.length > 0 ? segMsgs.length : Number(meta.segmentMessageCount || 0),
+        memoryExtractedCount: 0,
+        rawSnippet: '',
+        summarySnippet: '',
+      };
+    }
+
+    let dateLabel = String(
+      meta.dateLabel || meta.date || meta.foldDate || meta.archiveDate || meta.dayKey || ''
+    ).trim();
+    if (!dateLabel) {
+      const segTitleRaw = String(meta.segmentTitle || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(segTitleRaw) || /\d{1,2}\s*月\s*\d{1,2}\s*日/.test(segTitleRaw)) {
+        dateLabel = segTitleRaw;
+      } else {
+        const sampleMsg = segMsgs[0] || segMsgs[segMsgs.length - 1] || div;
+        const ts = Date.parse(sampleMsg?.createdAt || '');
+        if (Number.isFinite(ts)) {
+          const d = new Date(ts);
+          dateLabel = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+      }
+    }
+    if (!dateLabel) dateLabel = '历史日期';
+
+    const segCount =
+      segMsgs.length > 0
+        ? segMsgs.length
+        : Number(meta.segmentMessageCount ?? meta.messageCount ?? meta.foldedMessageCount ?? 0) || 0;
+    const memoryExtractedCount =
+      Number(
+        meta.memoryExtractedCount ??
+          meta.memoriesExtracted ??
+          meta.extractedMemories ??
+          meta.memoryCount ??
+          0
+      ) || 0;
+    const rawSnippet = String(
+      meta.summarySnippet || meta.summary || meta.segmentSummary || meta.excerpt || ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    const summarySnippet = rawSnippet
+      ? rawSnippet.length > 36
+        ? `${rawSnippet.slice(0, 36)}…`
+        : rawSnippet
+      : '';
+
+    return {
+      isAgeFold: true,
+      dateLabel,
+      segCount,
+      memoryExtractedCount,
+      rawSnippet,
+      summarySnippet,
+    };
+  }
+
   function renderMessageItem(m, rMap) {
     if (m.senderType === 'divider') {
+      const ageFold = getAgeFoldDividerInfo(m, []);
+      if (ageFold.isAgeFold) {
+        return `
+          <div class="ac-divider is-age-fold" data-msg-id="${esc(m.id)}">
+            <span class="ac-divider-pill is-age-fold">
+              <span class="ac-age-fold-label">📅 ${esc(ageFold.dateLabel)} 自动归档</span>
+              ${ageFold.segCount > 0 ? `<span class="ac-age-fold-meta mono">${ageFold.segCount} 条消息</span>` : ''}
+              ${
+                ageFold.memoryExtractedCount > 0
+                  ? `<span class="ac-age-fold-mem-badge" title="折叠前已自动提炼并保存至长期记忆">已沉淀 ${ageFold.memoryExtractedCount} 条记忆</span>`
+                  : ''
+              }
+              ${
+                ageFold.summarySnippet
+                  ? `<span class="ac-age-fold-snippet" title="${esc(ageFold.rawSnippet)}">${esc(ageFold.summarySnippet)}</span>`
+                  : ''
+              }
+              <button type="button" class="ac-divider-undo" data-undo-divider="${esc(m.id)}">撤销分割</button>
+            </span>
+          </div>
+        `;
+      }
       return `
         <div class="ac-divider" data-msg-id="${esc(m.id)}">
           <span class="ac-divider-pill">
@@ -9210,21 +10410,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
-    // OpenBot-Style Unified Steps Disclosure (suppress pure DSH lifecycle ticks like queued/running/completed)
+    // OpenBot-Style Unified Steps Disclosure (suppress pure DSH lifecycle ticks and internal meta traces)
     const stepItems = [];
     let failedSteps = 0;
     let realToolCnt = 0;
+    const thinkingText = String(m.thinkingText || '').trim();
     if (!isAiUnconfigured) {
-      if (m.thinkingText) {
+      if (thinkingText) {
         stepItems.push(`
           <div class="ac-step-item">
             <div style="display:flex;align-items:center;gap:6px;font-weight:650;color:var(--indigo-text);"><span>✦</span><span>思考与路由推理</span></div>
-            <div>${esc(m.thinkingText).replace(/\n/g, '<br>')}</div>
+            <div>${esc(thinkingText).replace(/\n/g, '<br>')}</div>
           </div>
         `);
       }
       if (Array.isArray(m.traces) && m.traces.length) {
-        const meaningfulTraces = m.traces.filter((tr) => !isLifecycleOnlyTrace(tr));
+        const meaningfulTraces = m.traces.filter((tr) => !isNonToolTrace(tr));
         for (const tr of meaningfulTraces) {
           realToolCnt += 1;
           if (tr.status === 'error') failedSteps += 1;
@@ -9244,7 +10445,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     let stepsHtml = '';
-    if (!isAiUnconfigured && stepItems.length) {
+    if (!isAiUnconfigured && (realToolCnt > 0 || Boolean(thinkingText)) && stepItems.length) {
       const sid = `steps-${m.id}`;
       const isOpen = openTraceIds.has(sid);
       const summary = realToolCnt
@@ -9516,6 +10717,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         : '';
     const hasRenderedHtmlPreview = Boolean(htmlPreviewCardsHtml);
 
+    const delegatedCardsHtml = renderDelegatedSubagentsHtml(m, rMap, curRoom);
+    const syncedSubagentBannerHtml = renderSyncedFromSubagentHtml(m);
+
     return `
       <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
         ${avatarHtml}
@@ -9551,8 +10755,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${!isUser && !isAiUnconfigured && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
           </div>
           <div class="ac-msg-bubble ${replyStyleCls}">
+            ${syncedSubagentBannerHtml}
             ${quoteHtml}
             ${stepsHtml}
+            ${delegatedCardsHtml}
             ${
               errorFallbackText
                 ? `<div class="ac-msg-error-callout">${AC_ICONS.alert}<span>${esc(errorFallbackText)}</span></div>`
@@ -9571,7 +10777,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   const activeTool = (Array.isArray(m.traces) ? m.traces : [])
                     .slice()
                     .reverse()
-                    .find((tr) => !isLifecycleOnlyTrace(tr));
+                    .find((tr) => !isNonToolTrace(tr) && Boolean(String(tr.name || tr.tool || '').trim()));
                   const stageLabel = activeTool
                     ? `正在执行 ${activeTool.name || activeTool.tool}…`
                     : m.status === 'queued'
@@ -9666,7 +10872,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
           <div class="ac-msg-actions">
             ${(() => {
-              const canForkHere = Boolean(inAssistant || isDmRoom(curRoom));
+              const canForkHere = Boolean((inAssistant || isDmRoom(curRoom)) && !isSubagentRoom(curRoom));
               const isInFlight = !isUser && (m.status === 'running' || m.status === 'queued');
               const copyPayload = String(m.content || '');
               const hasCopyable = Boolean(copyPayload.trim());
@@ -10842,8 +12048,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function syncComposerUiInPlace() {
     const sendBtn = hostEl.querySelector('#acBtnSend');
     if (sendBtn) {
-      sendBtn.disabled = Boolean(sending);
-      sendBtn.innerHTML = `<span>${sending ? '派发中…' : '发送'}</span>${sending ? '' : AC_ICONS.send}`;
+      const curRm = activeRoom();
+      const inSub = isSubagentRoom(curRm);
+      const isSubRun = Boolean(inSub && curRm?.subagentState === 'running');
+      sendBtn.disabled = Boolean(sending || isSubRun);
+      sendBtn.innerHTML = `<span>${sending ? '派发中…' : isSubRun ? '运行中…' : inSub ? '追问' : '发送'}</span>${sending || isSubRun ? '' : AC_ICONS.send}`;
     }
   }
 
@@ -10852,6 +12061,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       .map((m) => {
         const sc = m.spawnedChannel;
         const scPart = sc ? `${sc.roomId}:${sc.name}:${sc.runningCount}:${sc.messageCount}:${sc.exists}` : '';
+        const delSubPart = Array.isArray(m.meta?.delegatedSubagents)
+          ? m.meta.delegatedSubagents
+              .map((d) => {
+                const live = d?.subagentId ? getSubagentById(d.subagentId) : null;
+                return `${d?.subagentId || ''}:${live?.subagentState || d?.state || ''}:${live?.reuseCount ?? d?.reuseCount ?? 0}:${String(live?.subagentSummary || d?.summary || '').length}`;
+              })
+              .join(';')
+          : '';
+        const syncSubPart = m.meta?.syncedFromSubagent?.subagentId || '';
         const qLen = Array.isArray(m.replyToSnapshots) ? m.replyToSnapshots.length : m.replyToSnapshot || m.replyQuote ? 1 : 0;
         return [
           m.id,
@@ -10867,6 +12085,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           m.approval?.state || '',
           Array.isArray(m.meta?.uiBlocks) ? m.meta.uiBlocks.length : 0,
           scPart,
+          delSubPart,
+          syncSubPart,
           qLen,
         ].join('|');
       })
@@ -10901,38 +12121,63 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function renderChatWorkspace({ rightOnly = false, stagePartsOnly = false } = {}) {
     const room = activeRoom();
     const rMap = roleMap();
-    const inAssistant = isAssistantRoom(room) || activeRoomId === ASSISTANT_ROOM_ID;
-    const inDm = isDmRoom(room);
+    const inSubagent = isSubagentRoom(room);
+    const parentRoom = inSubagent ? getEffectiveParentRoom(room) : null;
+    const inAssistant = !inSubagent && (isAssistantRoom(room) || activeRoomId === ASSISTANT_ROOM_ID);
+    const inDm = !inSubagent && isDmRoom(room);
+    const parentInAssistant = inSubagent && (!parentRoom || isAssistantRoom(parentRoom) || parentRoom.id === ASSISTANT_ROOM_ID);
+    const parentInDm = inSubagent && Boolean(parentRoom && isDmRoom(parentRoom));
     ensureValidRightTabForRoom(room);
-    const isSpawned = isSpawnedChannel(room);
-    const isHeaderEditing = !inAssistant && !inDm && Boolean(room?.id && editingHeaderRoomId === room.id);
+    const isSpawned = !inSubagent && isSpawnedChannel(room);
+    const isHeaderEditing = !inSubagent && !inAssistant && !inDm && Boolean(room?.id && editingHeaderRoomId === room.id);
 
-    const dmRoleId = inDm
-      ? room?.dmRoleId ||
-        room?.targetRoleId ||
-        room?.defaultRoleId ||
-        (Array.isArray(room?.members) && room.members.length === 1 ? room.members[0] : '') ||
-        (String(room?.id || '').startsWith('room-dm-') ? String(room.id).slice('room-dm-'.length) : '')
+    const dmSourceRoom = inDm ? room : parentInDm ? parentRoom : null;
+    const dmRoleId = dmSourceRoom
+      ? dmSourceRoom.dmRoleId ||
+        dmSourceRoom.targetRoleId ||
+        dmSourceRoom.defaultRoleId ||
+        (Array.isArray(dmSourceRoom.members) && dmSourceRoom.members.length === 1 ? dmSourceRoom.members[0] : '') ||
+        (String(dmSourceRoom.id || '').startsWith('room-dm-') ? String(dmSourceRoom.id).slice('room-dm-'.length) : '')
       : '';
-    const dmRole = inDm
+    const dmRole = dmSourceRoom
       ? rMap.get(dmRoleId) || {
           id: dmRoleId || 'chief',
-          name: String(room?.name || dmRoleId || '角色').replace(/^💬\s*/, '').replace(/\s*·\s*私聊$/, ''),
+          name: String(dmSourceRoom.name || dmRoleId || '角色').replace(/^💬\s*/, '').replace(/\s*·\s*私聊$/, ''),
           avatar: dmRoleId || 'custom',
         }
       : null;
 
+    const subRoleId = inSubagent
+      ? String(
+          room?.defaultRoleId ||
+            room?.dmRoleId ||
+            (Array.isArray(room?.members) && room.members.length ? room.members[0] : '') ||
+            'researcher'
+        ).trim()
+      : '';
+    const subRole = inSubagent
+      ? rMap.get(subRoleId) || {
+          id: subRoleId || 'researcher',
+          name: room?.name || subRoleId || '子代理',
+          avatar: subRoleId || 'researcher',
+        }
+      : null;
+
     const chiefRole = rMap.get('chief') || roles.find((r) => r?.isSteward) || roles[0] || null;
-    const roomMembers = inAssistant
-      ? chiefRole
-        ? [chiefRole]
+    const roomMembers = inSubagent
+      ? subRole
+        ? [subRole]
         : []
-      : inDm
-        ? dmRole
-          ? [dmRole]
+      : inAssistant
+        ? chiefRole
+          ? [chiefRole]
           : []
-        : (room?.members || []).map((id) => rMap.get(id)).filter(Boolean);
-    const defaultRole = inDm ? dmRole : rMap.get(room?.lastActiveRoleId || room?.defaultRoleId);
+        : inDm
+          ? dmRole
+            ? [dmRole]
+            : []
+          : (room?.members || []).map((id) => rMap.get(id)).filter(Boolean);
+    const defaultRole = inSubagent ? subRole : inDm ? dmRole : rMap.get(room?.lastActiveRoleId || room?.defaultRoleId);
 
     const hasConcurrentSubagents =
       activeSubagents.length > 1 || activeSubagents.some((s) => Number(s?.subagentSeq || 1) > 1);
@@ -11652,13 +12897,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       // Client-side fallback estimation from channel messages, sorted descending
       const estMap = new Map();
-      const candidateRoles = inAssistant
-        ? [rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' }]
-        : inDm && dmRole
-          ? [dmRole]
-          : roomMembers.length
-            ? roomMembers
-            : roles;
+      const candidateRoles = inSubagent && subRole
+        ? [subRole]
+        : inAssistant
+          ? [rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' }]
+          : inDm && dmRole
+            ? [dmRole]
+            : roomMembers.length
+              ? roomMembers
+              : roles;
       for (const r of candidateRoles) {
         if (!r?.id) continue;
         estMap.set(r.id, {
@@ -11736,8 +12983,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     })();
 
     const renderStageCtxStripHtml = () => {
-      if (inAssistant || inDm) {
-        const targetId = inAssistant ? 'chief' : dmRole?.id || '';
+      if (inAssistant || inDm || inSubagent) {
+        const targetId = inSubagent ? subRole?.id || '' : inAssistant ? 'chief' : dmRole?.id || '';
         const rc = roleCtxItems.find((x) => x.roleId === targetId) || roleCtxItems[0];
         if (!rc) return '';
         const toneCls = rc.pct >= 90 ? 'is-danger' : rc.pct >= 75 ? 'is-warn' : '';
@@ -11803,7 +13050,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `;
     };
 
-    if (rightTab === 'brain' && (inAssistant || inDm)) {
+    if (rightTab === 'brain' && inAssistant) {
       rightHtml = `<div class="ac-brain-pane-host" id="acBrainPaneHost"></div>`;
     } else if (rightTab === 'context') {
       const anyCompactable = roleCtxItems.some((x) => x.canCompact) || usedTok > 600;
@@ -11987,15 +13234,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   : rawFirstUser
                 : '历史对话段';
               const segTitle = String(div.meta?.segmentTitle || '').trim() || fallbackTitle;
-              const segCount =
-                segMsgs.length > 0 ? segMsgs.length : Number(div.meta?.segmentMessageCount || 0);
+              const ageFold = getAgeFoldDividerInfo(div, segMsgs);
+              const segCount = ageFold.segCount;
               const isExpanded = expandedSegmentIds.has(div.id);
+              const capLabel = ageFold.isAgeFold
+                ? `📅 ${esc(ageFold.dateLabel)} 自动归档 · ${segCount} 条消息${ageFold.memoryExtractedCount > 0 ? ` · 已沉淀 ${ageFold.memoryExtractedCount} 条记忆` : ''}`
+                : `📦 历史对话段 · 「${esc(segTitle)}」 · ${segCount} 条`;
               const bodyHtml =
                 isExpanded && segMsgs.length > 0
                   ? `
                     <div class="ac-archived-segment-body">
                       <div class="ac-archived-segment-cap">
-                        <span class="ac-archived-segment-cap-lbl">📦 历史对话段 · 「${esc(segTitle)}」 · ${segCount} 条</span>
+                        <span class="ac-archived-segment-cap-lbl">${capLabel}</span>
                         <button type="button" class="ac-seg-collapse-btn" data-toggle-segment="${esc(div.id)}">收起历史段 ▴</button>
                       </div>
                       <div class="ac-archived-segment-msgs">
@@ -12011,13 +13261,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 segCount > 0
                   ? `📦 已清空上下文 · 「${esc(segTitle)}」 · ${segCount} 条消息`
                   : `✨ ${esc(div.content || '上下文已清空 · 以下开启新对话')}`;
+              const pillContentHtml = ageFold.isAgeFold
+                ? `
+                    <span class="ac-age-fold-label">📅 ${esc(ageFold.dateLabel)} 自动归档</span>
+                    <span class="ac-age-fold-meta mono">${segCount} 条消息</span>
+                    ${
+                      ageFold.memoryExtractedCount > 0
+                        ? `<span class="ac-age-fold-mem-badge" title="折叠前已自动提炼并保存至长期记忆">已沉淀 ${ageFold.memoryExtractedCount} 条记忆</span>`
+                        : ''
+                    }
+                    ${
+                      ageFold.summarySnippet
+                        ? `<span class="ac-age-fold-snippet" title="${esc(ageFold.rawSnippet)}">${esc(ageFold.summarySnippet)}</span>`
+                        : ''
+                    }
+                  `
+                : `<span class="ac-clear-divider-text">${barLabel}</span>`;
               return `
-                <div class="ac-archived-segment ${isExpanded ? 'is-expanded' : ''}" data-segment-divider="${esc(div.id)}">
+                <div class="ac-archived-segment ${isExpanded ? 'is-expanded' : ''} ${ageFold.isAgeFold ? 'is-age-fold' : ''}" data-segment-divider="${esc(div.id)}">
                   ${bodyHtml}
-                  <div class="ac-clear-divider-bar ${isExpanded ? 'is-expanded' : ''}" data-msg-id="${esc(div.id)}">
+                  <div class="ac-clear-divider-bar ${isExpanded ? 'is-expanded' : ''} ${ageFold.isAgeFold ? 'is-age-fold' : ''}" data-msg-id="${esc(div.id)}">
                     <span class="ac-clear-divider-line" aria-hidden="true"></span>
-                    <span class="ac-clear-divider-pill">
-                      <span class="ac-clear-divider-text">${barLabel}</span>
+                    <span class="ac-clear-divider-pill ${ageFold.isAgeFold ? 'is-age-fold' : ''}">
+                      ${pillContentHtml}
                       ${
                         segMsgs.length > 0
                           ? `<button type="button" class="ac-divider-toggle" data-toggle-segment="${esc(div.id)}" aria-expanded="${String(isExpanded)}">${isExpanded ? '收起历史 ▴' : '展开历史 ▾'}</button>`
@@ -12061,32 +13327,196 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               : '';
           return `${segmentsHtml}${foldBannerHtml}${liveHtml}${freshAfterClearHint}`;
         })()
-      : inAssistant
-        ? `<div class="ac-welcome-card">
-            ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'xl')}
-            <div class="ac-welcome-title">你好，我是主助理小黑</div>
-            <div class="ac-welcome-sub">随时提问基础设施状态、随手记或发起多角色协同任务</div>
-            <div class="ac-welcome-chips">
-              <button type="button" class="ac-welcome-chip" data-quick-prompt="巡检 PVE 与全网节点健康状态">巡检全网健康状态</button>
-              <button type="button" class="ac-welcome-chip" data-quick-prompt="检查近 24 小时 WAF 拦截与反代异常">排查 24h 安全与反代异常</button>
-              <button type="button" class="ac-welcome-chip" data-quick-prompt="汇总最近待办与可优化的基础设施项">汇总待办与优化建议</button>
-            </div>
-          </div>`
-        : inDm
-          ? `<div class="ac-welcome-card">
-              ${renderRoleAvatar(dmRole, 'xl')}
-              <div class="ac-welcome-title">${esc(dmRole?.name || '角色')}</div>
-              ${dmRole?.roleDesc || dmRole?.desc ? `<div class="ac-welcome-sub">${esc(dmRole.roleDesc || dmRole.desc)}</div>` : ''}
-              <div class="ac-welcome-chips">
-                <button type="button" class="ac-welcome-chip" data-quick-prompt="先介绍一下你当前擅长的任务范围">查看擅长领域</button>
-                <button type="button" class="ac-welcome-chip" data-quick-prompt="帮我执行一次当前领域的快速健康检查">快速健康检查</button>
-                <button type="button" class="ac-welcome-chip" data-quick-prompt="帮我拆解一个待办计划并给出执行步骤">拆解执行计划</button>
+      : (() => {
+          const fmtTagList = (items, { limit = 6, cls = '', prefix = '' } = {}) => {
+            if (!items.length) return '';
+            const shown = items.slice(0, limit);
+            const rest = items.length - shown.length;
+            return `<div class="ac-welcome-tags">${shown
+              .map((it) => `<span class="ac-welcome-tag ${cls}" title="${esc(it.title || it.label)}">${esc(prefix)}${esc(it.label)}</span>`)
+              .join('')}${rest > 0 ? `<span class="ac-welcome-tag is-more">+${rest}</span>` : ''}</div>`;
+          };
+          const getRoleMcps = (rid) =>
+            (Array.isArray(mcpData?.mcpServers) ? mcpData.mcpServers : []).filter(
+              (s) => s && s.enabled !== false && isRoleAllowedOnMcpServer(s, rid)
+            );
+
+          if (inSubagent) {
+            const subStateMeta = getSubagentStateMeta(room?.subagentState, room?.subagentSource, false);
+            const isAcpSub = room?.subagentSource === 'acp_observed';
+            const subEmptyTip =
+              subStateMeta.state === 'running'
+                ? '已派发任务，正在等待子代理输出首条执行日志…'
+                : isAcpSub
+                  ? '此子代理由底层 ACP 引擎自启（只读透视），可点击底部按钮转为原生子代理继续追问。'
+                  : '子代理当前待命，直接输入即可沿用已有记忆继续追问。';
+            return `<div class="ac-welcome-card is-subagent is-info">
+              <div class="ac-welcome-title">
+                <span class="ac-sub-welcome-ico">${AC_ICONS.gitBranch}</span>
+                <span>${esc(room?.name || '子代理')}</span>
+                <span class="ac-sub-src-badge ${isAcpSub ? 'is-acp' : 'is-native'}">${isAcpSub ? 'ACP 只读' : '原生'}</span>
               </div>
-            </div>`
-          : `<div class="ac-welcome-card is-channel">
-              <div class="ac-welcome-title">${renderHashLabel(room?.name || '频道', { extraCls: 'is-title' })}</div>
-              <div class="ac-welcome-sub">直接发送需求由群管家派发，或输入 @ 点名协同角色</div>
+              <div class="ac-welcome-sub">${esc(subEmptyTip)}</div>
+              ${
+                room?.subagentSummary
+                  ? `<div class="ac-welcome-meta"><div class="ac-welcome-row"><span class="ac-welcome-lbl">任务摘要</span><div class="ac-welcome-val">${esc(room.subagentSummary)}</div></div></div>`
+                  : ''
+              }
             </div>`;
+          }
+
+          if (inAssistant) {
+            const chiefObj = rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' };
+            const chiefSkills = getRoleBoundSkills(chiefObj.id);
+            const chiefMcps = getRoleMcps(chiefObj.id);
+            const specialistRoles = roles.filter((r) => r && r.enabled !== false && r.id !== chiefObj.id);
+            const modelPill = renderRoleModelPillHtml(chiefObj, { compact: true });
+            return `<div class="ac-welcome-card is-info">
+              <div class="ac-welcome-head">
+                ${renderRoleAvatar(chiefObj, 'xl')}
+                <div class="ac-welcome-head-text">
+                  <div class="ac-welcome-title-row">
+                    <span class="ac-welcome-title">主助理 · ${esc(chiefObj.name || '小黑')}</span>
+                    ${modelPill}
+                  </div>
+                  <div class="ac-welcome-sub">个人与家庭中枢总管 · 跨角色任务派发、长期关注与日常跟进</div>
+                </div>
+              </div>
+              <div class="ac-welcome-meta">
+                ${
+                  specialistRoles.length
+                    ? `<div class="ac-welcome-row">
+                        <span class="ac-welcome-lbl">可调度角色 (${specialistRoles.length})</span>
+                        ${fmtTagList(
+                          specialistRoles.map((r) => ({ label: r.name, title: r.roleDesc || r.desc || r.name })),
+                          { limit: 8 }
+                        )}
+                      </div>`
+                    : ''
+                }
+                ${
+                  chiefSkills.length
+                    ? `<div class="ac-welcome-row">
+                        <span class="ac-welcome-lbl">已装配技能 (${chiefSkills.length})</span>
+                        ${fmtTagList(
+                          chiefSkills.map((sk) => ({
+                            label: sk.command ? `${sk.name} (${sk.command})` : sk.name,
+                            title: sk.description || sk.name,
+                          })),
+                          { limit: 6, cls: 'is-skill' }
+                        )}
+                      </div>`
+                    : ''
+                }
+                ${
+                  chiefMcps.length
+                    ? `<div class="ac-welcome-row">
+                        <span class="ac-welcome-lbl">已挂载服务 (${chiefMcps.length})</span>
+                        ${fmtTagList(
+                          chiefMcps.map((s) => ({ label: s.name || s.id, title: s.description || s.name || s.id })),
+                          { limit: 6, cls: 'is-mcp' }
+                        )}
+                      </div>`
+                    : ''
+                }
+                <div class="ac-welcome-row">
+                  <span class="ac-welcome-lbl">主动感知范围</span>
+                  <div class="ac-welcome-val">基础设施巡检 · Gmail 邮件 · 随手记 · 家庭账本 · 长期关注与待跟进</div>
+                </div>
+              </div>
+              <div class="ac-welcome-tip">直接下达任务或输入 @ 点名协同角色 · 右侧「关注」可随时增删长期关注事项</div>
+            </div>`;
+          }
+
+          if (inDm) {
+            const rid = dmRole?.id || '';
+            const boundSkills = rid ? getRoleBoundSkills(rid) : [];
+            const boundMcps = rid ? getRoleMcps(rid) : [];
+            const keywords = Array.isArray(dmRole?.keywords) ? dmRole.keywords.filter(Boolean) : [];
+            const roleDesc = String(dmRole?.roleDesc || dmRole?.desc || '').trim();
+            const rawDef = String(dmRole?.definition || dmRole?.systemPrompt || '').replace(/\s+/g, ' ').trim();
+            const briefDef = rawDef && rawDef !== roleDesc ? (rawDef.length > 110 ? `${rawDef.slice(0, 110)}…` : rawDef) : '';
+            const modelPill = dmRole ? renderRoleModelPillHtml(dmRole, { compact: true }) : '';
+            return `<div class="ac-welcome-card is-info">
+              <div class="ac-welcome-head">
+                ${renderRoleAvatar(dmRole, 'xl')}
+                <div class="ac-welcome-head-text">
+                  <div class="ac-welcome-title-row">
+                    <span class="ac-welcome-title">${esc(dmRole?.name || '角色')}</span>
+                    ${rid ? `<span class="ac-welcome-handle mono">@${esc(rid)}</span>` : ''}
+                    ${modelPill}
+                  </div>
+                  ${roleDesc ? `<div class="ac-welcome-sub">${esc(roleDesc)}</div>` : ''}
+                </div>
+              </div>
+              <div class="ac-welcome-meta">
+                ${
+                  briefDef
+                    ? `<div class="ac-welcome-row">
+                        <span class="ac-welcome-lbl">工作边界</span>
+                        <div class="ac-welcome-val">${esc(briefDef)}</div>
+                      </div>`
+                    : ''
+                }
+                <div class="ac-welcome-row">
+                  <span class="ac-welcome-lbl">已装配技能 (${boundSkills.length})</span>
+                  ${
+                    boundSkills.length
+                      ? fmtTagList(
+                          boundSkills.map((sk) => ({
+                            label: sk.command ? `${sk.name} (${sk.command})` : sk.name,
+                            title: sk.description || sk.name,
+                          })),
+                          { limit: 6, cls: 'is-skill' }
+                        )
+                      : '<div class="ac-welcome-val is-muted">通用能力 · 输入 / 可调用全局指令</div>'
+                  }
+                </div>
+                ${
+                  keywords.length
+                    ? `<div class="ac-welcome-row">
+                        <span class="ac-welcome-lbl">擅长方向</span>
+                        ${fmtTagList(
+                          keywords.map((k) => ({ label: k })),
+                          { limit: 6, prefix: '#' }
+                        )}
+                      </div>`
+                    : ''
+                }
+                ${
+                  boundMcps.length
+                    ? `<div class="ac-welcome-row">
+                        <span class="ac-welcome-lbl">可用 MCP (${boundMcps.length})</span>
+                        ${fmtTagList(
+                          boundMcps.map((s) => ({ label: s.name || s.id, title: s.description || s.name || s.id })),
+                          { limit: 6, cls: 'is-mcp' }
+                        )}
+                      </div>`
+                    : ''
+                }
+              </div>
+              <div class="ac-welcome-tip">已启用专属长期记忆 · 直接发需求、粘贴截图或输入 / 唤起技能</div>
+            </div>`;
+          }
+
+          return `<div class="ac-welcome-card is-channel is-info">
+            <div class="ac-welcome-title">${renderHashLabel(room?.name || '频道', { extraCls: 'is-title' })}</div>
+            <div class="ac-welcome-sub">直接发送需求由群管家派发，或输入 @ 点名协同角色</div>
+            ${
+              roomMembers.length
+                ? `<div class="ac-welcome-meta">
+                    <div class="ac-welcome-row">
+                      <span class="ac-welcome-lbl">频道成员 (${roomMembers.length})</span>
+                      ${fmtTagList(
+                        roomMembers.map((m) => ({ label: m.name, title: m.roleDesc || m.desc || m.name })),
+                        { limit: 10, prefix: '@' }
+                      )}
+                    </div>
+                  </div>`
+                : ''
+            }
+          </div>`;
+        })();
 
     const activityBannerHtml = activeSubagents.length
       ? `
@@ -12100,12 +13530,90 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
+    const renderSubagentBreadcrumbHtml = () => {
+      if (!inSubagent || !room) return '';
+      const pRoom = parentRoom;
+      const parentTitle = pRoom ? getSessionDisplayTitle(pRoom) : '父会话';
+      const isAcp = room.subagentSource === 'acp_observed';
+      const meta = getSubagentStateMeta(room.subagentState, room.subagentSource, false);
+      const isRunning = meta.state === 'running';
+      const parentId = room.parentRoomId || activeSubagentParentId || '';
+      const siblings = parentId ? getSubagentsForParent(parentId) : [];
+      const sibIdx = siblings.findIndex((s) => s.id === room.id);
+      const hasSiblings = siblings.length > 1 && sibIdx >= 0;
+      const prevSib = hasSiblings ? siblings[(sibIdx - 1 + siblings.length) % siblings.length] : null;
+      const nextSib = hasSiblings ? siblings[(sibIdx + 1) % siblings.length] : null;
+      const lastCompletedMsg = [...messages]
+        .reverse()
+        .find((m) => m && m.senderType === 'agent' && m.status === 'completed' && String(m.content || '').trim());
+      const hasCompletedReply = Boolean(lastCompletedMsg);
+      const alreadySynced = Boolean(
+        lastCompletedMsg && syncedSubagentKeys.has(`${room.id}:${lastCompletedMsg.id}`)
+      );
+      const isBusy = subagentActionBusyId === room.id;
+
+      return `
+        <div class="ac-sub-breadcrumb" id="acSubagentBreadcrumb">
+          <div class="ac-sub-bc-left">
+            <button type="button" class="ac-sub-bc-back" id="acBtnSubagentBack" title="返回父会话「${esc(parentTitle)}」(Esc)">
+              ${AC_ICONS.arrowLeft}
+              <span class="ac-sub-bc-back-txt">返回「${esc(parentTitle)}」</span>
+            </button>
+            <span class="ac-sub-bc-sep" aria-hidden="true">/</span>
+            <span class="ac-sub-bc-ico" aria-hidden="true">${AC_ICONS.gitBranch}</span>
+            <span class="ac-sub-bc-name" title="${esc(room.name || '子代理')}">${esc(room.name || '子代理')}</span>
+            <span class="ac-sub-src-badge ${isAcp ? 'is-acp' : 'is-native'}">${isAcp ? 'ACP 只读' : '原生'}</span>
+            ${
+              Number(room.reuseCount || 0) > 0
+                ? `<span class="ac-sub-reuse-pill mono">复用 ×${room.reuseCount}</span>`
+                : ''
+            }
+            <span class="ac-sub-state-pill ${meta.cls}">
+              ${isRunning ? '<span class="ac-t3-dot is-running" aria-hidden="true"></span>' : ''}
+              <span>${esc(meta.label)}</span>
+            </span>
+            ${
+              hasSiblings
+                ? `
+              <div class="ac-sub-bc-siblings" role="group" aria-label="切换同会话子代理">
+                <button type="button" class="ac-sub-bc-sib-btn" data-enter-subagent="${esc(prevSib.id)}" title="上一个：${esc(prevSib.name || '子代理')}">‹</button>
+                <span class="ac-sub-bc-sib-idx mono">${sibIdx + 1}/${siblings.length}</span>
+                <button type="button" class="ac-sub-bc-sib-btn" data-enter-subagent="${esc(nextSib.id)}" title="下一个：${esc(nextSib.name || '子代理')}">›</button>
+              </div>
+            `
+                : ''
+            }
+          </div>
+          <div class="ac-sub-bc-right">
+            ${
+              isRunning
+                ? `<button type="button" class="ac-btn danger sm" id="acBtnSubStop" data-stop-subagent="${esc(room.id)}" ${isBusy ? 'disabled' : ''}>${AC_ICONS.stopSquare}<span>停止</span></button>`
+                : ''
+            }
+            ${
+              !isAcp && !isRunning && hasCompletedReply
+                ? `<button type="button" class="ac-btn ${alreadySynced ? 'subtle' : 'primary'} sm" id="acBtnSubSyncParent" data-sync-subagent="${esc(room.id)}" ${isBusy ? 'disabled' : ''}>${alreadySynced ? `${AC_ICONS.check}<span>已同步</span>` : `${AC_ICONS.reply}<span>同步结论回父会话</span>`}</button>`
+                : ''
+            }
+            ${
+              !isAcp
+                ? `<button type="button" class="ac-btn subtle sm" id="acBtnSubNewSibling" title="在父会话下新开一个独立子代理">${AC_ICONS.plus}<span>新开独立子代理</span></button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    };
+
+    const subagentBreadcrumbHtml = renderSubagentBreadcrumbHtml();
+
     if (stagePartsOnly) {
       return {
         streamInnerHtml,
         subagentBarHtml,
         activityBannerHtml,
         stageCtxStripHtml,
+        subagentBreadcrumbHtml,
       };
     }
 
@@ -12149,7 +13657,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         : '';
 
     const sessionRailToggleBtnHtml =
-      inAssistant || inDm
+      inAssistant || inDm || inSubagent
         ? `
           <button
             type="button"
@@ -12161,7 +13669,28 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         `
         : '';
 
-    const stageHeadHtml = inAssistant
+    const stageHeadHtml = inSubagent
+      ? `
+        <div class="ac-pane-head ac-stage-head is-subagent">
+          <div class="ac-stage-head-left">
+            ${sessionRailToggleBtnHtml}
+            ${renderRoleAvatar(subRole || { id: 'researcher', name: room?.name || '子代理' }, '')}
+            <div class="ac-pane-title">
+              <span class="ac-stage-role-lbl">${esc(room?.name || '子代理')}</span>
+              ${
+                room?.modelOverride
+                  ? `<span class="ac-msg-model mono">${esc(shortModelName(room.modelOverride))}</span>`
+                  : renderRoleModelPillHtml(subRole)
+              }
+            </div>
+          </div>
+          <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
+          <div class="ac-stage-head-actions">
+            ${renderStageRightToolsHtml()}
+          </div>
+        </div>
+      `
+      : inAssistant
       ? `
         <div class="ac-pane-head ac-stage-head is-assistant">
           <div class="ac-stage-head-left">
@@ -12253,7 +13782,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     roomSwapAnimPending = false;
     rightPaneAnimPending = false;
 
-    const showSessionRail = Boolean(inAssistant || inDm);
+    const showSessionRail = Boolean(inAssistant || inDm || inSubagent);
+    const sessionRailOwnerLabel = inAssistant || parentInAssistant ? '小黑' : `${dmRole?.name || '角色'}`;
     const sessionRailHtml = showSessionRail
       ? `
         <aside
@@ -12263,7 +13793,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           aria-hidden="${sessionRailCollapsed ? 'true' : 'false'}"
         >
           <div class="ac-pane-head ac-session-rail-head">
-            <span class="ac-session-rail-title">${esc(inAssistant ? '小黑' : `${dmRole?.name || '角色'}`)}<small>会话</small></span>
+            <span class="ac-session-rail-title">${esc(sessionRailOwnerLabel)}<small>会话</small></span>
             <div class="ac-session-rail-head-acts">
               <button
                 type="button"
@@ -12290,11 +13820,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
+    const isSubagentAcpReadonly = Boolean(inSubagent && room?.subagentSource === 'acp_observed');
+    const isSubagentRunning = Boolean(inSubagent && room?.subagentState === 'running');
+
     return `
       <div class="ac-workbench ac-workbench-2col ${showSessionRail ? 'has-session-rail' : ''} ${showSessionRail && sessionRailCollapsed ? 'is-session-rail-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed is-right-collapsed' : ''}">
         ${sessionRailHtml}
         <!-- Main Conversation Stage -->
-        <section class="ac-pane ac-pane-chat">
+        <section class="ac-pane ac-pane-chat ${inSubagent ? 'is-subagent-stage' : ''}">
+          <div id="acSubagentBreadcrumbSlot">${subagentBreadcrumbHtml}</div>
           ${stageHeadHtml}
 
           ${
@@ -12345,46 +13879,73 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
             <div id="acQuoteSlot">${renderQuoteBarHtml()}</div>
 
-            <div class="ac-composer-box">
+            <div class="ac-composer-box ${isSubagentAcpReadonly ? 'is-readonly' : ''} ${isSubagentRunning ? 'is-sub-running' : ''}">
+              ${
+                isSubagentAcpReadonly
+                  ? `
+                <div class="ac-sub-readonly-composer">
+                  <div class="ac-sub-readonly-info">
+                    <span class="ac-sub-src-badge is-acp">ACP 只读</span>
+                    <span>此子代理由底层 ACP 引擎自启（只读透视），点击右侧按钮可带摘要转为原生子代理继续追问</span>
+                  </div>
+                  <button type="button" class="ac-btn primary sm" id="acBtnConvertAcpNative" data-convert-subagent="${esc(room.id)}" ${subagentActionBusyId === room.id ? 'disabled' : ''}>
+                    ${AC_ICONS.gitBranch}<span>${subagentActionBusyId === room.id ? '转换中…' : '转原生子代理继续'}</span>
+                  </button>
+                </div>
+              `
+                  : `
               <div id="acComposerAttachSlot">${renderComposerAttachTrayHtml()}</div>
               <div
-                class="ac-textarea ac-rich-composer"
+                class="ac-textarea ac-rich-composer ${isSubagentRunning ? 'is-disabled' : ''}"
                 id="acComposer"
-                contenteditable="true"
+                contenteditable="${isSubagentRunning ? 'false' : 'true'}"
                 role="textbox"
                 aria-multiline="true"
+                aria-disabled="${isSubagentRunning ? 'true' : 'false'}"
                 spellcheck="false"
                 data-placeholder="${
-                  inAssistant
-                    ? '向小黑发问，输入 / 使用内置指令或技能，支持粘贴截图、拖拽文件…'
-                    : inDm
-                      ? `与 ${esc(dmRole?.name || '角色')} 对话，输入 / 使用指令，支持粘贴截图或拖拽文件…`
-                      : '输入需求，@ 点名角色、/ 调用指令与技能，支持粘贴截图或拖拽文件…'
+                  inSubagent
+                    ? isSubagentRunning
+                      ? `「${esc(room?.name || '子代理')}」正在运行中，等待完成或点击上方停止后可继续追问…`
+                      : `继续向「${esc(room?.name || '子代理')}」追问（保留已有上下文）…`
+                    : inAssistant
+                      ? '向小黑发问，输入 / 使用内置指令或技能，支持粘贴截图、拖拽文件…'
+                      : inDm
+                        ? `与 ${esc(dmRole?.name || '角色')} 对话，输入 / 使用指令，支持粘贴截图或拖拽文件…`
+                        : '输入需求，@ 点名角色、/ 调用指令与技能，支持粘贴截图或拖拽文件…'
                 }"
               >${composerHtml}</div>
               <div class="ac-composer-foot">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="ac-btn subtle sm" id="acBtnAttach" ${chatUploading ? 'disabled' : ''} title="上传图片或文件（支持拖拽和 Ctrl+V 粘贴截图）">${AC_ICONS.paperclip}<span>${chatUploading ? '上传中…' : '附件'}</span></button>
+                  <button type="button" class="ac-btn subtle sm" id="acBtnAttach" ${chatUploading || isSubagentRunning ? 'disabled' : ''} title="上传图片或文件（支持拖拽和 Ctrl+V 粘贴截图）">${AC_ICONS.paperclip}<span>${chatUploading ? '上传中…' : '附件'}</span></button>
                   <input type="file" id="acFileInput" multiple hidden />
                   ${
-                    inAssistant
+                    inSubagent
                       ? `
-                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" ${isSubagentRunning ? 'disabled' : ''} title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
-                      : inDm
+                      : inAssistant
                         ? `
                     <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
+                    <button type="button" class="ac-btn subtle sm ac-btn-subagent-trigger" id="acBtnDispatchSubagent" title="派发或复用独立子代理处理子任务 (/subagent)">${AC_ICONS.gitBranch}<span>派发子代理</span></button>
                   `
-                        : `
+                        : inDm
+                          ? `
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
+                    <button type="button" class="ac-btn subtle sm ac-btn-subagent-trigger" id="acBtnDispatchSubagent" title="派发或复用独立子代理处理子任务 (/subagent)">${AC_ICONS.gitBranch}<span>派发子代理</span></button>
+                  `
+                          : `
                     <button type="button" class="ac-btn subtle sm" id="acBtnAt">${AC_ICONS.atSign}<span>点名角色</span></button>
                     <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                   }
                 </div>
-                <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending ? 'disabled' : ''}>
-                  <span>${sending ? '派发中…' : '发送'}</span>${sending ? '' : AC_ICONS.send}
+                <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending || isSubagentRunning ? 'disabled' : ''}>
+                  <span>${sending ? '派发中…' : isSubagentRunning ? '运行中…' : inSubagent ? '追问' : '发送'}</span>${sending || isSubagentRunning ? '' : AC_ICONS.send}
                 </button>
               </div>
+              `
+              }
             </div>
           </div>
         </section>
@@ -12392,16 +13953,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <!-- Right: Persistent Collapsible Room-Differentiated Inspector (Never Unmounted, Smooth Grid Slide!) -->
         <aside class="ac-pane ac-pane-right ac-right" aria-hidden="${inspectorCollapsed ? 'true' : 'false'}">
           <div class="ac-pane-head" style="padding:8px 9px;">
-            <div class="ac-seg ac-right-tabs ac-right-4tabs ac-right-tabs-4" style="width:100%;">
+            <div class="ac-seg ac-right-tabs ac-right-4tabs ${inDm || inSubagent ? 'ac-right-tabs-3' : 'ac-right-tabs-4'}" style="width:100%;">
               ${
-                inAssistant || inDm
+                inAssistant
                   ? `
-              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">记忆${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">关注${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
             `
-                  : `
+                  : inDm || inSubagent
+                    ? `
+              <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
+            `
+                    : `
               <button type="button" class="ac-seg-btn ${rightTab === 'members' ? 'active' : ''}" data-rt="members" data-right-tab="members">角色(${roomMembers.length})</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
@@ -14880,7 +16447,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-engine-pref-row">
               <div class="ac-engine-pref-info">
                 <div class="ac-engine-pref-name">超时自动开新话题</div>
-                <div class="ac-engine-pref-desc">超过设定时间没有发言，系统自动插入一条话题分割线，新问题不再受旧历史干扰。</div>
+                <div class="ac-engine-pref-desc">仅对群聊频道生效；超过设定时间没有发言，系统自动插入一条话题分割线（「主助理 · 小黑」已采用 Dot 连续模式，改由主动助理按天自动折叠超期消息）。</div>
               </div>
               <div class="ac-engine-pref-ctrl">
                 <input type="hidden" id="acCfgIdleMin" value="${esc(String(idleMin))}" />
@@ -16531,6 +18098,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (builtinCmd) {
       const curRaw = comp ? serializeRichComposer(comp).text : composerText;
       const isOnlySlashToken = !curRaw || /^\/[^\s/]*$/.test(curRaw.trim());
+      if (builtinCmd.command === '/subagent') {
+        if (isOnlySlashToken) {
+          clearComposerInPlace();
+          openSubagentDispatchModal();
+        } else if (comp) {
+          comp.textContent = '/subagent ';
+          syncRichComposerState(comp);
+          focusRichComposerEnd(comp);
+        }
+        return;
+      }
       if (builtinCmd.command === '/btw') {
         if (isOnlySlashToken) {
           clearComposerInPlace();
@@ -16757,7 +18335,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const key = tabBtn.getAttribute('data-right-tab');
       tabBtn.classList.toggle('active', key === rightTab);
       if (key === 'brain') {
-        tabBtn.textContent = `记忆${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}`;
+        tabBtn.textContent = `关注${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}`;
       } else if (key === 'tasks') {
         tabBtn.textContent = `任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}`;
       } else if (key === 'artifacts') {
@@ -16770,13 +18348,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     // If Brain tab is already mounted in rightBody and animate=false (background poll), keep it undisturbed!
-    const roomKindForKeep = getRoomTypeForInspector(curRoom);
-    const { roleId: curBrainRoleId, roleName: curBrainRoleName } = resolveBrainRoleForRoom(curRoom);
-    if ((roomKindForKeep === 'assistant' || roomKindForKeep === 'dm') && rightTab === 'brain' && !animate && rightBody.querySelector('#acBrainPaneHost') && brainPaneHandle) {
-      if (brainPaneRoleId !== curBrainRoleId) {
-        brainPaneRoleId = curBrainRoleId;
-        brainPaneHandle.setRole?.({ roleId: curBrainRoleId, roleName: curBrainRoleName });
-      }
+    if (inAsst && rightTab === 'brain' && !animate && rightBody.querySelector('#acBrainPaneHost') && brainPaneHandle) {
       return true;
     }
 
@@ -16808,8 +18380,67 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return true;
   }
 
+  function bindSubagentDelegationEvents(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-enter-subagent]').forEach((btn) => {
+      if (btn.dataset.subEnterBound) return;
+      btn.dataset.subEnterBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-enter-subagent') || '';
+        if (subId) enterSubagentView(subId, { focusComposer: false });
+      });
+    });
+    scopeEl.querySelectorAll('[data-reuse-subagent]').forEach((btn) => {
+      if (btn.dataset.subReuseBound) return;
+      btn.dataset.subReuseBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-reuse-subagent') || '';
+        if (subId) enterSubagentView(subId, { focusComposer: true });
+      });
+    });
+    scopeEl.querySelectorAll('[data-stop-subagent]').forEach((btn) => {
+      if (btn.dataset.subStopBound) return;
+      btn.dataset.subStopBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-stop-subagent') || '';
+        if (subId) handleStopSubagent(subId);
+      });
+    });
+  }
+
+  function bindSubagentBreadcrumbEvents(scopeEl) {
+    if (!scopeEl) return;
+    const backBtn = scopeEl.querySelector('#acBtnSubagentBack');
+    if (backBtn && !backBtn.dataset.subBackBound) {
+      backBtn.dataset.subBackBound = '1';
+      backBtn.addEventListener('click', () => returnToParentRoom());
+    }
+    const syncBtn = scopeEl.querySelector('#acBtnSubSyncParent');
+    if (syncBtn && !syncBtn.dataset.subSyncBound) {
+      syncBtn.dataset.subSyncBound = '1';
+      syncBtn.addEventListener('click', () => {
+        const sid = syncBtn.getAttribute('data-sync-subagent') || activeRoomId;
+        if (sid) handleSyncSubagentToParent(sid);
+      });
+    }
+    const newSibBtn = scopeEl.querySelector('#acBtnSubNewSibling');
+    if (newSibBtn && !newSibBtn.dataset.subNewSibBound) {
+      newSibBtn.dataset.subNewSibBound = '1';
+      newSibBtn.addEventListener('click', () => {
+        const curRm = activeRoom();
+        const pid = (isSubagentRoom(curRm) ? curRm.parentRoomId : '') || activeSubagentParentId || '';
+        openSubagentDispatchModal({ defaultForceNew: true, parentRoomId: pid, enterAfterDispatch: true });
+      });
+    }
+    bindSubagentDelegationEvents(scopeEl);
+  }
+
   function bindStreamEvents(streamEl) {
     if (!streamEl) return;
+    bindSubagentDelegationEvents(streamEl);
 
     streamEl.querySelectorAll('[data-toggle-trace]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -17092,7 +18723,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       streamEl.scrollTop = streamEl.scrollHeight;
     }
 
-    // 2. Update subagent bar, activity banner, and stage header context radar strip in-place
+    // 2. Update subagent breadcrumb, subagent bar, activity banner, and stage header context radar strip in-place
+    const bcSlot = hostEl.querySelector('#acSubagentBreadcrumbSlot');
+    if (bcSlot && typeof parts.subagentBreadcrumbHtml === 'string' && bcSlot.innerHTML !== parts.subagentBreadcrumbHtml) {
+      bcSlot.innerHTML = parts.subagentBreadcrumbHtml;
+      bindSubagentBreadcrumbEvents(bcSlot);
+    }
+
     const subSlot = hostEl.querySelector('#acSubagentSlot');
     if (subSlot && subSlot.innerHTML !== parts.subagentBarHtml) {
       subSlot.innerHTML = parts.subagentBarHtml;
@@ -17301,7 +18938,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnOpenMcpConnectDrawer')?.addEventListener('click', openMcpConnectDrawer);
 
     hostEl.querySelectorAll('[data-quick-prompt]').forEach((btn) => {
-      if (btn.closest('#acStream')) return;
+      if (btn.dataset.qpBound) return;
+      btn.dataset.qpBound = '1';
       btn.addEventListener('click', () => {
         const promptText = btn.getAttribute('data-quick-prompt') || '';
         const comp = hostEl.querySelector('#acComposer');
@@ -18709,11 +20347,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const sessionRailBodyEl = hostEl.querySelector('#acSessionRailBody');
     if (sessionRailBodyEl) {
       bindSessionPopoverEvents(sessionRailBodyEl);
-      const curGroupId = getRoomSessionGroupId(activeRoom());
+      const curGroupId = getRoomSessionGroupId(getEffectiveParentRoom(activeRoom()) || activeRoom());
       if (curGroupId && sessionPopData.groupId !== curGroupId && !sessionPopLoading) {
         fetchSessionsForCurrentGroup({ silent: true });
       }
     }
+
+    bindSubagentBreadcrumbEvents(hostEl.querySelector('#acSubagentBreadcrumbSlot'));
+    bindSubagentDelegationEvents(hostEl.querySelector('#acStream'));
+
+    hostEl.querySelector('#acBtnDispatchSubagent')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSubagentDispatchModal();
+    });
+
+    hostEl.querySelector('#acBtnConvertAcpNative')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const btn = e.currentTarget;
+      const subId = btn?.getAttribute?.('data-convert-subagent') || activeRoomId;
+      if (subId) handleConvertAcpToNative(subId);
+    });
 
     if (sessionPopOpen) {
       bindSessionPopoverEvents(hostEl.querySelector('#acSessionPop'));
@@ -19377,6 +21030,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (ctxPopoverOpen) {
         ctxPopoverOpen = false;
         hostEl.querySelector('#acCtxPopover')?.classList.remove('open');
+        return;
+      }
+      if (mentionOpen || skillMenuOpen) {
+        mentionOpen = false;
+        skillMenuOpen = false;
+        hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+        hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+        return;
+      }
+      const actEl = document.activeElement;
+      const isEditingInput = Boolean(
+        actEl &&
+          (actEl.tagName === 'INPUT' ||
+            actEl.tagName === 'TEXTAREA' ||
+            actEl.tagName === 'SELECT' ||
+            actEl.isContentEditable)
+      );
+      if (
+        !isEditingInput &&
+        !document.getElementById('activeModalBackdrop') &&
+        pageMode === 'chat' &&
+        isSubagentRoom(activeRoom())
+      ) {
+        e.preventDefault();
+        returnToParentRoom();
       }
     }
   };
@@ -19559,24 +21237,115 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return;
     }
 
+    if (
+      ev.type === 'subagent_updated' ||
+      ev.type === 'subagent_created' ||
+      ev.type === 'subagent_done'
+    ) {
+      const parentId = String(ev.parentRoomId || ev.subagent?.parentRoomId || '').trim();
+      const subId = String(ev.subagentId || ev.subagent?.id || '').trim();
+      const action = String(ev.action || '').trim().toLowerCase();
+
+      if (action === 'deleted' && subId) {
+        removeSubagentRoom(subId, parentId);
+        if (activeRoomId === subId) {
+          toast('该子代理已被移除，已返回父会话', 'info');
+          returnToParentRoom();
+          return;
+        }
+        refreshSessionRailDom();
+        if (parentId && activeRoomId === parentId) {
+          updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+          scheduleSseRoomRefetch();
+        }
+        return;
+      }
+
+      const prevSub = subId ? getSubagentById(subId) : null;
+      const prevState = prevSub?.subagentState || '';
+      let normSub = null;
+      if (ev.subagent && typeof ev.subagent === 'object') {
+        normSub = upsertSubagentRoom({
+          ...ev.subagent,
+          id: subId || ev.subagent.id,
+          parentRoomId: parentId || ev.subagent.parentRoomId,
+          kind: 'subagent',
+        });
+      } else if (subId && prevSub && action) {
+        const nextSt = ['running', 'standby', 'failed', 'cancelled', 'readonly'].includes(action)
+          ? action
+          : prevSub.subagentState;
+        normSub = upsertSubagentRoom({ ...prevSub, subagentState: nextSt });
+      }
+
+      const curState = normSub?.subagentState || action;
+      const isDoneTransition =
+        action === 'standby' ||
+        action === 'failed' ||
+        action === 'done' ||
+        action === 'completed' ||
+        (prevState === 'running' && (curState === 'standby' || curState === 'failed'));
+
+      if (isDoneTransition && subId && subId !== activeRoomId) {
+        unreadDoneSubagentIds.add(subId);
+        const dedupeKey = `${subId}:${curState}:${ev.at || ev.parentMessageId || Math.floor(Date.now() / 3000)}`;
+        if (!notifiedSubagentDoneKeys.has(dedupeKey)) {
+          notifiedSubagentDoneKeys.add(dedupeKey);
+          if (notifiedSubagentDoneKeys.size > 100) {
+            const firstKey = notifiedSubagentDoneKeys.values().next().value;
+            if (firstKey) notifiedSubagentDoneKeys.delete(firstKey);
+          }
+          if (normSub) {
+            showSessionDoneToast(normSub, curState === 'failed' ? 'failed' : 'completed');
+          }
+          playSoftCompletionChime(curState === 'failed');
+        }
+      }
+
+      refreshSessionRailDom();
+
+      if (parentId && activeRoomId === parentId) {
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: !userDetachedScroll });
+        scheduleSseRoomRefetch();
+      } else if (subId && activeRoomId === subId) {
+        const stateChanged = Boolean(prevState && curState && prevState !== curState);
+        if (stateChanged) {
+          render({ preserveFocus: true });
+        } else {
+          updateChatStageInPlace({ scrollBottom: false, stickIfNearBottom: !userDetachedScroll });
+        }
+        scheduleSseRoomRefetch();
+      }
+      return;
+    }
+
     if (ev.type === 'room_updated' && ev.action === 'deleted' && ev.roomId === activeRoomId) {
-      fetchBootstrap({ silent: true });
+      if (isSubagentRoom(activeRoom())) {
+        toast('该子代理已被移除，已返回父会话', 'info');
+        returnToParentRoom();
+      } else {
+        fetchBootstrap({ silent: true });
+      }
       return;
     }
 
     if (ev.type === 'message_created' && ev.roomId && (ev.status === 'running' || ev.status === 'queued')) {
-      runningAlertSessionIds.add(ev.roomId);
-      syncSessionPopoverInPlace();
+      if (!getSubagentById(ev.roomId)) {
+        runningAlertSessionIds.add(ev.roomId);
+        syncSessionPopoverInPlace();
+      }
     }
 
     if (ev.type === 'message_updated' && ev.roomId && (ev.status === 'completed' || ev.status === 'failed')) {
-      handleSessionCompletionSignal({
-        roomId: ev.roomId,
-        messageId: ev.messageId,
-        status: ev.status,
-      });
-      if (ev.roomId !== activeRoomId) {
-        fetchSessionsForCurrentGroup({ silent: true });
+      if (!getSubagentById(ev.roomId)) {
+        handleSessionCompletionSignal({
+          roomId: ev.roomId,
+          messageId: ev.messageId,
+          status: ev.status,
+        });
+        if (ev.roomId !== activeRoomId) {
+          fetchSessionsForCurrentGroup({ silent: true });
+        }
       }
     }
 

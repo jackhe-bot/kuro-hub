@@ -16,11 +16,12 @@ import {
   isSettingsHash,
   isAssistantRoom,
   isDmRoom,
+  isSubagentRoom,
   isSpawnedChannel,
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261205v9';
+} from './state.js?v=20261206v51';
 import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v12';
 import {
   esc,
@@ -46,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v48';
+} from './views/agent-chat.js?v=20261206v51';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -259,11 +260,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v48'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v48'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v48'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v48'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v48'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v51'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v50'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v50'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v50'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v50'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -382,7 +383,7 @@ function buildViewCtx() {
 
 function getEffectiveChannelsList(state = store.get()) {
   const raw = Array.isArray(state?.channelsList) ? state.channelsList : [];
-  return normalizeRoomsList(raw);
+  return normalizeRoomsList(raw).filter((r) => !isSubagentRoom(r));
 }
 
 async function refreshAiSummaryQuietly() {
@@ -404,7 +405,7 @@ async function refreshAiSummaryQuietly() {
         adRoles = bootRes.roles;
       }
       if (Array.isArray(bootRes.rooms)) {
-        rooms = normalizeRoomsList(bootRes.rooms);
+        rooms = normalizeRoomsList(bootRes.rooms).filter((r) => !isSubagentRoom(r));
       }
     }
 
@@ -595,7 +596,7 @@ function getSidebarSessionTitle(room, roleObj = null) {
 
 function getActiveAssistantSessions(state = store.get()) {
   return sortSidebarSessions(
-    getEffectiveChannelsList(state).filter((r) => isAssistantRoom(r) && !r.archived)
+    getEffectiveChannelsList(state).filter((r) => isAssistantRoom(r) && !isSubagentRoom(r) && !r.archived)
   );
 }
 
@@ -604,7 +605,7 @@ function getActiveDmSessionsForRole(roleId, state = store.get()) {
   if (!cleanId) return [];
   return sortSidebarSessions(
     getEffectiveChannelsList(state).filter((r) => {
-      if (!isDmRoom(r) || r.archived) return false;
+      if (!isDmRoom(r) || isSubagentRoom(r) || r.archived) return false;
       const dmRole = resolveDmRoleForRoom(r, state);
       return dmRole?.id === cleanId || r.sessionGroupId === `room-dm-${cleanId}` || r.id === `room-dm-${cleanId}`;
     })
@@ -915,7 +916,7 @@ function computeTotalUnreadCount(rooms = [], state = store.get()) {
   const activeId = state.activeChannelId || ASSISTANT_ROOM_ID;
   let total = 0;
   for (const r of Array.isArray(rooms) ? rooms : []) {
-    if (!r || r.archived) continue;
+    if (!r || r.archived || isSubagentRoom(r)) continue;
     if (isChatVisible && r.id === activeId) continue;
     total += Math.max(0, Number(r.unreadCount || 0));
   }
@@ -1083,7 +1084,7 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
 
 function renderSidebarChannelsInnerHtml(state = store.get()) {
   const allRooms = getEffectiveChannelsList(state);
-  const nonAssistant = allRooms.filter((r) => !isAssistantRoom(r));
+  const nonAssistant = allRooms.filter((r) => !isAssistantRoom(r) && !isSubagentRoom(r));
   const q = sidebarChannelQuery.trim().toLowerCase();
   const knownRoles =
     Array.isArray(state?.rolesList) && state.rolesList.length
@@ -3161,7 +3162,7 @@ function openCommandPalette() {
 
   const isDark = getTheme() === 'dark';
   const channelActions = getEffectiveChannelsList(state)
-    .filter((r) => !isAssistantRoom(r) && !r.archived)
+    .filter((r) => !isAssistantRoom(r) && !isSubagentRoom(r) && !r.archived)
     .map((r) => ({
       id: `ch:${r.id}`,
       title: `进入频道 #${r.name}`,
@@ -4634,6 +4635,9 @@ const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
   'message_deleted',
   'room_updated',
   'rooms_changed',
+  'subagent_updated',
+  'subagent_created',
+  'subagent_done',
   'todos_updated',
   'notifications_updated',
   'notification_created',
@@ -4903,16 +4907,18 @@ async function refreshUnreadRoomsSummary() {
     const prevList = getEffectiveChannelsList(latestState);
     const prevById = new Map(prevList.map((r) => [r.id, r]));
     const nextList = normalizeRoomsList(
-      rawList.map((rm) => {
-        const prev = prevById.get(rm.id) || {};
-        const rawUnread = Math.max(0, Number(rm.unreadCount || 0));
-        return {
-          ...prev,
-          ...rm,
-          unreadCount: isChatVisible && rm.id === activeId ? 0 : rawUnread,
-        };
-      })
-    );
+      rawList
+        .filter((rm) => rm && !isSubagentRoom(rm))
+        .map((rm) => {
+          const prev = prevById.get(rm.id) || {};
+          const rawUnread = Math.max(0, Number(rm.unreadCount || 0));
+          return {
+            ...prev,
+            ...rm,
+            unreadCount: isChatVisible && rm.id === activeId ? 0 : rawUnread,
+          };
+        })
+    ).filter((r) => !isSubagentRoom(r));
     store.set({ channelsList: nextList });
   } catch {
     // ignore background poll errors
