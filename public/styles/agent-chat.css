@@ -3254,7 +3254,7 @@ select.ac-input option {
 .sidebar-chat-core {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -3338,9 +3338,10 @@ select.ac-input option {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--ios-divider);
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider) 78%, transparent);
 }
 
 .sidebar-channels-head {
@@ -3348,40 +3349,44 @@ select.ac-input option {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 0 4px;
+  min-height: 22px;
+  padding: 0 6px;
   flex-shrink: 0;
 }
 
 .sidebar-channels-label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--text-muted);
-  text-transform: uppercase;
+  line-height: 1.25;
 }
 
 .sidebar-new-channel-btn {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--ios-outline-variant));
-  background: var(--accent-dim);
-  color: var(--accent-text);
-  font-size: 11px;
-  font-weight: 700;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
   cursor: pointer;
-  transition: all 140ms var(--ios-ease);
+  transition: background-color 140ms var(--ios-ease), color 140ms var(--ios-ease), border-color 140ms var(--ios-ease);
 }
 
 .sidebar-new-channel-btn:hover {
-  background: var(--accent);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
   border-color: transparent;
-  color: #fff;
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .sidebar-new-channel-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
 }
 
 .sidebar-channels-dynamic {
@@ -7962,7 +7967,7 @@ select.ac-input option {
 
 /* 1v1 DM Sidebar Group & Stage Header */
 .sidebar-ch-subhead.is-dm {
-  color: var(--teal-text);
+  color: var(--text-muted);
 }
 
 .sidebar-dm-row .sidebar-channel-main {
@@ -11247,13 +11252,15 @@ select.ac-input option {
 }
 
 @media (min-width: 961px) {
-  .app-shell:has(.ac-root-chat) {
+  .app-shell:has(.ac-root-chat),
+  .app-shell:has(.sidebar.is-chat-mode) {
     height: 100dvh;
     max-height: 100dvh;
     overflow: hidden;
   }
 
-  .app-shell:has(.ac-root-chat) .sidebar {
+  .app-shell:has(.ac-root-chat) .sidebar,
+  .app-shell:has(.sidebar.is-chat-mode) .sidebar {
     position: relative !important;
     inset: auto !important;
     top: 0 !important;
@@ -11262,19 +11269,32 @@ select.ac-input option {
     height: 100% !important;
   }
 
-  .app-shell:has(.ac-root-chat) .workspace-col {
+  .app-shell:has(.ac-root-chat) .workspace-col,
+  .app-shell:has(.sidebar.is-chat-mode) .workspace-col {
     height: 100%;
     min-height: 0;
     overflow: hidden;
   }
 
   .app-shell:has(.ac-root-chat) .topbar,
-  .app-shell:has(.ac-root-chat) #appTopbar {
+  .app-shell:has(.ac-root-chat) #appTopbar,
+  .app-shell:has(.sidebar.is-chat-mode) .topbar,
+  .app-shell:has(.sidebar.is-chat-mode) #appTopbar {
     position: relative !important;
     inset: auto !important;
     top: 0 !important;
     left: 0 !important;
     flex-shrink: 0;
+  }
+
+  .app-shell:has(.sidebar.is-chat-mode) .view-host {
+    flex: 1 1 0%;
+    min-height: 0;
+    max-width: none !important;
+    padding: 0 0 20px !important;
+    margin: 0 !important;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .view-host:has(.ac-root-chat) {
@@ -11283,7 +11303,7 @@ select.ac-input option {
     max-width: none !important;
     padding: 0 !important;
     margin: 0 !important;
-    overflow: hidden;
+    overflow: hidden !important;
   }
 
   .ac-root.ac-root-chat {
@@ -11697,70 +11717,85 @@ select.ac-input option {
  * Right Task Telemetry Bar
  * ============================================================================ */
 
-/* Hero Main Assistant Card (.chat-sb-hero-assistant) */
+/* Hero Main Assistant Card (.chat-sb-hero-assistant) — Quiet Liquid Glass Focal Card */
 .chat-sb-hero-assistant {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, #38bdf8 13%, var(--ios-surface)) 0%,
-    color-mix(in srgb, #6366f1 12%, var(--ios-surface)) 100%
-  );
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ios-divider) 86%, rgba(15, 23, 42, 0.06));
+  background: color-mix(in srgb, var(--ios-surface) 90%, #ffffff);
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 72%, transparent),
-    0 6px 18px -12px color-mix(in srgb, var(--accent) 36%, rgba(15, 23, 42, 0.2));
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 16px -10px rgba(15, 23, 42, 0.14);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
   transition:
-    transform 170ms var(--ios-ease),
-    border-color 170ms var(--ios-ease),
-    box-shadow 190ms var(--ios-ease),
-    background 190ms var(--ios-ease);
+    transform 160ms var(--ios-ease),
+    border-color 160ms var(--ios-ease),
+    box-shadow 180ms var(--ios-ease),
+    background-color 180ms var(--ios-ease);
 }
 
 [data-theme='dark'] .chat-sb-hero-assistant {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, #0ea5e9 18%, var(--ios-surface)) 0%,
-    color-mix(in srgb, #6366f1 18%, var(--ios-surface)) 100%
-  );
-  border-color: color-mix(in srgb, #38bdf8 30%, var(--ios-divider));
+  background: color-mix(in srgb, var(--ios-surface) 92%, rgba(255, 255, 255, 0.04));
+  border-color: rgba(255, 255, 255, 0.09);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 8px 22px -12px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 4px 16px -10px rgba(0, 0, 0, 0.52);
 }
 
 .chat-sb-hero-assistant:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--ios-divider));
+  background: var(--ios-surface);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 80%, transparent),
-    0 10px 24px -12px color-mix(in srgb, var(--accent) 46%, rgba(15, 23, 42, 0.22));
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 8px 18px -10px rgba(15, 23, 42, 0.16);
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant:hover {
+  background: color-mix(in srgb, var(--ios-surface) 85%, rgba(255, 255, 255, 0.07));
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 18px -10px rgba(0, 0, 0, 0.6);
 }
 
 .chat-sb-hero-assistant.active {
-  border-color: color-mix(in srgb, var(--accent) 68%, var(--indigo));
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--ios-divider));
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, #0ea5e9 20%, var(--ios-surface)) 0%,
-    color-mix(in srgb, #6366f1 20%, var(--ios-surface)) 100%
+    color-mix(in srgb, var(--accent) 7%, var(--ios-surface)) 0%,
+    var(--ios-surface) 100%
   );
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 82%, transparent),
-    0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent),
-    0 12px 26px -12px color-mix(in srgb, var(--accent) 50%, transparent);
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent),
+    0 6px 18px -10px color-mix(in srgb, var(--accent) 28%, rgba(15, 23, 42, 0.14));
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant.active {
+  border-color: color-mix(in srgb, var(--accent) 46%, rgba(255, 255, 255, 0.14));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 15%, var(--ios-surface)) 0%,
+    color-mix(in srgb, var(--ios-surface) 94%, rgba(255, 255, 255, 0.03)) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent),
+    0 8px 20px -10px rgba(0, 0, 0, 0.56);
 }
 
 .chat-hero-avatar-wrap {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -11769,34 +11804,39 @@ select.ac-input option {
 
 .chat-hero-avatar-wrap .ac-sq,
 .chat-hero-avatar-wrap .ac-sq.lg {
-  width: 36px !important;
-  height: 36px !important;
-  border-radius: 11px !important;
-  box-shadow: 0 4px 10px -4px rgba(15, 23, 42, 0.25);
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 9.5px !important;
+  box-shadow: 0 3px 8px -4px rgba(15, 23, 42, 0.22);
 }
 
 .chat-hero-online-dot {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 10px;
-  height: 10px;
+  right: -1.5px;
+  bottom: -1.5px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
   background: #10b981;
   border: 2px solid var(--ios-surface);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.65);
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.5);
 }
 
 .chat-hero-col {
   min-width: 0;
   flex: 1;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .chat-hero-title {
-  font-size: 13.5px;
-  font-weight: 760;
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 680;
   letter-spacing: -0.01em;
   color: var(--text-primary);
   white-space: nowrap;
@@ -11809,31 +11849,40 @@ select.ac-input option {
   align-items: center;
   justify-content: center;
   color: var(--accent);
-  opacity: 0.78;
+  opacity: 0.72;
   flex-shrink: 0;
   transition: transform 170ms var(--ios-ease), opacity 170ms var(--ios-ease);
 }
 
 .chat-sb-hero-assistant:hover .chat-hero-cue,
 .chat-sb-hero-assistant.active .chat-hero-cue {
-  opacity: 1;
-  transform: scale(1.1) rotate(8deg);
+  opacity: 0.95;
+  transform: scale(1.06);
+}
+
+/* 2-Column Compact Utility Grid (.chat-sb-quick-grid: 收件箱 | 定时任务) */
+.chat-sb-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
 }
 
 /* Lightweight Borderless Nav Item (.chat-sb-nav-item) — Clear Hierarchy Under Hero Card */
 .chat-sb-nav-item {
   width: 100%;
-  height: 33px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 9px;
   border-radius: 10px;
   border: 1px solid transparent;
-  background: transparent;
+  background: color-mix(in srgb, var(--text-primary) 3.6%, transparent);
   color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 580;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
+  min-width: 0;
   cursor: pointer;
   transition:
     background-color 140ms var(--ios-ease),
@@ -11841,14 +11890,30 @@ select.ac-input option {
     border-color 140ms var(--ios-ease);
 }
 
+[data-theme='dark'] .chat-sb-nav-item {
+  background: rgba(255, 255, 255, 0.045);
+}
+
 .chat-sb-nav-item:hover {
-  background: color-mix(in srgb, var(--ios-surface) 75%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 6.8%, transparent);
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .chat-sb-nav-item:hover {
+  background: rgba(255, 255, 255, 0.085);
   color: var(--text-primary);
 }
 
 .chat-sb-nav-item.active {
-  background: var(--accent-dim);
-  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-text);
+  font-weight: 640;
+}
+
+[data-theme='dark'] .chat-sb-nav-item.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   color: var(--accent-text);
 }
 
@@ -11856,10 +11921,15 @@ select.ac-input option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
-  opacity: 0.86;
+  opacity: 0.82;
+}
+
+.chat-sb-nav-item.active .chat-sb-nav-ic,
+.chat-sb-nav-item:hover .chat-sb-nav-ic {
+  opacity: 1;
 }
 
 .chat-sb-nav-label {
@@ -11871,29 +11941,85 @@ select.ac-input option {
   text-overflow: ellipsis;
 }
 
-/* Redesigned Sidebar Role DM List (Apple Liquid Glass Cards) */
+.chat-sb-quick-grid .nav-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4.5px;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+/* Collapsed Sidebar Support for Hero Card & Quick Grid */
+.app-shell.sidebar-collapsed .chat-sb-hero-assistant {
+  width: 44px;
+  height: 42px;
+  padding: 0;
+  margin-inline: auto;
+  justify-content: center;
+}
+
+.app-shell.sidebar-collapsed .chat-hero-col,
+.app-shell.sidebar-collapsed .chat-hero-cue,
+.app-shell.sidebar-collapsed .ac-sb-sess-count {
+  display: none !important;
+}
+
+.app-shell.sidebar-collapsed .chat-sb-quick-grid {
+  grid-template-columns: 1fr;
+  gap: 4px;
+  justify-items: center;
+}
+
+.app-shell.sidebar-collapsed .chat-sb-quick-grid .chat-sb-nav-item {
+  width: 42px;
+  height: 34px;
+  padding: 0;
+  justify-content: center;
+}
+
+.app-shell.sidebar-collapsed .chat-sb-quick-grid .chat-sb-nav-label,
+.app-shell.sidebar-collapsed .chat-sb-quick-grid .nav-badge {
+  display: none !important;
+}
+
+/* Unified Restrained Section Headers (频道 & 角色私聊 on equal visual hierarchy) */
+.sidebar-ch-group.is-dm-group {
+  margin-top: 4px;
+}
+
 .sidebar-ch-subhead.is-dm {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 4px 6px 4px;
-  color: var(--teal-text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-muted);
 }
 
 .sidebar-dm-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 17px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5.5px;
   border-radius: 999px;
   font-size: 10px;
-  font-weight: 680;
-  color: var(--teal-text);
-  background: color-mix(in srgb, var(--teal) 12%, var(--ios-surface-low));
-  border: 1px solid color-mix(in srgb, var(--teal) 24%, var(--ios-divider));
+  font-weight: 600;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
+  border: 1px solid transparent;
+}
+
+[data-theme='dark'] .sidebar-dm-count {
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.07);
+  border-color: transparent;
 }
 
 .sidebar-dm-role-list {
@@ -17454,28 +17580,57 @@ body.ac-pane-resizing-body * {
 }
 
 /* A. Left Rail Search Trigger & Multi-Session Count Badge */
+#acSidebarSearchBtn,
 .ac-sb-search-trigger {
   width: 100%;
   height: 32px;
-  padding: 0 10px;
-  margin-bottom: 6px;
-  border-radius: 10px;
-  border: 1px solid var(--ios-divider);
-  background: var(--ios-surface-low);
-  color: var(--text-secondary);
+  padding: 0 9px;
+  margin-bottom: 0;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 3.8%, transparent);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 150ms var(--ios-ease), border-color 150ms var(--ios-ease), color 150ms var(--ios-ease);
 }
 
+[data-theme='dark'] #acSidebarSearchBtn,
+[data-theme='dark'] .ac-sb-search-trigger {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+#acSidebarSearchBtn:hover,
 .ac-sb-search-trigger:hover {
-  background: var(--ios-surface);
-  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  border-color: color-mix(in srgb, var(--ios-divider) 90%, transparent);
+  color: var(--text-secondary);
+}
+
+[data-theme='dark'] #acSidebarSearchBtn:hover,
+[data-theme='dark'] .ac-sb-search-trigger:hover {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.12);
   color: var(--text-primary);
+}
+
+#acSidebarSearchBtn:focus-visible,
+.ac-sb-search-trigger:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--ios-surface);
+  color: var(--text-primary);
+}
+
+.ac-sb-search-trigger svg {
+  opacity: 0.68;
+  flex-shrink: 0;
 }
 
 .ac-sb-search-label {
@@ -17489,16 +17644,24 @@ body.ac-pane-resizing-body * {
 .ac-sb-search-kbd {
   font-family: var(--font-mono);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 550;
   padding: 1px 5px;
   border-radius: 5px;
-  border: 1px solid var(--ios-divider);
-  background: var(--ios-surface);
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
   color: var(--text-muted);
+  opacity: 0.82;
   flex-shrink: 0;
 }
 
+[data-theme='dark'] .ac-sb-search-kbd {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: transparent;
+}
+
 .app-shell.sidebar-collapsed .ac-sb-search-trigger {
+  width: 42px;
+  margin-inline: auto;
   justify-content: center;
   padding: 0;
 }
@@ -17511,15 +17674,37 @@ body.ac-pane-resizing-body * {
 .ac-sb-sess-count {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   width: fit-content;
-  margin-top: 2px;
-  padding: 0.5px 6px;
+  height: 19px;
+  margin-top: 0;
+  padding: 0 6.5px;
   border-radius: 999px;
   font-size: 10px;
-  font-weight: 650;
-  background: var(--accent-dim);
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
+  color: var(--text-secondary);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+
+.chat-sb-hero-assistant.active .ac-sb-sess-count {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent-text);
-  border: 1px solid var(--accent-border);
+  border-color: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+[data-theme='dark'] .ac-sb-sess-count {
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--text-secondary);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant.active .ac-sb-sess-count {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 /* B. Topbar Multi-Session Switcher & Archive Box */
@@ -25109,7 +25294,7 @@ body.ac-pane-resizing-body * {
 }
 
 .chat-sb-hero-assistant.is-running .chat-hero-avatar-wrap::after {
-  border-radius: 13px;
+  border-radius: 11.5px;
 }
 
 .sidebar-dm-role-row.is-running .sidebar-dm-role-dot,
@@ -25229,4 +25414,921 @@ body.ac-pane-resizing-body * {
 [data-theme='dark'] .sidebar-channel-row.is-running:not(.sidebar-dm-role-row) {
   background: rgba(59, 130, 246, 0.16);
   box-shadow: inset 3px 0 0 #60a5fa;
+}
+
+/* ============================================================================
+ * First-Class Inbox (收件箱) — Sidebar Entry, Stage Header, Triage Filter Bar & Empty State
+ * ============================================================================ */
+
+#navChatInbox.chat-sb-nav-item {
+  position: relative;
+}
+
+#navChatInbox.chat-sb-nav-item.has-unread:not(.active) {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+#navChatInbox.chat-sb-nav-item.has-urgent:not(.active) {
+  background: color-mix(in srgb, #ef4444 8%, transparent);
+}
+
+#navChatInbox .chat-sb-nav-ic {
+  color: inherit;
+}
+
+#navChatInbox.has-urgent:not(.active) .chat-sb-nav-ic {
+  color: #dc2626;
+}
+
+.chat-sb-inbox-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4.5px;
+  margin-left: auto;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+  color: #ffffff;
+  background: var(--accent, #2563eb);
+  box-shadow: 0 2px 6px -2px rgba(37, 99, 235, 0.4);
+}
+
+.chat-sb-inbox-badge.is-urgent {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  box-shadow: 0 2px 8px -2px rgba(220, 38, 38, 0.52);
+}
+
+/* Collapsed Sidebar Alignment for #navChatInbox (matches #navChatSchedules) */
+.app-shell.sidebar-collapsed #navChatInbox.chat-sb-nav-item {
+  width: 42px;
+  height: 36px;
+  padding: 0;
+  margin-inline: auto;
+  justify-content: center;
+}
+
+.app-shell.sidebar-collapsed #navChatInbox .chat-sb-nav-label {
+  display: none !important;
+}
+
+.app-shell.sidebar-collapsed #sidebarInboxBadge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  font-size: 0;
+  color: transparent;
+  overflow: hidden;
+  border: 1.5px solid var(--ios-bg, #ffffff);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.25);
+}
+
+.app-shell.sidebar-collapsed #sidebarInboxBadge.is-urgent {
+  box-shadow: 0 0 0 1.5px rgba(239, 68, 68, 0.32);
+}
+
+/* Inbox Dedicated Stage Header */
+.ac-stage-head.is-inbox {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 6%, var(--ios-surface)) 0%,
+    var(--ios-surface) 42%
+  );
+  border-bottom: 1px solid var(--ios-divider);
+}
+
+.ac-inbox-head-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  color: var(--accent-text, #2563eb);
+  background: color-mix(in srgb, var(--accent) 13%, var(--ios-surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--ios-divider));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 65%, transparent);
+}
+
+.ac-inbox-sub-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--ios-surface-low) 88%, transparent);
+  border: 1px solid var(--ios-divider);
+  white-space: nowrap;
+}
+
+.ac-inbox-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-inbox-mark-all-btn {
+  color: var(--accent-text, #1d4ed8) !important;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--ios-divider)) !important;
+  background: color-mix(in srgb, var(--accent) 8%, var(--ios-surface)) !important;
+}
+
+.ac-inbox-mark-all-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 15%, var(--ios-surface)) !important;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--ios-divider)) !important;
+}
+
+@keyframes ac-inbox-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ac-inbox-refresh-btn.is-spinning svg {
+  animation: ac-inbox-spin 0.72s linear infinite;
+}
+
+/* Interactive Inbox Triage Filter Bar */
+.ac-inbox-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface-low) 62%, var(--ios-surface));
+  flex-shrink: 0;
+}
+
+.ac-inbox-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ac-inbox-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface) 88%, transparent);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ios-ease),
+    border-color 140ms var(--ios-ease),
+    color 140ms var(--ios-ease),
+    box-shadow 140ms var(--ios-ease);
+}
+
+.ac-inbox-filter-pill:hover {
+  background: var(--ios-surface);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--ios-divider));
+}
+
+.ac-inbox-filter-pill.is-active {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+  box-shadow: 0 1px 4px -1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.ac-inbox-filter-pill.is-pending.has-items:not(.is-active) {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--ios-divider));
+  color: var(--text-primary);
+}
+
+.ac-inbox-filter-pill.is-urgent.has-items:not(.is-active) {
+  border-color: rgba(239, 68, 68, 0.34);
+  background: rgba(239, 68, 68, 0.06);
+  color: #b91c1c;
+}
+
+.ac-inbox-filter-pill.is-urgent.is-active {
+  background: rgba(239, 68, 68, 0.13);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #b91c1c;
+  box-shadow: 0 1px 5px -1px rgba(239, 68, 68, 0.25);
+}
+
+.ac-ifp-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ac-ifp-dot.is-pending {
+  background: var(--accent, #2563eb);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #2563eb) 22%, transparent);
+}
+
+.ac-ifp-dot.is-urgent {
+  background: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.24);
+}
+
+.ac-ifp-cnt {
+  font-size: 11px;
+  font-weight: 680;
+  opacity: 0.85;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* Inbox Empty State Card */
+.ac-inbox-empty-state {
+  margin: 44px auto;
+  max-width: 440px;
+  padding: 28px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface) 82%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  box-shadow: 0 8px 24px -16px rgba(15, 23, 42, 0.14);
+}
+
+.ac-inbox-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: var(--accent-text, #2563eb);
+  background: color-mix(in srgb, var(--accent) 11%, var(--ios-surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--ios-divider));
+  margin-bottom: 4px;
+}
+
+.ac-inbox-empty-icon.is-ok {
+  color: #059669;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+.ac-inbox-empty-title {
+  font-size: 14.5px;
+  font-weight: 680;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.ac-inbox-empty-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.55;
+  max-width: 360px;
+}
+
+.ac-inbox-empty-btn {
+  margin-top: 8px;
+}
+
+/* Dark Theme Overrides for First-Class Inbox */
+[data-theme='dark'] #navChatInbox.chat-sb-nav-item.has-unread:not(.active) {
+  background: rgba(59, 130, 246, 0.14);
+  color: #e2e8f0;
+}
+
+[data-theme='dark'] #navChatInbox.chat-sb-nav-item.has-urgent:not(.active) {
+  background: rgba(239, 68, 68, 0.14);
+}
+
+[data-theme='dark'] #navChatInbox.has-urgent:not(.active) .chat-sb-nav-ic {
+  color: #f87171;
+}
+
+[data-theme='dark'] .chat-sb-inbox-badge {
+  background: #3b82f6;
+  color: #ffffff;
+  box-shadow: 0 2px 8px -2px rgba(59, 130, 246, 0.55);
+}
+
+[data-theme='dark'] .chat-sb-inbox-badge.is-urgent {
+  background: linear-gradient(135deg, #f87171 0%, #dc2626 100%);
+  box-shadow: 0 2px 10px -2px rgba(248, 113, 113, 0.55);
+}
+
+[data-theme='dark'] .app-shell.sidebar-collapsed #sidebarInboxBadge {
+  border-color: #141923;
+}
+
+[data-theme='dark'] .ac-stage-head.is-inbox {
+  background: linear-gradient(
+    90deg,
+    rgba(59, 130, 246, 0.13) 0%,
+    rgba(20, 25, 35, 0.92) 48%
+  );
+}
+
+[data-theme='dark'] .ac-inbox-head-icon {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.36);
+  box-shadow: inset 0 1px 0 rgba(186, 230, 253, 0.14);
+}
+
+[data-theme='dark'] .ac-inbox-sub-pill {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+}
+
+[data-theme='dark'] .ac-inbox-mark-all-btn {
+  color: #93c5fd !important;
+  background: rgba(59, 130, 246, 0.14) !important;
+  border-color: rgba(96, 165, 250, 0.32) !important;
+}
+
+[data-theme='dark'] .ac-inbox-mark-all-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.24) !important;
+  border-color: rgba(96, 165, 250, 0.5) !important;
+}
+
+[data-theme='dark'] .ac-inbox-filter-bar {
+  background: rgba(15, 20, 30, 0.62);
+}
+
+[data-theme='dark'] .ac-inbox-filter-pill {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+}
+
+[data-theme='dark'] .ac-inbox-filter-pill:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #f1f5f9;
+}
+
+[data-theme='dark'] .ac-inbox-filter-pill.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.48);
+  color: #bfdbfe;
+}
+
+[data-theme='dark'] .ac-inbox-filter-pill.is-pending.has-items:not(.is-active) {
+  border-color: rgba(96, 165, 250, 0.36);
+  color: #e2e8f0;
+}
+
+[data-theme='dark'] .ac-inbox-filter-pill.is-urgent.has-items:not(.is-active) {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(248, 113, 113, 0.36);
+  color: #fca5a5;
+}
+
+[data-theme='dark'] .ac-inbox-filter-pill.is-urgent.is-active {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.56);
+  color: #fecaca;
+}
+
+[data-theme='dark'] .ac-ifp-dot.is-pending {
+  background: #60a5fa;
+}
+
+[data-theme='dark'] .ac-ifp-dot.is-urgent {
+  background: #f87171;
+}
+
+[data-theme='dark'] .ac-inbox-empty-state {
+  background: rgba(20, 26, 38, 0.72);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 28px -16px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme='dark'] .ac-inbox-empty-icon {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(96, 165, 250, 0.32);
+}
+
+[data-theme='dark'] .ac-inbox-empty-icon.is-ok {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+
+/* ============================================================================
+ * Client Action Bridge: GenUI Client Action Pills & High-Risk Confirm Modal
+ * ============================================================================ */
+.gui-action-btn.is-client-action {
+  gap: 6px;
+}
+
+.gui-action-btn.is-client-action.is-loading {
+  opacity: 0.72;
+  cursor: wait;
+  pointer-events: none;
+}
+
+.gui-action-btn.is-client-action.is-executed:not(.is-danger) {
+  border-color: var(--ok-border, rgba(16, 185, 129, 0.42));
+  background: var(--ok-dim, rgba(16, 185, 129, 0.12));
+  color: var(--ok-text, #059669);
+  box-shadow: none;
+}
+
+.gui-action-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  background: rgba(239, 68, 68, 0.16);
+  color: inherit;
+  border: 1px solid currentColor;
+  opacity: 0.92;
+}
+
+.gui-action-btn.is-danger:hover .gui-action-risk-badge {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.52);
+}
+
+.cab-confirm-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cab-confirm-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--danger-dim, rgba(239, 68, 68, 0.1));
+  border: 1px solid var(--danger-border, rgba(239, 68, 68, 0.28));
+}
+
+.cab-confirm-icon {
+  color: var(--danger-text, #dc2626);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.cab-confirm-banner-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--danger-text, #dc2626);
+  margin-bottom: 3px;
+}
+
+.cab-confirm-banner-desc {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.cab-confirm-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2, rgba(15, 23, 42, 0.035));
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.08));
+}
+
+.cab-confirm-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.cab-confirm-k {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cab-confirm-v {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-align: right;
+  word-break: break-all;
+}
+
+.cab-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+[data-theme='dark'] .gui-action-btn.is-client-action.is-executed:not(.is-danger) {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.36);
+}
+
+[data-theme='dark'] .cab-confirm-meta {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+/* ============================================================================
+ * Linear / T3 Minimalist Native List Sidebar Refactor (v79)
+ * - De-boxed borderless rows for Role DMs & Footer Dock
+ * - Single-line compact Role DMs (avatar + name + live/unread status)
+ * - Soft hero emphasis reserved exclusively for Main Assistant (小黑)
+ * ============================================================================ */
+
+/* 1. Compact Recessed Search Trigger */
+#acSidebarSearchBtn {
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ios-divider) 80%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 3.2%, transparent);
+  box-shadow: none;
+}
+
+#acSidebarSearchBtn:hover {
+  background: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+
+[data-theme='dark'] #acSidebarSearchBtn {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme='dark'] #acSidebarSearchBtn:hover {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* 2. Restrained Hero Anchor for Main Assistant (Sole Soft Card in Sidebar) */
+.sidebar-chat-core {
+  gap: 6px;
+}
+
+.chat-sb-hero-assistant {
+  padding: 7px 10px;
+  border-radius: 11px;
+  gap: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--ios-divider));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 7%, var(--ios-surface)) 0%,
+    color-mix(in srgb, var(--indigo, #6366f1) 6%, var(--ios-surface)) 100%
+  );
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.chat-sb-hero-assistant:hover {
+  transform: none;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--ios-divider));
+  box-shadow: 0 2px 8px -4px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.chat-sb-hero-assistant.active {
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 13%, var(--ios-surface)) 0%,
+    color-mix(in srgb, var(--indigo, #6366f1) 11%, var(--ios-surface)) 100%
+  );
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.chat-hero-avatar-wrap {
+  width: 30px;
+  height: 30px;
+}
+
+.chat-hero-avatar-wrap .ac-sq,
+.chat-hero-avatar-wrap .ac-sq.lg {
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 9px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
+}
+
+.chat-hero-online-dot {
+  width: 8px;
+  height: 8px;
+  right: -1.5px;
+  bottom: -1.5px;
+}
+
+.chat-hero-title {
+  font-size: 13px;
+  font-weight: 660;
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant {
+  background: linear-gradient(
+    135deg,
+    rgba(56, 189, 248, 0.11) 0%,
+    rgba(99, 102, 241, 0.1) 100%
+  );
+  border-color: rgba(148, 163, 184, 0.16);
+  box-shadow: none;
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant:hover {
+  border-color: rgba(96, 165, 250, 0.34);
+  background: linear-gradient(
+    135deg,
+    rgba(56, 189, 248, 0.16) 0%,
+    rgba(99, 102, 241, 0.15) 100%
+  );
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant.active {
+  border-color: rgba(96, 165, 250, 0.46);
+  background: linear-gradient(
+    135deg,
+    rgba(56, 189, 248, 0.2) 0%,
+    rgba(99, 102, 241, 0.18) 100%
+  );
+  box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.18);
+}
+
+/* 3. Unified Borderless Utility Row (收件箱 | 定时任务) */
+.chat-sb-quick-grid {
+  gap: 4px;
+}
+
+.chat-sb-quick-grid .chat-sb-nav-item {
+  height: 31px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 12.2px;
+  font-weight: 560;
+  color: var(--text-secondary);
+}
+
+.chat-sb-quick-grid .chat-sb-nav-item:hover {
+  background: color-mix(in srgb, var(--text-primary) 5.2%, transparent);
+  color: var(--text-primary);
+}
+
+.chat-sb-quick-grid .chat-sb-nav-item.active {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-color: transparent;
+  color: var(--accent-text);
+  font-weight: 630;
+}
+
+[data-theme='dark'] .chat-sb-quick-grid .chat-sb-nav-item {
+  background: transparent;
+}
+
+[data-theme='dark'] .chat-sb-quick-grid .chat-sb-nav-item:hover {
+  background: rgba(255, 255, 255, 0.065);
+}
+
+[data-theme='dark'] .chat-sb-quick-grid .chat-sb-nav-item.active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: transparent;
+}
+
+/* 4. Minimalist Native List for Channels & Single-Line Role DMs (Zero Box-in-Box Clutter) */
+.sidebar-channels-sec {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider) 65%, transparent);
+}
+
+.sidebar-ch-group.is-dm-group {
+  margin-top: 10px;
+}
+
+.sidebar-dm-role-list {
+  gap: 2px;
+  padding: 2px 0;
+}
+
+.sidebar-dm-role-row {
+  min-height: 34px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.sidebar-dm-role-row::before {
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+}
+
+.sidebar-dm-role-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 4.8%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+.sidebar-dm-role-row.active {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .sidebar-dm-role-row {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .sidebar-dm-role-row:hover {
+  background: rgba(255, 255, 255, 0.058);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.sidebar-dm-role-row .sidebar-channel-main {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 8px 0 9px;
+  gap: 9px;
+}
+
+.sidebar-dm-role-av {
+  width: 22px;
+  height: 22px;
+}
+
+.sidebar-dm-role-av .ac-sq,
+.sidebar-dm-role-av .ac-sq.xs {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 6.5px !important;
+  box-shadow: none !important;
+}
+
+.sidebar-dm-role-dot {
+  width: 6.5px;
+  height: 6.5px;
+  right: -1.5px;
+  bottom: -1.5px;
+  border-width: 1.5px;
+  box-shadow: none;
+}
+
+.sidebar-dm-role-meta {
+  gap: 0;
+}
+
+.sidebar-dm-role-name {
+  font-size: 12.8px;
+  font-weight: 540;
+  color: var(--text-secondary);
+}
+
+.sidebar-dm-role-row:hover .sidebar-dm-role-name {
+  color: var(--text-primary);
+}
+
+.sidebar-dm-role-row.active .sidebar-dm-role-name {
+  color: var(--accent-text);
+  font-weight: 630;
+}
+
+.sidebar-dm-role-row.has-unread:not(.is-running) .sidebar-dm-role-name {
+  color: var(--text-primary);
+  font-weight: 620;
+}
+
+/* Keep Live Running & Unread Highlights Sharp on Minimalist Rows */
+.sidebar-dm-role-row.is-running {
+  background: color-mix(in srgb, #3b82f6 10%, transparent);
+  border-color: color-mix(in srgb, #3b82f6 28%, transparent);
+  box-shadow: none;
+}
+
+.sidebar-dm-role-row.is-running .sidebar-dm-role-av::after {
+  border-radius: 8px;
+}
+
+.sidebar-dm-role-row.has-unread:not(.is-running) {
+  background: color-mix(in srgb, #10b981 8%, transparent);
+  border-color: transparent;
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.is-running {
+  background: rgba(59, 130, 246, 0.19);
+  border-color: rgba(96, 165, 250, 0.36);
+  box-shadow: none;
+}
+
+[data-theme='dark'] .sidebar-dm-role-row.has-unread:not(.is-running) {
+  background: rgba(16, 185, 129, 0.13);
+  border-color: transparent;
+}
+
+.app-shell.sidebar-collapsed .sidebar-dm-role-row {
+  width: 40px;
+  min-height: 34px;
+  height: 34px;
+}
+
+.app-shell.sidebar-collapsed .sidebar-dm-role-row .sidebar-channel-main {
+  min-height: 34px;
+  height: 34px;
+}
+
+/* 5. Whisper-Quiet Borderless Footer Dock (产物管理 / 模型与额度 / 角色与技能) */
+.sidebar-foot {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider) 72%, transparent);
+}
+
+.chat-sb-footer-dock {
+  gap: 1px;
+}
+
+.chat-sb-dock-item {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12.2px;
+  font-weight: 540;
+  gap: 8px;
+}
+
+.chat-sb-dock-item .foot-svg-ic {
+  width: 15px;
+  height: 15px;
+  opacity: 0.72;
+}
+
+.chat-sb-dock-item:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border-color: transparent;
+  color: var(--text-primary);
+  transform: none;
+}
+
+.chat-sb-dock-item.active {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-color: transparent;
+  color: var(--accent-text);
+  font-weight: 620;
+}
+
+[data-theme='dark'] .chat-sb-dock-item {
+  background: transparent;
+  border-color: transparent;
+  color: #94a3b8;
+}
+
+[data-theme='dark'] .chat-sb-dock-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
+  color: #f1f5f9;
+}
+
+[data-theme='dark'] .chat-sb-dock-item.active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: transparent;
+  color: #93c5fd;
 }

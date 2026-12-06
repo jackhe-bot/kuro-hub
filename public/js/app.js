@@ -21,7 +21,7 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261206v51';
+} from './state.js?v=20261206v69';
 import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v12';
 import {
   esc,
@@ -47,8 +47,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v66';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
+} from './views/agent-chat.js?v=20261206v75';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261206v73';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -262,21 +262,22 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v66'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v62'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v62'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v62'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v62'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v75'),
+  'agent-inbox': () => import('./views/inbox.js?v=20261206v78'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v69'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v69'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v69'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v69'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
   ledger: () => import('./views/ledger.js?v=20261205v9'),
-  pve: () => import('./views/pve.js?v=20261205v9'),
+  pve: () => import('./views/pve.js?v=20261206v73'),
   'vps-sub': () => import('./views/vps-sub.js?v=20261205v12'),
   mesh: () => import('./views/mesh.js?v=20261205v9'),
   openlucky: () => import('./views/openlucky.js?v=20261205v12'),
   logs: () => import('./views/logs.js?v=20261205v9'),
-  settings: () => import('./views/settings.js?v=20261205v12'),
+  settings: () => import('./views/settings.js?v=20261206v67'),
 };
 
 function readCollapsedGroups() {
@@ -611,6 +612,7 @@ function isInboxRoom(room) {
 }
 
 function isInboxCurrentlyActive(state = store.get()) {
+  if (state.currentView === 'agent-inbox') return true;
   if (state.currentView !== 'agent-chat') return false;
   if (state.activeChannelId === CHIEF_INBOX_ROOM_ID) return true;
   const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
@@ -1068,7 +1070,6 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
             <span class="sidebar-dm-role-name">${esc(dispName)}</span>
             ${statusBadgesHtml ? `<span class="sidebar-dm-role-badges">${statusBadgesHtml}</span>` : ''}
           </span>
-          <span class="sidebar-dm-role-sub">${esc(subText)}</span>
         </span>
       </button>
     </div>
@@ -1152,7 +1153,7 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     nonAssistant.filter((r) => Boolean(r.archived) && !isDmRoom(r) && matchesQuery(r))
   );
 
-  const showFilter = nonAssistant.length + directRoles.length > 8 || Boolean(sidebarChannelQuery);
+  const showFilter = activeRegular.length + activeSpawned.length >= 5 || Boolean(sidebarChannelQuery);
 
   let groupsHtml = '';
   if (!directRoles.length && !activeDms.length && !activeRegular.length && !activeSpawned.length && !archivedList.length) {
@@ -1161,7 +1162,7 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     if (activeRegular.length) {
       groupsHtml += `
         <div class="sidebar-ch-group">
-          <div class="sidebar-ch-subhead">常驻频道</div>
+          ${activeSpawned.length > 0 ? '<div class="sidebar-ch-subhead">常驻频道</div>' : ''}
           ${activeRegular.map((r) => renderSidebarChannelRowHtml(r, state, false)).join('')}
         </div>
       `;
@@ -1588,12 +1589,9 @@ function syncSidebarInboxBadge(state = store.get()) {
   if (!inboxNavBtn && !inboxBadgeEl) return;
 
   const isInboxActive = isInboxCurrentlyActive(state);
-  const rooms = getEffectiveChannelsList(state);
-  const inboxRoom = rooms.find((r) => isInboxRoom(r));
-  const roomUnread = isInboxActive ? 0 : Math.max(0, Number(inboxRoom?.unreadCount || 0));
   const pendingNotifs = Math.max(0, Number(notifItems.length || 0));
   const unreadNotifs = Math.max(0, Number(notifUnreadCount || 0));
-  const pendingCount = Math.max(roomUnread, pendingNotifs, unreadNotifs, Math.max(0, Number(notifBadgeCount || 0)));
+  const pendingCount = Math.max(pendingNotifs, unreadNotifs, Math.max(0, Number(notifBadgeCount || 0)));
   const urgentCount = Math.max(
     0,
     Number(notifUnreadActionRequiredCount || 0),
@@ -2102,98 +2100,42 @@ async function openAssistantNotificationSession(key) {
   const item =
     notifItems.find((it) => it.key === cleanKey) ||
     notifResolvedItems.find((it) => it.key === cleanKey);
-  if (!item) return;
 
   notifOpeningKey = cleanKey;
   if (notifOpen) renderTopbarNotifPopover();
 
   try {
-    const res = await apiPost('/api/assistant/notifications/open-session', {
-      key: item.key,
-      title: item.title || '',
-      summary: item.summary || '',
-      source: item.source || '',
-      sourceLabel: item.sourceLabel || '',
-      reason: item.reason || '',
-      rawDetail: item.rawDetail ?? null,
-      kind: item.kind || '',
-      proposalId: item.proposalId || '',
-    });
-    const targetRoomId = String(res?.roomId || item.roomId || '').trim();
-    if (!targetRoomId) {
-      toast('打开专属会话失败：未返回会话 ID', 'danger');
-      return;
-    }
-
-    // Never auto-vanish: ONLY clear unread indicator and update roomId; item stays in active pending list
-    notifItems = notifItems.map((it) =>
-      it.key === cleanKey ? { ...it, unread: false, roomId: targetRoomId } : it
-    );
-    notifResolvedItems = notifResolvedItems.map((it) =>
-      it.key === cleanKey ? { ...it, roomId: targetRoomId } : it
-    );
-    recomputeNotifCountsLocally();
-    if (Number.isFinite(Number(res?.badgeCount))) {
-      notifBadgeCount = Math.max(0, Number(res.badgeCount));
-    }
-    if (Number.isFinite(Number(res?.unreadActionRequiredCount))) {
-      notifUnreadActionRequiredCount = Math.max(0, Number(res.unreadActionRequiredCount));
-    }
-    if (Number.isFinite(Number(res?.unreadAlertCount))) {
-      notifUnreadAlertCount = Math.max(0, Number(res.unreadAlertCount));
-    }
-    syncTopbarNotifBadge();
-    closeTopbarNotifPopover();
-
-    // Ensure sidebar & agent-chat know about the newly created session room before switching
-    const curRooms = getEffectiveChannelsList();
-    if (res?.room && res.room.id) {
-      const norm = normalizeRoomContract(res.room);
-      if (norm) {
-        const nextRooms = [...curRooms.filter((r) => r.id !== norm.id), norm];
-        store.set({ channelsList: nextRooms });
-        window.dispatchEvent(
-          new CustomEvent('homenet:channels-sync', {
-            detail: { rooms: nextRooms, room: norm, source: 'shell' },
-          })
-        );
-      }
-    } else if (res?.created || !curRooms.some((r) => r.id === targetRoomId)) {
+    if (item?.unread) {
       try {
-        const roomsRes = await apiGet('/api/agent-chat/rooms');
-        const rawList = Array.isArray(roomsRes?.rooms)
-          ? roomsRes.rooms
-          : Array.isArray(roomsRes)
-            ? roomsRes
-            : null;
-        if (rawList) {
-          const nextRooms = normalizeRoomsList(rawList);
-          store.set({ channelsList: nextRooms });
-          window.dispatchEvent(
-            new CustomEvent('homenet:channels-sync', {
-              detail: { rooms: nextRooms, source: 'shell' },
-            })
-          );
-        }
+        await apiPost('/api/assistant/notifications/read', { key: cleanKey });
       } catch {
-        // agent-chat selectChannelInPlace also falls back to /bootstrap if missing
+        // non-blocking read sync
       }
+      notifItems = notifItems.map((it) => (it.key === cleanKey ? { ...it, unread: false } : it));
+      recomputeNotifCountsLocally();
+      syncTopbarNotifBadge();
     }
+    closeTopbarNotifPopover();
+    closeMobileNav();
 
-    const targetMessageId = String(res?.messageId || '').trim();
-    handleSelectChannelFromShell(targetRoomId, {
-      focusComposer: false,
-      explicitSession: true,
-      focusMessageId: targetMessageId,
-      jumpMsgId: targetMessageId,
-    });
+    store.set({ pendingInboxItemKey: cleanKey });
+    if (store.get().currentView === 'agent-inbox') {
+      window.dispatchEvent(new CustomEvent('homenet:inbox-select', { detail: { itemKey: cleanKey } }));
+    } else {
+      store.navigate('agent-inbox', { itemKey: cleanKey });
+    }
     refreshAiSummaryQuietly();
   } catch (err) {
-    toast(err?.message || '进入小黑专属会话失败', 'danger');
+    toast(err?.message || '打开收件箱条目失败', 'danger');
   } finally {
     notifOpeningKey = '';
     if (notifOpen) renderTopbarNotifPopover();
   }
+}
+
+function closeMobileNav() {
+  document.getElementById('appShell')?.classList.remove('mobile-nav-open');
+  document.getElementById('sidebarScrim')?.classList.remove('open');
 }
 
 function stopAssistantNotifPoll() {
@@ -3517,7 +3459,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v12');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261206v67');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -3600,10 +3542,10 @@ function openCommandPalette() {
     },
     {
       id: 'act:chief-inbox',
-      title: '前往 收件箱 · 动态与告警流',
-      sub: '集中处理小黑主动巡检、告警通知与早安补送',
+      title: '前往 收件箱 · 统一分诊工作台',
+      sub: '集中处理告警通知、待拍板提案、待跟进事项与每日简报',
       tag: 'Inbox',
-      run: () => handleSelectChannelFromShell(CHIEF_INBOX_ROOM_ID, { focusComposer: false, explicitSession: true }),
+      run: () => store.navigate('agent-inbox'),
     },
     {
       id: 'act:assistant-drawer',
@@ -3868,6 +3810,13 @@ async function handleLogout() {
  * ============================================================================ */
 function resolveTopbarMeta(state) {
   const isAiSpace = state.navSpace === 'ai';
+  if (state.currentView === 'agent-inbox') {
+    return {
+      groupTitle: 'Chat',
+      label: '收件箱',
+      desc: '统一分诊与动态中心',
+    };
+  }
   if (state.currentView === 'agent-chat') {
     const rooms = getEffectiveChannelsList(state);
     const activeRoom = rooms.find((r) => r.id === state.activeChannelId);
@@ -3997,33 +3946,35 @@ function buildShellHtml(state) {
                 <span class="chat-hero-cue" id="sidebarAssistantCue" aria-hidden="true">${SPARKLE_HERO_SVG}</span>
               </button>
 
-              <button
-                type="button"
-                class="chat-sb-nav-item chat-sb-inbox-item ${isInboxActive ? 'active' : ''}"
-                id="navChatInbox"
-                title="收件箱 · 动态与告警流"
-              >
-                <span class="chat-sb-nav-ic" aria-hidden="true">${INBOX_ICON_SVG}</span>
-                <span class="chat-sb-nav-label">收件箱</span>
-                <span class="chat-sb-inbox-badge mono" id="sidebarInboxBadge" style="display:none;"></span>
-              </button>
+              <div class="chat-sb-quick-grid">
+                <button
+                  type="button"
+                  class="chat-sb-nav-item chat-sb-inbox-item ${isInboxActive ? 'active' : ''}"
+                  id="navChatInbox"
+                  title="收件箱 · 动态与告警流"
+                >
+                  <span class="chat-sb-nav-ic" aria-hidden="true">${INBOX_ICON_SVG}</span>
+                  <span class="chat-sb-nav-label">收件箱</span>
+                  <span class="chat-sb-inbox-badge mono" id="sidebarInboxBadge" style="display:none;"></span>
+                </button>
 
-              <button
-                type="button"
-                class="chat-sb-nav-item ${state.currentView === 'agent-schedules' ? 'active' : ''}"
-                id="navChatSchedules"
-                data-nav-view="agent-schedules"
-                title="定时任务"
-              >
-                <span class="chat-sb-nav-ic" aria-hidden="true">${SCHED_ICON_SVG}</span>
-                <span class="chat-sb-nav-label">定时任务</span>
-                <span class="nav-badge" data-nav-badge="agent-schedules" style="display:none;"></span>
-              </button>
+                <button
+                  type="button"
+                  class="chat-sb-nav-item ${state.currentView === 'agent-schedules' ? 'active' : ''}"
+                  id="navChatSchedules"
+                  data-nav-view="agent-schedules"
+                  title="定时任务"
+                >
+                  <span class="chat-sb-nav-ic" aria-hidden="true">${SCHED_ICON_SVG}</span>
+                  <span class="chat-sb-nav-label">定时任务</span>
+                  <span class="nav-badge" data-nav-badge="agent-schedules" style="display:none;"></span>
+                </button>
+              </div>
             </div>
 
             <div class="sidebar-channels-sec" id="sidebarChannelsSec">
               <div class="sidebar-channels-head">
-                <span class="sidebar-channels-label">频道 · CHANNELS</span>
+                <span class="sidebar-channels-label">频道</span>
                 <button
                   type="button"
                   class="sidebar-new-channel-btn"
@@ -4032,7 +3983,6 @@ function buildShellHtml(state) {
                   aria-label="新建频道"
                 >
                   <span class="new-ch-plus">${PLUS_ICO_SVG}</span>
-                  <span class="new-ch-txt">新建</span>
                 </button>
               </div>
               <div class="sidebar-channels-dynamic" id="sidebarChannelsDynamic">
@@ -4579,11 +4529,6 @@ function mountShell(state) {
 
   if (shell) bindAvatarImageFallback(shell);
 
-  const closeMobileNav = () => {
-    shell?.classList.remove('mobile-nav-open');
-    scrim?.classList.remove('open');
-  };
-
   // Topbar primary 💬 Chat | 🖥 Work segmented switcher
   shell?.querySelectorAll('[data-mode-switch]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4644,10 +4589,8 @@ function mountShell(state) {
   });
 
   document.getElementById('navChatInbox')?.addEventListener('click', () => {
-    handleSelectChannelFromShell(CHIEF_INBOX_ROOM_ID, {
-      focusComposer: false,
-      explicitSession: true,
-    });
+    closeMobileNav();
+    store.navigate('agent-inbox');
   });
 
   document.getElementById('btnSidebarNewChannel')?.addEventListener('click', () => {
@@ -4943,6 +4886,7 @@ async function mountCurrentView(force = false) {
   const viewHost = document.getElementById('viewHost');
   if (!viewHost) return;
 
+  const prevViewKey = renderedViewKey;
   const seq = ++renderSeq;
   renderedViewKey = viewKey;
   closeDrawer(true);
@@ -4953,11 +4897,26 @@ async function mountCurrentView(force = false) {
   runCleanup(currentCleanup);
   currentCleanup = null;
 
-  viewHost.innerHTML = skeletonCardsHtml(4, 'kpi');
+  const isSameChatSpaceSwitch =
+    AI_SPACE_VIEWS.has(prevViewKey) && AI_SPACE_VIEWS.has(viewKey);
+  let skeletonTimer = null;
+  if (!isSameChatSpaceSwitch) {
+    skeletonTimer = setTimeout(() => {
+      if (seq === renderSeq && !currentCleanup) {
+        viewHost.innerHTML = skeletonCardsHtml(4, 'kpi');
+      }
+    }, 160);
+  }
 
   try {
     const mod = await VIEW_LOADERS[viewKey]();
-    if (seq !== renderSeq) return;
+    if (skeletonTimer) {
+      clearTimeout(skeletonTimer);
+      skeletonTimer = null;
+    }
+    if (seq !== renderSeq) {
+      return;
+    }
 
     if (typeof mod.renderView !== 'function') {
       throw new Error(`视图模块 ${viewKey}.js 未导出 renderView`);
@@ -4971,13 +4930,18 @@ async function mountCurrentView(force = false) {
       return;
     }
     currentCleanup = typeof cleanup === 'function' ? cleanup : null;
-    viewHost.classList.remove('hn-view-enter');
-    void viewHost.offsetWidth;
-    viewHost.classList.add('hn-view-enter');
-    const clearViewAnim = () => viewHost.classList.remove('hn-view-enter');
-    viewHost.addEventListener('animationend', clearViewAnim, { once: true });
-    setTimeout(clearViewAnim, 280);
+    if (!isSameChatSpaceSwitch) {
+      viewHost.classList.remove('hn-view-enter');
+      void viewHost.offsetWidth;
+      viewHost.classList.add('hn-view-enter');
+      const clearViewAnim = () => viewHost.classList.remove('hn-view-enter');
+      viewHost.addEventListener('animationend', clearViewAnim, { once: true });
+      setTimeout(clearViewAnim, 280);
+    } else {
+      viewHost.classList.remove('hn-view-enter');
+    }
   } catch (err) {
+    if (skeletonTimer) clearTimeout(skeletonTimer);
     if (seq !== renderSeq) return;
     console.error(`[app] failed to render view "${viewKey}":`, err);
     viewHost.innerHTML = `
