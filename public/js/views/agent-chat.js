@@ -77,6 +77,7 @@ const AC_ICONS = Object.freeze({
   plug: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v4a6 6 0 0 1-12 0V8Z"/></svg>`,
   gitlab: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 13.29-3.33-10a.42.42 0 0 0-.14-.18.38.38 0 0 0-.22-.11.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18l-2.26 6.67H8.32L6.1 3.26a.42.42 0 0 0-.1-.18.38.38 0 0 0-.26-.08.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18L2 13.29a.74.74 0 0 0 .27.83L12 21l9.69-6.88a.71.71 0 0 0 .31-.83Z"/></svg>`,
   github: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>`,
+  camera: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>`,
 });
 
 const TONE_CLASS = {
@@ -987,8 +988,37 @@ function getTraceDisplayLabel(tr) {
 function isPlaceholderStreamingText(raw) {
   const s = String(raw || '').trim();
   if (!s) return true;
-  if (s.length > 140) return false;
-  return /正在思考与执行|正在排队|正在拉起协同频道|正在后台执行|正在生成|处理中…|思考执行中/.test(s);
+  if (s.length > 140 || s.includes('\n\n') || /```/.test(s)) return false;
+  return /正在通过模型网关思考回复|正在通过.*思考|正在思考中|正在思考与执行|正在思考|正在整理思路|正在整理|正在排队|正在拉起协同频道|正在后台执行|正在执行|正在调用|正在查询|正在分析|正在处理|正在生成|处理中|思考执行中|已提交调度|等待执行/.test(
+    s
+  );
+}
+
+function resolveThinkingStageLabel(m, rawPlaceholder = '') {
+  const traces = Array.isArray(m?.traces) ? m.traces : [];
+  const activeTool = traces
+    .slice()
+    .reverse()
+    .find((tr) => !isNonToolTrace(tr) && Boolean(String(tr?.name || tr?.tool || tr?.title || '').trim()));
+  if (activeTool) {
+    const label = getTraceDisplayLabel(activeTool).trim();
+    const rawKey = String(activeTool.tool || activeTool.name || '').toLowerCase();
+    const isReadLike =
+      /read|get|list|search|find|query|fetch|inspect|status|log|recall|lookup|memory|history|view|show|describe|check|stat|metric/.test(
+        rawKey
+      ) || /回溯|查询|检索|读取|查看|状态|日志|记忆/.test(label);
+    const isAnalyzeLike = /analy|review|audit|plan|diagnos|diff|compare|verify/.test(rawKey) || /分析|复核|审查|规划|诊断/.test(label);
+    const verb = isReadLike ? '正在查阅' : isAnalyzeLike ? '正在分析' : '正在执行';
+    return `${verb} · ${label}`;
+  }
+  if (m?.status === 'queued') {
+    return '排队等待响应…';
+  }
+  const ph = String(rawPlaceholder || '').trim();
+  if (/整理|生成|汇总/.test(ph)) {
+    return '正在整理回答…';
+  }
+  return '正在思考中…';
 }
 
 function appendStreamingCaretToHtml(html) {
@@ -1654,7 +1684,53 @@ const DOT_REPORT_ICONS = Object.freeze({
   checkCircle: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
   wallet: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>`,
   chevron: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`,
+  searchSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>`,
+  checkSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+  closeSm: `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+  undoSm: `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`,
+  branchSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+  splitSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
 });
+
+function dotSimpleHash(input) {
+  let h = 2166136261;
+  const str = String(input || '');
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(36).slice(0, 6).padStart(4, '0');
+}
+
+function inferDotTriageLevel(severity, text = '', explicit = '') {
+  const exp = String(explicit || '').trim().toLowerCase();
+  if (exp === 'action_required' || exp === 'alert' || exp === 'notice') return exp;
+  const sev = normalizeDotSeverity(severity, 'info');
+  if (sev === 'high') return 'action_required';
+  const low = String(text || '').toLowerCase();
+  if (/(?:\b(?:50[0-4]|52\d)\b|danger|critical|故障|宕机|离线|失联|不可达|失败|提案|待确认)/.test(low)) {
+    return 'action_required';
+  }
+  if (sev === 'medium') return 'alert';
+  return 'notice';
+}
+
+function buildDotItemPrompt(item) {
+  const title = String(item?.title || '该异常项').trim();
+  const src = String(item?.source || '').toLowerCase();
+  const countTxt = Number(item?.count || 1) > 1 ? `（已重复触发 ${item.count} 次）` : '';
+  if (src === 'infra') {
+    return `请帮我深入排查「${title}」${countTxt}：核查当前是否已恢复、定位根本原因，并给出可落地的处理建议。`;
+  }
+  if (src === 'gmail') {
+    return `请帮我梳理重要邮件「${title}」的核心要点、是否需要我回复或行动，并给出建议处理方案。`;
+  }
+  return `请帮我排查并分析「${title}」${countTxt}的详细背景、影响范围和下一步处理建议。`;
+}
+
+function isInboxSessionRoom(room) {
+  return Boolean(room && (room.id === 'room-chief-inbox' || room.origin === 'inbox'));
+}
 
 function formatDotLocalTime(raw, { withSeconds = false } = {}) {
   const s = String(raw || '').trim();
@@ -2246,17 +2322,25 @@ export function resolveDotReport(m) {
     const items = Array.isArray(src.items)
       ? src.items
           .filter(Boolean)
-          .map((it) => {
+          .map((it, idx) => {
             const itSource = resolveDotSourceKey(it.source, it.sourceLabel);
             const itTimeRaw = String(it.time || it.occurredAt || '').trim();
-            return {
+            const itTitle = cleanDotReportTitle(it.title || it.summary || '');
+            const itSev = normalizeDotSeverity(it.severity, inferDotSeverityFromText(itTitle, 'info'));
+            const itemObj = {
+              itemKey: String(it.itemKey || '').trim() || `item-${idx}-${dotSimpleHash(`${itSource}|${itTitle.toLowerCase()}`)}`,
+              triageLevel: inferDotTriageLevel(itSev, itTitle, it.triageLevel),
               source: itSource,
               sourceLabel: mapDotSourceLabel(itSource, it.sourceLabel),
-              title: cleanDotReportTitle(it.title || it.summary || ''),
+              title: itTitle,
               time: /^\d{4}-\d{2}-\d{2}[T ]/.test(itTimeRaw) ? formatDotLocalTime(itTimeRaw) : itTimeRaw,
               count: Math.max(1, Number.parseInt(String(it.count ?? 1), 10) || 1),
-              severity: normalizeDotSeverity(it.severity, inferDotSeverityFromText(it.title || '', 'info')),
+              severity: itSev,
+              notificationKey: String(it.notificationKey || '').trim(),
+              prompt: '',
             };
+            itemObj.prompt = String(it.prompt || '').trim() || buildDotItemPrompt(itemObj);
+            return itemObj;
           })
           .filter((it) => it.title)
       : [];
@@ -2379,7 +2463,17 @@ export function resolveDotReport(m) {
       }
     }
 
-    const items = Array.from(groupedItems.values());
+    const items = Array.from(groupedItems.values()).map((it, idx) => {
+      const itemObj = {
+        ...it,
+        itemKey: `item-${idx}-${dotSimpleHash(`${it.source}|${it.title.toLowerCase()}`)}`,
+        triageLevel: inferDotTriageLevel(it.severity, it.title),
+        notificationKey: '',
+        prompt: '',
+      };
+      itemObj.prompt = buildDotItemPrompt(itemObj);
+      return itemObj;
+    });
     const dedupedLogs = dedupeDotRawLogs(rawLogCollector);
     let topSev = 'info';
     for (const it of items) {
@@ -2849,7 +2943,7 @@ function pickDotReportIcon(report) {
   return DOT_REPORT_ICONS.bell;
 }
 
-export function renderDotReportCardHtml(report, m, { roles: mdRoles = [] } = {}) {
+export function renderDotReportCardHtml(report, m, { roles: mdRoles = [], activeRoomObj = null } = {}) {
   if (!report) return '';
   const sev = normalizeDotSeverity(report.severity, 'info');
   const kind = String(report.kind || 'alert_brief');
@@ -2876,8 +2970,42 @@ export function renderDotReportCardHtml(report, m, { roles: mdRoles = [] } = {})
     Boolean(report.reason) && facts.some((f) => String(f.value || '').includes(report.reason));
   const showReasonSub = Boolean(report.reason) && !reasonAlreadyInFacts && report.reason.length <= 48;
 
+  const itemStates =
+    m?.meta && typeof m.meta.dotReportItemStates === 'object' && m.meta.dotReportItemStates
+      ? m.meta.dotReportItemStates
+      : {};
+  const msgId = String(m?.id || '');
+  const msgNotifKey = String(m?.meta?.notificationKey || '');
+  const isInboxContext = Boolean(isInboxSessionRoom(activeRoomObj) || m?.roomId === 'room-chief-inbox');
+  const hasMultiItems = items.length > 0;
+  const cardState = String(itemStates.__card__?.status || '');
+  const resolvedItemsCount = hasMultiItems
+    ? items.filter((it) => {
+        const st = String(itemStates[it.itemKey]?.status || '');
+        return st === 'done' || st === 'dismissed';
+      }).length
+    : 0;
+  const allItemsResolved = hasMultiItems && resolvedItemsCount >= items.length;
+  const isAllResolved = hasMultiItems
+    ? allItemsResolved || cardState === 'done' || cardState === 'dismissed'
+    : cardState === 'done' || cardState === 'dismissed';
+
+  const unresolvedItems = hasMultiItems
+    ? items.filter((it) => {
+        const st = String(itemStates[it.itemKey]?.status || '');
+        return st !== 'done' && st !== 'dismissed';
+      })
+    : [];
+  const urgentUnresolvedCount = unresolvedItems.filter(
+    (it) => it.triageLevel === 'action_required' || it.severity === 'high'
+  ).length;
+  const deepDivePrompt =
+    suggestedActions[0]?.prompt ||
+    `请帮我深入排查「${String(report.title || '这份汇报').slice(0, 40)}」的根本原因、当前状态，并给出可执行处理建议。`;
+  const deepDiveTitle = String(report.title || '深入排查').slice(0, 24);
+
   return `
-    <div class="ac-dot-report is-sev-${esc(sev)} is-kind-${esc(kind)}" data-dot-report-id="${esc(m?.id || '')}">
+    <div class="ac-dot-report is-sev-${esc(sev)} is-kind-${esc(kind)}${isAllResolved ? ' is-all-resolved' : ''}" data-dot-report-id="${esc(msgId)}">
       <div class="ac-dot-rpt-head">
         <div class="ac-dot-rpt-head-main">
           <span class="ac-dot-rpt-icon is-sev-${esc(sev)}" aria-hidden="true">${iconSvg}</span>
@@ -2887,6 +3015,17 @@ export function renderDotReportCardHtml(report, m, { roles: mdRoles = [] } = {})
           </div>
         </div>
         <div class="ac-dot-rpt-pills">
+          ${
+            hasMultiItems
+              ? `<span class="ac-dot-rpt-progress-pill ${allItemsResolved ? 'is-done' : ''}">${
+                  allItemsResolved ? '全部已处理 ✓' : `已处理 ${resolvedItemsCount} / ${items.length}`
+                }</span>`
+              : isAllResolved
+                ? `<span class="ac-dot-rpt-progress-pill ${cardState === 'done' ? 'is-done' : 'is-dismissed'}">${
+                    cardState === 'done' ? '已完成 ✓' : '已忽略'
+                  }</span>`
+                : ''
+          }
           <span class="ac-dot-rpt-pill is-sev-${esc(sev)}">${esc(sevLabel)}</span>
           ${showSourcePill ? `<span class="ac-dot-rpt-pill is-source">${esc(report.sourceLabel)}</span>` : ''}
           ${report.dndDeferred && kind !== 'dnd_wakeup_flush' ? `<span class="ac-dot-rpt-pill is-dnd">夜间免打扰补送</span>` : ''}
@@ -2912,25 +3051,85 @@ export function renderDotReportCardHtml(report, m, { roles: mdRoles = [] } = {})
           : ''
       }
       ${
-        items.length > 0
+        hasMultiItems
           ? `
         <div class="ac-dot-rpt-items">
           ${items
-            .map(
-              (it, idx) => `
-            <div class="ac-dot-rpt-item is-sev-${esc(normalizeDotSeverity(it.severity, 'info'))}">
-              <span class="ac-dot-rpt-item-idx">${idx + 1}</span>
-              <div class="ac-dot-rpt-item-body">
-                ${it.sourceLabel ? `<span class="ac-dot-rpt-item-src">${esc(it.sourceLabel)}</span>` : ''}
-                <span class="ac-dot-rpt-item-title">${esc(it.title)}</span>
+            .map((it) => {
+              const rowKey = String(it.itemKey || '');
+              const rowState = String(itemStates[rowKey]?.status || '');
+              const isRowDone = rowState === 'done';
+              const isRowDismissed = rowState === 'dismissed';
+              const isRowResolved = isRowDone || isRowDismissed;
+              const triage = it.triageLevel || inferDotTriageLevel(it.severity, it.title);
+              const triageLabel =
+                triage === 'action_required' ? '必须处理' : triage === 'alert' ? '告警关注' : '动态通知';
+              const rowPrompt = it.prompt || buildDotItemPrompt(it);
+              const rowNotifKey = it.notificationKey || msgNotifKey;
+              return `
+            <div
+              class="ac-dot-rpt-item is-sev-${esc(normalizeDotSeverity(it.severity, 'info'))} is-triage-${esc(triage)}${isRowDone ? ' is-item-done' : ''}${isRowDismissed ? ' is-item-dismissed' : ''}"
+              data-dot-item-key="${esc(rowKey)}"
+            >
+              <span class="ac-dot-rpt-triage-dot is-${esc(triage)}" title="${esc(triageLabel)}" aria-hidden="true"></span>
+              <div class="ac-dot-rpt-item-main">
+                <div class="ac-dot-rpt-item-body">
+                  ${it.sourceLabel ? `<span class="ac-dot-rpt-item-src">${esc(it.sourceLabel)}</span>` : ''}
+                  <span class="ac-dot-rpt-item-title">${esc(it.title)}</span>
+                  ${it.count > 1 ? `<span class="ac-dot-rpt-item-cnt">×${esc(String(it.count))}</span>` : ''}
+                  ${it.time ? `<span class="ac-dot-rpt-item-time">${esc(it.time)}</span>` : ''}
+                </div>
               </div>
-              <div class="ac-dot-rpt-item-meta">
-                ${it.time ? `<span class="ac-dot-rpt-item-time">${esc(it.time)}</span>` : ''}
-                ${it.count > 1 ? `<span class="ac-dot-rpt-item-cnt">×${esc(String(it.count))}</span>` : ''}
+              <div class="ac-dot-rpt-row-acts">
+                ${
+                  isRowResolved
+                    ? `
+                  <span class="ac-dot-rpt-item-state is-${esc(rowState)}">${isRowDone ? '已完成' : '已忽略'}</span>
+                  <button
+                    type="button"
+                    class="ac-dot-rpt-row-btn is-reopen"
+                    data-dot-row-resolve="reopen"
+                    data-msg-id="${esc(msgId)}"
+                    data-item-key="${esc(rowKey)}"
+                    data-notif-key="${esc(rowNotifKey)}"
+                    title="恢复为待处理"
+                  >${DOT_REPORT_ICONS.undoSm}<span>恢复</span></button>
+                `
+                    : `
+                  <button
+                    type="button"
+                    class="ac-dot-rpt-row-btn is-investigate"
+                    data-dot-row-investigate="1"
+                    data-msg-id="${esc(msgId)}"
+                    data-item-key="${esc(rowKey)}"
+                    data-item-title="${esc(it.title)}"
+                    data-item-prompt="${esc(rowPrompt)}"
+                    title="派发独立子代理排查此项"
+                  >${DOT_REPORT_ICONS.searchSm}<span>排查</span></button>
+                  <button
+                    type="button"
+                    class="ac-dot-rpt-row-btn is-done"
+                    data-dot-row-resolve="done"
+                    data-msg-id="${esc(msgId)}"
+                    data-item-key="${esc(rowKey)}"
+                    data-notif-key="${esc(rowNotifKey)}"
+                    title="标记为已完成"
+                  >${DOT_REPORT_ICONS.checkSm}<span>完成</span></button>
+                  <button
+                    type="button"
+                    class="ac-dot-rpt-row-btn is-dismiss"
+                    data-dot-row-resolve="dismissed"
+                    data-msg-id="${esc(msgId)}"
+                    data-item-key="${esc(rowKey)}"
+                    data-notif-key="${esc(rowNotifKey)}"
+                    title="忽略此项"
+                  >${DOT_REPORT_ICONS.closeSm}<span>忽略</span></button>
+                `
+                }
               </div>
             </div>
-          `
-            )
+          `;
+            })
             .join('')}
         </div>
       `
@@ -2970,39 +3169,129 @@ export function renderDotReportCardHtml(report, m, { roles: mdRoles = [] } = {})
       `
           : ''
       }
-      ${
-        report.closingNote || suggestedActions.length > 0
-          ? `
-        <div class="ac-dot-rpt-foot">
-          ${report.closingNote ? `<div class="ac-dot-rpt-note">${esc(report.closingNote)}</div>` : ''}
-          ${
-            suggestedActions.length > 0
-              ? `
-            <div class="ac-dot-rpt-actions">
-              ${suggestedActions
-                .map(
-                  (act) => `
-                <button
-                  type="button"
-                  class="ac-dot-rpt-act-btn"
-                  data-dot-report-prompt="${esc(act.prompt)}"
-                  data-dot-report-msg="${esc(m?.id || '')}"
-                  title="${esc(act.prompt)}"
-                >
-                  <span>${esc(act.label)}</span>
-                  <span class="ac-dot-rpt-act-arrow" aria-hidden="true">↗</span>
-                </button>
-              `
-                )
-                .join('')}
-            </div>
-          `
-              : ''
-          }
+      <div class="ac-dot-rpt-foot">
+        ${report.closingNote ? `<div class="ac-dot-rpt-note">${esc(report.closingNote)}</div>` : ''}
+        ${
+          !hasMultiItems && suggestedActions.length > 0
+            ? `
+          <div class="ac-dot-rpt-actions">
+            ${suggestedActions
+              .map(
+                (act) => `
+              <button
+                type="button"
+                class="ac-dot-rpt-act-btn"
+                data-dot-report-prompt="${esc(act.prompt)}"
+                data-dot-report-msg="${esc(msgId)}"
+                title="${esc(act.prompt)}"
+              >
+                <span>${esc(act.label)}</span>
+                <span class="ac-dot-rpt-act-arrow" aria-hidden="true">↗</span>
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+        `
+            : ''
+        }
+        <div class="ac-dot-rpt-workbench-bar">
+          <div class="ac-dot-rpt-wb-left">
+            ${
+              hasMultiItems
+                ? `
+              ${
+                unresolvedItems.length > 0
+                  ? `<button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-primary"
+                      data-dot-card-investigate-urgent="${esc(msgId)}"
+                      title="${urgentUnresolvedCount > 0 ? `为 ${urgentUnresolvedCount} 条未处理高危项派发子代理` : `为 ${unresolvedItems.length} 条未处理项派发子代理`}"
+                    >${DOT_REPORT_ICONS.searchSm}<span>${urgentUnresolvedCount > 0 ? `一键排查高危 (${urgentUnresolvedCount})` : `一键排查未处理 (${unresolvedItems.length})`}</span></button>`
+                  : ''
+              }
+              ${
+                isInboxContext
+                  ? `<button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-ghost"
+                      data-dot-card-fork-session="${esc(msgId)}"
+                      title="仅在需要长期单独跟进时拆出独立会话"
+                    >${DOT_REPORT_ICONS.splitSm}<span>拆独立会话</span></button>`
+                  : ''
+              }
+            `
+                : `
+              <button
+                type="button"
+                class="ac-dot-rpt-wb-btn is-primary"
+                data-dot-card-subagent="${esc(msgId)}"
+                data-subagent-title="${esc(deepDiveTitle)}"
+                data-subagent-prompt="${esc(deepDivePrompt)}"
+                title="不打断当前收件箱，派发独立子代理后台深挖"
+              >${DOT_REPORT_ICONS.branchSm}<span>派子代理深挖</span></button>
+              ${
+                isInboxContext
+                  ? `<button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-ghost"
+                      data-dot-card-fork-session="${esc(msgId)}"
+                      title="将此报告拆出为独立跟进会话"
+                    >${DOT_REPORT_ICONS.splitSm}<span>拆独立会话</span></button>`
+                  : ''
+              }
+            `
+            }
+          </div>
+          <div class="ac-dot-rpt-wb-right">
+            ${
+              hasMultiItems
+                ? allItemsResolved
+                  ? `<button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-reopen"
+                      data-dot-card-resolve-all="reopen"
+                      data-msg-id="${esc(msgId)}"
+                      data-notif-key="${esc(msgNotifKey)}"
+                    >${DOT_REPORT_ICONS.undoSm}<span>重新打开</span></button>`
+                  : `<button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-done"
+                      data-dot-card-resolve-all="done"
+                      data-msg-id="${esc(msgId)}"
+                      data-notif-key="${esc(msgNotifKey)}"
+                    >${DOT_REPORT_ICONS.checkSm}<span>全部标记已处理</span></button>`
+                : isAllResolved
+                  ? `
+                    <span class="ac-dot-rpt-item-state is-${esc(cardState)}">${cardState === 'done' ? '已完成 ✓' : '已忽略'}</span>
+                    <button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-reopen"
+                      data-dot-card-resolve="reopen"
+                      data-msg-id="${esc(msgId)}"
+                      data-notif-key="${esc(msgNotifKey)}"
+                    >${DOT_REPORT_ICONS.undoSm}<span>重新打开</span></button>
+                  `
+                  : `
+                    <button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-done"
+                      data-dot-card-resolve="done"
+                      data-msg-id="${esc(msgId)}"
+                      data-notif-key="${esc(msgNotifKey)}"
+                    >${DOT_REPORT_ICONS.checkSm}<span>已完成</span></button>
+                    <button
+                      type="button"
+                      class="ac-dot-rpt-wb-btn is-dismiss"
+                      data-dot-card-resolve="dismissed"
+                      data-msg-id="${esc(msgId)}"
+                      data-notif-key="${esc(msgNotifKey)}"
+                    >${DOT_REPORT_ICONS.closeSm}<span>忽略</span></button>
+                  `
+            }
+          </div>
         </div>
-      `
-          : ''
-      }
+      </div>
     </div>
   `;
 }
@@ -3776,6 +4065,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let engineConnEditOpen = false;
   let focusedRoleId = '';
   let returnRoomId = '';
+  let roleEditorTab = 'profile'; // 'profile' | 'capabilities' | 'memory'
   let roleDetailDraft = null;
   let roleDetailAvatarGroup = '全部';
   let roleDetailSaving = false;
@@ -3791,6 +4081,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let savingRoleAvatarId = '';
   let pendingRoomId = '';
   let pendingJumpMsgId = '';
+  let pendingUseJumpHighlight = false;
   let pendingDraftAt = '';
   let pendingFocusComposer = false;
   let pendingOpenCreateRole = false;
@@ -4541,7 +4832,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           roleName,
           toast,
           onOpenRoleMemories: (rid) => {
-            ctx?.navigate?.('agent-settings', { section: 'roles', focusRoleId: rid || 'chief' });
+            ctx?.navigate?.('agent-settings', {
+              section: 'roles',
+              focusRoleId: rid || 'chief',
+              focusRoleTab: 'memory',
+            });
           },
           onCountChange: (counts) => {
             if (destroyed || getRoomTypeForInspector(activeRoom()) !== 'assistant') return;
@@ -4554,6 +4849,35 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     } else {
       unmountBrainPane();
+    }
+  }
+
+  function syncRoleMemoryMount() {
+    if (pageMode === 'settings' && settingsTab === 'roles' && roleEditorTab === 'memory') {
+      const rmHost = hostEl.querySelector('#acRoleMemoryHost');
+      if (rmHost) {
+        try {
+          roleMemoryPanelHandle?.destroy?.();
+        } catch {
+          // ignore
+        }
+        const rmRoleId = rmHost.getAttribute('data-role-id') || 'chief';
+        const rmRoleName = rmHost.getAttribute('data-role-name') || rmRoleId;
+        roleMemoryPanelHandle = mountRoleMemoryPanel(rmHost, {
+          roleId: rmRoleId,
+          roleName: rmRoleName,
+          toast,
+        });
+        return;
+      }
+    }
+    if (roleMemoryPanelHandle) {
+      try {
+        roleMemoryPanelHandle.destroy?.();
+      } catch {
+        // ignore
+      }
+      roleMemoryPanelHandle = null;
     }
   }
 
@@ -4699,14 +5023,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const cls = useJumpHighlight ? 'ac-msg-jump-highlight' : 'flash';
-      el.classList.remove('flash', 'ac-msg-jump-highlight');
+      el.classList.remove('flash', 'ac-msg-jump-highlight', 'is-jump-highlight');
       void el.offsetWidth;
-      el.classList.add(cls);
       if (useJumpHighlight) {
+        el.classList.add('ac-msg-jump-highlight', 'is-jump-highlight');
         setTimeout(() => {
-          el.classList.remove('ac-msg-jump-highlight');
-        }, 2350);
+          el.classList.remove('ac-msg-jump-highlight', 'is-jump-highlight');
+        }, 2250);
+      } else {
+        el.classList.add('flash');
       }
     }
   }
@@ -4718,8 +5043,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       pendingRoomId = String(rp.roomId);
       touched = true;
     }
-    if (rp.jumpMsgId) {
-      pendingJumpMsgId = String(rp.jumpMsgId);
+    if (rp.focusMessageId || rp.jumpMsgId) {
+      pendingJumpMsgId = String(rp.focusMessageId || rp.jumpMsgId);
+      pendingUseJumpHighlight = Boolean(rp.focusMessageId || rp.useJumpHighlight);
       touched = true;
     }
     if (rp.draftAt) {
@@ -4754,9 +5080,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         roleDetailDraft = null;
         roleDetailAvatarGroup = '全部';
         settingsTab = 'roles';
+        if (rp.focusRoleTab && ['profile', 'capabilities', 'memory'].includes(String(rp.focusRoleTab))) {
+          roleEditorTab = String(rp.focusRoleTab);
+        } else {
+          roleEditorTab = 'profile';
+        }
         touched = true;
       } else if (rp.section === 'roles' || rp.tab === 'roles') {
         settingsTab = 'roles';
+        if (rp.focusRoleTab && ['profile', 'capabilities', 'memory'].includes(String(rp.focusRoleTab))) {
+          roleEditorTab = String(rp.focusRoleTab);
+        }
         touched = true;
       } else if (rp.section === 'skills' || rp.tab === 'skills') {
         settingsTab = 'skills';
@@ -4896,6 +5230,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function patchMessageStreamDom(msgId, visibleText, { isRevealing = true } = {}) {
+    if (isRevealing && isPlaceholderStreamingText(visibleText)) return false;
     const streamEl = hostEl.querySelector('#acStream');
     if (!streamEl) return false;
     const msgEl = streamEl.querySelector(`.ac-msg[data-msg-id="${CSS.escape(msgId)}"]`);
@@ -4906,6 +5241,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const thinkingEl = bubbleEl.querySelector('.ac-thinking-stage');
     if (thinkingEl) {
       thinkingEl.remove();
+      ensureThinkingClockRunning();
     }
 
     let textEl = bubbleEl.querySelector('.ac-msg-text');
@@ -5357,6 +5693,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     targetRoomId,
     {
       jumpMsgId = '',
+      focusMessageId = '',
       focusComposer = false,
       roomObj = null,
       expandSegmentDividerId = '',
@@ -5364,6 +5701,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       restoreScrollTop = null,
     } = {}
   ) {
+    const effectiveJumpId = String(focusMessageId || jumpMsgId || '').trim();
+    const effectiveHighlight = Boolean(useJumpHighlight || focusMessageId);
     if (!targetRoomId || pageMode !== 'chat') return;
     if (roomObj && typeof roomObj === 'object') {
       const normIncoming = normalizeRoomContract({ ...roomObj, id: targetRoomId });
@@ -5444,7 +5783,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (expandSegmentDividerId) expandedSegmentIds.add(expandSegmentDividerId);
       resetBtwState();
       broadcastChannelsSync('agent-chat');
-      const shouldScrollToEnd = !jumpMsgId && restoreScrollTop === null;
+      const shouldScrollToEnd = !effectiveJumpId && restoreScrollTop === null;
       await fetchRoomMessages({ silent: false, scrollBottom: shouldScrollToEnd, markRead: true });
       if (expandSegmentDividerId && ensureSegmentDividerVisible(expandSegmentDividerId)) {
         updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
@@ -5467,7 +5806,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           segChanged = true;
         }
       }
-      if (segChanged) {
+      if (effectiveJumpId && !messages.some((m) => m.id === effectiveJumpId)) {
+        await fetchRoomMessages({ silent: true, scrollBottom: false, markRead: true });
+      } else if (segChanged) {
         updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
       }
       broadcastChannelsSync('agent-chat');
@@ -5476,8 +5817,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (focusComposer) {
       focusRichComposerEnd(hostEl.querySelector('#acComposer'));
     }
-    if (jumpMsgId) {
-      requestAnimationFrame(() => flashMessageInDom(jumpMsgId, { useJumpHighlight }));
+    if (effectiveJumpId) {
+      requestAnimationFrame(() => flashMessageInDom(effectiveJumpId, { useJumpHighlight: effectiveHighlight }));
     }
   }
 
@@ -5583,7 +5924,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     pendingRoomId = '';
 
     const targetJumpId = pendingJumpMsgId;
+    const targetHighlight = pendingUseJumpHighlight;
     pendingJumpMsgId = '';
+    pendingUseJumpHighlight = false;
 
     if (switchedRoom) {
       broadcastChannelsSync('agent-chat');
@@ -5607,7 +5950,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     if (targetJumpId) {
-      requestAnimationFrame(() => flashMessageInDom(targetJumpId));
+      requestAnimationFrame(() => flashMessageInDom(targetJumpId, { useJumpHighlight: targetHighlight }));
     }
   }
 
@@ -5668,7 +6011,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
       if (pageMode === 'chat') {
         const jumpId = pendingJumpMsgId;
+        const jumpHl = pendingUseJumpHighlight;
         pendingJumpMsgId = '';
+        pendingUseJumpHighlight = false;
         if (activeRoomId) {
           await fetchRoomMessages({ silent: false, scrollBottom: !jumpId });
         } else {
@@ -5687,7 +6032,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           hostEl.querySelector('#acComposer')?.focus();
         }
         if (jumpId) {
-          requestAnimationFrame(() => flashMessageInDom(jumpId));
+          requestAnimationFrame(() => flashMessageInDom(jumpId, { useJumpHighlight: jumpHl }));
         }
         schedulePoll();
       } else {
@@ -8012,7 +8357,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const isCur = s.id === activeRoomId;
     const isParentOfActiveSub =
       curInSub && (s.id === curRoom?.parentRoomId || s.id === activeSubagentParentId);
-    const isMainProtected = s.id === ASSISTANT_ROOM_ID;
+    const isInbox = isInboxSessionRoom(s);
+    const isMainProtected = s.id === ASSISTANT_ROOM_ID || isInbox;
     const title = getSessionDisplayTitle(s);
     const rawPreview = stripMarkdownForPreview(s.lastMessagePreview || '');
     const msgCnt = Math.max(0, Number(s.messageCount || 0));
@@ -8029,9 +8375,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       ? `<span class="ac-t3-dot is-running" title="运行中"></span>`
       : isDoneAlert
         ? `<span class="ac-t3-dot is-done" title="有新回复 / 已完成"></span>`
-        : isForked
-          ? `<span class="ac-sess-fork-ico" title="分支会话">${AC_ICONS.gitBranch}</span>`
-          : `<span class="ac-t3-dot is-idle" aria-hidden="true"></span>`;
+        : isInbox
+          ? `<span class="ac-sess-pin-ico" title="置顶收件箱">${AC_ICONS.pin}</span>`
+          : isForked
+            ? `<span class="ac-sess-fork-ico" title="分支会话">${AC_ICONS.gitBranch}</span>`
+            : `<span class="ac-t3-dot is-idle" aria-hidden="true"></span>`;
 
     const subTreeHtml =
       subsExpanded
@@ -8044,7 +8392,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     return `
       <div class="ac-sess-node ${hasSubs ? 'has-subagents' : ''} ${subsExpanded ? 'is-sub-expanded' : ''}">
-        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${s.archived ? 'is-archived' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''}" data-sess-row-id="${esc(s.id)}">
+        <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${isParentOfActiveSub ? 'is-parent-active' : ''} ${s.archived ? 'is-archived' : ''} ${isDoneAlert ? 'is-done-unread' : ''} ${isRunning ? 'is-running' : ''} ${isInbox ? 'is-inbox-session' : ''}" data-sess-row-id="${esc(s.id)}">
           ${
             hasSubs
               ? `<button type="button" class="ac-sess-sub-fold" data-toggle-sub-tree="${esc(s.id)}" aria-expanded="${String(subsExpanded)}" title="${subsExpanded ? '收起子代理' : `展开 ${subs.length} 个子代理`}">${subsExpanded ? '▾' : '▸'}</button>`
@@ -8054,6 +8402,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-sess-row-top">
               ${statusDotHtml}
               <span class="ac-sess-row-title">${esc(title)}</span>
+              ${isInbox ? `<span class="ac-sess-inbox-badge">收件箱</span>` : ''}
               ${
                 hasSubs
                   ? `<span class="ac-sess-sub-badge mono ${anySubRunning ? 'is-running' : ''}" title="${subs.length} 个子代理">⑂ ${subs.length}</span>`
@@ -8086,7 +8435,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const curGroupId = getRoomSessionGroupId(curRoom);
     const localGroupRooms = rooms
       .filter((r) => !isSubagentRoom(r) && getRoomSessionGroupId(r) === curGroupId)
-      .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0));
+      .sort((a, b) => {
+        const aPin = isInboxSessionRoom(a) ? 2 : a.pinned ? 1 : 0;
+        const bPin = isInboxSessionRoom(b) ? 2 : b.pinned ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
+        return (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0);
+      });
     const useFetched = sessionPopData.groupId === curGroupId && (sessionPopData.active.length || sessionPopData.archived.length || !sessionPopLoading);
     const activeList = useFetched ? sessionPopData.active : localGroupRooms.filter((r) => !r.archived);
     const archivedList = useFetched ? sessionPopData.archived : localGroupRooms.filter((r) => r.archived);
@@ -11414,6 +11768,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               focusedRoleId = String(createdRes.role.id);
               roleDetailDraft = null;
               roleDetailAvatarGroup = '全部';
+              roleEditorTab = 'profile';
               settingsTab = 'roles';
             }
             toast(`已新增角色「${name}」`, 'ok');
@@ -11482,19 +11837,152 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function syncRoleDetailDraftFromDom() {
-    if (!roleDetailDraft) return;
-    const nEl = hostEl.querySelector('#acRdName');
-    const dEl = hostEl.querySelector('#acRdDesc');
-    const defEl = hostEl.querySelector('#acRdDef');
-    const mEl = hostEl.querySelector('#acRdModel');
-    const kEl = hostEl.querySelector('#acRdKeywords');
-    const enEl = hostEl.querySelector('#acRdEnabled');
+    if (!roleDetailDraft || roleEditorTab !== 'profile') return;
+    const editorRoot = hostEl.querySelector('#acRoleDetailPage');
+    if (!editorRoot) return;
+    const nEl = editorRoot.querySelector('#acRdName');
+    const dEl = editorRoot.querySelector('#acRdDesc');
+    const defEl = editorRoot.querySelector('#acRdDef');
+    const mEl = editorRoot.querySelector('#acRdModel');
+    const kEl = editorRoot.querySelector('#acRdKeywords');
+    const enEl = editorRoot.querySelector('#acRdEnabled');
     if (nEl) roleDetailDraft.name = nEl.value;
     if (dEl) roleDetailDraft.desc = dEl.value;
     if (defEl) roleDetailDraft.definition = defEl.value;
     if (mEl) roleDetailDraft.model = mEl.value;
     if (kEl) roleDetailDraft.keywordsText = kEl.value;
     if (enEl) roleDetailDraft.enabled = Boolean(enEl.checked);
+  }
+
+  function openRoleAvatarPickerModal(roleObj) {
+    if (!roleObj) return;
+    syncRoleDetailDraftFromDom();
+    const draft = ensureRoleDetailDraft(roleObj);
+    if (!draft) return;
+
+    const initialLook = normalizeRoleLookKey(draft.avatar) || draft.avatar || 'custom';
+    let selectedLookKey = initialLook;
+    let modalGroup = roleDetailAvatarGroup || '全部';
+
+    const renderPreviewFooter = (lookKey) => {
+      const preset = ROLE_AVATAR_PRESET_MAP.get(lookKey) || ROLE_AVATAR_PRESETS[ROLE_AVATAR_PRESETS.length - 1];
+      return `
+        <div class="ac-re-avatar-modal-preview">
+          ${renderRoleAvatar({ ...roleObj, name: draft.name || roleObj.name, avatar: lookKey }, 'md')}
+          <div class="ac-re-avatar-modal-preview-meta">
+            <strong>${esc(preset?.label || '罗小黑')}</strong>
+            <span>${esc(preset?.desc || '当前外观预览')}</span>
+          </div>
+        </div>
+      `;
+    };
+
+    const bodyHtml = `
+      <div class="ac-re-avatar-modal">
+        <div id="acRoleAvatarModalGridHost">
+          ${renderAvatarPickerGrid(
+            selectedLookKey,
+            'data-role-modal-pick-avatar',
+            '',
+            modalGroup,
+            'data-role-modal-avatar-group',
+            { gridCls: 'is-modal-5', avatarSize: 'lg' }
+          )}
+        </div>
+        <div class="ac-re-avatar-modal-foot">
+          <div id="acRoleAvatarModalPreview">${renderPreviewFooter(selectedLookKey)}</div>
+          <div class="ac-re-avatar-modal-btns">
+            <button type="button" class="ac-btn subtle sm" id="acRoleAvatarModalCancel">取消</button>
+            <button type="button" class="ac-btn primary sm" id="acRoleAvatarModalDone">完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    openModal({
+      title: '更换角色外观 · 19 款罗小黑',
+      width: 580,
+      contentHtml: bodyHtml,
+      onMount(modalBody, { close }) {
+        const gridHost = modalBody.querySelector('#acRoleAvatarModalGridHost');
+        const previewHost = modalBody.querySelector('#acRoleAvatarModalPreview');
+
+        const updateHeaderAvatarLive = (lookKey) => {
+          const avatarBtn = hostEl.querySelector('#acBtnRolePickAvatar');
+          if (!avatarBtn) return;
+          const slot = avatarBtn.querySelector('.ac-re-avatar-slot');
+          if (slot) {
+            slot.innerHTML = renderRoleAvatar(
+              { ...roleObj, name: draft.name || roleObj.name, avatar: lookKey },
+              'lg'
+            );
+          }
+          const preset = ROLE_AVATAR_PRESET_MAP.get(lookKey);
+          const lookLblEl = hostEl.querySelector('#acReLookLabel');
+          if (lookLblEl && preset?.label) {
+            lookLblEl.textContent = preset.label;
+          }
+        };
+
+        const bindGridEvents = () => {
+          if (!gridHost) return;
+          gridHost.querySelectorAll('[data-role-modal-avatar-group]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              modalGroup = btn.getAttribute('data-role-modal-avatar-group') || '全部';
+              roleDetailAvatarGroup = modalGroup;
+              gridHost.innerHTML = renderAvatarPickerGrid(
+                selectedLookKey,
+                'data-role-modal-pick-avatar',
+                '',
+                modalGroup,
+                'data-role-modal-avatar-group',
+                { gridCls: 'is-modal-5', avatarSize: 'lg' }
+              );
+              bindGridEvents();
+            });
+          });
+
+          gridHost.querySelectorAll('[data-role-modal-pick-avatar]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const nextLook = btn.getAttribute('data-role-modal-pick-avatar') || '';
+              if (!nextLook) return;
+              selectedLookKey = nextLook;
+              if (roleDetailDraft) roleDetailDraft.avatar = nextLook;
+              gridHost.querySelectorAll('[data-role-modal-pick-avatar]').forEach((el) => {
+                el.classList.toggle('active', el.getAttribute('data-role-modal-pick-avatar') === selectedLookKey);
+              });
+              const preset = ROLE_AVATAR_PRESET_MAP.get(selectedLookKey);
+              const cap = gridHost.querySelector('[data-avatar-caption]');
+              if (preset && cap) {
+                cap.innerHTML = `<b>${esc(preset.label)}</b><span>${esc(preset.desc)}</span>`;
+              }
+              if (previewHost) {
+                previewHost.innerHTML = renderPreviewFooter(selectedLookKey);
+              }
+              updateHeaderAvatarLive(selectedLookKey);
+            });
+          });
+        };
+
+        bindGridEvents();
+
+        modalBody.querySelector('#acRoleAvatarModalCancel')?.addEventListener('click', () => {
+          if (roleDetailDraft) roleDetailDraft.avatar = initialLook;
+          updateHeaderAvatarLive(initialLook);
+          close();
+        });
+
+        modalBody.querySelector('#acRoleAvatarModalDone')?.addEventListener('click', () => {
+          if (roleDetailDraft) roleDetailDraft.avatar = selectedLookKey;
+          close();
+          if (selectedLookKey !== initialLook) {
+            const preset = ROLE_AVATAR_PRESET_MAP.get(selectedLookKey);
+            toast(`已选择外观${preset?.label ? `「${preset.label}」` : ''}，点击「保存角色配置」生效`, 'info');
+          }
+          render({ preserveFocus: false });
+        });
+      },
+    });
   }
 
   function getActiveSelectedRoleId() {
@@ -12079,7 +12567,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const statusPill =
       m.status === 'running' || m.status === 'queued'
-        ? `<span class="ac-pill blue"><span class="ac-pulse"></span>${m.status === 'queued' ? '排队中' : '执行中'}</span>`
+        ? `<span class="ac-status-pill-live"><span class="ac-status-live-dot" aria-hidden="true"></span><span>${m.status === 'queued' ? '排队中' : '思考中'}</span></span>`
         : m.status === 'failed' || m.status === 'error'
           ? `<span class="ac-pill danger">失败</span>`
           : m.status === 'expired'
@@ -12103,7 +12591,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const isErrorWithPlaceholder =
       !isUser &&
       ['error', 'failed', 'expired'].includes(m.status) &&
-      (!String(rawDisplayContent || '').trim() || /正在思考与执行|正在排队|正在执行/.test(String(rawDisplayContent || '')));
+      (!String(rawDisplayContent || '').trim() || isPlaceholderStreamingText(rawDisplayContent));
     const errorFallbackText = isErrorWithPlaceholder
       ? String(m.error || m.meta?.error || m.errorMessage || '').trim() ||
         '本次模型调用失败，请点击顶栏切换其他可用模型后重试'
@@ -12225,7 +12713,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       !isUser && !isStreamingStatus && !isStillRevealing && !errorFallbackText
         ? resolveDotReport(hasRenderedHtmlPreview ? { ...m, content: stripPreviewableHtmlBlocks(displayContent) } : m)
         : null;
-    const dotReportHtml = dotReport ? renderDotReportCardHtml(dotReport, m, { roles }) : '';
+    const dotReportHtml = dotReport ? renderDotReportCardHtml(dotReport, m, { roles, activeRoomObj: curRoom }) : '';
     const hasDotReport = Boolean(dotReportHtml);
 
     const delegatedCardsHtml = renderDelegatedSubagentsHtml(m, rMap, curRoom);
@@ -12290,15 +12778,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   isPlaceholderStreamingText(bodyContent);
 
                 if (showThinkingStage) {
-                  const activeTool = (Array.isArray(m.traces) ? m.traces : [])
-                    .slice()
-                    .reverse()
-                    .find((tr) => !isNonToolTrace(tr) && Boolean(String(tr.name || tr.tool || '').trim()));
-                  const stageLabel = activeTool
-                    ? `正在执行 ${getTraceDisplayLabel(activeTool)}…`
-                    : m.status === 'queued'
-                      ? '已提交调度，等待执行…'
-                      : '正在思考并组织回答…';
+                  const stageLabel = resolveThinkingStageLabel(m, bodyContent);
                   const parsedStart = Date.parse(m.createdAt || '');
                   const startMs = Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : Date.now();
                   return `
@@ -12308,7 +12788,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                         <span class="ac-thinking-label">${esc(stageLabel)}</span>
                         <span class="ac-thinking-timer mono" data-live-timer="${esc(m.id)}">${esc(fmtLiveThinkingSec(Math.max(0, Date.now() - startMs)))}</span>
                       </div>
-                      <div class="ac-thinking-bars" aria-hidden="true"><span></span><span></span></div>
                     </div>
                   `;
                 }
@@ -13601,6 +14080,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           m.approval?.state || '',
           Array.isArray(m.meta?.uiBlocks) ? m.meta.uiBlocks.length : 0,
           m.meta?.dotReport ? `${m.meta.dotReport.kind || ''}:${m.meta.dotReport.title || ''}:${m.meta.dotReport.occurrenceCount || 1}` : '',
+          m.meta?.dotReportItemStates ? JSON.stringify(m.meta.dotReportItemStates) : '',
           scPart,
           delSubPart,
           syncSubPart,
@@ -17444,45 +17924,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       );
       const backRoomObj = returnRoomId ? rooms.find((rm) => rm.id === returnRoomId) : null;
       const isChief = roleObj.id === 'chief' || Boolean(roleObj.isSteward);
+      const activeTab = ['profile', 'capabilities', 'memory'].includes(roleEditorTab) ? roleEditorTab : 'profile';
+      const boundSkills = getRoleBoundSkills(roleObj.id);
+      const mcpServers = Array.isArray(mcpData?.mcpServers) ? mcpData.mcpServers : [];
+      const mcpAuthorizedCount = mcpServers.filter((s) => isRoleAllowedOnMcpServer(s, roleObj.id)).length;
+      const capabilitiesCount = boundSkills.length + mcpAuthorizedCount;
+      const curLookKey = normalizeRoleLookKey(draft.avatar) || draft.avatar || 'custom';
+      const curLookPreset = ROLE_AVATAR_PRESET_MAP.get(curLookKey);
 
-      editorHtml = `
-        <div class="ac-re-head">
-          <div class="ac-re-head-left">
-            ${
-              returnRoomId
-                ? `<button type="button" class="ac-btn subtle sm" id="acBtnRoleBackChannel">${esc(backRoomObj && !isAssistantRoom(backRoomObj) ? `← 返回 #${backRoomObj.name}` : '← 返回频道')}</button>`
-                : ''
-            }
-            <div class="ac-re-hero">
-              ${renderRoleAvatar({ ...roleObj, name: draft.name || roleObj.name, avatar: draft.avatar }, 'lg')}
-              <div style="min-width:0;">
-                <div class="ac-re-hero-title">
-                  <span id="acRdPreviewName">${esc(draft.name || roleObj.name)}</span>
-                  <span class="mono" style="font-size:11px;color:var(--accent-text);">@${esc(roleObj.id)}</span>
-                  ${roleObj.builtin ? '<span class="ac-pill">内置</span>' : '<span class="ac-pill teal">自建</span>'}
-                  ${roleObj.isSteward ? '<span class="ac-pill indigo">总管</span>' : ''}
-                  ${roleObj.isReviewer ? '<span class="ac-pill ok">EGM</span>' : ''}
-                  <span class="ac-pill ${draft.enabled ? 'ok' : 'warn'}">${draft.enabled ? '已启用' : '已停用'}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="ac-re-head-actions">
-            <button type="button" class="ac-btn subtle sm" data-studio-at="@${esc(draft.name || roleObj.name)}">去聊天室 @测试 ↗</button>
-            <button type="button" class="ac-btn primary sm" id="acBtnSaveRoleDetail" ${roleDetailSaving ? 'disabled' : ''}>
-              ${roleDetailSaving ? '保存中…' : '保存角色配置'}
-            </button>
-          </div>
-        </div>
-
-        <div class="ac-re-grid">
-          <div class="ac-re-col">
+      let tabBodyHtml = '';
+      if (activeTab === 'profile') {
+        tabBodyHtml = `
+          <div class="ac-re-tab-panel is-profile">
             <div class="ac-re-row-2 ac-re-row-align-top">
-              <div>
+              <div class="ac-re-field">
                 <label class="ac-field-label" for="acRdName">角色名称</label>
                 <input class="ac-input" id="acRdName" name="homenet_role_name" autocomplete="off" maxlength="32" value="${esc(draft.name)}" placeholder="例如：开发员 / 夜巡员" />
               </div>
-              <div>
+              <div class="ac-re-field">
                 <label class="ac-field-label" for="acRdModel" ${isChief ? 'title="总管最低保底 gemini-4-neon · high"' : ''}>绑定默认模型${isChief ? ' · 保底 high' : ''}</label>
                 <select class="ac-input" id="acRdModel">
                   ${modelOpts
@@ -17495,44 +17954,86 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               </div>
             </div>
 
-            <div>
+            <div class="ac-re-field">
               <label class="ac-field-label" for="acRdDesc">职责定位</label>
               <input class="ac-input" id="acRdDesc" name="homenet_role_desc" autocomplete="off" maxlength="500" value="${esc(draft.desc)}" placeholder="一句话说明该角色负责哪类问题" />
             </div>
 
-            <div>
+            <div class="ac-re-field">
               <label class="ac-field-label" for="acRdDef">系统提示词</label>
-              <textarea class="ac-input ac-re-textarea" id="acRdDef" rows="3" maxlength="500" placeholder="描述角色思考风格、输出格式与复核规范…">${esc(draft.definition)}</textarea>
+              <textarea class="ac-input ac-re-textarea" id="acRdDef" rows="5" maxlength="500" placeholder="描述角色思考风格、输出格式与复核规范…">${esc(draft.definition)}</textarea>
             </div>
 
-            <div>
+            <div class="ac-re-field">
               <label class="ac-field-label" for="acRdKeywords">路由触发关键词（逗号或空格分隔）</label>
               <input class="ac-input" id="acRdKeywords" name="homenet_role_keywords" autocomplete="off" value="${esc(draft.keywordsText)}" placeholder="例如：pve, 虚拟机, 巡检, 证书, waf" />
               <div class="ac-re-kw-preview" id="acRdKeywordsPreview">
                 ${
                   parsedKeywords.length
-                    ? `${parsedKeywords.slice(0, 7).map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}${parsedKeywords.length > 7 ? `<span class="ac-pill">+${parsedKeywords.length - 7}</span>` : ''}`
-                    : `<span style="font-size:11px;color:var(--text-muted);">未设置关键词</span>`
+                    ? `${parsedKeywords.slice(0, 8).map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}${parsedKeywords.length > 8 ? `<span class="ac-pill">+${parsedKeywords.length - 8}</span>` : ''}`
+                    : `<span class="ac-re-muted-hint">未设置关键词</span>`
                 }
               </div>
             </div>
 
-            <div class="ac-re-skills-box">
-              <div class="ac-re-channels-head">
-                <span class="ac-title-with-ico">${AC_ICONS.zap}<span>角色专属技能 (Skills)</span><span class="ac-pill indigo">${getRoleBoundSkills(roleObj.id).length}</span></span>
-                <div style="display:flex;align-items:center;gap:5px;">
+            <div class="ac-re-profile-footer">
+              <div class="ac-re-footer-channels">
+                <div class="ac-re-footer-channels-head">
+                  <span class="ac-re-footer-label">已加入的频道</span>
+                  <span class="ac-pill indigo">${joinedChannels.length}</span>
+                </div>
+                ${
+                  joinedChannels.length
+                    ? `
+                  <div class="ac-rd-channels-list">
+                    ${joinedChannels
+                      .slice(0, 8)
+                      .map(
+                        (rm) => `
+                      <button type="button" class="ac-hash-label is-clickable" data-rd-jump-room="${esc(rm.id)}">
+                        <span class="ac-hash-sym">#</span>
+                        <span class="ac-hash-txt">${esc(rm.name)}</span>
+                        <span class="ac-hash-arrow">↗</span>
+                      </button>
+                    `
+                      )
+                      .join('')}
+                    ${joinedChannels.length > 8 ? `<span class="ac-pill">+${joinedChannels.length - 8}</span>` : ''}
+                  </div>
+                `
+                    : `<span class="ac-re-muted-hint">暂未加入频道</span>`
+                }
+              </div>
+
+              <label class="ac-re-toggle" for="acRdEnabled">
+                <input type="checkbox" id="acRdEnabled" class="ac-re-toggle-input" ${draft.enabled ? 'checked' : ''} />
+                <span class="ac-re-toggle-track" aria-hidden="true"><span class="ac-re-toggle-thumb"></span></span>
+                <span class="ac-re-toggle-label">启用该角色</span>
+              </label>
+            </div>
+          </div>
+        `;
+      } else if (activeTab === 'capabilities') {
+        tabBodyHtml = `
+          <div class="ac-re-tab-panel is-capabilities">
+            <section class="ac-re-cap-section">
+              <div class="ac-re-cap-head">
+                <div class="ac-re-cap-title ac-title-with-ico">
+                  ${AC_ICONS.zap}
+                  <span>角色专属技能 (Skills)</span>
+                  <span class="ac-pill indigo">${boundSkills.length}</span>
+                </div>
+                <div class="ac-re-cap-actions">
                   <button type="button" class="ac-btn primary sm" id="acBtnRoleOpenSkillPool" data-role-id="${esc(roleObj.id)}">+ 从 Skill 池选择</button>
                   <button type="button" class="ac-btn subtle sm" id="acBtnRoleOpenSkillCenter">管理中心 ↗</button>
                 </div>
               </div>
-              ${(() => {
-                const bound = getRoleBoundSkills(roleObj.id);
-                if (!bound.length) {
-                  return `<div class="ac-role-skill-empty">暂未装配 Skill，点击「+ 从 Skill 池选择」按分类勾选</div>`;
-                }
-                return `
-                  <div class="ac-role-skill-cards">
-                    ${bound
+              ${
+                !boundSkills.length
+                  ? `<div class="ac-role-skill-empty">暂未装配 Skill，点击「+ 从 Skill 池选择」按分类勾选</div>`
+                  : `
+                  <div class="ac-role-skill-cards is-spacious">
+                    ${boundSkills
                       .map((sk) => {
                         const catMeta = getSkillCategoryMeta(sk.category);
                         const descText = sk.description || sk.instruction || '已装配给当前角色';
@@ -17550,26 +18051,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       })
                       .join('')}
                   </div>
-                `;
-              })()}
-            </div>
+                `
+              }
+            </section>
 
-            <div class="ac-re-mcp-box">
-              <div class="ac-re-channels-head">
-                ${(() => {
-                  const mcpServers = Array.isArray(mcpData?.mcpServers) ? mcpData.mcpServers : [];
-                  const authorizedCount = mcpServers.filter((s) => isRoleAllowedOnMcpServer(s, roleObj.id)).length;
-                  return `<span class="ac-title-with-ico">${AC_ICONS.wrench}<span>已接入 MCP 工具</span><span class="ac-pill ${authorizedCount > 0 ? 'ok' : ''}">${authorizedCount}/${mcpServers.length}</span></span>`;
-                })()}
-                <button type="button" class="ac-btn subtle sm" id="acBtnRoleOpenMcpCenter">管理 MCP ↗</button>
+            <section class="ac-re-cap-section">
+              <div class="ac-re-cap-head">
+                <div class="ac-re-cap-title ac-title-with-ico">
+                  ${AC_ICONS.wrench}
+                  <span>已接入 MCP 工具</span>
+                  <span class="ac-pill ${mcpAuthorizedCount > 0 ? 'ok' : ''}">${mcpAuthorizedCount}/${mcpServers.length}</span>
+                </div>
+                <div class="ac-re-cap-actions">
+                  <button type="button" class="ac-btn subtle sm" id="acBtnRoleOpenMcpCenter">管理 MCP ↗</button>
+                </div>
               </div>
-              ${(() => {
-                const mcpServers = Array.isArray(mcpData?.mcpServers) ? mcpData.mcpServers : [];
-                if (!mcpServers.length) {
-                  return `<div class="ac-role-skill-empty">${mcpLoading ? '正在加载已安装的 MCP 服务…' : '暂无已安装 MCP 服务，点击「管理 MCP ↗」查看'}</div>`;
-                }
-                return `
-                  <div class="ac-role-mcp-chips">
+              ${
+                !mcpServers.length
+                  ? `<div class="ac-role-skill-empty">${mcpLoading ? '正在加载已安装的 MCP 服务…' : '暂无已安装 MCP 服务，点击「管理 MCP ↗」查看'}</div>`
+                  : `
+                  <div class="ac-role-mcp-chips is-spacious">
                     ${mcpServers
                       .map((srv) => {
                         const allowed = isRoleAllowedOnMcpServer(srv, roleObj.id);
@@ -17606,58 +18107,93 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       })
                       .join('')}
                   </div>
-                `;
-              })()}
-            </div>
+                `
+              }
+            </section>
+          </div>
+        `;
+      } else {
+        tabBodyHtml = `
+          <div class="ac-re-tab-panel is-memory">
+            <div id="acRoleMemoryHost" class="ac-re-memory-host" data-role-id="${esc(roleObj.id)}" data-role-name="${esc(draft.name || roleObj.name)}"></div>
+          </div>
+        `;
+      }
 
-            <label class="ac-rd-switch-row is-compact">
-              <input type="checkbox" id="acRdEnabled" ${draft.enabled ? 'checked' : ''} />
-              <span>启用该角色</span>
-            </label>
+      editorHtml = `
+        <div class="ac-re-sticky-top">
+          <div class="ac-re-head">
+            <div class="ac-re-head-left">
+              ${
+                returnRoomId
+                  ? `<button type="button" class="ac-btn subtle sm" id="acBtnRoleBackChannel">${esc(backRoomObj && !isAssistantRoom(backRoomObj) ? `← 返回 #${backRoomObj.name}` : '← 返回频道')}</button>`
+                  : ''
+              }
+              <div class="ac-re-hero">
+                <button
+                  type="button"
+                  class="ac-re-avatar-btn"
+                  id="acBtnRolePickAvatar"
+                  title="更换外观（19 款罗小黑）"
+                  aria-label="更换角色外观"
+                >
+                  <span class="ac-re-avatar-slot">${renderRoleAvatar({ ...roleObj, name: draft.name || roleObj.name, avatar: draft.avatar }, 'lg')}</span>
+                  <span class="ac-re-avatar-edit-badge" aria-hidden="true">${AC_ICONS.camera}</span>
+                </button>
+                <div class="ac-re-hero-meta">
+                  <div class="ac-re-hero-title">
+                    <span id="acRdPreviewName" class="ac-re-name">${esc(draft.name || roleObj.name)}</span>
+                    <span class="mono ac-re-id">@${esc(roleObj.id)}</span>
+                    ${roleObj.builtin ? '<span class="ac-pill">内置</span>' : '<span class="ac-pill teal">自建</span>'}
+                    ${roleObj.isSteward ? '<span class="ac-pill indigo">总管</span>' : ''}
+                    ${roleObj.isReviewer ? '<span class="ac-pill ok">EGM</span>' : ''}
+                    <span id="acRdStatusPill" class="ac-pill ${draft.enabled ? 'ok' : 'warn'}">${draft.enabled ? '已启用' : '已停用'}</span>
+                    <button type="button" class="ac-re-look-btn" id="acBtnRolePickAvatarText" title="从 19 款罗小黑外观中选择">
+                      <span>更换外观</span>${curLookPreset?.label ? `<span class="ac-re-look-cur" id="acReLookLabel">${esc(curLookPreset.label)}</span>` : ''}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="ac-re-head-actions">
+              <button type="button" class="ac-btn subtle sm" data-studio-at="@${esc(draft.name || roleObj.name)}">去聊天室 @测试 ↗</button>
+              <button type="button" class="ac-btn primary sm" id="acBtnSaveRoleDetail" ${roleDetailSaving ? 'disabled' : ''}>
+                ${roleDetailSaving ? '保存中…' : '保存角色配置'}
+              </button>
+            </div>
           </div>
 
-          <div class="ac-re-col">
-            <div class="ac-rd-section-title">角色外观 · 19 款罗小黑</div>
-            <div class="ac-rd-avatar-box is-compact">
-              ${renderAvatarPickerGrid(
-                draft.avatar,
-                'data-rd-pick-avatar',
-                '',
-                roleDetailAvatarGroup,
-                'data-rd-avatar-group',
-                { gridCls: 'is-compact-5', avatarSize: 'md' }
-              )}
-            </div>
-
-            <div class="ac-re-channels-box">
-              <div class="ac-re-channels-head">
-                <span>已加入的频道</span>
-                <span class="ac-pill indigo">${joinedChannels.length} 个</span>
-              </div>
-              ${
-                joinedChannels.length
-                  ? `
-                <div class="ac-rd-channels-list">
-                  ${joinedChannels
-                    .slice(0, 8)
-                    .map(
-                      (rm) => `
-                    <button type="button" class="ac-hash-label is-clickable" data-rd-jump-room="${esc(rm.id)}">
-                      <span class="ac-hash-sym">#</span>
-                      <span class="ac-hash-txt">${esc(rm.name)}</span>
-                      <span class="ac-hash-arrow">↗</span>
-                    </button>
-                  `
-                    )
-                    .join('')}
-                </div>
-              `
-                  : `<div style="font-size:11px;color:var(--text-muted);">暂未加入频道</div>`
-              }
-            </div>
+          <div class="ac-re-tabs" role="tablist" aria-label="角色配置分栏">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeTab === 'profile' ? 'true' : 'false'}"
+              class="ac-re-tab ${activeTab === 'profile' ? 'active' : ''}"
+              data-role-editor-tab="profile"
+            >基础与人设</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeTab === 'capabilities' ? 'true' : 'false'}"
+              class="ac-re-tab ${activeTab === 'capabilities' ? 'active' : ''}"
+              data-role-editor-tab="capabilities"
+            >
+              <span>技能与 MCP</span>
+              <span class="ac-re-tab-count mono">${capabilitiesCount}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeTab === 'memory' ? 'true' : 'false'}"
+              class="ac-re-tab ${activeTab === 'memory' ? 'active' : ''}"
+              data-role-editor-tab="memory"
+            >记忆画像</button>
           </div>
         </div>
-        <div id="acRoleMemoryHost" data-role-id="${esc(roleObj.id)}" data-role-name="${esc(draft.name || roleObj.name)}" style="margin-top:14px;"></div>
+
+        <div class="ac-re-body" id="acRoleEditorBody">
+          ${tabBodyHtml}
+        </div>
       `;
     }
 
@@ -20129,6 +20665,130 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    const handleDotReportItemAction = async ({
+      msgId,
+      itemKey = '',
+      itemKeys = null,
+      all = false,
+      resolution = 'done',
+      notificationKey = '',
+    }) => {
+      const cleanMsgId = String(msgId || '').trim();
+      if (!cleanMsgId) return;
+      try {
+        const res = await apiPost(`/api/agent-chat/messages/${encodeURIComponent(cleanMsgId)}/report-item-action`, {
+          ...(itemKey ? { itemKey } : {}),
+          ...(Array.isArray(itemKeys) && itemKeys.length ? { itemKeys } : {}),
+          ...(all ? { all: true } : {}),
+          resolution,
+          ...(notificationKey ? { notificationKey } : {}),
+        });
+        if (destroyed) return;
+        const nextStates =
+          res?.dotReportItemStates && typeof res.dotReportItemStates === 'object'
+            ? res.dotReportItemStates
+            : res?.message?.meta?.dotReportItemStates && typeof res.message.meta.dotReportItemStates === 'object'
+              ? res.message.meta.dotReportItemStates
+              : null;
+        messages = messages.map((msg) => {
+          if (msg.id !== cleanMsgId) return msg;
+          if (res?.message && typeof res.message === 'object') {
+            return {
+              ...msg,
+              ...res.message,
+              meta: {
+                ...(msg.meta && typeof msg.meta === 'object' ? msg.meta : {}),
+                ...(res.message.meta && typeof res.message.meta === 'object' ? res.message.meta : {}),
+                ...(nextStates ? { dotReportItemStates: nextStates } : {}),
+              },
+            };
+          }
+          const prevMeta = msg.meta && typeof msg.meta === 'object' ? msg.meta : {};
+          const prevStates =
+            prevMeta.dotReportItemStates && typeof prevMeta.dotReportItemStates === 'object'
+              ? { ...prevMeta.dotReportItemStates }
+              : {};
+          if (nextStates) {
+            return { ...msg, meta: { ...prevMeta, dotReportItemStates: nextStates } };
+          }
+          const targetKeys = Array.isArray(itemKeys) && itemKeys.length ? itemKeys : itemKey ? [itemKey] : ['__card__'];
+          const nowTs = new Date().toISOString();
+          for (const k of targetKeys) {
+            if (resolution === 'reopen') delete prevStates[k];
+            else prevStates[k] = { status: resolution, at: nowTs };
+          }
+          return { ...msg, meta: { ...prevMeta, dotReportItemStates: prevStates } };
+        });
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+        window.dispatchEvent(
+          new CustomEvent('homenet:proactive-updated', {
+            detail: { source: 'dot-report-card', messageId: cleanMsgId, resolution },
+          })
+        );
+        const toastMsg =
+          resolution === 'reopen'
+            ? '已恢复为待处理'
+            : resolution === 'dismissed'
+              ? '已忽略该动态'
+              : all
+                ? '已全部标记为处理完成'
+                : '已标记为处理完成';
+        toast(toastMsg, 'ok');
+      } catch (err) {
+        if (!destroyed) toast(err?.message || '更新状态失败，请稍后重试', 'danger');
+      }
+    };
+
+    const dispatchDotSubagentOrChat = async ({ title = '', prompt = '' }) => {
+      const cleanPrompt = String(prompt || '').trim();
+      if (!cleanPrompt) return false;
+      const curRm = activeRoom();
+      const pid = isSubagentRoom(curRm) ? curRm.parentRoomId || activeSubagentParentId : curRm?.id || '';
+      const parentRm = rooms.find((r) => r.id === pid) || curRm;
+      const shortTitle = String(title || '排查任务').replace(/[\r\n\t]/g, ' ').trim().slice(0, 24);
+      if (pid && isSingleChatParentRoom(parentRm)) {
+        try {
+          const subTitle = `排查：${shortTitle}`.slice(0, 30);
+          const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(pid)}/subagents`, {
+            prompt: cleanPrompt,
+            title: subTitle,
+            forceNew: true,
+            autoReuse: false,
+          });
+          if (destroyed) return false;
+          if (res?.subagent) {
+            upsertSubagentRoom({ ...res.subagent, parentRoomId: pid });
+          }
+          collapsedSubagentParents.delete(pid);
+          expandedSubagentParents.add(pid);
+          refreshSessionRailDom();
+          schedulePoll();
+          toast(`已派发子代理排查「${shortTitle}」`, 'ok');
+          return true;
+        } catch (err) {
+          if (!destroyed) toast(err?.message || '派发子代理失败', 'danger');
+          return false;
+        }
+      }
+      const comp = hostEl.querySelector('#acComposer');
+      if (comp) {
+        if (sending) {
+          comp.textContent = cleanPrompt;
+          syncRichComposerState(comp);
+          focusRichComposerEnd(comp);
+          toast('当前正在回复中，已为你填入输入框', 'info');
+          return false;
+        }
+        comp.textContent = cleanPrompt;
+        composerText = cleanPrompt;
+        composerHtml = esc(cleanPrompt);
+        syncRichComposerState(comp);
+        handleSend();
+        return true;
+      }
+      return false;
+    };
+
     streamEl.querySelectorAll('[data-dot-report-prompt]').forEach((btn) => {
       if (btn.dataset.dotRptBound) return;
       btn.dataset.dotRptBound = '1';
@@ -20151,6 +20811,229 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         composerHtml = esc(promptText);
         syncRichComposerState(comp);
         handleSend();
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-row-investigate]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const itemTitle = btn.getAttribute('data-item-title') || '';
+        const itemPrompt = btn.getAttribute('data-item-prompt') || '';
+        btn.disabled = true;
+        btn.classList.add('is-busy');
+        try {
+          await dispatchDotSubagentOrChat({ title: itemTitle, prompt: itemPrompt });
+        } finally {
+          btn.disabled = false;
+          btn.classList.remove('is-busy');
+        }
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-row-resolve]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const resolution = btn.getAttribute('data-dot-row-resolve') || 'done';
+        const msgId = btn.getAttribute('data-msg-id') || '';
+        const itemKey = btn.getAttribute('data-item-key') || '';
+        const notificationKey = btn.getAttribute('data-notif-key') || '';
+        btn.disabled = true;
+        try {
+          await handleDotReportItemAction({ msgId, itemKey, resolution, notificationKey });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-card-investigate-urgent]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const msgId = btn.getAttribute('data-dot-card-investigate-urgent') || '';
+        const msgObj = messages.find((x) => x.id === msgId);
+        if (!msgObj) return;
+        const report = resolveDotReport(msgObj);
+        const items = Array.isArray(report?.items) ? report.items : [];
+        const states =
+          msgObj.meta && typeof msgObj.meta.dotReportItemStates === 'object' && msgObj.meta.dotReportItemStates
+            ? msgObj.meta.dotReportItemStates
+            : {};
+        const unresolved = items.filter((it) => {
+          const st = String(states[it.itemKey]?.status || '');
+          return st !== 'done' && st !== 'dismissed';
+        });
+        const urgent = unresolved.filter((it) => it.triageLevel === 'action_required' || it.severity === 'high');
+        const targets = (urgent.length > 0 ? urgent : unresolved).slice(0, 5);
+        if (targets.length === 0) {
+          toast('没有需要排查的未处理项', 'info');
+          return;
+        }
+        btn.disabled = true;
+        btn.classList.add('is-busy');
+        let spawned = 0;
+        try {
+          const curRm = activeRoom();
+          const pid = isSubagentRoom(curRm) ? curRm.parentRoomId || activeSubagentParentId : curRm?.id || '';
+          const parentRm = rooms.find((r) => r.id === pid) || curRm;
+          if (pid && isSingleChatParentRoom(parentRm)) {
+            for (const it of targets) {
+              try {
+                const subTitle = `排查：${String(it.title || '高危异常').slice(0, 24)}`.slice(0, 30);
+                const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(pid)}/subagents`, {
+                  prompt: it.prompt || buildDotItemPrompt(it),
+                  title: subTitle,
+                  forceNew: true,
+                  autoReuse: false,
+                });
+                if (res?.subagent) upsertSubagentRoom({ ...res.subagent, parentRoomId: pid });
+                spawned += 1;
+              } catch {
+                // continue remaining items
+              }
+            }
+            if (spawned > 0 && !destroyed) {
+              collapsedSubagentParents.delete(pid);
+              expandedSubagentParents.add(pid);
+              refreshSessionRailDom();
+              schedulePoll();
+              toast(`已派发 ${spawned} 个子代理并发排查`, 'ok');
+            }
+          } else {
+            const combined = targets.map((it, i) => `${i + 1}. ${it.title}`).join('\n');
+            await dispatchDotSubagentOrChat({
+              title: report?.title || '批量排查',
+              prompt: `请帮我逐条排查以下待处理事项：\n${combined}`,
+            });
+          }
+        } finally {
+          btn.disabled = false;
+          btn.classList.remove('is-busy');
+        }
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-card-resolve-all]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const resolution = btn.getAttribute('data-dot-card-resolve-all') || 'done';
+        const msgId = btn.getAttribute('data-msg-id') || '';
+        const notificationKey = btn.getAttribute('data-notif-key') || '';
+        const msgObj = messages.find((x) => x.id === msgId);
+        const report = msgObj ? resolveDotReport(msgObj) : null;
+        const itemKeys = Array.isArray(report?.items)
+          ? report.items.map((it) => it.itemKey).filter(Boolean)
+          : [];
+        btn.disabled = true;
+        try {
+          await handleDotReportItemAction({
+            msgId,
+            itemKeys: [...itemKeys, '__card__'],
+            all: true,
+            resolution,
+            notificationKey,
+          });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-card-subagent]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const title = btn.getAttribute('data-subagent-title') || '';
+        const prompt = btn.getAttribute('data-subagent-prompt') || '';
+        btn.disabled = true;
+        btn.classList.add('is-busy');
+        try {
+          await dispatchDotSubagentOrChat({ title, prompt });
+        } finally {
+          btn.disabled = false;
+          btn.classList.remove('is-busy');
+        }
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-card-resolve]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const resolution = btn.getAttribute('data-dot-card-resolve') || 'done';
+        const msgId = btn.getAttribute('data-msg-id') || '';
+        const notificationKey = btn.getAttribute('data-notif-key') || '';
+        btn.disabled = true;
+        try {
+          await handleDotReportItemAction({
+            msgId,
+            itemKey: '__card__',
+            resolution,
+            notificationKey,
+          });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    streamEl.querySelectorAll('[data-dot-card-fork-session]').forEach((btn) => {
+      if (btn.dataset.dotWbBound) return;
+      btn.dataset.dotWbBound = '1';
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const msgId = btn.getAttribute('data-dot-card-fork-session') || '';
+        const msgObj = messages.find((x) => x.id === msgId);
+        if (!msgObj) return;
+        const report = resolveDotReport(msgObj);
+        btn.disabled = true;
+        btn.classList.add('is-busy');
+        try {
+          const res = await apiPost('/api/assistant/notifications/fork-session', {
+            messageId: msgObj.id,
+            key: msgObj.meta?.notificationKey || '',
+            title: report?.title || '',
+            source: report?.source || msgObj.meta?.source || '',
+            severity: report?.severity || msgObj.meta?.severity || '',
+            summary: report?.headline || '',
+            rawDetail: String(msgObj.content || ''),
+          });
+          if (destroyed) return;
+          const targetRoomId = String(res?.roomId || '').trim();
+          if (!targetRoomId) {
+            toast('拆出独立会话失败：未返回会话 ID', 'danger');
+            return;
+          }
+          if (res?.room && res.room.id) {
+            const norm = normalizeRoomContract(res.room);
+            if (norm) {
+              const idx = rooms.findIndex((r) => r.id === norm.id);
+              if (idx >= 0) rooms[idx] = { ...rooms[idx], ...norm };
+              else rooms = [...rooms, norm];
+            }
+          }
+          broadcastChannelsSync('agent-chat');
+          toast('已拆出独立跟进会话', 'ok');
+          await selectChannelInPlace(targetRoomId, {
+            focusComposer: true,
+            roomObj: res?.room || null,
+            focusMessageId: String(res?.messageId || ''),
+          });
+        } catch (err) {
+          if (!destroyed) toast(err?.message || '拆出独立会话失败', 'danger');
+        } finally {
+          btn.disabled = false;
+          btn.classList.remove('is-busy');
+        }
       });
     });
 
@@ -20363,30 +21246,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       proactiveSettingsHandle = null;
     }
 
-    if (pageMode === 'settings' && settingsTab === 'roles') {
-      const rmHost = hostEl.querySelector('#acRoleMemoryHost');
-      if (rmHost) {
-        try {
-          roleMemoryPanelHandle?.destroy?.();
-        } catch {
-          // ignore
-        }
-        const rmRoleId = rmHost.getAttribute('data-role-id') || 'chief';
-        const rmRoleName = rmHost.getAttribute('data-role-name') || rmRoleId;
-        roleMemoryPanelHandle = mountRoleMemoryPanel(rmHost, {
-          roleId: rmRoleId,
-          roleName: rmRoleName,
-          toast,
-        });
-      }
-    } else if (roleMemoryPanelHandle) {
-      try {
-        roleMemoryPanelHandle.destroy?.();
-      } catch {
-        // ignore
-      }
-      roleMemoryPanelHandle = null;
-    }
+    syncRoleMemoryMount();
 
     // Unified Skill Pool Center events
     hostEl.querySelector('#acSkillSearchInput')?.addEventListener('input', (e) => {
@@ -20589,8 +21449,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           .map((s) => s.trim())
           .filter(Boolean);
         previewEl.innerHTML = kws.length
-          ? `${kws.slice(0, 7).map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}${kws.length > 7 ? `<span class="ac-pill">+${kws.length - 7}</span>` : ''}`
-          : `<span style="font-size:11px;color:var(--text-muted);">未设置关键词</span>`;
+          ? `${kws.slice(0, 8).map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}${kws.length > 8 ? `<span class="ac-pill">+${kws.length - 8}</span>` : ''}`
+          : `<span class="ac-re-muted-hint">未设置关键词</span>`;
       }
     });
 
@@ -20601,6 +21461,53 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         previewName.textContent = e.target.value.trim() || getActiveSelectedRoleId() || '角色';
       }
     });
+
+    hostEl.querySelector('#acRdDesc')?.addEventListener('input', (e) => {
+      if (roleDetailDraft) roleDetailDraft.desc = e.target.value;
+    });
+
+    hostEl.querySelector('#acRdDef')?.addEventListener('input', (e) => {
+      if (roleDetailDraft) roleDetailDraft.definition = e.target.value;
+    });
+
+    hostEl.querySelector('#acRdModel')?.addEventListener('change', (e) => {
+      if (roleDetailDraft) roleDetailDraft.model = e.target.value;
+    });
+
+    hostEl.querySelector('#acRdEnabled')?.addEventListener('change', (e) => {
+      const checked = Boolean(e.target?.checked);
+      if (roleDetailDraft) roleDetailDraft.enabled = checked;
+      const statusPillEl = hostEl.querySelector('#acRdStatusPill');
+      if (statusPillEl) {
+        statusPillEl.textContent = checked ? '已启用' : '已停用';
+        statusPillEl.classList.toggle('ok', checked);
+        statusPillEl.classList.toggle('warn', !checked);
+      }
+    });
+
+    hostEl.querySelectorAll('[data-role-editor-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.getAttribute('data-role-editor-tab') || 'profile';
+        if (!['profile', 'capabilities', 'memory'].includes(nextTab) || nextTab === roleEditorTab) return;
+        syncRoleDetailDraftFromDom();
+        roleEditorTab = nextTab;
+        if (nextTab === 'capabilities') {
+          if (!skillsLoaded) fetchSkills();
+          if (!mcpData && !mcpLoading) fetchMcpOverview({ silent: true });
+        }
+        render({ preserveFocus: false });
+        const bodyEl = hostEl.querySelector('#acRoleEditorBody');
+        if (bodyEl) bodyEl.scrollTop = 0;
+      });
+    });
+
+    const openRoleAvatarModalHandler = () => {
+      const rid = getActiveSelectedRoleId();
+      const roleObj = roles.find((r) => r.id === rid);
+      if (roleObj) openRoleAvatarPickerModal(roleObj);
+    };
+    hostEl.querySelector('#acBtnRolePickAvatar')?.addEventListener('click', openRoleAvatarModalHandler);
+    hostEl.querySelector('#acBtnRolePickAvatarText')?.addEventListener('click', openRoleAvatarModalHandler);
 
     hostEl.querySelector('#acEngineConnFold')?.addEventListener('toggle', (e) => {
       engineConnEditOpen = Boolean(e.target?.open);
@@ -21714,25 +22621,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelector('#acBtnSaveRoleDetail')?.addEventListener('click', handleSaveRoleDetail);
 
-    hostEl.querySelectorAll('[data-rd-avatar-group]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncRoleDetailDraftFromDom();
-        roleDetailAvatarGroup = btn.getAttribute('data-rd-avatar-group') || '全部';
-        render({ preserveFocus: false });
-      });
-    });
-
-    hostEl.querySelectorAll('[data-rd-pick-avatar]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncRoleDetailDraftFromDom();
-        const nextAv = btn.getAttribute('data-rd-pick-avatar') || '';
-        if (roleDetailDraft && nextAv) {
-          roleDetailDraft.avatar = nextAv;
-          render({ preserveFocus: false });
-        }
-      });
-    });
-
     hostEl.querySelectorAll('[data-rd-jump-room]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rid = btn.getAttribute('data-rd-jump-room') || '';
@@ -22415,7 +23303,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const prevMcpCatalogScrollTop = hostEl.querySelector('.ac-mcp-catalog-list')?.scrollTop ?? null;
     const prevStudioScrollTop = hostEl.querySelector('.ac-studio')?.scrollTop ?? null;
     const prevRoleListScrollTop = hostEl.querySelector('.ac-roles-list-scroll')?.scrollTop ?? null;
-    const prevRoleEditorScrollTop = hostEl.querySelector('.ac-role-editor-pane')?.scrollTop ?? null;
+    const prevRoleEditorScrollTop =
+      (hostEl.querySelector('#acRoleEditorBody') || hostEl.querySelector('.ac-role-editor-pane'))?.scrollTop ?? null;
     const prevModelsTableScrollTop = hostEl.querySelector('.ac-models-table-scroll')?.scrollTop ?? null;
     const prevRoomListScrollTop = hostEl.querySelector('.ac-room-list')?.scrollTop ?? null;
     const prevRightBodyScrollTop = hostEl.querySelector('.ac-right-body')?.scrollTop ?? null;
@@ -22506,7 +23395,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (nextStudio && prevStudioScrollTop !== null) nextStudio.scrollTop = prevStudioScrollTop;
     const nextRoleList = hostEl.querySelector('.ac-roles-list-scroll');
     if (nextRoleList && prevRoleListScrollTop !== null) nextRoleList.scrollTop = prevRoleListScrollTop;
-    const nextRoleEditor = hostEl.querySelector('.ac-role-editor-pane');
+    const nextRoleEditor = hostEl.querySelector('#acRoleEditorBody') || hostEl.querySelector('.ac-role-editor-pane');
     if (nextRoleEditor && prevRoleEditorScrollTop !== null) nextRoleEditor.scrollTop = prevRoleEditorScrollTop;
     const nextModelsTable = hostEl.querySelector('.ac-models-table-scroll');
     if (nextModelsTable && prevModelsTableScrollTop !== null) nextModelsTable.scrollTop = prevModelsTableScrollTop;
@@ -22668,8 +23557,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           if (rememberedRoom) targetId = rememberedRoom.id;
         }
       }
+      const targetFocusMsgId = String(detail.focusMessageId || detail.jumpMsgId || '').trim();
       selectChannelInPlace(targetId, {
-        jumpMsgId: detail.jumpMsgId || '',
+        jumpMsgId: targetFocusMsgId,
+        focusMessageId: targetFocusMsgId,
+        useJumpHighlight: Boolean(detail.focusMessageId || detail.useJumpHighlight),
         focusComposer: Boolean(detail.focusComposer),
       });
     }
@@ -22762,21 +23654,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (ev.at) target.updatedAt = ev.at;
 
         const streamElNow = hostEl.querySelector('#acStream');
-        const bubbleExists = Boolean(
-          streamElNow && streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
-        );
-        if (typeof ev.content === 'string' && ev.content && bubbleExists && !hasSilentStreamRenderBlocker()) {
+        const msgElNow = streamElNow
+          ? streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
+          : null;
+        const bubbleExists = Boolean(msgElNow);
+        const hasRealStreamingContent =
+          typeof ev.content === 'string' && ev.content.trim() && !isPlaceholderStreamingText(ev.content);
+        if (hasRealStreamingContent && bubbleExists && !hasSilentStreamRenderBlocker()) {
           feedStreamReveal(ev.messageId, ev.content, { isServerStreaming: true });
-        } else if (sseDeltaRafId === null) {
-          sseDeltaRafId = requestAnimationFrame(() => {
-            sseDeltaRafId = null;
-            if (destroyed || pageMode !== 'chat' || loading) return;
-            if (hasSilentStreamRenderBlocker()) return;
-            const curStream = hostEl.querySelector('#acStream');
-            if (curStream && lastRenderedRoomId === activeRoomId) {
-              updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
+        } else {
+          if (bubbleExists) {
+            const labelEl = msgElNow.querySelector('.ac-thinking-stage .ac-thinking-label');
+            if (labelEl) {
+              labelEl.textContent = resolveThinkingStageLabel(target, ev.content || target.content || '');
             }
-          });
+          }
+          if (sseDeltaRafId === null) {
+            sseDeltaRafId = requestAnimationFrame(() => {
+              sseDeltaRafId = null;
+              if (destroyed || pageMode !== 'chat' || loading) return;
+              if (hasSilentStreamRenderBlocker()) return;
+              const curStream = hostEl.querySelector('#acStream');
+              if (curStream && lastRenderedRoomId === activeRoomId) {
+                updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
+              }
+            });
+          }
         }
       } else if (!target) {
         scheduleSseRoomRefetch();

@@ -8,8 +8,17 @@ import {
   cleanHumanSummary,
   formatDotReportMarkdown,
 } from './dot-report.mjs';
+import {
+  ASSISTANT_INBOX_ROOM_ID,
+  ensureAssistantInboxRoom,
+} from './proactive-assistant.mjs';
 
-export { buildDotReportPayload, formatDotReportMarkdown };
+export {
+  ASSISTANT_INBOX_ROOM_ID,
+  buildDotReportPayload,
+  ensureAssistantInboxRoom,
+  formatDotReportMarkdown,
+};
 
 const initializedNotificationDbs = new WeakSet();
 
@@ -1007,6 +1016,32 @@ export function markNotificationsRead(db, { key = '', all = false, dismiss = fal
   };
 }
 
+function findExistingInboxMessageByKey(db, roomId, key) {
+  if (!db?.db || !roomId || !key) return null;
+  try {
+    const rows = db.db
+      .prepare(
+        `SELECT id, meta_json FROM agent_chat_messages
+         WHERE room_id = ? AND meta_json LIKE ?
+         ORDER BY created_at DESC LIMIT 25`
+      )
+      .all(roomId, `%${key}%`);
+    for (const r of rows) {
+      try {
+        const meta = JSON.parse(r.meta_json || '{}');
+        if (meta && meta.notificationKey === key) {
+          return r;
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
+  } catch {
+    // ignore if table unavailable
+  }
+  return null;
+}
+
 export function openNotificationSession(db, payload = {}, actor = 'admin') {
   ensureNotificationSchema(db);
   ensureAgentChatSchema(db);
@@ -1017,54 +1052,60 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
   }
 
   const ts = nowIso();
+  const inboxRoomId = ensureAssistantInboxRoom(db);
 
-  // Check if a session is already bound to this notification key
-  const stateRow = db.db
-    .prepare('SELECT item_key, read_at, dismissed_at, room_id FROM assistant_notification_state WHERE item_key = ?')
-    .get(key);
-
-  if (stateRow?.room_id) {
-    const existing = db.db
-      .prepare('SELECT id, name, archived FROM agent_chat_rooms WHERE id = ?')
-      .get(stateRow.room_id);
-    if (existing) {
-      if (Number(existing.archived) === 1) {
-        db.db
-          .prepare('UPDATE agent_chat_rooms SET archived = 0, updated_at = ? WHERE id = ?')
-          .run(ts, existing.id);
-      }
-      const currentSnap = listAssistantNotifications(db, { includeRead: true, includeResolved: false, limit: 100 });
-      const matchedForRead = currentSnap.items.find((it) => it.key === key);
-      const effReadTs = matchedForRead?.createdAt && isStrictlyNewer(matchedForRead.createdAt, ts) ? matchedForRead.createdAt : ts;
-      db.db
-        .prepare('UPDATE assistant_notification_state SET read_at = ?, updated_at = ? WHERE item_key = ?')
-        .run(effReadTs, ts, key);
-      emitAgentChatEvent('rooms_changed', { roomId: existing.id, action: 'reused', at: ts });
-      const counts = listAssistantNotifications(db, { includeRead: true, includeResolved: false, limit: 1 });
-      return {
-        ok: true,
-        roomId: existing.id,
-        created: false,
-        badgeCount: counts.badgeCount,
-        unreadCount: counts.unreadCount,
-        highUnreadCount: counts.highUnreadCount,
-        actionRequiredCount: counts.actionRequiredCount,
-        alertCount: counts.alertCount,
-        noticeCount: counts.noticeCount,
-        unreadActionRequiredCount: counts.unreadActionRequiredCount,
-        unreadAlertCount: counts.unreadAlertCount,
-        unreadNoticeCount: counts.unreadNoticeCount,
-        totalCount: counts.totalCount,
-        resolvedCount: counts.resolvedCount,
-      };
-    }
-  }
-
-  // Enrich missing fields from current notifications list if caller passed minimal payload
+  // Enrich missing fields from current notifications list (also gives accurate createdAt for clock-skew-safe read)
   let matchedItem = null;
-  if (!payload?.title || (!payload?.summary && !payload?.rawDetail)) {
-    const current = listAssistantNotifications(db, { includeRead: true, limit: 100 });
-    matchedItem = current.items.find((item) => item.key === key) || null;
+  const current = listAssistantNotifications(db, { includeRead: true, includeResolved: true, limit: 150 });
+  matchedItem =
+    current.items.find((item) => item.key === key) ||
+    (current.resolvedItems || []).find((item) => item.key === key) ||
+    null;
+
+  const occurredAt = String(payload?.occurredAt || payload?.createdAt || matchedItem?.createdAt || '').trim();
+  const effectiveReadTs = occurredAt && isStrictlyNewer(occurredAt, ts) ? occurredAt : ts;
+
+  // Check if room-chief-inbox already has a card message for this notificationKey
+  const existingMsg = findExistingInboxMessageByKey(db, inboxRoomId, key);
+  if (existingMsg) {
+    db.db
+      .prepare(
+        `INSERT INTO assistant_notification_state (
+           item_key, read_at, dismissed_at, room_id, resolved_status, resolved_at, updated_at
+         ) VALUES (?, ?, '', ?, '', '', ?)
+         ON CONFLICT(item_key) DO UPDATE SET
+           read_at = excluded.read_at,
+           room_id = excluded.room_id,
+           updated_at = excluded.updated_at`
+      )
+      .run(key, effectiveReadTs, inboxRoomId, ts);
+
+    emitAgentChatEvent('rooms_changed', {
+      roomId: inboxRoomId,
+      action: 'reused',
+      messageId: existingMsg.id,
+      at: ts,
+    });
+
+    const counts = listAssistantNotifications(db, { includeRead: true, includeResolved: false, limit: 1 });
+    return {
+      ok: true,
+      roomId: inboxRoomId,
+      messageId: existingMsg.id,
+      created: false,
+      reused: true,
+      badgeCount: counts.badgeCount,
+      unreadCount: counts.unreadCount,
+      highUnreadCount: counts.highUnreadCount,
+      actionRequiredCount: counts.actionRequiredCount,
+      alertCount: counts.alertCount,
+      noticeCount: counts.noticeCount,
+      unreadActionRequiredCount: counts.unreadActionRequiredCount,
+      unreadAlertCount: counts.unreadAlertCount,
+      unreadNoticeCount: counts.unreadNoticeCount,
+      totalCount: counts.totalCount,
+      resolvedCount: counts.resolvedCount,
+    };
   }
 
   const displayTitle = String(payload?.title || matchedItem?.title || '重要事项跟进').trim();
@@ -1075,7 +1116,6 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
   const reason = String(payload?.reason || matchedItem?.reason || '触发主动提醒').trim();
   const summary = String(payload?.summary || matchedItem?.summary || '').trim();
   const rawDetail = String(payload?.rawDetail || matchedItem?.rawDetail || '').trim();
-  const occurredAt = String(payload?.occurredAt || payload?.createdAt || matchedItem?.createdAt || '').trim();
   const occurrenceCount = Math.max(
     1,
     Number.parseInt(String(payload?.occurrenceCount ?? matchedItem?.occurrenceCount ?? 1), 10) || 1
@@ -1093,37 +1133,6 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
     occurrenceCount,
     occurredAt,
   });
-  const cleanTitle = sanitizeSessionTitle(dotReport.title || displayTitle);
-
-  const roomId = `room-chief-s-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-
-  db.db
-    .prepare(
-      `INSERT INTO agent_chat_rooms (
-        id, name, description, default_role_id, member_role_ids_json,
-        auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
-        idle_split_minutes, last_active_role_id, dsh_conversation_id,
-        pinned, kind, origin, parent_room_id, session_group_id,
-        archived, last_read_at, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, 'chief', '["chief"]',
-        1, 0, 12000, 180,
-        30, 'chief', ?,
-        0, 'assistant', 'notification', ?, ?,
-        0, ?, ?, ?
-      )`
-    )
-    .run(
-      roomId,
-      cleanTitle,
-      '由小黑重要通知创建的专属跟进会话',
-      `conv-${roomId}`,
-      ASSISTANT_ROOM_ID,
-      ASSISTANT_ROOM_ID,
-      ts,
-      ts,
-      ts
-    );
 
   // Build opening assistant briefing message using clean Dot-style Markdown + structured dotReport
   const openingContent = formatDotReportMarkdown(dotReport);
@@ -1145,7 +1154,7 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
     )
     .run(
       msgId,
-      roomId,
+      inboxRoomId,
       openingContent,
       JSON.stringify({
         notificationKey: key,
@@ -1159,9 +1168,11 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
       ts
     );
 
-  // Persist read + room link in assistant_notification_state (never auto-resolve on open)
-  const effectiveOpenReadTs =
-    occurredAt && isStrictlyNewer(occurredAt, ts) ? occurredAt : ts;
+  db.db
+    .prepare('UPDATE agent_chat_rooms SET updated_at = ? WHERE id = ?')
+    .run(ts, inboxRoomId);
+
+  // Persist read + inbox room link in assistant_notification_state (never auto-resolve on open)
   db.db
     .prepare(
       `INSERT INTO assistant_notification_state (
@@ -1172,16 +1183,19 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
          room_id = excluded.room_id,
          updated_at = excluded.updated_at`
     )
-    .run(key, effectiveOpenReadTs, roomId, ts);
+    .run(key, effectiveReadTs, inboxRoomId, ts);
 
-  emitAgentChatEvent('room_updated', { roomId, action: 'created', at: ts });
-  emitAgentChatEvent('rooms_changed', { roomId, action: 'created', at: ts });
+  emitAgentChatEvent('message_created', { roomId: inboxRoomId, messageId: msgId, at: ts });
+  emitAgentChatEvent('room_updated', { roomId: inboxRoomId, action: 'notification_pushed', at: ts });
+  emitAgentChatEvent('rooms_changed', { roomId: inboxRoomId, action: 'notification_pushed', at: ts });
 
   const counts = listAssistantNotifications(db, { includeRead: true, includeResolved: false, limit: 1 });
   return {
     ok: true,
-    roomId,
+    roomId: inboxRoomId,
+    messageId: msgId,
     created: true,
+    reused: false,
     badgeCount: counts.badgeCount,
     unreadCount: counts.unreadCount,
     highUnreadCount: counts.highUnreadCount,
@@ -1193,5 +1207,165 @@ export function openNotificationSession(db, payload = {}, actor = 'admin') {
     unreadNoticeCount: counts.unreadNoticeCount,
     totalCount: counts.totalCount,
     resolvedCount: counts.resolvedCount,
+  };
+}
+
+export function forkNotificationSession(db, payload = {}, actor = 'admin') {
+  ensureNotificationSchema(db);
+  ensureAgentChatSchema(db);
+
+  const ts = nowIso();
+  const sourceMessageId = String(payload?.messageId || '').trim();
+  const requestedItemKey = String(payload?.itemKey || '').trim();
+  let sourceMsgRow = null;
+  let sourceMeta = {};
+
+  if (sourceMessageId) {
+    sourceMsgRow = db.db
+      .prepare('SELECT * FROM agent_chat_messages WHERE id = ?')
+      .get(sourceMessageId);
+    if (sourceMsgRow?.meta_json) {
+      try {
+        sourceMeta = JSON.parse(sourceMsgRow.meta_json || '{}') || {};
+      } catch {
+        sourceMeta = {};
+      }
+    }
+  }
+
+  let dotReport = null;
+  const sourceDot = sourceMeta?.dotReport && typeof sourceMeta.dotReport === 'object' ? sourceMeta.dotReport : null;
+  const payloadDot = payload?.dotReport && typeof payload.dotReport === 'object' ? payload.dotReport : null;
+
+  // If caller asked to fork a specific sub-item from a multi-item report card
+  const matchedSubItem =
+    requestedItemKey && Array.isArray(sourceDot?.items)
+      ? sourceDot.items.find((it) => it && it.itemKey === requestedItemKey) || null
+      : null;
+
+  if (matchedSubItem) {
+    dotReport = buildDotReportPayload({
+      kind: 'notification',
+      title: matchedSubItem.title || payload?.title || '独立跟进事项',
+      source: matchedSubItem.source || sourceDot?.source || 'chat',
+      sourceLabel: matchedSubItem.sourceLabel || mapSourceLabel(matchedSubItem.source || 'chat'),
+      severity: matchedSubItem.severity || sourceDot?.severity || 'medium',
+      reason: matchedSubItem.reason || '从动态与告警流拆出的独立跟进会话',
+      summary: matchedSubItem.summary || matchedSubItem.title || '',
+      occurrenceCount: matchedSubItem.count || 1,
+      occurredAt: matchedSubItem.occurredAt || sourceDot?.occurredAt || ts,
+    });
+  } else if (payloadDot) {
+    dotReport = payloadDot;
+  } else if (sourceDot) {
+    dotReport = sourceDot;
+  } else {
+    const key = String(payload?.key || sourceMeta?.notificationKey || '').trim();
+    let matchedItem = null;
+    if (key) {
+      const current = listAssistantNotifications(db, { includeRead: true, includeResolved: true, limit: 150 });
+      matchedItem =
+        current.items.find((item) => item.key === key) ||
+        (current.resolvedItems || []).find((item) => item.key === key) ||
+        null;
+    }
+    const displayTitle = String(
+      payload?.title || matchedItem?.title || sourceMsgRow?.content?.slice(0, 48) || '独立跟进会话'
+    ).trim();
+    const source = String(payload?.source || matchedItem?.source || sourceMeta?.source || 'chat').trim();
+    dotReport = buildDotReportPayload({
+      kind: String(payload?.kind || matchedItem?.kind || 'notification').trim(),
+      title: displayTitle,
+      source,
+      sourceLabel: String(payload?.sourceLabel || matchedItem?.sourceLabel || mapSourceLabel(source)).trim(),
+      severity: String(payload?.severity || matchedItem?.severity || sourceMeta?.severity || 'medium').trim(),
+      reason: String(payload?.reason || matchedItem?.reason || '从动态与告警流拆出的独立跟进会话').trim(),
+      summary: String(payload?.summary || matchedItem?.summary || sourceMsgRow?.content || '').trim(),
+      rawDetail: String(payload?.rawDetail || matchedItem?.rawDetail || '').trim(),
+      occurrenceCount: Math.max(
+        1,
+        Number.parseInt(String(payload?.occurrenceCount ?? matchedItem?.occurrenceCount ?? 1), 10) || 1
+      ),
+      occurredAt: String(payload?.occurredAt || matchedItem?.createdAt || sourceMsgRow?.created_at || ts).trim(),
+    });
+  }
+
+  const roomName = sanitizeSessionTitle(payload?.title || dotReport?.title || '独立跟进会话');
+  const roomId = `room-chief-s-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const notifKey = String(
+    payload?.notificationKey || payload?.key || matchedSubItem?.notificationKey || sourceMeta?.notificationKey || ''
+  ).trim();
+
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_rooms (
+        id, name, description, default_role_id, member_role_ids_json,
+        auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+        idle_split_minutes, last_active_role_id, dsh_conversation_id,
+        pinned, kind, origin, parent_room_id, spawned_by_msg_id, session_group_id,
+        archived, last_read_at, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, 'chief', '["chief"]',
+        1, 0, 12000, 180,
+        30, 'chief', ?,
+        0, 'assistant', 'notification', ?, ?, ?,
+        0, ?, ?, ?
+      )`
+    )
+    .run(
+      roomId,
+      roomName,
+      '由动态与告警流手动拆出的独立跟进会话',
+      `conv-${roomId}`,
+      ASSISTANT_ROOM_ID,
+      sourceMessageId,
+      ASSISTANT_ROOM_ID,
+      ts,
+      ts,
+      ts
+    );
+
+  const openingContent = formatDotReportMarkdown(dotReport);
+  const msgId = generateId('msg');
+  db.db
+    .prepare(
+      `INSERT INTO agent_chat_messages (
+        id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+        content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+        dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+        usage_json, meta_json, created_at, updated_at
+      ) VALUES (
+        ?, ?, 'agent', 'chief', '小黑', 'chief', 1,
+        ?, 'completed', '', 'null', 'notification_brief', 'notification_fork',
+        '', 0, '', '[]', 'null', 'null',
+        'null', ?, ?, ?
+      )`
+    )
+    .run(
+      msgId,
+      roomId,
+      openingContent,
+      JSON.stringify({
+        notificationKey: notifKey,
+        forkedFromMessageId: sourceMessageId,
+        forkedItemKey: requestedItemKey,
+        source: dotReport?.source || 'chat',
+        severity: dotReport?.severity || 'medium',
+        occurrenceCount: dotReport?.occurrenceCount || 1,
+        actor: String(actor || 'admin'),
+        dotReport,
+      }),
+      ts,
+      ts
+    );
+
+  emitAgentChatEvent('room_updated', { roomId, action: 'forked', at: ts });
+  emitAgentChatEvent('rooms_changed', { roomId, action: 'forked', at: ts });
+
+  return {
+    ok: true,
+    roomId,
+    messageId: msgId,
+    created: true,
   };
 }

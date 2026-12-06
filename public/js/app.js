@@ -47,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v54';
+} from './views/agent-chat.js?v=20261206v58';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -260,11 +260,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v54'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v52'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v52'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v52'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v52'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v58'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v56'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v56'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v56'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v56'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -627,6 +627,7 @@ function isAssistantCurrentlyActive(state = store.get()) {
   const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
   return (
     state.activeChannelId === ASSISTANT_ROOM_ID ||
+    state.activeChannelId === 'room-chief-inbox' ||
     !state.activeChannelId ||
     String(state.activeChannelId || '').startsWith('room-chief-s-') ||
     isAssistantRoom(activeRm)
@@ -1310,9 +1311,10 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
 
 function handleSelectChannelFromShell(
   roomId,
-  { focusComposer = false, jumpMsgId = '', explicitSession = false } = {}
+  { focusComposer = false, jumpMsgId = '', focusMessageId = '', explicitSession = false } = {}
 ) {
   if (!roomId) return;
+  const effectiveFocusMsgId = String(focusMessageId || jumpMsgId || '').trim();
   const cur = store.get();
   closeSettings(true);
   closeTopbarNotifPopover();
@@ -1340,12 +1342,24 @@ function handleSelectChannelFromShell(
     });
     window.dispatchEvent(
       new CustomEvent('homenet:select-channel', {
-        detail: { roomId, focusComposer, jumpMsgId, explicitSession },
+        detail: {
+          roomId,
+          focusComposer,
+          jumpMsgId: effectiveFocusMsgId,
+          focusMessageId: effectiveFocusMsgId,
+          explicitSession,
+        },
       })
     );
   } else {
     if (clearedRooms) store.set({ channelsList: clearedRooms });
-    store.navigate('agent-chat', { roomId, focusComposer, jumpMsgId, explicitSession });
+    store.navigate('agent-chat', {
+      roomId,
+      focusComposer,
+      jumpMsgId: effectiveFocusMsgId,
+      focusMessageId: effectiveFocusMsgId,
+      explicitSession,
+    });
   }
 }
 
@@ -2097,9 +2111,12 @@ async function openAssistantNotificationSession(key) {
       }
     }
 
+    const targetMessageId = String(res?.messageId || '').trim();
     handleSelectChannelFromShell(targetRoomId, {
-      focusComposer: true,
+      focusComposer: false,
       explicitSession: true,
+      focusMessageId: targetMessageId,
+      jumpMsgId: targetMessageId,
     });
     refreshAiSummaryQuietly();
   } catch (err) {
@@ -3810,6 +3827,7 @@ function buildShellHtml(state) {
   const isAssistantActive =
     state.currentView === 'agent-chat' &&
     (state.activeChannelId === ASSISTANT_ROOM_ID ||
+      state.activeChannelId === 'room-chief-inbox' ||
       !state.activeChannelId ||
       String(state.activeChannelId || '').startsWith('room-chief-s-') ||
       isAssistantRoom(activeRoomForShell));

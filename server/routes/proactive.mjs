@@ -5,6 +5,7 @@ import {
   sendJson,
 } from '../http-utils.mjs';
 import {
+  forkNotificationSession,
   listAssistantNotifications,
   markNotificationsRead,
   openNotificationSession,
@@ -552,6 +553,20 @@ export async function handleProactiveRoutes(ctx) {
         action: 'open_notification_session',
         target: result.roomId,
         detail: `${String(body?.key || '')} (${result.created ? 'created' : 'reused'})`,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/assistant/notifications/fork-session') {
+      const body = await readJsonBody(req);
+      const result = forkNotificationSession(db, body, actor);
+      db.addAudit?.({
+        actor,
+        module: 'proactive_assistant',
+        action: 'fork_notification_session',
+        target: result.roomId,
+        detail: `from=${String(body?.messageId || body?.key || 'card')}`,
       });
       sendJson(res, 200, result);
       return true;

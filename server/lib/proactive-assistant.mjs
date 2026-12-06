@@ -10,6 +10,7 @@ import {
 } from './dot-report.mjs';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
+export const ASSISTANT_INBOX_ROOM_ID = 'room-chief-inbox';
 export const PROACTIVE_CONFIG_KEY = 'assistant_proactive_config';
 export const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -609,6 +610,53 @@ function ensureMinimalAgentChatTables(db) {
       ) VALUES (?, ?, ?, 'chief', '["chief"]', 1, 'assistant', 'system', ?, ?, ?)`
     )
     .run(ASSISTANT_ROOM_ID, '主助理 · 小黑', '个人常驻 AI 助理', ts, ts, ts);
+}
+
+export function ensureAssistantInboxRoom(db) {
+  if (!db?.db) return ASSISTANT_INBOX_ROOM_ID;
+  ensureMinimalAgentChatTables(db);
+  const ts = nowIso();
+  const existing = db.db
+    .prepare('SELECT id, archived, pinned, origin FROM agent_chat_rooms WHERE id = ?')
+    .get(ASSISTANT_INBOX_ROOM_ID);
+
+  if (!existing) {
+    db.db
+      .prepare(
+        `INSERT OR IGNORE INTO agent_chat_rooms (
+          id, name, description, default_role_id, member_role_ids_json,
+          auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+          idle_split_minutes, last_active_role_id, dsh_conversation_id,
+          pinned, kind, origin, parent_room_id, session_group_id,
+          archived, last_read_at, created_at, updated_at
+        ) VALUES (
+          ?, '动态与告警流', '小黑主动推送、早安补送与铃铛通知的统一收件箱', 'chief', '["chief"]',
+          1, 0, 12000, 180,
+          30, 'chief', ?,
+          1, 'assistant', 'inbox', ?, ?,
+          0, '', ?, ?
+        )`
+      )
+      .run(
+        ASSISTANT_INBOX_ROOM_ID,
+        `conv-${ASSISTANT_INBOX_ROOM_ID}`,
+        ASSISTANT_ROOM_ID,
+        ASSISTANT_ROOM_ID,
+        ts,
+        ts
+      );
+  } else if (Number(existing.archived) === 1 || Number(existing.pinned) !== 1 || existing.origin !== 'inbox') {
+    db.db
+      .prepare(
+        `UPDATE agent_chat_rooms
+         SET archived = 0, pinned = 1, kind = 'assistant', origin = 'inbox',
+             parent_room_id = ?, session_group_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(ASSISTANT_ROOM_ID, ASSISTANT_ROOM_ID, ts, ASSISTANT_INBOX_ROOM_ID);
+  }
+
+  return ASSISTANT_INBOX_ROOM_ID;
 }
 
 // =============================================================================
@@ -2577,7 +2625,7 @@ export function setProactiveMessageListener(listener) {
   };
 }
 
-export function postProactiveAssistantMessage(db, { content, meta = {}, roomId = ASSISTANT_ROOM_ID } = {}) {
+export function postProactiveAssistantMessage(db, { content, meta = {}, roomId = '' } = {}) {
   ensureProactiveSchema(db);
   ensureMinimalAgentChatTables(db);
   const text = String(content || '').trim();
@@ -2585,7 +2633,8 @@ export function postProactiveAssistantMessage(db, { content, meta = {}, roomId =
     throw makeHttpError(400, '主动消息内容不能为空');
   }
 
-  const targetRoomId = String(roomId || ASSISTANT_ROOM_ID).trim() || ASSISTANT_ROOM_ID;
+  const explicitRoomId = String(roomId || '').trim();
+  const targetRoomId = explicitRoomId || ensureAssistantInboxRoom(db);
   const id = generateId('acmsg');
   const ts = nowIso();
   const fullMeta = {
@@ -4143,7 +4192,7 @@ export async function runChatMemoryExtractionNow(
   }
 
   const targetRoomId = String(roomId || ASSISTANT_ROOM_ID).trim() || ASSISTANT_ROOM_ID;
-  const recentMsgs = db.db
+  let recentMsgs = db.db
     .prepare(
       `SELECT id, sender_type, sender_name, role_id, content, created_at
        FROM agent_chat_messages
@@ -4152,6 +4201,18 @@ export async function runChatMemoryExtractionNow(
     )
     .all(targetRoomId)
     .reverse();
+
+  if (recentMsgs.length === 0 && targetRoomId === ASSISTANT_ROOM_ID) {
+    recentMsgs = db.db
+      .prepare(
+        `SELECT id, sender_type, sender_name, role_id, content, created_at
+         FROM agent_chat_messages
+         WHERE room_id = ? AND sender_type IN ('user', 'agent')
+         ORDER BY created_at DESC LIMIT 12`
+      )
+      .all(ASSISTANT_INBOX_ROOM_ID)
+      .reverse();
+  }
 
   const activeRoleId = inferChatExtractionRoleId(db, {
     roomId: targetRoomId,

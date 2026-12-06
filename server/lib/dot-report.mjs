@@ -2,7 +2,46 @@
 // Zero internal imports so assistant-notifications, proactive-assistant, and
 // agent-schedules can all share it without any circular dependency.
 
+import crypto from 'node:crypto';
+
 const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
+const VALID_ITEM_TRIAGE = new Set(['action_required', 'alert', 'notice']);
+const ITEM_CRITICAL_RE = /danger|critical|offline|离线|宕机|down|502|504/i;
+
+function shortHash(input) {
+  return crypto.createHash('sha1').update(String(input || '')).digest('hex').slice(0, 10);
+}
+
+function deriveItemTriageLevel({ explicit = '', source = '', severity = '', count = 1, title = '', summary = '' }) {
+  const cleanExplicit = String(explicit || '').trim().toLowerCase();
+  if (VALID_ITEM_TRIAGE.has(cleanExplicit)) return cleanExplicit;
+  const sev = normalizeSeverity(severity);
+  const src = String(source || '').trim().toLowerCase();
+  const text = `${String(title || '')} ${String(summary || '')}`;
+  if (sev === 'high' || ITEM_CRITICAL_RE.test(text) || Number(count) >= 3) {
+    return 'action_required';
+  }
+  if (sev === 'medium' || src === 'infra') {
+    return 'alert';
+  }
+  return 'notice';
+}
+
+function buildItemPrompt({ source = '', target = '', title = '' }) {
+  const src = String(source || '').trim().toLowerCase();
+  const subject = String(target || title || '这项动态').trim();
+  const cleanT = String(title || subject).trim();
+  if (src === 'infra') {
+    return `帮我排查 ${subject} 的具体原因并确认当前是否恢复`;
+  }
+  if (src === 'gmail') {
+    return `帮我提炼邮件「${cleanT}」的要点并判断是否需要回复`;
+  }
+  if (src === 'ledger') {
+    return `帮我核对「${cleanT}」这笔账单明细是否正常`;
+  }
+  return `帮我排查「${cleanT}」的具体原因并确认当前状态`;
+}
 
 const SOURCE_LABELS = Object.freeze({
   gmail: '重要邮件',
@@ -401,6 +440,10 @@ function buildNormalizedItems(rawItems = [], rawSections = []) {
           summary: it.detail || it.summary || '',
           severity: it.severity || 'info',
           occurredAt: it.occurredAt || it.createdAt || '',
+          itemKey: it.itemKey || '',
+          triageLevel: it.triageLevel || '',
+          prompt: it.prompt || '',
+          notificationKey: it.notificationKey || '',
         });
       }
     }
@@ -438,8 +481,17 @@ function buildNormalizedItems(rawItems = [], rawSections = []) {
 
     const groupKey = `${src}|${cleanTitle.toLowerCase()}`;
     const existing = grouped.get(groupKey);
+    const explicitItemKey = String(item.itemKey || '').trim();
+    const explicitTriage = String(item.triageLevel || '').trim().toLowerCase();
+    const explicitPrompt = String(item.prompt || '').trim();
+    const explicitNotifKey = String(item.notificationKey || '').trim();
+
     if (!existing) {
       grouped.set(groupKey, {
+        itemKey: explicitItemKey,
+        triageLevel: VALID_ITEM_TRIAGE.has(explicitTriage) ? explicitTriage : '',
+        prompt: explicitPrompt,
+        notificationKey: explicitNotifKey,
         source: src,
         sourceLabel: srcLabel,
         channel: String(item.channel || parsedPrimary.channel || '').trim().toLowerCase(),
@@ -459,6 +511,10 @@ function buildNormalizedItems(rawItems = [], rawSections = []) {
       if ((SEVERITY_RANK[sev] || 0) > (SEVERITY_RANK[existing.severity] || 0)) {
         existing.severity = sev;
       }
+      if (!existing.itemKey && explicitItemKey) existing.itemKey = explicitItemKey;
+      if (!existing.triageLevel && VALID_ITEM_TRIAGE.has(explicitTriage)) existing.triageLevel = explicitTriage;
+      if (!existing.prompt && explicitPrompt) existing.prompt = explicitPrompt;
+      if (!existing.notificationKey && explicitNotifKey) existing.notificationKey = explicitNotifKey;
       if (!existing.channel && parsedPrimary.channel) {
         existing.channel = parsedPrimary.channel;
       }
@@ -485,7 +541,20 @@ function buildNormalizedItems(rawItems = [], rawSections = []) {
       firstAtLocal && lastAtLocal && firstAtLocal !== lastAtLocal
         ? `${firstAtLocal} ~ ${lastAtLocal}`
         : lastAtLocal || firstAtLocal || '';
-    return {
+    const itemKey = g.itemKey || `item-${shortHash(`${g.source}|${g.title.toLowerCase()}`)}`;
+    const triageLevel = deriveItemTriageLevel({
+      explicit: g.triageLevel,
+      source: g.source,
+      severity: g.severity,
+      count: g.count,
+      title: g.title,
+      summary: g.summary,
+    });
+    const prompt = g.prompt || buildItemPrompt({ source: g.source, target: g.target, title: g.title });
+    const normalized = {
+      itemKey,
+      triageLevel,
+      prompt,
       source: g.source,
       sourceLabel: g.sourceLabel,
       channel: g.channel,
@@ -499,6 +568,10 @@ function buildNormalizedItems(rawItems = [], rawSections = []) {
       timeRangeLocal,
       reason: g.reason,
     };
+    if (g.notificationKey) {
+      normalized.notificationKey = g.notificationKey;
+    }
+    return normalized;
   });
 }
 
