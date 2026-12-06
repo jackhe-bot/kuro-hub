@@ -47,7 +47,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v51';
+} from './views/agent-chat.js?v=20261206v54';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -260,11 +260,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v51'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v50'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v50'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v50'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v50'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v54'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v52'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v52'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v52'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v52'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -315,7 +315,6 @@ let sidebarRenamingDraft = '';
 let sidebarRenamingBusy = false;
 let sidebarRolesFetching = false;
 let sidebarDmOpeningRoleId = '';
-let sidebarAssistantTreeExpanded = null; // null = auto; boolean = explicit user toggle
 const sidebarDmTreeExpanded = new Map(); // roleId -> boolean explicit user toggle
 let sidebarSessionBusy = false;
 
@@ -326,7 +325,6 @@ let adOpen = false;
 let adBootstrapped = false;
 let adLoadingHistory = false;
 let adSending = false;
-let adForceSpawn = false;
 let adImeComposing = false;
 let adPollTimer = null;
 let adDeltaRafId = null;
@@ -344,19 +342,31 @@ let adUploading = false;
 const adAppliedMutationKeys = new Set();
 
 /* ============================================================================
- * Top-Right Assistant Notification Center State (Global across Panel & Chat)
+ * Top-Right Assistant Notification / Follow-up Center State (Global across Panel & Chat)
  * ============================================================================ */
 let notifOpen = false;
-let notifTab = 'unread'; // 'unread' | 'all'
-let notifTabUserChosen = false;
+let notifTab = 'active'; // 'active' | 'resolved'
+let notifTierFilter = 'all'; // 'all' | 'action_required' | 'alert' | 'notice'
+let notifConfirmClear = false;
+let notifClearing = false;
 let notifLoading = false;
 let notifRefreshing = false;
 let notifFetching = false;
 let notifItems = [];
+let notifResolvedItems = [];
+let notifBadgeCount = 0; // unread action_required + unread alert ONLY
 let notifUnreadCount = 0;
 let notifHighUnreadCount = 0;
+let notifActionRequiredCount = 0;
+let notifAlertCount = 0;
+let notifNoticeCount = 0;
+let notifUnreadActionRequiredCount = 0;
+let notifUnreadAlertCount = 0;
+let notifUnreadNoticeCount = 0;
 let notifTotalCount = 0;
 let notifOpeningKey = '';
+const notifBusyKeys = new Set();
+const notifCollapsedTiers = new Set();
 let notifPollTimer = null;
 let notifRefreshDebounceTimer = null;
 
@@ -646,12 +656,6 @@ function isRoleDmCurrentlyActive(roleId, sessions = [], state = store.get()) {
   );
 }
 
-function isAssistantTreeExpanded(assistantSessions, isAssistantActive) {
-  if (!Array.isArray(assistantSessions) || assistantSessions.length === 0) return false;
-  if (sidebarAssistantTreeExpanded !== null) return Boolean(sidebarAssistantTreeExpanded);
-  return assistantSessions.length > 1 || Boolean(isAssistantActive);
-}
-
 function isDmRoleTreeExpanded(roleId, sessions, isActive) {
   if (!Array.isArray(sessions) || sessions.length === 0) return false;
   if (sidebarDmTreeExpanded.has(roleId)) return Boolean(sidebarDmTreeExpanded.get(roleId));
@@ -703,10 +707,6 @@ function renderSidebarSessionItemHtml(room, state, { roleObj = null } = {}) {
   `;
 }
 
-function renderSidebarAssistantTreeHtml() {
-  return '';
-}
-
 function bindSidebarSessionTreeEvents(container) {
   if (!container) return;
 
@@ -730,35 +730,6 @@ function bindSidebarSessionTreeEvents(container) {
       handleArchiveSidebarSession(roomId);
     });
   });
-}
-
-function refreshSidebarAssistantTreeDom(state = store.get()) {
-  const assistantSessions = getActiveAssistantSessions(state);
-  const isAct = isAssistantCurrentlyActive(state);
-  const expanded = isAssistantTreeExpanded(assistantSessions, isAct);
-
-  const toggleBtn = document.getElementById('btnToggleAssistantTree');
-  if (toggleBtn) {
-    toggleBtn.style.display = assistantSessions.length >= 1 ? '' : 'none';
-    toggleBtn.classList.toggle('is-expanded', expanded);
-    toggleBtn.setAttribute('aria-expanded', String(expanded));
-    toggleBtn.title = expanded ? '收起小黑会话列表' : '展开小黑会话列表';
-  }
-
-  const addBtn = document.getElementById('btnNewAssistantSession');
-  if (addBtn) {
-    addBtn.disabled = sidebarSessionBusy;
-  }
-
-  const host = document.getElementById('sidebarAssistantTreeHost');
-  if (!host) return;
-  const prevScroll = host.querySelector('#sidebarAssistantTree')?.scrollTop ?? null;
-  host.innerHTML = renderSidebarAssistantTreeHtml(state);
-  bindSidebarSessionTreeEvents(host);
-  const nextTree = host.querySelector('#sidebarAssistantTree');
-  if (nextTree && prevScroll !== null) {
-    nextTree.scrollTop = prevScroll;
-  }
 }
 
 async function createSidebarSessionCore({ kind, roleId = '', silentToast = false, focusComposer = true } = {}) {
@@ -785,9 +756,7 @@ async function createSidebarSessionCore({ kind, roleId = '', silentToast = false
   }
   const nextRooms = normalizeRoomsList(Array.from(byId.values()));
 
-  if (effectiveKind === 'assistant') {
-    sidebarAssistantTreeExpanded = true;
-  } else if (roleId) {
+  if (effectiveKind === 'dm' && roleId) {
     sidebarDmTreeExpanded.set(String(roleId).trim(), true);
   }
 
@@ -818,7 +787,6 @@ async function createSidebarSessionCore({ kind, roleId = '', silentToast = false
 async function handleCreateSidebarSession({ kind, roleId = '' } = {}) {
   if (sidebarSessionBusy) return null;
   sidebarSessionBusy = true;
-  refreshSidebarAssistantTreeDom();
   refreshSidebarChannelsDom();
   try {
     return await createSidebarSessionCore({ kind, roleId, silentToast: false, focusComposer: true });
@@ -827,7 +795,6 @@ async function handleCreateSidebarSession({ kind, roleId = '' } = {}) {
     return null;
   } finally {
     sidebarSessionBusy = false;
-    refreshSidebarAssistantTreeDom();
     refreshSidebarChannelsDom();
   }
 }
@@ -846,7 +813,6 @@ async function handleArchiveSidebarSession(sessionId) {
   const wasActive = startState.activeChannelId === cleanId;
 
   sidebarSessionBusy = true;
-  refreshSidebarAssistantTreeDom();
   refreshSidebarChannelsDom();
   try {
     const updated = await patchChannelRoom(cleanId, { archived: true });
@@ -899,7 +865,6 @@ async function handleArchiveSidebarSession(sessionId) {
     toast(err?.message || '归档会话失败', 'danger');
   } finally {
     sidebarSessionBusy = false;
-    refreshSidebarAssistantTreeDom();
     refreshSidebarChannelsDom();
   }
 }
@@ -1385,11 +1350,47 @@ function handleSelectChannelFromShell(
 }
 
 /* ============================================================================
- * Top-Right Assistant Notification Center (`/api/assistant/notifications`)
+ * Top-Right Assistant Notification / Follow-up Center (`/api/assistant/notifications`)
  * ============================================================================ */
+const NOTIF_TRIAGE_TIERS = [
+  { key: 'action_required', label: '必须处理', dot: '🔴', cls: 'action' },
+  { key: 'alert', label: '告警', dot: '🟠', cls: 'alert' },
+  { key: 'notice', label: '通知', dot: '🔵', cls: 'notice' },
+];
+const NOTIF_TRIAGE_MAP = Object.fromEntries(NOTIF_TRIAGE_TIERS.map((t) => [t.key, t]));
+
 function isHighSeverityNotif(item) {
   const sev = String(item?.severity || '').toLowerCase();
   return sev === 'high' || sev === 'critical' || sev === 'danger' || sev === 'urgent';
+}
+
+function normalizeNotifTriageLevel(item) {
+  const explicit = String(item?.triageLevel || item?.triage_level || '').trim().toLowerCase();
+  if (explicit === 'action_required' || explicit === 'alert' || explicit === 'notice') {
+    return explicit;
+  }
+  const kind = String(item?.kind || '').trim().toLowerCase();
+  const sev = String(item?.severity || '').trim().toLowerCase();
+  if (kind === 'proposal' || kind.includes('proposal') || isHighSeverityNotif(item)) {
+    return 'action_required';
+  }
+  if (kind === 'open_loop' || kind.includes('loop') || sev === 'medium' || sev === 'warn' || sev === 'warning') {
+    return 'alert';
+  }
+  return 'notice';
+}
+
+function normalizeNotifItem(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.key) return null;
+  const resolvedStatus = String(raw.resolvedStatus || raw.resolved_status || '').trim().toLowerCase();
+  return {
+    ...raw,
+    key: String(raw.key),
+    triageLevel: normalizeNotifTriageLevel(raw),
+    resolvedStatus: resolvedStatus === 'done' || resolvedStatus === 'dismissed' ? resolvedStatus : '',
+    resolvedAt: raw.resolvedAt || raw.resolved_at || null,
+    unread: Boolean(raw.unread),
+  };
 }
 
 function resolveNotifSourceMeta(item) {
@@ -1405,7 +1406,7 @@ function resolveNotifSourceMeta(item) {
   if (src.includes('ledger') || src.includes('finance') || kind.includes('ledger')) {
     return { label: explicitLabel || '记账动态', cls: 'ledger' };
   }
-  if (src.includes('followup') || src.includes('todo') || kind.includes('followup')) {
+  if (src.includes('followup') || src.includes('todo') || src.includes('loop') || kind.includes('followup') || kind.includes('loop')) {
     return { label: explicitLabel || '待跟进事项', cls: 'followup' };
   }
   if (
@@ -1425,38 +1426,145 @@ function resolveNotifSourceMeta(item) {
 function recomputeNotifCountsLocally() {
   let unread = 0;
   let highUnread = 0;
+  let actionRequiredCount = 0;
+  let alertCount = 0;
+  let noticeCount = 0;
+  let unreadActionRequiredCount = 0;
+  let unreadAlertCount = 0;
+  let unreadNoticeCount = 0;
   for (const it of notifItems) {
-    if (it && it.unread) {
+    if (!it) continue;
+    const tier = normalizeNotifTriageLevel(it);
+    if (tier === 'action_required') {
+      actionRequiredCount += 1;
+      if (it.unread) unreadActionRequiredCount += 1;
+    } else if (tier === 'alert') {
+      alertCount += 1;
+      if (it.unread) unreadAlertCount += 1;
+    } else {
+      noticeCount += 1;
+      if (it.unread) unreadNoticeCount += 1;
+    }
+    if (it.unread) {
       unread += 1;
-      if (isHighSeverityNotif(it)) highUnread += 1;
+      if (tier === 'action_required' || isHighSeverityNotif(it)) highUnread += 1;
     }
   }
   notifUnreadCount = unread;
   notifHighUnreadCount = highUnread;
+  notifActionRequiredCount = actionRequiredCount;
+  notifAlertCount = alertCount;
+  notifNoticeCount = noticeCount;
+  notifUnreadActionRequiredCount = unreadActionRequiredCount;
+  notifUnreadAlertCount = unreadAlertCount;
+  notifUnreadNoticeCount = unreadNoticeCount;
+  notifBadgeCount = unreadActionRequiredCount + unreadAlertCount;
   notifTotalCount = notifItems.length;
+}
+
+function applyNotifPayload(res) {
+  if (!res || typeof res !== 'object') return;
+  if (Array.isArray(res.items)) {
+    const activeList = [];
+    const mixedResolved = [];
+    for (const raw of res.items) {
+      const norm = normalizeNotifItem(raw);
+      if (!norm) continue;
+      if (norm.resolvedStatus === 'done' || norm.resolvedStatus === 'dismissed') {
+        mixedResolved.push(norm);
+      } else {
+        activeList.push(norm);
+      }
+    }
+    notifItems = activeList;
+    if (Array.isArray(res.resolvedItems)) {
+      const seen = new Set();
+      const resolvedList = [];
+      for (const raw of [...res.resolvedItems, ...mixedResolved]) {
+        const norm = normalizeNotifItem(raw);
+        if (!norm || seen.has(norm.key)) continue;
+        if (!norm.resolvedStatus) norm.resolvedStatus = 'done';
+        seen.add(norm.key);
+        resolvedList.push(norm);
+      }
+      notifResolvedItems = resolvedList;
+    } else if (mixedResolved.length) {
+      const seen = new Set(mixedResolved.map((it) => it.key));
+      notifResolvedItems = [...mixedResolved, ...notifResolvedItems.filter((it) => !seen.has(it.key))];
+    }
+  } else if (Array.isArray(res.resolvedItems)) {
+    const seen = new Set();
+    const resolvedList = [];
+    for (const raw of res.resolvedItems) {
+      const norm = normalizeNotifItem(raw);
+      if (!norm || seen.has(norm.key)) continue;
+      if (!norm.resolvedStatus) norm.resolvedStatus = 'done';
+      seen.add(norm.key);
+      resolvedList.push(norm);
+    }
+    notifResolvedItems = resolvedList;
+  }
+
+  recomputeNotifCountsLocally();
+
+  if (Number.isFinite(Number(res.actionRequiredCount))) {
+    notifActionRequiredCount = Math.max(0, Number(res.actionRequiredCount));
+  }
+  if (Number.isFinite(Number(res.alertCount))) {
+    notifAlertCount = Math.max(0, Number(res.alertCount));
+  }
+  if (Number.isFinite(Number(res.noticeCount))) {
+    notifNoticeCount = Math.max(0, Number(res.noticeCount));
+  }
+  if (Number.isFinite(Number(res.unreadActionRequiredCount))) {
+    notifUnreadActionRequiredCount = Math.max(0, Number(res.unreadActionRequiredCount));
+  }
+  if (Number.isFinite(Number(res.unreadAlertCount))) {
+    notifUnreadAlertCount = Math.max(0, Number(res.unreadAlertCount));
+  }
+  if (Number.isFinite(Number(res.unreadNoticeCount))) {
+    notifUnreadNoticeCount = Math.max(0, Number(res.unreadNoticeCount));
+  }
+  if (Number.isFinite(Number(res.unreadCount))) {
+    notifUnreadCount = Math.max(0, Number(res.unreadCount));
+  }
+  if (Number.isFinite(Number(res.highUnreadCount))) {
+    notifHighUnreadCount = Math.max(0, Number(res.highUnreadCount));
+  }
+  if (Number.isFinite(Number(res.totalCount))) {
+    notifTotalCount = Math.max(notifItems.length, Number(res.totalCount));
+  }
+  if (Number.isFinite(Number(res.badgeCount))) {
+    notifBadgeCount = Math.max(0, Number(res.badgeCount));
+  } else {
+    notifBadgeCount = notifUnreadActionRequiredCount + notifUnreadAlertCount;
+  }
 }
 
 function syncTopbarNotifBadge() {
   const btn = document.getElementById('btnTopbarNotif');
   const badge = document.getElementById('topbarNotifBadge');
-  const unread = Math.max(0, Number(notifUnreadCount || 0));
-  const highUnread = Math.max(0, Number(notifHighUnreadCount || 0));
+  const badgeCnt = Math.max(0, Number(notifBadgeCount || 0));
+  const urgentUnread = Math.max(0, Number(notifUnreadActionRequiredCount || 0));
+  const activeCnt = notifItems.length;
 
   if (btn) {
     btn.classList.toggle('active', notifOpen);
-    btn.classList.toggle('has-unread', unread > 0);
-    btn.classList.toggle('has-urgent', highUnread > 0);
+    btn.classList.toggle('has-unread', badgeCnt > 0);
+    btn.classList.toggle('has-urgent', urgentUnread > 0);
     btn.setAttribute('aria-expanded', String(notifOpen));
     btn.title =
-      unread > 0
-        ? `小黑重要通知 · ${unread} 条未读${highUnread > 0 ? `（含 ${highUnread} 条高优）` : ''}`
-        : '小黑重要通知';
+      badgeCnt > 0
+        ? `小黑待处理中心 · ${badgeCnt} 条未读必办/告警${urgentUnread > 0 ? `（含 ${urgentUnread} 条必须处理）` : ''}`
+        : activeCnt > 0
+          ? `小黑待处理中心 · ${activeCnt} 条待处理`
+          : '小黑待处理中心';
   }
   if (badge) {
-    if (unread > 0) {
-      badge.textContent = formatUnreadBadge(unread);
+    if (badgeCnt > 0) {
+      badge.textContent = formatUnreadBadge(badgeCnt);
       badge.style.display = 'inline-flex';
-      badge.classList.toggle('is-urgent', highUnread > 0);
+      badge.classList.toggle('is-urgent', urgentUnread > 0);
     } else {
       badge.textContent = '';
       badge.style.display = 'none';
@@ -1465,49 +1573,94 @@ function syncTopbarNotifBadge() {
   }
 }
 
-function renderTopbarNotifCardHtml(item) {
+function renderTopbarNotifCardHtml(item, { resolved = false } = {}) {
   const key = String(item?.key || '');
-  const isUnread = Boolean(item?.unread);
-  const isHigh = isHighSeverityNotif(item);
-  const sev = String(item?.severity || '').toLowerCase();
-  const sevCls = isHigh ? 'high' : sev === 'warn' || sev === 'warning' || sev === 'medium' ? 'warn' : 'info';
+  const tierKey = normalizeNotifTriageLevel(item);
+  const tierMeta = NOTIF_TRIAGE_MAP[tierKey] || NOTIF_TRIAGE_MAP.notice;
+  const isUnread = !resolved && Boolean(item?.unread);
+  const isAction = tierKey === 'action_required';
+  const isAlert = tierKey === 'alert';
   const srcMeta = resolveNotifSourceMeta(item);
   const occ = Math.max(1, Number(item?.occurrenceCount || 1));
-  const relTime = item?.createdAt ? fmtRelative(item.createdAt) : '刚刚';
+  const ts = resolved ? item?.resolvedAt || item?.createdAt : item?.createdAt;
+  const relTime = ts ? fmtRelative(ts) : '刚刚';
   const isOpening = Boolean(notifOpeningKey && notifOpeningKey === key);
+  const isBusy = notifBusyKeys.has(key) || notifClearing;
   const hasRoom = Boolean(item?.roomId);
   const footerText = isOpening
-    ? '正在打开小黑专属会话…'
+    ? '正在打开会话…'
     : hasRoom
-      ? '继续专属会话 →'
-      : '点击进入小黑专属会话续问 →';
+      ? '继续会话 →'
+      : '进入专属会话 →';
+
+  const cardClasses = [
+    'topbar-notif-card',
+    `tier-${tierMeta.cls}`,
+    isUnread ? 'is-unread' : '',
+    isAction && !resolved ? 'is-high' : '',
+    isAlert && !resolved ? 'is-alert' : '',
+    resolved ? 'is-resolved' : '',
+    isOpening ? 'is-opening' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const actionsHtml = resolved
+    ? `
+      <span class="topbar-notif-status-pill ${item?.resolvedStatus === 'dismissed' ? 'is-dismissed' : 'is-done'}">
+        ${item?.resolvedStatus === 'dismissed' ? '已忽略' : '已完成'}
+      </span>
+      <button
+        type="button"
+        class="topbar-notif-card-btn is-reopen"
+        data-notif-resolve="${esc(key)}"
+        data-resolution="reopen"
+        title="重新放回待处理"
+        ${isBusy ? 'disabled' : ''}
+      >重新打开</button>
+    `
+    : `
+      <button
+        type="button"
+        class="topbar-notif-card-btn is-done"
+        data-notif-resolve="${esc(key)}"
+        data-resolution="done"
+        title="标记为已完成"
+        ${isBusy ? 'disabled' : ''}
+      >✓ 已完成</button>
+      <button
+        type="button"
+        class="topbar-notif-card-btn is-dismiss"
+        data-notif-resolve="${esc(key)}"
+        data-resolution="dismissed"
+        title="忽略此事项"
+        ${isBusy ? 'disabled' : ''}
+      >✕ 忽略</button>
+    `;
 
   return `
     <div
-      class="topbar-notif-card ${isUnread ? 'is-unread' : ''} ${isHigh ? 'is-high' : ''} ${isOpening ? 'is-opening' : ''}"
+      class="${cardClasses}"
       role="button"
       tabindex="0"
       data-notif-open="${esc(key)}"
-      aria-busy="${String(isOpening)}"
+      aria-busy="${String(isOpening || isBusy)}"
     >
       <div class="topbar-notif-meta">
-        <span class="topbar-notif-sev-dot sev-${sevCls}" aria-hidden="true"></span>
+        ${isUnread ? '<span class="topbar-notif-unread-dot" title="未读" aria-label="未读"></span>' : ''}
+        <span class="topbar-notif-tier-pill tier-${tierMeta.cls}">
+          <span class="topbar-notif-tier-dot" aria-hidden="true"></span>${esc(tierMeta.label)}
+        </span>
         <span class="topbar-notif-source-pill src-${srcMeta.cls}">${esc(srcMeta.label)}</span>
         ${occ > 1 ? `<span class="topbar-notif-occ-pill mono" title="累计触发 ${occ} 次">×${esc(String(occ))}</span>` : ''}
         <span class="topbar-notif-time mono">${esc(relTime)}</span>
-        <button
-          type="button"
-          class="topbar-notif-dismiss"
-          data-notif-dismiss="${esc(key)}"
-          title="忽略此通知"
-          aria-label="忽略此通知"
-        >✕</button>
       </div>
       <div class="topbar-notif-title">${esc(item?.title || '小黑重要提醒')}</div>
       ${item?.summary ? `<div class="topbar-notif-summary">${esc(item.summary)}</div>` : ''}
       ${item?.reason ? `<div class="topbar-notif-reason">${esc(item.reason)}</div>` : ''}
       <div class="topbar-notif-foot">
         <span class="topbar-notif-foot-hint">${esc(footerText)}</span>
+        <div class="topbar-notif-foot-actions">${actionsHtml}</div>
       </div>
     </div>
   `;
@@ -1517,59 +1670,159 @@ function renderTopbarNotifPopover() {
   const pop = document.getElementById('topbarNotifPopover');
   if (!pop) return;
 
-  const unreadList = notifItems.filter((it) => it && it.unread);
-  const unreadCnt = Math.max(unreadList.length, Number(notifUnreadCount || 0));
-  const totalCnt = Math.max(notifItems.length, Number(notifTotalCount || 0));
-  const activeTab = notifTab === 'all' ? 'all' : 'unread';
-  const visibleItems = activeTab === 'unread' ? unreadList : notifItems;
+  const activeCnt = notifItems.length;
+  const resolvedCnt = notifResolvedItems.length;
+  const activeTab = notifTab === 'resolved' ? 'resolved' : 'active';
+  const tierFilter =
+    notifTierFilter === 'action_required' || notifTierFilter === 'alert' || notifTierFilter === 'notice'
+      ? notifTierFilter
+      : 'all';
 
   let bodyHtml = '';
-  if (notifLoading && !notifItems.length) {
+  if (notifLoading && !activeCnt && !resolvedCnt) {
     bodyHtml = `
       <div class="topbar-notif-empty">
-        <div class="topbar-notif-empty-title">正在同步重要通知…</div>
+        <div class="topbar-notif-empty-title">正在同步待处理事项…</div>
       </div>
     `;
-  } else if (!visibleItems.length) {
-    bodyHtml = `
-      <div class="topbar-notif-empty">
-        <div class="topbar-notif-empty-ic" aria-hidden="true">${BELL_ICO_SVG}</div>
-        <div class="topbar-notif-empty-title">${activeTab === 'unread' ? '暂无未读重要通知' : '暂无重要通知'}</div>
-        <div class="topbar-notif-empty-desc">小黑正在按你的关注清单静默值守</div>
-        ${
-          activeTab === 'unread' && notifItems.length > 0
-            ? `<button type="button" class="topbar-notif-switch-all" data-notif-switch-all="1">查看全部 ${notifItems.length} 条记录</button>`
-            : ''
-        }
-      </div>
-    `;
+  } else if (activeTab === 'resolved') {
+    if (!resolvedCnt) {
+      bodyHtml = `
+        <div class="topbar-notif-empty">
+          <div class="topbar-notif-empty-ic" aria-hidden="true">${BELL_ICO_SVG}</div>
+          <div class="topbar-notif-empty-title">暂无已结束记录</div>
+          <div class="topbar-notif-empty-desc">已完成或忽略的事项会保留在这里，随时可重新打开</div>
+        </div>
+      `;
+    } else {
+      bodyHtml = notifResolvedItems.map((it) => renderTopbarNotifCardHtml(it, { resolved: true })).join('');
+    }
   } else {
-    bodyHtml = visibleItems.map((it) => renderTopbarNotifCardHtml(it)).join('');
+    const filteredActive =
+      tierFilter === 'all' ? notifItems : notifItems.filter((it) => normalizeNotifTriageLevel(it) === tierFilter);
+    if (!filteredActive.length) {
+      const emptyTierMeta = tierFilter !== 'all' ? NOTIF_TRIAGE_MAP[tierFilter] : null;
+      bodyHtml = `
+        <div class="topbar-notif-empty">
+          <div class="topbar-notif-empty-ic" aria-hidden="true">${BELL_ICO_SVG}</div>
+          <div class="topbar-notif-empty-title">${emptyTierMeta ? `暂无「${esc(emptyTierMeta.label)}」事项` : '暂无待处理事项'}</div>
+          <div class="topbar-notif-empty-desc">小黑正在按你的关注清单静默值守，点击事项进入会话不会自动消除</div>
+          ${
+            emptyTierMeta && activeCnt > 0
+              ? `<button type="button" class="topbar-notif-switch-all" data-notif-reset-tier="1">查看全部 ${activeCnt} 条待处理</button>`
+              : ''
+          }
+        </div>
+      `;
+    } else if (tierFilter === 'all') {
+      const sections = [];
+      for (const tier of NOTIF_TRIAGE_TIERS) {
+        const groupItems = notifItems.filter((it) => normalizeNotifTriageLevel(it) === tier.key);
+        if (!groupItems.length) continue;
+        const collapsed = notifCollapsedTiers.has(tier.key);
+        const unreadInTier = groupItems.filter((it) => it.unread).length;
+        sections.push(`
+          <section class="topbar-notif-tier-group tier-${tier.cls} ${collapsed ? 'is-collapsed' : ''}">
+            <button
+              type="button"
+              class="topbar-notif-tier-head"
+              data-notif-toggle-tier="${tier.key}"
+              aria-expanded="${String(!collapsed)}"
+            >
+              <span class="topbar-notif-tier-head-left">
+                <span class="topbar-notif-tier-emoji" aria-hidden="true">${tier.dot}</span>
+                <span class="topbar-notif-tier-head-label">${esc(tier.label)}</span>
+                <span class="topbar-notif-tier-head-cnt mono">${groupItems.length}</span>
+                ${unreadInTier > 0 ? `<span class="topbar-notif-tier-unread mono">${unreadInTier} 未读</span>` : ''}
+              </span>
+              <span class="topbar-notif-tier-chev" aria-hidden="true">${collapsed ? '▸' : '▾'}</span>
+            </button>
+            ${
+              collapsed
+                ? ''
+                : `<div class="topbar-notif-tier-body">${groupItems.map((it) => renderTopbarNotifCardHtml(it, { resolved: false })).join('')}</div>`
+            }
+          </section>
+        `);
+      }
+      bodyHtml = sections.join('');
+    } else {
+      bodyHtml = filteredActive.map((it) => renderTopbarNotifCardHtml(it, { resolved: false })).join('');
+    }
   }
+
+  const headPillCls =
+    notifUnreadActionRequiredCount > 0 || notifActionRequiredCount > 0
+      ? 'is-urgent'
+      : notifBadgeCount > 0 || activeCnt > 0
+        ? 'has-unread'
+        : '';
+  const headPillText =
+    activeCnt > 0
+      ? notifUnreadActionRequiredCount > 0
+        ? `${notifUnreadActionRequiredCount} 必办未读`
+        : `${activeCnt} 待处理`
+      : '已清空';
+
+  const confirmClearBarHtml =
+    notifConfirmClear && activeCnt > 0
+      ? `
+        <div class="topbar-notif-clear-bar" role="region" aria-label="清空待处理确认">
+          <div class="topbar-notif-clear-text">选择清空范围（移入「已结束」可恢复）：</div>
+          <div class="topbar-notif-clear-ops">
+            ${
+              notifNoticeCount > 0
+                ? `<button type="button" class="topbar-notif-clear-btn is-notice" data-notif-clear-confirm="notice" ${notifClearing ? 'disabled' : ''}>仅清空通知类 (${notifNoticeCount})</button>`
+                : ''
+            }
+            <button type="button" class="topbar-notif-clear-btn is-danger" data-notif-clear-confirm="all" ${notifClearing ? 'disabled' : ''}>清空全部待处理 (${activeCnt})</button>
+            <button type="button" class="topbar-notif-clear-btn" data-notif-clear-cancel="1" ${notifClearing ? 'disabled' : ''}>取消</button>
+          </div>
+        </div>
+      `
+      : '';
+
+  const tierBarHtml =
+    activeTab === 'active'
+      ? `
+        <div class="topbar-notif-tier-bar" role="group" aria-label="事态分级筛选">
+          <button type="button" class="topbar-notif-tier-chip ${tierFilter === 'all' ? 'active' : ''}" data-notif-tier="all">
+            全部 <span class="mono">${activeCnt}</span>
+          </button>
+          <button type="button" class="topbar-notif-tier-chip tier-action ${tierFilter === 'action_required' ? 'active' : ''}" data-notif-tier="action_required">
+            <span class="topbar-notif-tier-dot" aria-hidden="true"></span>必须处理 <span class="mono">${notifActionRequiredCount}</span>
+          </button>
+          <button type="button" class="topbar-notif-tier-chip tier-alert ${tierFilter === 'alert' ? 'active' : ''}" data-notif-tier="alert">
+            <span class="topbar-notif-tier-dot" aria-hidden="true"></span>告警 <span class="mono">${notifAlertCount}</span>
+          </button>
+          <button type="button" class="topbar-notif-tier-chip tier-notice ${tierFilter === 'notice' ? 'active' : ''}" data-notif-tier="notice">
+            <span class="topbar-notif-tier-dot" aria-hidden="true"></span>通知 <span class="mono">${notifNoticeCount}</span>
+          </button>
+        </div>
+      `
+      : '';
 
   pop.innerHTML = `
     <div class="topbar-notif-head">
       <div class="topbar-notif-head-left">
-        <span class="topbar-notif-head-title">小黑重要通知</span>
-        <span class="topbar-notif-head-pill mono ${notifHighUnreadCount > 0 ? 'is-urgent' : unreadCnt > 0 ? 'has-unread' : ''}">
-          ${unreadCnt > 0 ? `${unreadCnt} 未读` : '已清空'}
-        </span>
+        <span class="topbar-notif-head-title">小黑待处理</span>
+        <span class="topbar-notif-head-pill mono ${headPillCls}">${esc(headPillText)}</span>
       </div>
       <div class="topbar-notif-head-actions">
         <button
           type="button"
           class="topbar-notif-act-btn is-icon ${notifRefreshing ? 'is-spinning' : ''}"
           id="btnTopbarNotifRefresh"
-          title="立即刷新重要通知"
+          title="立即刷新"
           aria-label="刷新通知"
         >↻</button>
         <button
           type="button"
-          class="topbar-notif-act-btn"
-          id="btnTopbarNotifReadAll"
-          ${unreadCnt <= 0 ? 'disabled' : ''}
-          title="将所有未读通知标记为已读"
-        >全部已读</button>
+          class="topbar-notif-act-btn ${notifConfirmClear ? 'is-danger-active' : ''}"
+          id="btnTopbarNotifClearToggle"
+          ${activeCnt <= 0 || notifClearing ? 'disabled' : ''}
+          title="批量清空待处理项"
+        >${notifClearing ? '清空中…' : '清空'}</button>
         <button
           type="button"
           class="topbar-notif-act-btn is-accent"
@@ -1578,22 +1831,24 @@ function renderTopbarNotifPopover() {
         >⚙ 关注清单</button>
       </div>
     </div>
-    <div class="topbar-notif-tabs" role="tablist" aria-label="通知筛选">
+    ${confirmClearBarHtml}
+    <div class="topbar-notif-tabs" role="tablist" aria-label="通知视图">
       <button
         type="button"
         role="tab"
-        aria-selected="${String(activeTab === 'unread')}"
-        class="topbar-notif-tab ${activeTab === 'unread' ? 'active' : ''}"
-        data-notif-tab="unread"
-      >未读 <span class="mono">(${unreadCnt})</span></button>
+        aria-selected="${String(activeTab === 'active')}"
+        class="topbar-notif-tab ${activeTab === 'active' ? 'active' : ''}"
+        data-notif-tab="active"
+      >待处理 <span class="mono">(${activeCnt})</span></button>
       <button
         type="button"
         role="tab"
-        aria-selected="${String(activeTab === 'all')}"
-        class="topbar-notif-tab ${activeTab === 'all' ? 'active' : ''}"
-        data-notif-tab="all"
-      >全部 <span class="mono">(${totalCnt})</span></button>
+        aria-selected="${String(activeTab === 'resolved')}"
+        class="topbar-notif-tab ${activeTab === 'resolved' ? 'active' : ''}"
+        data-notif-tab="resolved"
+      >已结束 <span class="mono">(${resolvedCnt})</span></button>
     </div>
+    ${tierBarHtml}
     <div class="topbar-notif-list" id="topbarNotifList">
       ${bodyHtml}
     </div>
@@ -1603,6 +1858,7 @@ function renderTopbarNotifPopover() {
 function closeTopbarNotifPopover() {
   if (!notifOpen) return;
   notifOpen = false;
+  notifConfirmClear = false;
   const pop = document.getElementById('topbarNotifPopover');
   if (pop) {
     pop.classList.remove('open');
@@ -1619,9 +1875,7 @@ function openTopbarNotifPopover() {
   userBtn?.setAttribute('aria-expanded', 'false');
 
   notifOpen = true;
-  if (!notifTabUserChosen) {
-    notifTab = notifUnreadCount > 0 ? 'unread' : 'all';
-  }
+  notifConfirmClear = false;
   const pop = document.getElementById('topbarNotifPopover');
   if (pop) {
     renderTopbarNotifPopover();
@@ -1629,7 +1883,7 @@ function openTopbarNotifPopover() {
     pop.setAttribute('aria-hidden', 'false');
   }
   syncTopbarNotifBadge();
-  fetchAssistantNotifications({ silent: notifItems.length > 0, forceRender: true });
+  fetchAssistantNotifications({ silent: notifItems.length > 0 || notifResolvedItems.length > 0, forceRender: true });
 }
 
 function toggleTopbarNotifPopover() {
@@ -1641,7 +1895,7 @@ async function fetchAssistantNotifications({ silent = true, forceRender = false,
   if (!store.get().authenticated) return;
   if (notifFetching && !manual) return;
   notifFetching = true;
-  if (!silent && !notifItems.length) {
+  if (!silent && !notifItems.length && !notifResolvedItems.length) {
     notifLoading = true;
     if (notifOpen || forceRender) renderTopbarNotifPopover();
   }
@@ -1650,30 +1904,16 @@ async function fetchAssistantNotifications({ silent = true, forceRender = false,
     if (notifOpen) renderTopbarNotifPopover();
   }
   try {
-    const res = await apiGet('/api/assistant/notifications?includeRead=1&limit=30');
+    const res = await apiGet('/api/assistant/notifications?includeRead=1&includeResolved=1&limit=60');
     if (!store.get().authenticated || !res) return;
-    const rawItems = Array.isArray(res.items) ? res.items : [];
-    notifItems = rawItems.filter((it) => it && typeof it === 'object' && it.key);
-    notifUnreadCount = Number.isFinite(Number(res.unreadCount))
-      ? Math.max(0, Number(res.unreadCount))
-      : notifItems.filter((it) => it.unread).length;
-    notifHighUnreadCount = Number.isFinite(Number(res.highUnreadCount))
-      ? Math.max(0, Number(res.highUnreadCount))
-      : notifItems.filter((it) => it.unread && isHighSeverityNotif(it)).length;
-    notifTotalCount = Number.isFinite(Number(res.totalCount))
-      ? Math.max(notifItems.length, Number(res.totalCount))
-      : notifItems.length;
-
-    if (!notifTabUserChosen) {
-      notifTab = notifUnreadCount > 0 ? 'unread' : 'all';
-    }
+    applyNotifPayload(res);
     syncTopbarNotifBadge();
     if (notifOpen || forceRender) {
       renderTopbarNotifPopover();
     }
   } catch (err) {
     if (manual) {
-      toast(err?.message || '刷新重要通知失败', 'warn');
+      toast(err?.message || '刷新通知失败', 'warn');
     }
   } finally {
     notifLoading = false;
@@ -1685,40 +1925,100 @@ async function fetchAssistantNotifications({ silent = true, forceRender = false,
   }
 }
 
-async function markAssistantNotificationRead({ key = '', all = false, dismiss = false } = {}) {
+async function resolveAssistantNotifications({ key = '', all = false, triageLevel = '', resolution = 'done' } = {}) {
   if (!store.get().authenticated) return;
-  const payload = {};
-  if (key) payload.key = key;
-  if (all) payload.all = true;
-  if (dismiss) payload.dismiss = true;
+  const cleanKey = String(key || '').trim();
+  const cleanTier =
+    triageLevel === 'action_required' || triageLevel === 'alert' || triageLevel === 'notice' ? triageLevel : '';
+  const cleanRes = resolution === 'dismissed' || resolution === 'reopen' ? resolution : 'done';
+  if (!all && !cleanKey) return;
+  if (cleanKey && notifBusyKeys.has(cleanKey)) return;
+  if (all && notifClearing) return;
+
+  if (cleanKey) notifBusyKeys.add(cleanKey);
+  if (all) {
+    notifClearing = true;
+    notifConfirmClear = false;
+  }
+  if (notifOpen) renderTopbarNotifPopover();
+
   try {
-    const res = await apiPost('/api/assistant/notifications/read', payload);
-    if (all) {
-      notifItems = notifItems.map((it) => ({ ...it, unread: false }));
-    } else if (dismiss && key) {
-      notifItems = notifItems.filter((it) => it.key !== key);
-    } else if (key) {
-      notifItems = notifItems.map((it) => (it.key === key ? { ...it, unread: false } : it));
+    const payload = { resolution: cleanRes };
+    if (cleanKey) payload.key = cleanKey;
+    if (all) payload.all = true;
+    if (cleanTier) payload.triageLevel = cleanTier;
+
+    const res = await apiPost('/api/assistant/notifications/resolve', payload);
+    const hasListsFromServer = Array.isArray(res?.items) || Array.isArray(res?.resolvedItems);
+    if (hasListsFromServer) {
+      applyNotifPayload(res);
+    } else {
+      const nowIso = new Date().toISOString();
+      if (all) {
+        const kept = [];
+        const moved = [];
+        for (const it of notifItems) {
+          const matches = !cleanTier || normalizeNotifTriageLevel(it) === cleanTier;
+          if (matches) {
+            moved.push({ ...it, unread: false, resolvedStatus: cleanRes === 'reopen' ? '' : cleanRes, resolvedAt: nowIso });
+          } else {
+            kept.push(it);
+          }
+        }
+        notifItems = kept;
+        const movedKeys = new Set(moved.map((m) => m.key));
+        notifResolvedItems = [...moved, ...notifResolvedItems.filter((r) => !movedKeys.has(r.key))];
+      } else if (cleanRes === 'reopen') {
+        const target = notifResolvedItems.find((r) => r.key === cleanKey);
+        notifResolvedItems = notifResolvedItems.filter((r) => r.key !== cleanKey);
+        if (target) {
+          notifItems = [{ ...target, unread: false, resolvedStatus: '', resolvedAt: null }, ...notifItems.filter((a) => a.key !== cleanKey)];
+        }
+      } else {
+        const target = notifItems.find((a) => a.key === cleanKey);
+        notifItems = notifItems.filter((a) => a.key !== cleanKey);
+        if (target) {
+          notifResolvedItems = [
+            { ...target, unread: false, resolvedStatus: cleanRes, resolvedAt: nowIso },
+            ...notifResolvedItems.filter((r) => r.key !== cleanKey),
+          ];
+        }
+      }
+      applyNotifPayload(res || {});
     }
-    recomputeNotifCountsLocally();
-    if (Number.isFinite(Number(res?.unreadCount))) {
-      notifUnreadCount = Math.max(0, Number(res.unreadCount));
-    }
-    if (Number.isFinite(Number(res?.highUnreadCount))) {
-      notifHighUnreadCount = Math.max(0, Number(res.highUnreadCount));
-    }
+
     syncTopbarNotifBadge();
     if (notifOpen) renderTopbarNotifPopover();
-    if (all) toast('已将全部重要通知标为已读', 'ok');
+    window.dispatchEvent(
+      new CustomEvent('homenet:proactive-updated', {
+        detail: { source: 'topbar-notif', resolution: cleanRes, key: cleanKey, all, triageLevel: cleanTier },
+      })
+    );
+
+    if (all) {
+      toast(cleanTier === 'notice' ? '已清空所有通知类事项' : '已清空全部待处理事项', 'ok');
+    } else if (cleanRes === 'done') {
+      toast('已标记为已完成', 'ok');
+    } else if (cleanRes === 'dismissed') {
+      toast('已忽略该事项', 'info');
+    } else if (cleanRes === 'reopen') {
+      toast('已重新放回待处理', 'ok');
+    }
   } catch (err) {
-    toast(err?.message || (dismiss ? '忽略通知失败' : '标记已读失败'), 'danger');
+    toast(err?.message || '更新通知状态失败', 'danger');
+  } finally {
+    if (cleanKey) notifBusyKeys.delete(cleanKey);
+    if (all) notifClearing = false;
+    if (notifOpen) renderTopbarNotifPopover();
   }
 }
 
 async function openAssistantNotificationSession(key) {
   const cleanKey = String(key || '').trim();
   if (!cleanKey || notifOpeningKey) return;
-  const item = notifItems.find((it) => it.key === cleanKey);
+  const item =
+    notifItems.find((it) => it.key === cleanKey) ||
+    notifResolvedItems.find((it) => it.key === cleanKey);
   if (!item) return;
 
   notifOpeningKey = cleanKey;
@@ -1742,12 +2042,22 @@ async function openAssistantNotificationSession(key) {
       return;
     }
 
+    // Never auto-vanish: ONLY clear unread indicator and update roomId; item stays in active pending list
     notifItems = notifItems.map((it) =>
       it.key === cleanKey ? { ...it, unread: false, roomId: targetRoomId } : it
     );
+    notifResolvedItems = notifResolvedItems.map((it) =>
+      it.key === cleanKey ? { ...it, roomId: targetRoomId } : it
+    );
     recomputeNotifCountsLocally();
-    if (Number.isFinite(Number(res?.unreadCount))) {
-      notifUnreadCount = Math.max(0, Number(res.unreadCount));
+    if (Number.isFinite(Number(res?.badgeCount))) {
+      notifBadgeCount = Math.max(0, Number(res.badgeCount));
+    }
+    if (Number.isFinite(Number(res?.unreadActionRequiredCount))) {
+      notifUnreadActionRequiredCount = Math.max(0, Number(res.unreadActionRequiredCount));
+    }
+    if (Number.isFinite(Number(res?.unreadAlertCount))) {
+      notifUnreadAlertCount = Math.max(0, Number(res.unreadAlertCount));
     }
     syncTopbarNotifBadge();
     closeTopbarNotifPopover();
@@ -1814,16 +2124,28 @@ function stopAssistantNotifPoll() {
 function resetAssistantNotifState() {
   stopAssistantNotifPoll();
   closeTopbarNotifPopover();
-  notifTab = 'unread';
-  notifTabUserChosen = false;
+  notifTab = 'active';
+  notifTierFilter = 'all';
+  notifConfirmClear = false;
+  notifClearing = false;
   notifLoading = false;
   notifRefreshing = false;
   notifFetching = false;
   notifItems = [];
+  notifResolvedItems = [];
+  notifBadgeCount = 0;
   notifUnreadCount = 0;
   notifHighUnreadCount = 0;
+  notifActionRequiredCount = 0;
+  notifAlertCount = 0;
+  notifNoticeCount = 0;
+  notifUnreadActionRequiredCount = 0;
+  notifUnreadAlertCount = 0;
+  notifUnreadNoticeCount = 0;
   notifTotalCount = 0;
   notifOpeningKey = '';
+  notifBusyKeys.clear();
+  notifCollapsedTiers.clear();
   syncTopbarNotifBadge();
 }
 
@@ -2329,7 +2651,7 @@ function renderAssistantChipsHtml(state) {
         `<button type="button" class="qa-chip" data-ad-chip="${esc(label)}">${esc(label)}</button>`
     )
     .join('');
-  return `${regularHtml}<button type="button" class="qa-chip is-spawn-chip" data-ad-multi-chip="1" title="自动新建独立频道并唤醒多角色后台联合巡检">${USERS_ICO_SVG}<span>多角色联合巡检</span></button>`;
+  return `${regularHtml}<button type="button" class="qa-chip is-spawn-chip" data-ad-multi-chip="1" title="请小黑按需联合多角色后台深度巡检">${USERS_ICO_SVG}<span>多角色联合巡检</span></button>`;
 }
 
 function readFileAsBase64(file) {
@@ -2502,8 +2824,24 @@ function renderAssistantMessageHtml(m, rMap) {
         ? `<span class="ac-pill warn">待审批</span>`
         : `<span class="mono" style="font-size:10px;color:var(--text-muted);">${esc(fmtClock(m.updatedAt || m.createdAt))}</span>`;
 
-  // Compact Thinking + Tool Steps Disclosure (suppress pure DSH lifecycle ticks)
-  const lifecycleOnlyTools = new Set(['queued', 'running', 'completed', 'event', 'pending']);
+  // Compact Thinking + Tool Steps Disclosure (suppress internal plumbing & lifecycle traces)
+  const internalTraceTools = new Set([
+    'queued',
+    'running',
+    'completed',
+    'event',
+    'pending',
+    'dispatch',
+    'model_gateway_chat',
+    'model_gateway_error',
+    'model_switch',
+    'cancel',
+    'interrupt_merge',
+    'guided_note',
+    'local_acp_fallback',
+    'context_loader',
+    'demo_exec_error',
+  ]);
   const stepItems = [];
   let drawerToolCnt = 0;
   if (!isAiUnconfigured) {
@@ -2517,9 +2855,13 @@ function renderAssistantMessageHtml(m, rMap) {
     }
     if (Array.isArray(m.traces) && m.traces.length) {
       for (const tr of m.traces) {
-        const tName = String(tr?.name || tr?.tool || '').trim().toLowerCase();
-        const tOut = String(tr?.output || '').trim().toLowerCase();
-        if (lifecycleOnlyTools.has(tName) && !tr?.args && (!tOut || tOut === tName || lifecycleOnlyTools.has(tOut))) {
+        if (!tr || typeof tr !== 'object') continue;
+        const tName = String(tr.name || '').trim().toLowerCase();
+        const tTool = String(tr.tool || '').trim().toLowerCase();
+        if (
+          (tName && internalTraceTools.has(tName)) ||
+          (tTool && internalTraceTools.has(tTool))
+        ) {
           continue;
         }
         drawerToolCnt += 1;
@@ -2894,11 +3236,6 @@ function syncAssistantDrawerChrome(state) {
     chipsBar.innerHTML = renderAssistantChipsHtml(state);
     bindAssistantChipEvents(chipsBar);
   }
-  const forceBtn = document.getElementById('adBtnForceSpawn');
-  if (forceBtn) {
-    forceBtn.classList.toggle('active', adForceSpawn);
-    forceBtn.innerHTML = `${USERS_ICO_SVG}<span>${adForceSpawn ? '多角色建频道 · 已开' : '多角色建频道'}</span>`;
-  }
   if (!adMessages.length && !adLoadingHistory) {
     renderAssistantDrawerStream();
   }
@@ -2927,12 +3264,12 @@ function bindAssistantChipEvents(chipsBar) {
       const state = store.get();
       const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
       const promptText = `请针对当前「${activeItem.label}」关联的节点、网关、安全与资源状态执行多角色联合深度巡检，并输出交叉复核结论与优化建议。`;
-      sendAssistantMessage({ overrideText: promptText, explicitForceSpawn: true });
+      sendAssistantMessage({ overrideText: promptText });
     });
   });
 }
 
-async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = false } = {}) {
+async function sendAssistantMessage({ overrideText = '' } = {}) {
   const inputEl = document.getElementById('adInput');
   const rawText = String(overrideText || (inputEl ? inputEl.value : adInputText)).trim();
   const attachmentsToSend = overrideText ? [] : [...adPendingAttachments];
@@ -2943,7 +3280,6 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
   const state = store.get();
   const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
   const ctxEnabled = Boolean(state.copilotContextAware);
-  const useForceSpawn = Boolean(explicitForceSpawn || adForceSpawn);
 
   adSending = true;
   if (!overrideText) {
@@ -2952,7 +3288,6 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
     adPendingAttachments = [];
     renderDrawerAttachBar();
   }
-  adForceSpawn = false;
   syncAssistantDrawerChrome(state);
 
   const sendBtn = document.getElementById('adBtnSend');
@@ -2975,7 +3310,7 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
     roleId: 'chief',
     roleName: '小黑',
     status: 'running',
-    content: useForceSpawn ? '正在拉起协同频道…' : '',
+    content: '',
     createdAt: new Date().toISOString(),
   };
   adMessages = [...adMessages, tempUserMsg, tempAgentMsg];
@@ -2994,7 +3329,6 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
           enabled: ctxEnabled,
         },
         ...(attachmentIds.length ? { attachmentIds } : {}),
-        ...(useForceSpawn ? { forceSpawnChannel: true } : {}),
       }
     );
 
@@ -3019,7 +3353,6 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
       adInputText = text;
       if (inputEl) inputEl.value = text;
     }
-    if (useForceSpawn && !explicitForceSpawn) adForceSpawn = true;
     renderAssistantDrawerStream();
     syncAssistantDrawerChrome(store.get());
     toast(err?.message || '发送指令失败', 'danger');
@@ -3421,7 +3754,6 @@ async function handleLogout() {
   resetAssistantNotifState();
   closeAssistantDrawer();
   adMessages = [];
-  sidebarAssistantTreeExpanded = null;
   sidebarDmTreeExpanded.clear();
   sidebarSessionBusy = false;
   closeDrawer(true);
@@ -3803,12 +4135,6 @@ function buildShellHtml(state) {
                   title="上传文件或图片（支持粘贴截图）"
                 >${PAPERCLIP_ICO_SVG}<span>附件</span></button>
                 <input type="file" id="adFileInput" multiple hidden />
-                <button
-                  type="button"
-                  class="ad-spawn-toggle ${adForceSpawn ? 'active' : ''}"
-                  id="adBtnForceSpawn"
-                  title="新建多角色协作频道"
-                >${USERS_ICO_SVG}<span>${adForceSpawn ? '多角色建频道 · 已开' : '多角色建频道'}</span></button>
               </div>
             </div>
             <div class="ad-input-row ad-composer-box">
@@ -3957,7 +4283,6 @@ function updateShellChrome(state) {
       asstBadge.style.display = 'none';
     }
   }
-  refreshSidebarAssistantTreeDom(state);
 
   // Refresh sidebar #channels list unless user is actively typing inside sidebar filter/rename input
   const activeDomEl = document.activeElement;
@@ -4186,37 +4511,24 @@ function mountShell(state) {
     }
   });
 
-  // Chat sidebar: pinned `✦ 主助理 · 小黑` + expandable session tree + `+ 新建` channel button + dynamic channels list
+  // Chat sidebar: pinned `✦ 主助理 · 小黑` + `+ 新建` channel button + dynamic channels list
   document.getElementById('navChatAssistantMain')?.addEventListener('click', () => {
     const curState = store.get();
     const asstSessions = getActiveAssistantSessions(curState);
-    if (isAssistantCurrentlyActive(curState) && asstSessions.length > 1) {
-      const curExpanded = isAssistantTreeExpanded(asstSessions, true);
-      sidebarAssistantTreeExpanded = !curExpanded;
-      refreshSidebarAssistantTreeDom(curState);
-      return;
+    const alreadyActive = isAssistantCurrentlyActive(curState);
+    const targetRoomId =
+      alreadyActive && asstSessions.some((r) => r.id === curState.activeChannelId)
+        ? curState.activeChannelId
+        : ASSISTANT_ROOM_ID;
+    handleSelectChannelFromShell(targetRoomId, { focusComposer: true });
+    if (alreadyActive) {
+      window.dispatchEvent(
+        new CustomEvent('homenet:focus-assistant-session', {
+          detail: { roomId: targetRoomId },
+        })
+      );
     }
-    if (sidebarAssistantTreeExpanded === false) {
-      sidebarAssistantTreeExpanded = true;
-    }
-    handleSelectChannelFromShell(ASSISTANT_ROOM_ID);
   });
-
-  document.getElementById('btnToggleAssistantTree')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const curState = store.get();
-    const asstSessions = getActiveAssistantSessions(curState);
-    const curExpanded = isAssistantTreeExpanded(asstSessions, isAssistantCurrentlyActive(curState));
-    sidebarAssistantTreeExpanded = !curExpanded;
-    refreshSidebarAssistantTreeDom(curState);
-  });
-
-  document.getElementById('btnNewAssistantSession')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    handleCreateSidebarSession({ kind: 'assistant' });
-  });
-
-  refreshSidebarAssistantTreeDom(state);
 
   document.getElementById('btnSidebarNewChannel')?.addEventListener('click', () => {
     closeMobileNav();
@@ -4269,8 +4581,24 @@ function mountShell(state) {
       fetchAssistantNotifications({ silent: false, forceRender: true, manual: true });
       return;
     }
-    if (target.closest('#btnTopbarNotifReadAll')) {
-      markAssistantNotificationRead({ all: true });
+    if (target.closest('#btnTopbarNotifClearToggle')) {
+      notifConfirmClear = !notifConfirmClear;
+      renderTopbarNotifPopover();
+      return;
+    }
+    if (target.closest('[data-notif-clear-cancel]')) {
+      notifConfirmClear = false;
+      renderTopbarNotifPopover();
+      return;
+    }
+    const clearConfirmBtn = target.closest('[data-notif-clear-confirm]');
+    if (clearConfirmBtn) {
+      const mode = clearConfirmBtn.getAttribute('data-notif-clear-confirm') || 'all';
+      resolveAssistantNotifications({
+        all: true,
+        triageLevel: mode === 'notice' ? 'notice' : '',
+        resolution: 'dismissed',
+      });
       return;
     }
     if (target.closest('#btnTopbarNotifWatchlist')) {
@@ -4281,22 +4609,40 @@ function mountShell(state) {
     }
     const tabBtn = target.closest('[data-notif-tab]');
     if (tabBtn) {
-      const nextTab = tabBtn.getAttribute('data-notif-tab') === 'all' ? 'all' : 'unread';
+      const nextTab = tabBtn.getAttribute('data-notif-tab') === 'resolved' ? 'resolved' : 'active';
       notifTab = nextTab;
-      notifTabUserChosen = true;
+      notifConfirmClear = false;
       renderTopbarNotifPopover();
       return;
     }
-    if (target.closest('[data-notif-switch-all]')) {
-      notifTab = 'all';
-      notifTabUserChosen = true;
+    const tierBtn = target.closest('[data-notif-tier]');
+    if (tierBtn) {
+      const nextTier = tierBtn.getAttribute('data-notif-tier') || 'all';
+      notifTierFilter =
+        nextTier === 'action_required' || nextTier === 'alert' || nextTier === 'notice' ? nextTier : 'all';
       renderTopbarNotifPopover();
       return;
     }
-    const dismissBtn = target.closest('[data-notif-dismiss]');
-    if (dismissBtn) {
-      const key = dismissBtn.getAttribute('data-notif-dismiss') || '';
-      if (key) markAssistantNotificationRead({ key, dismiss: true });
+    if (target.closest('[data-notif-reset-tier]')) {
+      notifTierFilter = 'all';
+      renderTopbarNotifPopover();
+      return;
+    }
+    const toggleTierBtn = target.closest('[data-notif-toggle-tier]');
+    if (toggleTierBtn) {
+      const tKey = toggleTierBtn.getAttribute('data-notif-toggle-tier') || '';
+      if (tKey) {
+        if (notifCollapsedTiers.has(tKey)) notifCollapsedTiers.delete(tKey);
+        else notifCollapsedTiers.add(tKey);
+        renderTopbarNotifPopover();
+      }
+      return;
+    }
+    const resolveBtn = target.closest('[data-notif-resolve]');
+    if (resolveBtn) {
+      const key = resolveBtn.getAttribute('data-notif-resolve') || '';
+      const resolution = resolveBtn.getAttribute('data-resolution') || 'done';
+      if (key) resolveAssistantNotifications({ key, resolution });
       return;
     }
     const cardEl = target.closest('[data-notif-open]');
@@ -4309,7 +4655,7 @@ function mountShell(state) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const target = e.target;
     if (!(target instanceof Element)) return;
-    if (target.closest('[data-notif-dismiss]') || target.tagName === 'BUTTON') return;
+    if (target.closest('[data-notif-resolve]') || target.tagName === 'BUTTON') return;
     const cardEl = target.closest('[data-notif-open]');
     if (cardEl) {
       e.preventDefault();
@@ -4340,12 +4686,6 @@ function mountShell(state) {
       jumpMsgId: lastMsg?.id && !String(lastMsg.id).startsWith('temp-') ? lastMsg.id : '',
       focusComposer: true,
     });
-  });
-
-  document.getElementById('adBtnForceSpawn')?.addEventListener('click', () => {
-    adForceSpawn = !adForceSpawn;
-    syncAssistantDrawerChrome(store.get());
-    document.getElementById('adInput')?.focus();
   });
 
   const adFileInput = document.getElementById('adFileInput');
@@ -4634,6 +4974,7 @@ const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
   'message_delta',
   'message_deleted',
   'room_updated',
+  'room_deleted',
   'rooms_changed',
   'subagent_updated',
   'subagent_created',
@@ -4713,6 +5054,7 @@ function handleAppSseEvent(payload) {
   if (
     evType === 'rooms_changed' ||
     evType === 'room_updated' ||
+    evType === 'room_deleted' ||
     evType === 'message_created' ||
     evType === 'message_updated'
   ) {
@@ -4722,6 +5064,7 @@ function handleAppSseEvent(payload) {
   // 1b. Assistant Notification Center refresh on room changes or proactive events
   if (
     evType === 'rooms_changed' ||
+    evType === 'room_deleted' ||
     evType === 'notifications_updated' ||
     evType === 'notification_created' ||
     evType === 'proactive_updated' ||
@@ -4872,6 +5215,9 @@ function startAgentChatSse({ force = false } = {}) {
     } catch {
       // ignore malformed payload
     }
+    if (store.get().authenticated) {
+      refreshUnreadRoomsSummary();
+    }
     window.dispatchEvent(new CustomEvent('homenet:sse-event', { detail: payload }));
   });
 
@@ -5005,6 +5351,11 @@ window.addEventListener('homenet:assistant-messages-updated', (e) => {
   if (adOpen) {
     fetchAssistantHistory({ silent: true, scrollBottom: true });
   }
+});
+
+window.addEventListener('homenet:proactive-updated', (e) => {
+  if (e?.detail?.source === 'topbar-notif') return;
+  scheduleDebouncedNotifRefresh();
 });
 
 store.subscribe((nextState) => {

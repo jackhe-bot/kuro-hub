@@ -10,7 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=202612
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261206v51';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
-import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v47';
+import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v54';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -970,7 +970,19 @@ const INTERNAL_META_TRACE_TOOLS = new Set([
   'guided_note',
   'local_acp_fallback',
   'context_loader',
+  'demo_exec_error',
 ]);
+const FRIENDLY_TRACE_LABELS = {
+  recall_cleared_history: '回溯已折叠/压缩历史',
+};
+
+function getTraceDisplayLabel(tr) {
+  const rawTool = String(tr?.tool || '').trim().toLowerCase();
+  const rawName = String(tr?.name || '').trim().toLowerCase();
+  if (FRIENDLY_TRACE_LABELS[rawTool]) return FRIENDLY_TRACE_LABELS[rawTool];
+  if (FRIENDLY_TRACE_LABELS[rawName]) return FRIENDLY_TRACE_LABELS[rawName];
+  return String(tr?.name || tr?.tool || 'tool');
+}
 
 function isPlaceholderStreamingText(raw) {
   const s = String(raw || '').trim();
@@ -1091,6 +1103,20 @@ function closeMinimalHtmlTags(rawHtml) {
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;background:#fff;color:#0f172a;}</style></head><body>${doc}</body></html>`;
 }
 
+function isPreviewableHtmlFence(lang, body) {
+  const cleanBody = String(body || '').trim();
+  if (cleanBody.length < 60) return { ok: false, isSvg: false };
+  const normLang = String(lang || '').trim().toLowerCase();
+  const isHtmlFence = normLang === 'html' || normLang === 'htm';
+  const isSvgFence = normLang === 'svg' && /<svg[\s>]/i.test(cleanBody);
+  const looksLikeHtmlDoc =
+    isHtmlFence &&
+    /(?:<!doctype\s+html|<html[\s>]|<body[\s>]|<style[\s>]|<script[\s>]|<(?:div|section|main|header|nav|canvas|form|table)[\s>])/i.test(
+      cleanBody
+    );
+  return { ok: looksLikeHtmlDoc || isSvgFence, isSvg: isSvgFence };
+}
+
 function extractPreviewableHtmlBlocks(rawMarkdown) {
   const src = String(rawMarkdown || '').replace(/\r\n?/g, '\n');
   if (!src.includes('```')) return [];
@@ -1100,15 +1126,9 @@ function extractPreviewableHtmlBlocks(rawMarkdown) {
   while ((m = fenceRe.exec(src)) !== null) {
     const lang = String(m[1] || '').trim().toLowerCase();
     const body = String(m[2] || '').trim();
-    if (body.length < 60) continue;
-    const isHtmlFence = lang === 'html' || lang === 'htm';
-    const isSvgFence = lang === 'svg' && /<svg[\s>]/i.test(body);
-    const looksLikeHtmlDoc =
-      isHtmlFence &&
-      /(?:<!doctype\s+html|<html[\s>]|<body[\s>]|<style[\s>]|<script[\s>]|<(?:div|section|main|header|nav|canvas|form|table)[\s>])/i.test(
-        body
-      );
-    if (!looksLikeHtmlDoc && !isSvgFence) continue;
+    const check = isPreviewableHtmlFence(lang, body);
+    if (!check.ok) continue;
+    const isSvgFence = check.isSvg;
 
     let title = isSvgFence ? 'SVG 图形预览' : 'HTML 页面预览';
     const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -1169,6 +1189,34 @@ function extractPreviewableHtmlBlocks(rawMarkdown) {
   }
 
   return results;
+}
+
+function stripPreviewableHtmlBlocks(rawMarkdown) {
+  const src = String(rawMarkdown || '').replace(/\r\n?/g, '\n');
+  if (!src.includes('```')) return src.trim();
+  let removed = 0;
+  const fenceRe = /```([a-zA-Z0-9_-]*)\s*\n([\s\S]*?)```/g;
+  let stripped = src.replace(fenceRe, (full, lang, body) => {
+    if (removed >= 2) return full;
+    const check = isPreviewableHtmlFence(lang, body);
+    if (!check.ok) return full;
+    removed += 1;
+    return '';
+  });
+  if (removed === 0) {
+    const unclosedRe = /```(?:html|htm)\s*\n([\s\S]+)$/i;
+    const unclosedMatch = stripped.match(unclosedRe);
+    if (unclosedMatch && unclosedMatch[1]) {
+      const body = String(unclosedMatch[1]).trim();
+      if (
+        body.length >= 120 &&
+        /(?:<!doctype\s+html|<html[\s>]|<style[\s>])/i.test(body)
+      ) {
+        stripped = stripped.slice(0, unclosedMatch.index);
+      }
+    }
+  }
+  return stripped.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 async function ensureHtmlPreviewDoc(entry) {
@@ -1310,12 +1358,51 @@ function renderHtmlPreviewCardsHtml(msgId, rawMarkdown, htmlArtifacts = []) {
     .join('');
 }
 
-function openHtmlDocInNewTab(htmlDoc) {
+function openHtmlDocInNewTab(htmlDoc, title = 'HTML 预览') {
   if (!htmlDoc) return;
-  const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  window.open(url, '_blank', 'noopener,noreferrer');
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  const escapedSrcdoc = String(htmlDoc)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const shell = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title || 'HTML 预览')}</title><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff;}</style></head><body><iframe sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" style="position:fixed;inset:0;width:100%;height:100%;border:0" srcdoc="${escapedSrcdoc}"></iframe></body></html>`;
+  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(shell)}`;
+  window.open(dataUrl, '_blank', 'noopener,noreferrer');
+}
+
+async function openHtmlPreviewEntryInNewTab(entry) {
+  if (!entry) return;
+  const existingUrl = safeUrl(entry.previewUrl || '', { allowRelative: true });
+  if (existingUrl) {
+    window.open(existingUrl, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  const htmlDoc = entry.htmlDoc || '';
+  if (!htmlDoc) return;
+  try {
+    const res = await apiPost('/api/agent-chat/artifacts', {
+      title: entry.title || 'HTML 页面预览',
+      filename: entry.filename || 'preview.html',
+      category: 'html',
+      kind: 'html',
+      mimeType: 'text/html',
+      content: htmlDoc,
+    });
+    const createdId = String(res?.artifact?.id || '').trim();
+    const rawCreatedUrl =
+      String(res?.artifact?.previewUrl || '').trim() ||
+      (createdId ? `/api/agent-chat/artifacts/${encodeURIComponent(createdId)}/content` : '');
+    const safeCreatedUrl = safeUrl(rawCreatedUrl, { allowRelative: true });
+    if (safeCreatedUrl) {
+      entry.artifactId = createdId || entry.artifactId;
+      entry.previewUrl = safeCreatedUrl;
+      window.open(safeCreatedUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+  } catch {
+    // Fall back to opaque-origin sandboxed data:text/html iframe shell
+  }
+  openHtmlDocInNewTab(htmlDoc, entry.title);
 }
 
 function openHtmlPreviewFullscreen(key) {
@@ -1396,15 +1483,10 @@ function openHtmlPreviewFullscreen(key) {
   });
   modal.querySelector('#acHtmlFsClose')?.addEventListener('click', close);
   modal.querySelector('#acHtmlFsNewTab')?.addEventListener('click', async () => {
-    if (entry.htmlDoc) {
-      openHtmlDocInNewTab(entry.htmlDoc);
-      return;
-    }
     try {
-      const doc = await ensureHtmlPreviewDoc(entry);
-      if (doc) openHtmlDocInNewTab(doc);
+      await openHtmlPreviewEntryInNewTab(entry);
     } catch {
-      toast('加载 HTML 源码失败，请稍后重试', 'warn');
+      toast('打开 HTML 预览失败，请稍后重试', 'warn');
     }
   });
 }
@@ -1494,15 +1576,10 @@ function hydrateHtmlPreviewCards(scopeEl) {
     btn.addEventListener('click', async () => {
       const entry = htmlPreviewRegistry.get(btn.getAttribute('data-html-newtab') || '');
       if (!entry) return;
-      if (entry.htmlDoc) {
-        openHtmlDocInNewTab(entry.htmlDoc);
-        return;
-      }
       try {
-        const htmlDoc = await ensureHtmlPreviewDoc(entry);
-        if (htmlDoc) openHtmlDocInNewTab(htmlDoc);
+        await openHtmlPreviewEntryInNewTab(entry);
       } catch {
-        toast('加载 HTML 源码失败，请稍后重试', 'warn');
+        toast('打开 HTML 预览失败，请稍后重试', 'warn');
       }
     });
   });
@@ -1521,6 +1598,1413 @@ function hydrateHtmlPreviewCards(scopeEl) {
       btn.textContent = willCollapse ? '展开' : '收起';
     });
   });
+}
+
+const DOT_REPORT_SOURCE_LABELS = Object.freeze({
+  infra: '基础设施',
+  gmail: '重要邮件',
+  ledger: '记账动态',
+  notes: '随手记',
+  chat: '对话跟进',
+  open_loop: '待跟进',
+  proposal: '待确认提案',
+  schedule: '定时巡检',
+  briefing: '每日简报',
+  system: '系统感知',
+});
+
+const DOT_REPORT_LABEL_TO_SOURCE = Object.freeze({
+  基础设施: 'infra',
+  网络与服务: 'infra',
+  重要邮件: 'gmail',
+  邮件: 'gmail',
+  记账动态: 'ledger',
+  财务记账: 'ledger',
+  随手记: 'notes',
+  对话跟进: 'chat',
+  待跟进: 'open_loop',
+  待跟进事项: 'open_loop',
+  待确认提案: 'proposal',
+  定时巡检: 'schedule',
+  定时汇报: 'schedule',
+  定时任务: 'schedule',
+  每日简报: 'briefing',
+  每日早报: 'briefing',
+  每日晚报: 'briefing',
+  主动感知: 'system',
+  系统感知: 'system',
+});
+
+const DOT_REPORT_SEVERITY_META = Object.freeze({
+  high: { label: '高危告警', rank: 4 },
+  medium: { label: '重点关注', rank: 3 },
+  low: { label: '轻度提醒', rank: 2 },
+  info: { label: '动态简报', rank: 1 },
+  ok: { label: '运行正常', rank: 0 },
+});
+
+const DOT_REPORT_ICONS = Object.freeze({
+  shieldAlert: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  bell: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`,
+  sunrise: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v8"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m8 6 4-4 4 4"/><path d="M16 18a4 4 0 0 0-8 0"/></svg>`,
+  moon: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+  mail: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+  calendarClock: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h5"/><circle cx="16" cy="16" r="6"/><path d="M16 14v2.2l1.6 1"/></svg>`,
+  newspaper: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>`,
+  checkCircle: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
+  wallet: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>`,
+  chevron: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`,
+});
+
+function formatDotLocalTime(raw, { withSeconds = false } = {}) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?$/.test(s)) {
+    return withSeconds ? s : s.slice(0, 11);
+  }
+  const ms = typeof raw === 'number' ? raw : Date.parse(s);
+  if (!Number.isFinite(ms)) return s;
+  const d = new Date(ms);
+  try {
+    const fmt = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(withSeconds ? { second: '2-digit' } : {}),
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
+    const hh = parts.hour === '24' ? '00' : parts.hour;
+    return withSeconds
+      ? `${parts.month}-${parts.day} ${hh}:${parts.minute}:${parts.second}`
+      : `${parts.month}-${parts.day} ${hh}:${parts.minute}`;
+  } catch {
+    const pad = (n) => String(n).padStart(2, '0');
+    const base = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
+  }
+}
+
+function normalizeDotSeverity(raw, fallback = 'info') {
+  const k = String(raw || '').trim().toLowerCase();
+  if (!k) return fallback;
+  if (['high', 'critical', 'danger', 'error', 'err', 'fatal', 'urgent', 'p0', 'p1'].includes(k)) return 'high';
+  if (['medium', 'warn', 'warning', 'important', 'p2'].includes(k)) return 'medium';
+  if (['low', 'minor', 'p3'].includes(k)) return 'low';
+  if (['ok', 'healthy', 'normal', 'recovered', 'resolved', 'success', 'pass'].includes(k)) return 'ok';
+  if (['info', 'notice', 'digest', 'briefing'].includes(k)) return 'info';
+  return fallback;
+}
+
+function inferDotSeverityFromText(text, fallback = 'info') {
+  const s = String(text || '');
+  const low = s.toLowerCase();
+  if (
+    /(?:\b(?:50[0-4]|52\d)\b|danger|critical|fatal|oom|高危|严重|故障|宕机|失联|不可达|离线|磁盘满|证书过期|服务中断|执行失败|报错)/i.test(
+      low
+    )
+  ) {
+    return 'high';
+  }
+  if (
+    /(?:\b(?:40[1348]|429)\b|warn(?:ing)?|timeout|timed?\s*out|超时|警告|异常|偏高|慢查询|延迟|波动|到期|待处理|注意)/i.test(
+      low
+    )
+  ) {
+    return 'medium';
+  }
+  if (/(?:全部正常|一切正常|均正常|运行正常|健康良好|已恢复|无异常|0\s*异常|巡检通过|全部通过)/i.test(low)) {
+    return 'ok';
+  }
+  return fallback;
+}
+
+function resolveDotSourceKey(sourceRaw, labelRaw = '') {
+  const s = String(sourceRaw || '').trim().toLowerCase();
+  if (s && DOT_REPORT_SOURCE_LABELS[s]) return s;
+  const lbl = String(labelRaw || '').trim();
+  if (lbl && DOT_REPORT_LABEL_TO_SOURCE[lbl]) return DOT_REPORT_LABEL_TO_SOURCE[lbl];
+  if (lbl.includes('基础设施') || lbl.includes('网络') || lbl.includes('服务')) return 'infra';
+  if (lbl.includes('邮件') || lbl.includes('gmail')) return 'gmail';
+  if (lbl.includes('记账') || lbl.includes('账单')) return 'ledger';
+  if (lbl.includes('随手记') || lbl.includes('笔记')) return 'notes';
+  if (lbl.includes('待跟进')) return 'open_loop';
+  if (lbl.includes('提案')) return 'proposal';
+  if (lbl.includes('定时') || lbl.includes('巡检')) return 'schedule';
+  if (lbl.includes('早报') || lbl.includes('晚报') || lbl.includes('简报')) return 'briefing';
+  return s || 'system';
+}
+
+function mapDotSourceLabel(sourceKey, fallbackLabel = '') {
+  const cleanFb = String(fallbackLabel || '').trim();
+  if (cleanFb) return cleanFb;
+  const key = String(sourceKey || '').trim().toLowerCase();
+  return DOT_REPORT_SOURCE_LABELS[key] || '主动感知';
+}
+
+function cleanDotReportTitle(rawTitle) {
+  let t = String(rawTitle || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  t = t.replace(/^#{1,6}\s+/, '').trim();
+  t = t.replace(/^(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D]+\s*)+/u, '').trim();
+  t = t.replace(/^\*\*([\s\S]+)\*\*$/, '$1').trim();
+  // Strip duplicate trailing "· <domain>" / "- <domain>" / "| <domain>" when already present earlier
+  for (let i = 0; i < 3; i += 1) {
+    const m = t.match(/^(.+?)\s*[·•|—–-]\s*([^\s·•|—–-][^\n·•|—–-]{1,64})$/);
+    if (!m) break;
+    const head = m[1].trim();
+    const tail = m[2].trim();
+    if (tail && head.toLowerCase().includes(tail.toLowerCase())) {
+      t = head;
+      continue;
+    }
+    break;
+  }
+  t = t.replace(/[\s·•—–:-]+$/, '').trim();
+  return t;
+}
+
+function extractDotTargetAndChannel(text) {
+  const s = String(text || '');
+  let channel = '';
+  let tagLevel = '';
+  const tagRegex = /\[([a-zA-Z0-9_-]{2,28})(?:\/([a-zA-Z0-9_-]{1,20}))?\]/g;
+  let tm;
+  while ((tm = tagRegex.exec(s)) !== null) {
+    const left = String(tm[1] || '').trim();
+    const right = String(tm[2] || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(left)) continue;
+    const leftLow = left.toLowerCase();
+    if (['infra', 'gmail', 'ledger', 'notes', 'chat', 'open_loop', 'system', 'briefing', 'schedule'].includes(leftLow) && !right) {
+      continue;
+    }
+    if (!channel) {
+      channel = left;
+      if (right) tagLevel = right.toLowerCase();
+      break;
+    }
+  }
+
+  let target = '';
+  const domainRe = /\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,16})(?::\d{1,5})?\b/gi;
+  let dm;
+  while ((dm = domainRe.exec(s)) !== null) {
+    const cand = dm[1].toLowerCase();
+    if (/\.(?:js|mjs|cjs|ts|css|html|json|md|yml|yaml|png|jpg|svg|pdf|db|log|txt)$/i.test(cand)) continue;
+    target = cand;
+    break;
+  }
+  if (!target) {
+    const ipMatch = s.match(/\b((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?)\b/);
+    if (ipMatch) target = ipMatch[1];
+  }
+
+  const httpMatch =
+    s.match(/(?:http|status|code|返回|状态码|触发|错误)\s*[:：]?\s*([45]\d{2})\b/i) ||
+    s.match(/\b(50[0-4]|52\d|40[1348]|429)\b/);
+  const httpStatus = httpMatch ? httpMatch[1] : '';
+
+  return { target, channel, tagLevel, httpStatus };
+}
+
+function parseRawDotLogLine(rawLine) {
+  const line = String(rawLine || '').trim();
+  if (!line) return null;
+  let rest = line;
+  let iso = '';
+  let time = '';
+  let tag = '';
+  let channel = '';
+  let tagLevel = '';
+
+  const isoBracket = rest.match(/^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?)\]\s*(.*)$/);
+  const isoPlain = !isoBracket
+    ? rest.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?)\s+(.*)$/)
+    : null;
+  if (isoBracket) {
+    iso = isoBracket[1];
+    time = formatDotLocalTime(iso, { withSeconds: true });
+    rest = isoBracket[2].trim();
+  } else if (isoPlain) {
+    iso = isoPlain[1];
+    time = formatDotLocalTime(iso, { withSeconds: true });
+    rest = isoPlain[2].trim();
+  }
+
+  const tagMatch = rest.match(/^\[([a-zA-Z0-9_.-]{2,32}(?:\/[a-zA-Z0-9_.-]{1,20})?)\]\s*(.*)$/);
+  if (tagMatch) {
+    tag = tagMatch[1];
+    rest = tagMatch[2].trim();
+    const parts = tag.split('/');
+    channel = parts[0] || '';
+    tagLevel = (parts[1] || '').toLowerCase();
+  }
+
+  if (!iso && !tag) return null;
+  // Require either an ISO timestamp or a channel/level slash tag so normal markdown/checklist lines aren't misclassified
+  if (!iso && !tag.includes('/')) return null;
+
+  return {
+    iso,
+    time,
+    tag,
+    channel,
+    tagLevel,
+    text: rest || line,
+  };
+}
+
+function dedupeDotRawLogs(entries) {
+  const arr = Array.isArray(entries) ? entries : [];
+  const groups = new Map();
+  let totalCount = 0;
+  let latestIso = '';
+  let latestMs = 0;
+  let earliestIso = '';
+  let earliestMs = Infinity;
+  let foundChannel = '';
+  let foundTagLevel = '';
+
+  for (const item of arr) {
+    if (!item) continue;
+    let iso = '';
+    let time = '';
+    let tag = '';
+    let text = '';
+    let cnt = 1;
+    let ch = '';
+    let lvl = '';
+
+    if (typeof item === 'string') {
+      const parsed = parseRawDotLogLine(item);
+      if (parsed) {
+        iso = parsed.iso;
+        time = parsed.time;
+        tag = parsed.tag;
+        text = parsed.text;
+        ch = parsed.channel;
+        lvl = parsed.tagLevel;
+      } else {
+        text = item.trim();
+      }
+    } else if (typeof item === 'object') {
+      const rawTime = String(item.time || item.occurredAt || item.timestamp || '').trim();
+      const rawText = String(item.text || item.message || item.summary || '').trim();
+      const rawTag = String(item.tag || '').trim();
+      cnt = Math.max(1, Number.parseInt(String(item.count ?? 1), 10) || 1);
+
+      const embedded = parseRawDotLogLine(rawText);
+      if (rawTime) {
+        if (/^\d{4}-\d{2}-\d{2}[T ]/.test(rawTime)) {
+          iso = rawTime;
+          time = formatDotLocalTime(rawTime, { withSeconds: true });
+        } else {
+          time = rawTime;
+        }
+      } else if (embedded?.iso) {
+        iso = embedded.iso;
+        time = embedded.time;
+      }
+
+      tag = rawTag || embedded?.tag || '';
+      text = embedded && !rawTag ? embedded.text : embedded && rawTag === embedded.tag ? embedded.text : rawText;
+      if (tag.includes('/')) {
+        const parts = tag.split('/');
+        ch = parts[0] || '';
+        lvl = (parts[1] || '').toLowerCase();
+      } else if (tag) {
+        ch = tag;
+      }
+    }
+
+    const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!cleanText && !tag) continue;
+    totalCount += cnt;
+
+    if (ch && !foundChannel) foundChannel = ch;
+    if (lvl && !foundTagLevel) foundTagLevel = lvl;
+
+    if (iso) {
+      const ms = Date.parse(iso);
+      if (Number.isFinite(ms)) {
+        if (ms > latestMs) {
+          latestMs = ms;
+          latestIso = iso;
+        }
+        if (ms < earliestMs) {
+          earliestMs = ms;
+          earliestIso = iso;
+        }
+      }
+    }
+
+    const key = `${tag.toLowerCase()}||${cleanText.toLowerCase()}`;
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, {
+        time,
+        tag,
+        text: cleanText,
+        count: cnt,
+        _isoMs: iso ? Date.parse(iso) || 0 : 0,
+      });
+    } else {
+      existing.count += cnt;
+      const ms = iso ? Date.parse(iso) || 0 : 0;
+      if (ms > existing._isoMs && time) {
+        existing.time = time;
+        existing._isoMs = ms;
+      }
+    }
+  }
+
+  const logs = Array.from(groups.values()).map(({ time, tag, text, count }) => ({
+    time,
+    tag,
+    text,
+    count,
+  }));
+
+  return {
+    logs,
+    totalCount,
+    latestIso,
+    earliestIso,
+    channel: foundChannel,
+    tagLevel: foundTagLevel,
+  };
+}
+
+function buildDotSuggestedActions(report) {
+  const kind = report.kind || 'alert_brief';
+  const source = report.source || 'system';
+  const target = report.target || '';
+  const shortTitle = String(report.title || '这件事').slice(0, 36);
+  const itemCount = Array.isArray(report.items) ? report.items.length : 0;
+
+  if (kind === 'dnd_wakeup_flush') {
+    return [
+      {
+        label: '逐条排查异常',
+        prompt: `帮我逐条检查刚才早安补送里的 ${itemCount || '这些'} 条夜间动态，看看哪些现在还需要处理`,
+      },
+      {
+        label: '检查是否都已恢复',
+        prompt: '帮我确认昨晚免打扰期间暂存的这些告警目前是否都已恢复正常',
+      },
+      {
+        label: '按优先级排序处理',
+        prompt: '把昨晚补送的这些动态按紧急程度排序，告诉我最先该处理哪一件',
+      },
+    ];
+  }
+
+  if (kind === 'daily_briefing') {
+    return [
+      {
+        label: '聚焦最紧急事项',
+        prompt: `帮我挑出这份「${shortTitle}」里最需要立刻处理的 1~3 件事并说明理由`,
+      },
+      {
+        label: '生成行动清单',
+        prompt: `根据这份「${shortTitle}」，帮我整理一份今天可直接执行的优先行动清单`,
+      },
+      {
+        label: '深入展开某一项',
+        prompt: `针对「${shortTitle}」里提到的异常或待办项，帮我逐项展开详细背景和建议`,
+      },
+    ];
+  }
+
+  if (kind === 'schedule_report') {
+    if (report.severity === 'high' || report.severity === 'medium') {
+      return [
+        {
+          label: '排查异常根因',
+          prompt: `帮我深入排查这次「${shortTitle}」中发现的异常项，定位根本原因`,
+        },
+        {
+          label: '复查当前状态',
+          prompt: `帮我立刻复查一次「${shortTitle}」涉及的服务和指标，看看现在是否恢复`,
+        },
+        {
+          label: '给出修复建议',
+          prompt: `针对这次「${shortTitle}」的结果，给出具体可落地的处理与优化建议`,
+        },
+      ];
+    }
+    return [
+      {
+        label: '展开细节指标',
+        prompt: `帮我补充「${shortTitle}」背后的关键指标和历史对比趋势`,
+      },
+      {
+        label: '检查潜在风险',
+        prompt: `基于「${shortTitle}」的巡检结果，看看有没有需要提前预防的隐患`,
+      },
+    ];
+  }
+
+  if (kind === 'open_loop_due' || source === 'open_loop') {
+    return [
+      {
+        label: '拆解推进步骤',
+        prompt: `帮我把待跟进事项「${shortTitle}」拆解成可直接执行的下一步清单`,
+      },
+      {
+        label: '延后提醒时间',
+        prompt: `帮我把「${shortTitle}」的提醒延后到明天再跟进`,
+      },
+    ];
+  }
+
+  if (source === 'infra' || target) {
+    const scope = target ? ` ${target} ` : '';
+    return [
+      {
+        label: '排查根因',
+        prompt: `帮我排查${scope}这次「${shortTitle}」的根本原因，并核对上游服务与日志`,
+      },
+      {
+        label: '检查当前是否恢复',
+        prompt: `帮我检查${scope || '相关服务'}当前是否已经恢复正常，响应状态怎么样？`,
+      },
+      {
+        label: '给出处理建议',
+        prompt: `针对${scope}这次「${shortTitle}」，给出可落地的修复与防复发建议`,
+      },
+    ];
+  }
+
+  if (source === 'gmail') {
+    return [
+      {
+        label: '提炼邮件要点',
+        prompt: `帮我提炼这封关于「${shortTitle}」的邮件核心要点和需要配合的动作`,
+      },
+      {
+        label: '起草回复',
+        prompt: `帮我针对「${shortTitle}」起草一封简洁得体的回复`,
+      },
+      {
+        label: '记入待跟进',
+        prompt: `把「${shortTitle}」记为一条待跟进事项并安排提醒`,
+      },
+    ];
+  }
+
+  return [
+    {
+      label: '深入排查原因',
+      prompt: `帮我深入分析一下「${shortTitle}」的详细原因和影响范围`,
+    },
+    {
+      label: '给出处理建议',
+      prompt: `针对「${shortTitle}」，请给出具体的下一步处理建议`,
+    },
+  ];
+}
+
+function isDotReportCandidate(m) {
+  if (!m || typeof m !== 'object') return false;
+  if (m.senderType === 'user') return false;
+  const st = String(m.status || '').toLowerCase();
+  if (st === 'running' || st === 'queued') return false;
+  const meta = m.meta && typeof m.meta === 'object' ? m.meta : {};
+  if (meta.dotReport && typeof meta.dotReport === 'object') return true;
+  const routeMode = String(m.routeMode || '').toLowerCase();
+  if (routeMode === 'notification_brief' || routeMode === 'schedule' || routeMode === 'schedule_run') return true;
+  if (meta.notificationKey || meta.proactive === true || meta.briefingId || meta.scheduleId || meta.scheduleRunId) {
+    return true;
+  }
+  const metaKind = String(meta.kind || '').toLowerCase();
+  if (['dnd_wakeup_flush', 'daily_briefing', 'schedule_report', 'open_loop_due', 'alert_brief', 'proactive_alert'].includes(metaKind)) {
+    return true;
+  }
+  const content = String(m.content || '').trim();
+  if (!content) return false;
+  if (
+    /^(?:#{1,4}\s*🔔|【(?:主动提醒|早安补送|定时巡检|定时汇报|每日早报|每日晚报|巡检汇报|系统告警|待跟进到期提醒|简报))/.test(
+      content
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\]\s*\[[^\]]+\]/.test(content) &&
+    /(?:来源|触发原因|事件详情|聚合次数)\s*[：:]/.test(content)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function stripLeadingReportHeaderForBody(rawText, titleHint = '') {
+  const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+  let startIdx = 0;
+  while (startIdx < lines.length && !lines[startIdx].trim()) startIdx += 1;
+  if (startIdx < lines.length) {
+    const first = lines[startIdx].trim();
+    if (/^(?:#{1,4}\s+|【[^】]+】\s*$)/.test(first)) {
+      startIdx += 1;
+    } else if (titleHint && cleanDotReportTitle(first).toLowerCase() === cleanDotReportTitle(titleHint).toLowerCase()) {
+      startIdx += 1;
+    }
+  }
+  while (startIdx < lines.length && !lines[startIdx].trim()) startIdx += 1;
+  return lines.slice(startIdx).join('\n').trim();
+}
+
+function extractRawLogsFromMarkdownBody(rawBody) {
+  const lines = String(rawBody || '').replace(/\r\n?/g, '\n').split('\n');
+  const rawLogLines = [];
+  const keptLines = [];
+  let inCodeFence = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inCodeFence = !inCodeFence;
+      keptLines.push(line);
+      continue;
+    }
+    if (!inCodeFence && parseRawDotLogLine(trimmed)) {
+      rawLogLines.push(trimmed);
+    } else {
+      keptLines.push(line);
+    }
+  }
+  return {
+    rawLogLines,
+    cleanedBody: keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+  };
+}
+
+function convertBriefingSectionsToMarkdown(sections) {
+  if (!Array.isArray(sections) || sections.length === 0) return '';
+  const blocks = [];
+  for (const sec of sections) {
+    if (!sec) continue;
+    if (typeof sec === 'string') {
+      blocks.push(sec.trim());
+      continue;
+    }
+    const heading = String(sec.heading || sec.title || sec.label || '').trim();
+    const body = String(sec.content || sec.summary || sec.body || '').trim();
+    const bullets = Array.isArray(sec.bullets)
+      ? sec.bullets
+      : Array.isArray(sec.items)
+        ? sec.items.map((it) => (typeof it === 'string' ? it : it?.title || it?.text || it?.summary || ''))
+        : [];
+    const lines = [];
+    if (heading) lines.push(`#### ${heading}`);
+    if (body) lines.push(body);
+    for (const b of bullets) {
+      const cleanB = String(b || '').trim();
+      if (cleanB) lines.push(`- ${cleanB}`);
+    }
+    if (lines.length) blocks.push(lines.join('\n'));
+  }
+  return blocks.join('\n\n').trim();
+}
+
+export function resolveDotReport(m) {
+  if (!isDotReportCandidate(m)) return null;
+  const meta = m.meta && typeof m.meta === 'object' ? m.meta : {};
+  const rawContent = String(m.content || '').replace(/\r\n?/g, '\n').trim();
+
+  // Path 1: Structured backend meta.dotReport
+  if (meta.dotReport && typeof meta.dotReport === 'object') {
+    const src = meta.dotReport;
+    const kind = String(src.kind || meta.kind || (m.routeMode === 'schedule' ? 'schedule_report' : 'alert_brief')).trim();
+    const sourceKey = resolveDotSourceKey(src.source || meta.source, src.sourceLabel);
+    const sourceLabel = mapDotSourceLabel(sourceKey, src.sourceLabel);
+    const rawTitle = String(src.title || '').trim() || (kind === 'dnd_wakeup_flush' ? '早安补送 · 夜间动态汇总' : sourceLabel);
+    const title = cleanDotReportTitle(rawTitle) || rawTitle;
+
+    const deduped = dedupeDotRawLogs(src.rawLogs);
+    const fallbackTargetInfo = extractDotTargetAndChannel(`${title} ${src.headline || ''} ${src.target || ''}`);
+    const target = String(src.target || fallbackTargetInfo.target || '').trim();
+    const channel = String(src.channel || deduped.channel || fallbackTargetInfo.channel || '').trim();
+    const occurredAt = String(src.occurredAt || deduped.latestIso || m.createdAt || '').trim();
+    const occurredAtLocal =
+      String(src.occurredAtLocal || '').trim() || formatDotLocalTime(occurredAt || m.createdAt, { withSeconds: false });
+    const occurrenceCount = Math.max(
+      1,
+      Number.parseInt(String(src.occurrenceCount ?? deduped.totalCount ?? meta.occurrenceCount ?? 1), 10) || 1
+    );
+    const dndDeferred = Boolean(src.dndDeferred || kind === 'dnd_wakeup_flush' || /夜间免打扰|免打扰暂存/.test(String(src.reason || '')));
+    const cleanReason = String(src.reason || '')
+      .replace(/[（(][^）)]*夜间免打扰[^）)]*[）)]/g, '')
+      .trim();
+    const severity = normalizeDotSeverity(
+      src.severity || deduped.tagLevel || meta.severity,
+      inferDotSeverityFromText(`${title} ${src.headline || ''} ${cleanReason}`, kind === 'daily_briefing' ? 'info' : 'medium')
+    );
+
+    const items = Array.isArray(src.items)
+      ? src.items
+          .filter(Boolean)
+          .map((it) => {
+            const itSource = resolveDotSourceKey(it.source, it.sourceLabel);
+            const itTimeRaw = String(it.time || it.occurredAt || '').trim();
+            return {
+              source: itSource,
+              sourceLabel: mapDotSourceLabel(itSource, it.sourceLabel),
+              title: cleanDotReportTitle(it.title || it.summary || ''),
+              time: /^\d{4}-\d{2}-\d{2}[T ]/.test(itTimeRaw) ? formatDotLocalTime(itTimeRaw) : itTimeRaw,
+              count: Math.max(1, Number.parseInt(String(it.count ?? 1), 10) || 1),
+              severity: normalizeDotSeverity(it.severity, inferDotSeverityFromText(it.title || '', 'info')),
+            };
+          })
+          .filter((it) => it.title)
+      : [];
+
+    let facts = Array.isArray(src.facts)
+      ? src.facts
+          .filter((f) => f && String(f.label || '').trim() && String(f.value ?? '').trim())
+          .map((f) => ({ label: String(f.label).trim(), value: String(f.value).trim() }))
+      : [];
+
+    if (facts.length === 0) {
+      if (target) facts.push({ label: '影响对象', value: target });
+      if (occurredAtLocal) facts.push({ label: '发生时间', value: occurredAtLocal });
+      if (occurrenceCount > 1 || kind === 'alert_brief') {
+        facts.push({ label: '触发频次', value: occurrenceCount > 1 ? `共 ${occurrenceCount} 次` : '1 次' });
+      }
+      facts.push({ label: '来源', value: channel ? `${sourceLabel} · ${channel}` : sourceLabel });
+    }
+    facts = facts.slice(0, 4);
+
+    let bodyMarkdown = String(src.bodyMarkdown || '').trim();
+    if (!bodyMarkdown && Array.isArray(src.sections) && src.sections.length > 0) {
+      bodyMarkdown = convertBriefingSectionsToMarkdown(src.sections);
+    }
+    if (!bodyMarkdown && (kind === 'daily_briefing' || kind === 'schedule_report') && items.length === 0 && rawContent) {
+      const strippedBody = stripLeadingReportHeaderForBody(rawContent, title);
+      const { cleanedBody } = extractRawLogsFromMarkdownBody(strippedBody);
+      if (cleanedBody && cleanedBody !== String(src.headline || '').trim()) {
+        bodyMarkdown = cleanedBody;
+      }
+    }
+
+    const report = {
+      kind,
+      severity,
+      source: sourceKey,
+      sourceLabel,
+      channel,
+      title,
+      headline: String(src.headline || '').trim(),
+      bodyMarkdown,
+      target,
+      occurredAt,
+      occurredAtLocal,
+      occurrenceCount,
+      dndDeferred,
+      reason: cleanReason,
+      facts,
+      items,
+      rawLogs: deduped.logs,
+      closingNote: String(src.closingNote || '').trim(),
+      suggestedActions: [],
+    };
+
+    const rawActions = Array.isArray(src.suggestedActions)
+      ? src.suggestedActions
+          .filter((a) => a && String(a.label || '').trim() && String(a.prompt || '').trim())
+          .map((a) => ({ label: String(a.label).trim(), prompt: String(a.prompt).trim() }))
+      : [];
+    report.suggestedActions = rawActions.length > 0 ? rawActions.slice(0, 4) : buildDotSuggestedActions(report);
+    return report;
+  }
+
+  // Path 2: Legacy & Heuristic Auto-Upgrade
+  const lines = rawContent.split('\n');
+  const firstNonEmpty = (lines.find((l) => l.trim()) || '').trim();
+  const routeMode = String(m.routeMode || '').toLowerCase();
+  const metaKind = String(meta.kind || '').toLowerCase();
+
+  // 2A. DND Wakeup Flush (【早安补送 ...】)
+  if (metaKind === 'dnd_wakeup_flush' || /^【早安补送/.test(firstNonEmpty)) {
+    const headerLine = firstNonEmpty.replace(/^【|】$/g, '').trim();
+    const restLines = lines.slice(lines.findIndex((l) => l.trim() === firstNonEmpty) + 1);
+    const rawLogCollector = [];
+    const groupedItems = new Map();
+    const sourceSet = new Set();
+    let totalRawItems = 0;
+
+    for (const ln of restLines) {
+      const trimmed = ln.trim();
+      if (!trimmed) continue;
+      const numMatch = trimmed.match(/^\d+[.)、]\s*(.*)$/);
+      const itemBody = numMatch ? numMatch[1].trim() : trimmed;
+      let itSourceRaw = '';
+      let remainder = itemBody;
+
+      const srcTag = remainder.match(/^\[([a-zA-Z0-9_-]{2,20})\]\s*(.*)$/);
+      if (srcTag && DOT_REPORT_SOURCE_LABELS[srcTag[1].toLowerCase()]) {
+        itSourceRaw = srcTag[1].toLowerCase();
+        remainder = srcTag[2].trim();
+      }
+      const parsedLog = parseRawDotLogLine(remainder);
+      if (parsedLog) {
+        rawLogCollector.push(remainder);
+        remainder = parsedLog.text;
+      }
+      const itSource = resolveDotSourceKey(itSourceRaw || (parsedLog?.channel ? 'infra' : 'system'));
+      const itSourceLabel = mapDotSourceLabel(itSource);
+      sourceSet.add(itSourceLabel);
+      const itTitle = cleanDotReportTitle(remainder) || remainder;
+      const itSev = normalizeDotSeverity(parsedLog?.tagLevel, inferDotSeverityFromText(remainder, 'medium'));
+      totalRawItems += 1;
+
+      const gKey = `${itSource}||${itTitle.toLowerCase()}`;
+      const existing = groupedItems.get(gKey);
+      if (!existing) {
+        groupedItems.set(gKey, {
+          source: itSource,
+          sourceLabel: itSourceLabel,
+          title: itTitle,
+          time: parsedLog?.time ? parsedLog.time.slice(0, 11) : '',
+          count: 1,
+          severity: itSev,
+        });
+      } else {
+        existing.count += 1;
+        if ((DOT_REPORT_SEVERITY_META[itSev]?.rank || 0) > (DOT_REPORT_SEVERITY_META[existing.severity]?.rank || 0)) {
+          existing.severity = itSev;
+        }
+      }
+    }
+
+    const items = Array.from(groupedItems.values());
+    const dedupedLogs = dedupeDotRawLogs(rawLogCollector);
+    let topSev = 'info';
+    for (const it of items) {
+      if ((DOT_REPORT_SEVERITY_META[it.severity]?.rank || 0) > (DOT_REPORT_SEVERITY_META[topSev]?.rank || 0)) {
+        topSev = it.severity;
+      }
+    }
+    const localTime = formatDotLocalTime(m.createdAt);
+    const sourcesText = Array.from(sourceSet).slice(0, 3).join('、') || '综合感知';
+    const titleMatch = headerLine.match(/^早安补送\s*[·•—–-]?\s*(.*)$/);
+    const title = titleMatch && titleMatch[1] ? `早安补送 · ${titleMatch[1].trim()}` : '早安补送 · 夜间重要动态汇总';
+
+    const report = {
+      kind: 'dnd_wakeup_flush',
+      severity: topSev === 'info' ? 'medium' : topSev,
+      source: 'system',
+      sourceLabel: '早安补送',
+      channel: dedupedLogs.channel || '',
+      title,
+      headline:
+        totalRawItems > items.length
+          ? `昨晚免打扰期间共暂存 ${totalRawItems} 条重要动态，已为你去重归纳为 ${items.length} 项重点，随时可以挑选继续排查。`
+          : `昨晚免打扰期间共为你暂存了 ${items.length || totalRawItems} 条重要动态，已经整理就绪，可以挑关心的条目继续追问。`,
+      bodyMarkdown: '',
+      target: '',
+      occurredAt: m.createdAt || '',
+      occurredAtLocal: localTime,
+      occurrenceCount: Math.max(1, totalRawItems),
+      dndDeferred: true,
+      reason: '夜间免打扰暂存后统一补送',
+      facts: [
+        {
+          label: '暂存动态',
+          value: totalRawItems > items.length ? `共 ${totalRawItems} 条（去重 ${items.length} 项）` : `共 ${items.length || totalRawItems} 条`,
+        },
+        { label: '涉及来源', value: sourcesText },
+        ...(localTime ? [{ label: '送达时间', value: localTime }] : []),
+      ],
+      items,
+      rawLogs: dedupedLogs.logs,
+      closingNote: '',
+      suggestedActions: [],
+    };
+    report.suggestedActions = buildDotSuggestedActions(report);
+    return report;
+  }
+
+  // 2B. Daily Briefing (【每日早报 / 【每日晚报 / 【简报 / meta.briefingId)
+  if (
+    metaKind === 'daily_briefing' ||
+    Boolean(meta.briefingId) ||
+    /^【(?:每日早报|每日晚报|早报|晚报|简报)/.test(firstNonEmpty)
+  ) {
+    const isMorning = /早报|morning/i.test(`${firstNonEmpty} ${meta.briefingKind || ''}`);
+    const isEvening = /晚报|evening/i.test(`${firstNonEmpty} ${meta.briefingKind || ''}`);
+    const sourceLabel = isMorning ? '每日早报' : isEvening ? '每日晚报' : '每日简报';
+    const rawHeader = /^【[^】]+】/.test(firstNonEmpty)
+      ? firstNonEmpty.replace(/^【|】$/g, '').trim()
+      : firstNonEmpty.replace(/^#{1,4}\s+/, '').trim();
+    const title = cleanDotReportTitle(rawHeader) || sourceLabel;
+    const strippedBody = stripLeadingReportHeaderForBody(rawContent, rawHeader);
+    const { rawLogLines, cleanedBody } = extractRawLogsFromMarkdownBody(strippedBody);
+    const dedupedLogs = dedupeDotRawLogs(rawLogLines);
+
+    // Split lead paragraph if first block is a short conversational intro
+    const blocks = cleanedBody ? cleanedBody.split(/\n{2,}/) : [];
+    let headline = '';
+    let bodyMarkdown = cleanedBody;
+    if (blocks.length >= 2 && blocks[0].length <= 160 && !/^(?:#|[-*•]|\d+[.)]|>|```|\|)/.test(blocks[0].trim())) {
+      headline = blocks[0].trim();
+      bodyMarkdown = blocks.slice(1).join('\n\n').trim();
+    } else if (!cleanedBody) {
+      headline = `小黑已为你整理好本期${sourceLabel}。`;
+    } else {
+      headline = `小黑已为你汇总本期${sourceLabel}重点，你可以直接扫览下方内容或点击快捷操作进一步深挖。`;
+    }
+
+    const bulletCount = (cleanedBody.match(/(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+\S/g) || []).length;
+    const localTime = formatDotLocalTime(m.createdAt);
+    const severity = normalizeDotSeverity(meta.severity, inferDotSeverityFromText(cleanedBody, 'info'));
+
+    const report = {
+      kind: 'daily_briefing',
+      severity,
+      source: 'briefing',
+      sourceLabel,
+      channel: dedupedLogs.channel || '',
+      title,
+      headline,
+      bodyMarkdown,
+      target: '',
+      occurredAt: m.createdAt || '',
+      occurredAtLocal: localTime,
+      occurrenceCount: Math.max(1, dedupedLogs.totalCount || 1),
+      dndDeferred: false,
+      reason: '',
+      facts: [
+        ...(localTime ? [{ label: '生成时间', value: localTime }] : []),
+        { label: '简报类型', value: sourceLabel },
+        ...(bulletCount > 0 ? [{ label: '要点条目', value: `${bulletCount} 项` }] : []),
+      ].slice(0, 4),
+      items: [],
+      rawLogs: dedupedLogs.logs,
+      closingNote: '',
+      suggestedActions: [],
+    };
+    report.suggestedActions = buildDotSuggestedActions(report);
+    return report;
+  }
+
+  // 2C. Schedule Report (routeMode === 'schedule' / schedule_run / meta.scheduleId / 【定时巡检 / 【定时汇报 / 【巡检汇报)
+  if (
+    routeMode === 'schedule' ||
+    routeMode === 'schedule_run' ||
+    metaKind === 'schedule_report' ||
+    Boolean(meta.scheduleId) ||
+    Boolean(meta.scheduleRunId) ||
+    /^【(?:定时巡检|定时汇报|巡检汇报)/.test(firstNonEmpty)
+  ) {
+    let title = '';
+    const bracketTitle = firstNonEmpty.match(/^【([^】]+)】(.*)$/);
+    if (bracketTitle) {
+      title = cleanDotReportTitle(bracketTitle[1]);
+    } else if (/^#{1,4}\s+/.test(firstNonEmpty)) {
+      title = cleanDotReportTitle(firstNonEmpty);
+    } else if (m.routeReason) {
+      const rrMatch = String(m.routeReason).match(/定时计划[「《"']([^」》"']+)[」》"']/);
+      title = rrMatch ? `定时巡检 · ${rrMatch[1]}` : cleanDotReportTitle(m.routeReason);
+    }
+    if (!title) title = '定时巡检汇报';
+
+    // Handle single-line receipt like `【定时巡检回执 · xxx】已在本地调度引擎...`
+    let strippedBody = rawContent;
+    if (bracketTitle && bracketTitle[2].trim()) {
+      strippedBody = [bracketTitle[2].trim(), ...lines.slice(1)].join('\n').trim();
+    } else {
+      strippedBody = stripLeadingReportHeaderForBody(rawContent, title);
+    }
+
+    const { rawLogLines, cleanedBody } = extractRawLogsFromMarkdownBody(strippedBody);
+    const dedupedLogs = dedupeDotRawLogs(rawLogLines);
+    const info = extractDotTargetAndChannel(`${title} ${cleanedBody}`);
+    const severity = normalizeDotSeverity(
+      meta.severity || dedupedLogs.tagLevel,
+      inferDotSeverityFromText(`${title} ${cleanedBody}`, 'info')
+    );
+
+    const blocks = cleanedBody ? cleanedBody.split(/\n{2,}/) : [];
+    let headline = '';
+    let bodyMarkdown = cleanedBody;
+    if (blocks.length === 1 && blocks[0].length <= 220 && !/^(?:#|[-*•]|\d+[.)]|>|```|\|)/.test(blocks[0].trim())) {
+      headline = blocks[0].trim();
+      bodyMarkdown = '';
+    } else if (blocks.length >= 2 && blocks[0].length <= 180 && !/^(?:#|[-*•]|\d+[.)]|>|```|\|)/.test(blocks[0].trim())) {
+      headline = blocks[0].trim();
+      bodyMarkdown = blocks.slice(1).join('\n\n').trim();
+    } else {
+      headline =
+        severity === 'high'
+          ? '定时巡检发现了需要立即关注的高危异常，详细结论已整理在下方。'
+          : severity === 'medium'
+            ? '定时巡检已完成，发现部分需关注项，详细结果见下方报告。'
+            : severity === 'ok'
+              ? '定时巡检已完成，各项核心指标均处于健康状态。'
+              : '定时任务已按计划执行完毕，汇报详情已为你整理如下。';
+    }
+
+    const localTime = formatDotLocalTime(dedupedLogs.latestIso || m.createdAt);
+    const statusText =
+      severity === 'high'
+        ? '发现高危异常'
+        : severity === 'medium'
+          ? '存在关注项'
+          : severity === 'ok'
+            ? '运行正常'
+            : '执行完成';
+
+    const report = {
+      kind: 'schedule_report',
+      severity,
+      source: 'schedule',
+      sourceLabel: '定时巡检',
+      channel: dedupedLogs.channel || info.channel || '',
+      title,
+      headline,
+      bodyMarkdown,
+      target: info.target || '',
+      occurredAt: dedupedLogs.latestIso || m.createdAt || '',
+      occurredAtLocal: localTime,
+      occurrenceCount: Math.max(1, dedupedLogs.totalCount || 1),
+      dndDeferred: false,
+      reason: String(m.routeReason || '').trim(),
+      facts: [
+        ...(localTime ? [{ label: '执行时间', value: localTime }] : []),
+        { label: '巡检结论', value: statusText },
+        ...(info.target ? [{ label: '涉及对象', value: info.target }] : []),
+        ...(dedupedLogs.totalCount > 1 ? [{ label: '原始记录', value: `${dedupedLogs.totalCount} 条` }] : []),
+      ].slice(0, 4),
+      items: [],
+      rawLogs: dedupedLogs.logs,
+      closingNote: '',
+      suggestedActions: [],
+    };
+    report.suggestedActions = buildDotSuggestedActions(report);
+    return report;
+  }
+
+  // 2D. Open Loop Due (【待跟进到期提醒】)
+  if (metaKind === 'open_loop_due' || /^【待跟进到期提醒/.test(firstNonEmpty)) {
+    const rest = lines.slice(lines.findIndex((l) => l.trim() === firstNonEmpty) + 1).map((l) => l.trim()).filter(Boolean);
+    const loopTitle = cleanDotReportTitle(rest[0] || '待跟进事项到期');
+    let detail = '';
+    let closingNote = '';
+    for (const ln of rest.slice(1)) {
+      if (/^说明[：:]/.test(ln)) {
+        detail = ln.replace(/^说明[：:]\s*/, '').trim();
+      } else if (/你可以在右侧栏/.test(ln)) {
+        closingNote = ln;
+      } else if (!detail) {
+        detail = ln;
+      }
+    }
+    const localTime = formatDotLocalTime(m.createdAt);
+    const report = {
+      kind: 'open_loop_due',
+      severity: 'medium',
+      source: 'open_loop',
+      sourceLabel: '待跟进',
+      channel: '',
+      title: loopTitle,
+      headline: detail || `之前记下的「${loopTitle}」已经到提醒时间了，需要现在一起推进还是延后处理？`,
+      bodyMarkdown: '',
+      target: '',
+      occurredAt: m.createdAt || '',
+      occurredAtLocal: localTime,
+      occurrenceCount: 1,
+      dndDeferred: false,
+      reason: '已到预定提醒时间',
+      facts: [
+        ...(localTime ? [{ label: '提醒时间', value: localTime }] : []),
+        { label: '事项分类', value: '待跟进到期' },
+      ],
+      items: [],
+      rawLogs: [],
+      closingNote: closingNote || '也可以在右侧栏「记忆 → 待跟进」直接标记完成或延后。',
+      suggestedActions: [],
+    };
+    report.suggestedActions = buildDotSuggestedActions(report);
+    return report;
+  }
+
+  // 2E. Notification Brief & Proactive Alert (### 🔔 <title>, - **来源**：..., 【主动提醒 · ...】, etc.)
+  const isProactiveTag = /^【(?:主动提醒|系统告警)/.test(firstNonEmpty);
+  let title = '';
+  let sourceLabelFromText = '';
+  let reasonFromText = '';
+  let countFromText = 0;
+  let dndDeferred = /夜间免打扰|免打扰暂存/.test(rawContent);
+  let closingNote = '';
+  const rawLogLines = [];
+  const summaryLines = [];
+  let inDetails = false;
+
+  if (isProactiveTag) {
+    const head = firstNonEmpty.replace(/^【|】$/g, '').trim();
+    const parts = head.split(/\s*[·•]\s*/).filter(Boolean);
+    if (parts.length >= 2) {
+      sourceLabelFromText = parts[1].trim();
+    }
+    const bodyLines = lines.slice(lines.findIndex((l) => l.trim() === firstNonEmpty) + 1);
+    for (const ln of bodyLines) {
+      const trimmed = ln.trim();
+      if (!trimmed) continue;
+      if (/^原因[：:]/.test(trimmed)) {
+        reasonFromText = trimmed.replace(/^原因[：:]\s*/, '').trim();
+        continue;
+      }
+      if (/^已为你准备好待确认提案/.test(trimmed)) {
+        closingNote = trimmed.replace(/\*\*/g, '');
+        continue;
+      }
+      if (parseRawDotLogLine(trimmed)) {
+        rawLogLines.push(trimmed);
+        continue;
+      }
+      summaryLines.push(trimmed);
+    }
+    title = cleanDotReportTitle(summaryLines[0] || head);
+  } else {
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+      if (!title && /^#{1,4}\s+/.test(trimmed)) {
+        title = cleanDotReportTitle(trimmed);
+        continue;
+      }
+      const srcMeta = trimmed.match(/^[-*•]?\s*\*\*来源\*\*\s*[：:]\s*(.+)$/) || trimmed.match(/^[-*•]?\s*来源\s*[：:]\s*(.+)$/);
+      if (srcMeta) {
+        sourceLabelFromText = srcMeta[1].trim();
+        continue;
+      }
+      const rsnMeta =
+        trimmed.match(/^[-*•]?\s*\*\*触发原因\*\*\s*[：:]\s*(.+)$/) ||
+        trimmed.match(/^[-*•]?\s*(?:触发)?原因\s*[：:]\s*(.+)$/);
+      if (rsnMeta) {
+        reasonFromText = rsnMeta[1].trim();
+        continue;
+      }
+      const cntMeta =
+        trimmed.match(/^[-*•]?\s*\*\*聚合次数\*\*\s*[：:]\s*(.+)$/) ||
+        trimmed.match(/^[-*•]?\s*聚合次数\s*[：:]\s*(.+)$/);
+      if (cntMeta) {
+        const num = cntMeta[1].match(/\d+/);
+        if (num) countFromText = Number.parseInt(num[0], 10) || 0;
+        continue;
+      }
+      if (/^\*\*事件详情\*\*$/.test(trimmed) || /^事件详情[：:]?$/.test(trimmed)) {
+        inDetails = true;
+        continue;
+      }
+      if (/^我已经把这件事的背景整理好了/.test(trimmed)) {
+        closingNote = trimmed;
+        continue;
+      }
+      if (parseRawDotLogLine(trimmed)) {
+        rawLogLines.push(trimmed);
+        continue;
+      }
+      if (inDetails || title) {
+        summaryLines.push(trimmed);
+      }
+    }
+  }
+
+  const dedupedLogs = dedupeDotRawLogs(rawLogLines);
+  const fullScanText = `${title} ${summaryLines.join(' ')} ${rawLogLines.join(' ')}`;
+  const extracted = extractDotTargetAndChannel(fullScanText);
+  const sourceKey = resolveDotSourceKey(meta.source, sourceLabelFromText);
+  const sourceLabel = mapDotSourceLabel(sourceKey, sourceLabelFromText);
+  const channel = dedupedLogs.channel || extracted.channel || '';
+  const target = extracted.target || '';
+
+  if (!title) {
+    title = cleanDotReportTitle(summaryLines[0] || dedupedLogs.logs[0]?.text || sourceLabel);
+  }
+  if (/夜间免打扰|免打扰暂存/.test(reasonFromText)) {
+    dndDeferred = true;
+  }
+  const cleanReason = reasonFromText
+    .replace(/[（(][^）)]*夜间免打扰[^）)]*[）)]/g, '')
+    .replace(/[（(][^）)]*免打扰[^）)]*[）)]/g, '')
+    .trim();
+
+  const scoreSeverity =
+    typeof meta.score === 'number'
+      ? meta.score >= 75
+        ? 'high'
+        : meta.score >= 50
+          ? 'medium'
+          : 'info'
+      : '';
+  const severity = normalizeDotSeverity(
+    meta.severity || dedupedLogs.tagLevel || extracted.tagLevel || scoreSeverity,
+    inferDotSeverityFromText(fullScanText, 'medium')
+  );
+
+  const occurrenceCount = Math.max(
+    1,
+    countFromText,
+    Number.parseInt(String(meta.occurrenceCount ?? 0), 10) || 0,
+    dedupedLogs.totalCount || 0
+  );
+  const occurredAt = dedupedLogs.latestIso || m.createdAt || '';
+  const occurredAtLocal = formatDotLocalTime(occurredAt);
+
+  // Build natural warm 1-2 sentence headline without repeating raw duplicate log lines
+  const logTextSet = new Set(
+    dedupedLogs.logs.map((l) => cleanDotReportTitle(l.text || '').toLowerCase()).filter(Boolean)
+  );
+  const distinctSummary = summaryLines
+    .map((l) => l.replace(/^\[[^\]]+\]\s*/g, '').trim())
+    .filter((l) => {
+      if (!l) return false;
+      const norm = cleanDotReportTitle(l).toLowerCase();
+      return norm !== title.toLowerCase() && !logTextSet.has(norm);
+    })
+    .join(' ');
+
+  let headline = '';
+  if (distinctSummary && distinctSummary.length <= 200) {
+    headline = distinctSummary;
+  } else if (sourceKey === 'infra' || target) {
+    const targetPhrase = target ? `${target} ` : '相关服务';
+    const countPhrase = occurrenceCount > 1 ? `（累计记录 ${occurrenceCount} 次）` : '';
+    const dndPhrase = dndDeferred ? '，因处于夜间免打扰时段已为你暂存并于今早补送' : '';
+    const issueText = title
+      .replace(new RegExp(target ? target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '^$', 'i'), '')
+      .replace(/^[\s·•—–:-]+/, '')
+      .trim();
+    if (issueText && /^(?:触发|返回|出现|发生|超时|离线|失联|不可达|报错|告警|异常|响应)/.test(issueText)) {
+      headline = `监测到 ${targetPhrase}${issueText}${countPhrase}${dndPhrase}。`;
+    } else if (issueText) {
+      headline = `监测到 ${targetPhrase}出现「${issueText}」${countPhrase}${dndPhrase}。`;
+    } else {
+      headline = `监测到 ${targetPhrase}出现运行异常${countPhrase}${dndPhrase}。`;
+    }
+  } else if (sourceKey === 'gmail') {
+    headline = `收到一封值得关注的重要邮件：${title}${dndDeferred ? '（夜间免打扰期间已暂存，今早为你补送）' : ''}。`;
+  } else {
+    headline = `${title}${occurrenceCount > 1 ? `（累计记录 ${occurrenceCount} 次）` : ''}${dndDeferred ? '，夜间免打扰期间已为你暂存并补送' : ''}。`;
+  }
+
+  const facts = [];
+  if (target) facts.push({ label: '影响对象', value: target });
+  if (occurredAtLocal) facts.push({ label: '发生时间', value: occurredAtLocal });
+  facts.push({ label: '触发频次', value: occurrenceCount > 1 ? `共 ${occurrenceCount} 次` : '1 次' });
+  facts.push({ label: '告警来源', value: channel ? `${sourceLabel} · ${channel}` : sourceLabel });
+  if (facts.length < 4 && cleanReason) {
+    facts.push({ label: '触发原因', value: cleanReason });
+  }
+
+  // Preserve extra multi-section markdown body if summaryLines had rich markdown (tables/lists/code)
+  const rawRemaining = summaryLines.join('\n');
+  const hasRichMarkdown =
+    summaryLines.length >= 3 && /(?:^|\n)(?:#{1,4}\s+|[-*•]\s+|\d+[.)]\s+|\|.+\||```)/.test(rawRemaining);
+
+  const report = {
+    kind: isProactiveTag ? 'proactive_alert' : 'alert_brief',
+    severity,
+    source: sourceKey,
+    sourceLabel,
+    channel,
+    title,
+    headline,
+    bodyMarkdown: hasRichMarkdown ? rawRemaining : '',
+    target,
+    occurredAt,
+    occurredAtLocal,
+    occurrenceCount,
+    dndDeferred,
+    reason: cleanReason,
+    facts: facts.slice(0, 4),
+    items: [],
+    rawLogs: dedupedLogs.logs,
+    closingNote:
+      closingNote ||
+      (routeMode === 'notification_brief'
+        ? '我已经把这件事的背景整理好了，杰可以直接点下方快捷操作，或在输入框继续追问。'
+        : ''),
+    suggestedActions: [],
+  };
+  report.suggestedActions = buildDotSuggestedActions(report);
+  return report;
+}
+
+function pickDotReportIcon(report) {
+  if (report.kind === 'dnd_wakeup_flush') return DOT_REPORT_ICONS.sunrise;
+  if (report.kind === 'daily_briefing') {
+    return /晚报/.test(report.sourceLabel || report.title) ? DOT_REPORT_ICONS.moon : DOT_REPORT_ICONS.sunrise;
+  }
+  if (report.kind === 'schedule_report') return DOT_REPORT_ICONS.calendarClock;
+  if (report.kind === 'open_loop_due' || report.source === 'open_loop') return DOT_REPORT_ICONS.checkCircle;
+  if (report.source === 'gmail') return DOT_REPORT_ICONS.mail;
+  if (report.source === 'ledger') return DOT_REPORT_ICONS.wallet;
+  if (report.severity === 'high') return DOT_REPORT_ICONS.shieldAlert;
+  if (report.severity === 'ok') return DOT_REPORT_ICONS.checkCircle;
+  return DOT_REPORT_ICONS.bell;
+}
+
+export function renderDotReportCardHtml(report, m, { roles: mdRoles = [] } = {}) {
+  if (!report) return '';
+  const sev = normalizeDotSeverity(report.severity, 'info');
+  const kind = String(report.kind || 'alert_brief');
+  const sevLabel =
+    kind === 'dnd_wakeup_flush'
+      ? '早安补送'
+      : kind === 'daily_briefing'
+        ? report.sourceLabel || '每日简报'
+        : kind === 'schedule_report' && sev === 'info'
+          ? '定时汇报'
+          : DOT_REPORT_SEVERITY_META[sev]?.label || '动态简报';
+  const showSourcePill = Boolean(report.sourceLabel) && report.sourceLabel !== sevLabel;
+  const iconSvg = pickDotReportIcon(report);
+  const facts = Array.isArray(report.facts) ? report.facts.slice(0, 4) : [];
+  const items = Array.isArray(report.items) ? report.items : [];
+  const rawLogs = Array.isArray(report.rawLogs) ? report.rawLogs : [];
+  const suggestedActions = Array.isArray(report.suggestedActions) ? report.suggestedActions : [];
+  const totalRawCount = rawLogs.reduce((sum, r) => sum + Math.max(1, Number(r?.count) || 1), 0);
+  const rawLogsSummaryText =
+    totalRawCount > rawLogs.length
+      ? `查看原始监控记录 · 已去重合并 ${totalRawCount} 条`
+      : `查看原始监控记录 · 共 ${totalRawCount} 条`;
+  const reasonAlreadyInFacts =
+    Boolean(report.reason) && facts.some((f) => String(f.value || '').includes(report.reason));
+  const showReasonSub = Boolean(report.reason) && !reasonAlreadyInFacts && report.reason.length <= 48;
+
+  return `
+    <div class="ac-dot-report is-sev-${esc(sev)} is-kind-${esc(kind)}" data-dot-report-id="${esc(m?.id || '')}">
+      <div class="ac-dot-rpt-head">
+        <div class="ac-dot-rpt-head-main">
+          <span class="ac-dot-rpt-icon is-sev-${esc(sev)}" aria-hidden="true">${iconSvg}</span>
+          <div class="ac-dot-rpt-title-wrap">
+            <div class="ac-dot-rpt-title">${esc(report.title || '动态简报')}</div>
+            ${showReasonSub ? `<div class="ac-dot-rpt-sub">${esc(report.reason)}</div>` : ''}
+          </div>
+        </div>
+        <div class="ac-dot-rpt-pills">
+          <span class="ac-dot-rpt-pill is-sev-${esc(sev)}">${esc(sevLabel)}</span>
+          ${showSourcePill ? `<span class="ac-dot-rpt-pill is-source">${esc(report.sourceLabel)}</span>` : ''}
+          ${report.dndDeferred && kind !== 'dnd_wakeup_flush' ? `<span class="ac-dot-rpt-pill is-dnd">夜间免打扰补送</span>` : ''}
+        </div>
+      </div>
+      ${report.headline ? `<div class="ac-dot-rpt-lead">${esc(report.headline)}</div>` : ''}
+      ${
+        facts.length > 0
+          ? `
+        <div class="ac-dot-rpt-facts is-cols-${Math.min(4, Math.max(2, facts.length))}">
+          ${facts
+            .map(
+              (f) => `
+            <div class="ac-dot-rpt-fact">
+              <span class="ac-dot-rpt-fact-lbl">${esc(f.label)}</span>
+              <span class="ac-dot-rpt-fact-val" title="${esc(f.value)}">${esc(f.value)}</span>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `
+          : ''
+      }
+      ${
+        items.length > 0
+          ? `
+        <div class="ac-dot-rpt-items">
+          ${items
+            .map(
+              (it, idx) => `
+            <div class="ac-dot-rpt-item is-sev-${esc(normalizeDotSeverity(it.severity, 'info'))}">
+              <span class="ac-dot-rpt-item-idx">${idx + 1}</span>
+              <div class="ac-dot-rpt-item-body">
+                ${it.sourceLabel ? `<span class="ac-dot-rpt-item-src">${esc(it.sourceLabel)}</span>` : ''}
+                <span class="ac-dot-rpt-item-title">${esc(it.title)}</span>
+              </div>
+              <div class="ac-dot-rpt-item-meta">
+                ${it.time ? `<span class="ac-dot-rpt-item-time">${esc(it.time)}</span>` : ''}
+                ${it.count > 1 ? `<span class="ac-dot-rpt-item-cnt">×${esc(String(it.count))}</span>` : ''}
+              </div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `
+          : ''
+      }
+      ${
+        report.bodyMarkdown
+          ? `<div class="ac-dot-rpt-body ac-msg-text">${renderMarkdownLite(report.bodyMarkdown, { roles: mdRoles })}</div>`
+          : ''
+      }
+      ${
+        rawLogs.length > 0
+          ? `
+        <details class="ac-dot-rpt-logs">
+          <summary class="ac-dot-rpt-logs-sum">
+            <span class="ac-dot-rpt-logs-sum-left">
+              <span class="ac-dot-rpt-logs-dot" aria-hidden="true"></span>
+              <span>${esc(rawLogsSummaryText)}</span>
+            </span>
+            <span class="ac-dot-rpt-logs-chev" aria-hidden="true">${DOT_REPORT_ICONS.chevron}</span>
+          </summary>
+          <div class="ac-dot-rpt-logs-list">
+            ${rawLogs
+              .map(
+                (log) => `
+              <div class="ac-dot-rpt-log-row">
+                ${log.time ? `<span class="ac-dot-rpt-log-time">[${esc(log.time)}]</span>` : ''}
+                ${log.tag ? `<span class="ac-dot-rpt-log-tag">[${esc(log.tag)}]</span>` : ''}
+                <span class="ac-dot-rpt-log-txt">${esc(log.text)}</span>
+                ${log.count > 1 ? `<span class="ac-dot-rpt-log-cnt">×${esc(String(log.count))}</span>` : ''}
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        </details>
+      `
+          : ''
+      }
+      ${
+        report.closingNote || suggestedActions.length > 0
+          ? `
+        <div class="ac-dot-rpt-foot">
+          ${report.closingNote ? `<div class="ac-dot-rpt-note">${esc(report.closingNote)}</div>` : ''}
+          ${
+            suggestedActions.length > 0
+              ? `
+            <div class="ac-dot-rpt-actions">
+              ${suggestedActions
+                .map(
+                  (act) => `
+                <button
+                  type="button"
+                  class="ac-dot-rpt-act-btn"
+                  data-dot-report-prompt="${esc(act.prompt)}"
+                  data-dot-report-msg="${esc(m?.id || '')}"
+                  title="${esc(act.prompt)}"
+                >
+                  <span>${esc(act.label)}</span>
+                  <span class="ac-dot-rpt-act-arrow" aria-hidden="true">↗</span>
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </div>
+      `
+          : ''
+      }
+    </div>
+  `;
 }
 
 export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
@@ -1845,7 +3329,7 @@ export function normalizeRoomContract(rawRoom) {
             ? rawRoom.memberRoleIds[0]
             : '') ||
           (String(rawRoom.id || '').startsWith('room-dm-')
-            ? String(rawRoom.id).slice('room-dm-'.length).split('--')[0].split('-sess-')[0]
+            ? String(rawRoom.id).slice('room-dm-'.length).split('--')[0].split('-sess-')[0].split('-s-')[0]
             : '')
       ).trim()
     : String(rawRoom.dmRoleId || '').trim();
@@ -3064,7 +4548,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             const nextCount = Number(counts?.totalAttention ?? 0);
             brainAttentionCount = nextCount;
             const tabBtn = hostEl.querySelector('.ac-right-tabs [data-right-tab="brain"]');
-            if (tabBtn) tabBtn.textContent = `关注${nextCount > 0 ? `(${nextCount})` : ''}`;
+            if (tabBtn) tabBtn.textContent = `记忆${nextCount > 0 ? `(${nextCount})` : ''}`;
           },
         });
       }
@@ -3582,7 +5066,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         (Array.isArray(room.members) && room.members.length === 1 ? room.members[0] : '') ||
         (Array.isArray(room.memberRoleIds) && room.memberRoleIds.length === 1 ? room.memberRoleIds[0] : '') ||
         (String(room.id || '').startsWith('room-dm-')
-          ? String(room.id).slice('room-dm-'.length).split('--')[0].split('-sess-')[0]
+          ? String(room.id).slice('room-dm-'.length).split('--')[0].split('-sess-')[0].split('-s-')[0]
           : '')
     ).trim();
   }
@@ -3936,6 +5420,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       clearSsePendingTimers();
       stopStreamRevealEngine({ clearSession: true });
       stopThinkingClock();
+      messages = [];
+      roomTodos = [];
+      roomArtifacts = [];
+      activeSubagents = [];
+      contextStats = null;
       replyToMessages = [];
       editingHeaderRoomId = '';
       editingHeaderDraftName = '';
@@ -7365,12 +8854,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const curRoom = activeRoom();
     const dmRoleId = isDmRoom(curRoom) ? getDmRoleIdFromRoom(curRoom) : '';
+    const dmRoleObj = dmRoleId ? roles.find((r) => r.id === dmRoleId) : null;
+    const btwPageContext = {
+      view: 'agent-chat',
+      label: isAssistantRoom(curRoom)
+        ? '主助理 · 小黑'
+        : isDmRoom(curRoom)
+          ? `私聊 · ${dmRoleObj?.name || curRoom?.name || dmRoleId || '角色'}`
+          : isSubagentRoom(curRoom)
+            ? `子代理 · ${curRoom?.name || '子代理'}`
+            : `频道 · ${curRoom?.name || '协作频道'}`,
+      enabled: true,
+    };
     const reqRoomId = activeRoomId;
 
     try {
       const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/btw`, {
         question,
         history: historySnapshot,
+        pageContext: btwPageContext,
         ...(dmRoleId ? { roleId: dmRoleId } : {}),
       });
       if (destroyed || !btwOpen || reqRoomId !== activeRoomId) return;
@@ -10271,7 +11773,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     let dateLabel = String(
-      meta.dateLabel || meta.date || meta.foldDate || meta.archiveDate || meta.dayKey || ''
+      meta.dateLabel || meta.dateKey || meta.date || meta.foldDate || meta.archiveDate || meta.dayKey || ''
     ).trim();
     if (!dateLabel) {
       const segTitleRaw = String(meta.segmentTitle || '').trim();
@@ -10291,7 +11793,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const segCount =
       segMsgs.length > 0
         ? segMsgs.length
-        : Number(meta.segmentMessageCount ?? meta.messageCount ?? meta.foldedMessageCount ?? 0) || 0;
+        : Number(meta.foldedCount ?? meta.segmentMessageCount ?? meta.messageCount ?? meta.foldedMessageCount ?? 0) || 0;
     const memoryExtractedCount =
       Number(
         meta.memoryExtractedCount ??
@@ -10429,12 +11931,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         for (const tr of meaningfulTraces) {
           realToolCnt += 1;
           if (tr.status === 'error') failedSteps += 1;
+          const trToolKey = String(tr.tool || tr.name || '').trim().toLowerCase();
           const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : tr.tool === 'model_switch' ? 'indigo' : 'ok';
           const stText = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : tr.tool === 'model_switch' ? '模型切换' : `${fmtElapsed(tr.durationMs) || '完成'}`;
+          const trIcon = tr.tool === 'model_switch' ? '⇄' : trToolKey === 'recall_cleared_history' ? '🕰' : '⌘';
+          const trDisplayLabel = getTraceDisplayLabel(tr);
           stepItems.push(`
             <div class="ac-step-item">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tr.tool === 'model_switch' ? '⇄' : '⌘'} ${esc(tr.name || tr.tool || 'tool')}</span>
+                <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${trIcon} ${esc(trDisplayLabel)}</span>
                 <span class="ac-pill ${stCls} mono">${esc(stText)}</span>
               </div>
               ${tr.args ? `<pre class="ac-code">${esc(tr.args)}</pre>` : ''}
@@ -10716,12 +12221,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ? renderHtmlPreviewCardsHtml(m.id, displayContent, msgHtmlArtifacts)
         : '';
     const hasRenderedHtmlPreview = Boolean(htmlPreviewCardsHtml);
+    const dotReport =
+      !isUser && !isStreamingStatus && !isStillRevealing && !errorFallbackText
+        ? resolveDotReport(hasRenderedHtmlPreview ? { ...m, content: stripPreviewableHtmlBlocks(displayContent) } : m)
+        : null;
+    const dotReportHtml = dotReport ? renderDotReportCardHtml(dotReport, m, { roles }) : '';
+    const hasDotReport = Boolean(dotReportHtml);
 
     const delegatedCardsHtml = renderDelegatedSubagentsHtml(m, rMap, curRoom);
     const syncedSubagentBannerHtml = renderSyncedFromSubagentHtml(m);
 
     return `
-      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
+      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${hasDotReport ? ' is-dot-report-msg' : ''}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
         ${avatarHtml}
         <div class="ac-msg-col">
           <div class="ac-msg-meta">
@@ -10754,7 +12265,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${!isUser && m.elapsedMs ? `<span class="mono">⏱ ${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
             ${!isUser && !isAiUnconfigured && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
           </div>
-          <div class="ac-msg-bubble ${replyStyleCls}">
+          <div class="ac-msg-bubble ${replyStyleCls}${hasDotReport ? ' has-dot-report' : ''}">
             ${syncedSubagentBannerHtml}
             ${quoteHtml}
             ${stepsHtml}
@@ -10765,13 +12276,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 : ''
             }
             ${
-              (() => {
-                if (hasRenderedHtmlPreview) return '';
-                const revealSt = !isUser ? revealStates.get(m.id) : null;
+              hasDotReport
+                ? dotReportHtml
+                : (() => {
+                const bodyContent = hasRenderedHtmlPreview
+                  ? stripPreviewableHtmlBlocks(displayContent)
+                  : displayContent;
+                const revealSt = !isUser && !hasRenderedHtmlPreview ? revealStates.get(m.id) : null;
                 const showThinkingStage =
+                  !hasRenderedHtmlPreview &&
                   isStreamingStatus &&
                   !revealSt &&
-                  isPlaceholderStreamingText(displayContent);
+                  isPlaceholderStreamingText(bodyContent);
 
                 if (showThinkingStage) {
                   const activeTool = (Array.isArray(m.traces) ? m.traces : [])
@@ -10779,7 +12295,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     .reverse()
                     .find((tr) => !isNonToolTrace(tr) && Boolean(String(tr.name || tr.tool || '').trim()));
                   const stageLabel = activeTool
-                    ? `正在执行 ${activeTool.name || activeTool.tool}…`
+                    ? `正在执行 ${getTraceDisplayLabel(activeTool)}…`
                     : m.status === 'queued'
                       ? '已提交调度，等待执行…'
                       : '正在思考并组织回答…';
@@ -10809,16 +12325,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   `;
                 }
 
-                if (!displayContent) return '';
-                const rawStr = String(displayContent || '');
+                if (!bodyContent) return '';
+                const rawStr = String(bodyContent || '');
                 const charLen = rawStr.length;
                 const lineCount = rawStr ? rawStr.split('\n').length : 0;
                 const isLong = !isStreamingStatus && (charLen > 850 || lineCount >= 14);
                 if (!isLong) {
                   return `<div class="ac-msg-text ${isStreamingStatus ? 'is-streaming-reveal' : ''}">${
                     isStreamingStatus
-                      ? renderStreamingMarkdownPreview(displayContent, { roles })
-                      : renderMarkdownLite(displayContent, { roles })
+                      ? renderStreamingMarkdownPreview(bodyContent, { roles })
+                      : renderMarkdownLite(bodyContent, { roles })
                   }</div>`;
                 }
                 const charLabel =
@@ -10829,7 +12345,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 const isExp = expandedLongMsgIds.has(m.id);
                 return `
                   <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}">
-                    <div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>
+                    <div class="ac-msg-text">${renderMarkdownLite(bodyContent, { roles })}</div>
                     <div class="ac-msg-collapse-fade" aria-hidden="true"></div>
                   </div>
                   <div class="ac-msg-collapse-bar ${isExp ? 'is-expanded' : ''}">
@@ -12084,6 +13600,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           Array.isArray(m.traces) ? m.traces.map((t) => `${t.status || ''}:${String(t.output || '').length}`).join(',') : '',
           m.approval?.state || '',
           Array.isArray(m.meta?.uiBlocks) ? m.meta.uiBlocks.length : 0,
+          m.meta?.dotReport ? `${m.meta.dotReport.kind || ''}:${m.meta.dotReport.title || ''}:${m.meta.dotReport.occurrenceCount || 1}` : '',
           scPart,
           delSubPart,
           syncSubPart,
@@ -13424,7 +14941,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   <div class="ac-welcome-val">基础设施巡检 · Gmail 邮件 · 随手记 · 家庭账本 · 长期关注与待跟进</div>
                 </div>
               </div>
-              <div class="ac-welcome-tip">直接下达任务或输入 @ 点名协同角色 · 右侧「关注」可随时增删长期关注事项</div>
+              <div class="ac-welcome-tip">直接下达任务或输入 @ 点名协同角色 · 右侧「记忆」可随时管理长期关注、待跟进与记忆</div>
             </div>`;
           }
 
@@ -13698,11 +15215,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
             <div class="ac-pane-title">
               <span class="ac-stage-role-lbl">✦ 小黑</span>
+              ${sessionSwitcherBtnHtml}
               ${renderRoleModelPillHtml(chiefRoleObj)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
+            ${sessionActionBtnsHtml}
+            <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
           </div>
         </div>
@@ -13715,11 +15235,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderRoleAvatar(dmRole, '')}
             <div class="ac-pane-title">
               <span class="ac-stage-role-lbl">${esc(dmRole?.name || room?.name || '角色')}</span>
+              ${sessionSwitcherBtnHtml}
               ${renderRoleModelPillHtml(dmRole)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
+            ${sessionActionBtnsHtml}
             <button type="button" class="ac-btn subtle sm" data-goto-role-settings="${esc(dmRole?.id || '')}">角色配置 ↗</button>
             <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
@@ -13957,7 +15479,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ${
                 inAssistant
                   ? `
-              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">关注${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">记忆${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
@@ -18607,6 +20129,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    streamEl.querySelectorAll('[data-dot-report-prompt]').forEach((btn) => {
+      if (btn.dataset.dotRptBound) return;
+      btn.dataset.dotRptBound = '1';
+      btn.addEventListener('click', () => {
+        const promptText = btn.getAttribute('data-dot-report-prompt') || '';
+        if (!promptText) return;
+        const comp = hostEl.querySelector('#acComposer');
+        if (!comp) return;
+        if (sending) {
+          comp.textContent = promptText;
+          syncRichComposerState(comp);
+          focusRichComposerEnd(comp);
+          toast('当前正在回复中，已为你填入输入框', 'info');
+          return;
+        }
+        btn.classList.add('is-triggered');
+        setTimeout(() => btn.classList.remove('is-triggered'), 900);
+        comp.textContent = promptText;
+        composerText = promptText;
+        composerHtml = esc(promptText);
+        syncRichComposerState(comp);
+        handleSend();
+      });
+    });
+
     streamEl.querySelectorAll('[data-quick-prompt]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const prompt = btn.getAttribute('data-quick-prompt') || '';
@@ -21276,6 +22823,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           ? action
           : prevSub.subagentState;
         normSub = upsertSubagentRoom({ ...prevSub, subagentState: nextSt });
+      } else if (subId && parentId) {
+        const nextSt = ['running', 'standby', 'failed', 'cancelled', 'readonly'].includes(action)
+          ? action
+          : 'running';
+        normSub = upsertSubagentRoom({
+          id: subId,
+          parentRoomId: parentId,
+          kind: 'subagent',
+          subagentState: nextSt,
+        });
       }
 
       const curState = normSub?.subagentState || action;
@@ -21319,12 +22876,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return;
     }
 
-    if (ev.type === 'room_updated' && ev.action === 'deleted' && ev.roomId === activeRoomId) {
-      if (isSubagentRoom(activeRoom())) {
-        toast('该子代理已被移除，已返回父会话', 'info');
-        returnToParentRoom();
-      } else {
-        fetchBootstrap({ silent: true });
+    if (ev.type === 'room_deleted' || (ev.type === 'room_updated' && ev.action === 'deleted')) {
+      if (ev.roomId && ev.roomId === activeRoomId) {
+        if (isSubagentRoom(activeRoom())) {
+          toast('该子代理已被移除，已返回父会话', 'info');
+          returnToParentRoom();
+        } else {
+          fetchBootstrap({ silent: true });
+        }
+        return;
+      }
+      if (ev.roomId) {
+        const prevLen = rooms.length;
+        rooms = rooms.filter((r) => r.id !== ev.roomId);
+        if (rooms.length !== prevLen) {
+          broadcastChannelsSync('agent-chat');
+        }
+        refreshSessionRailDom();
+        fetchSessionsForCurrentGroup({ silent: true });
       }
       return;
     }
@@ -21332,6 +22901,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (ev.type === 'message_created' && ev.roomId && (ev.status === 'running' || ev.status === 'queued')) {
       if (!getSubagentById(ev.roomId)) {
         runningAlertSessionIds.add(ev.roomId);
+        syncSessionPopoverInPlace();
+      }
+    }
+
+    const evStatusLower = String(ev.status || '').toLowerCase();
+    const isTerminalMsgStatus = ['completed', 'failed', 'cancelled', 'error', 'expired'].includes(evStatusLower);
+
+    if (ev.type === 'message_updated' && isTerminalMsgStatus && ev.roomId === activeRoomId && ev.messageId) {
+      const target = messages.find((m) => m.id === ev.messageId);
+      if (target) {
+        target.status = ev.status;
+        if (typeof ev.content === 'string') target.content = ev.content;
+        if (ev.at) target.updatedAt = ev.at;
+      }
+      finishStreamRevealNow(ev.messageId);
+    }
+
+    if (ev.type === 'message_updated' && ev.roomId && evStatusLower === 'cancelled') {
+      if (runningAlertSessionIds.delete(ev.roomId)) {
         syncSessionPopoverInPlace();
       }
     }
@@ -21401,6 +22989,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     brainPaneHandle = null;
     proactiveSettingsHandle = null;
     roleMemoryPanelHandle = null;
+    htmlPreviewRegistry.clear();
+    document.getElementById('acHtmlPreviewModal')?.remove();
+    document.getElementById('acDoneToastStack')?.remove();
     document.getElementById('acSidebarSearchBtn')?.remove();
     document.getElementById('acSidebarAsstSessCount')?.remove();
     closeRoleAssignPopover();

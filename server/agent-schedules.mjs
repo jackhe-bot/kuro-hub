@@ -8,6 +8,7 @@ import {
 } from './adapters/dsh.mjs';
 import { DEFAULT_ROOM_ID, ensureAgentChatSchema } from './routes/agent-chat.mjs';
 import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
+import { buildDotReportPayload, formatDotReportMarkdown } from './lib/dot-report.mjs';
 
 export const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -48,6 +49,66 @@ function makeHttpError(statusCode, message, extra = undefined) {
     err.extra = extra;
   }
   return err;
+}
+
+function resolveAndValidateScheduleRoomRole(db, { targetType, rawRoomId = '', rawRoleId = '' } = {}) {
+  const cleanRoomId = String(rawRoomId || '').trim();
+  const cleanRoleId = String(rawRoleId || '').trim();
+  if (targetType !== 'room_message') {
+    const roleId = cleanRoleId || 'chief';
+    if (!SAFE_PLAN_ID_RE.test(roleId)) {
+      throw makeHttpError(400, 'roleId 格式无效');
+    }
+    return { roomId: cleanRoomId, roleId, roomRow: null };
+  }
+
+  ensureAgentChatSchema(db);
+  const effectiveRoomId = cleanRoomId || DEFAULT_ROOM_ID;
+  const roomRow = db.db.prepare('SELECT * FROM agent_chat_rooms WHERE id = ?').get(effectiveRoomId);
+  if (!roomRow) {
+    throw makeHttpError(404, '目标会话已不存在');
+  }
+
+  const kind = String(roomRow.kind || 'channel').trim().toLowerCase();
+  const defaultRoleId = String(roomRow.default_role_id || '').trim();
+  let memberRoleIds = [];
+  try {
+    const parsed = JSON.parse(roomRow.member_role_ids_json || '[]');
+    if (Array.isArray(parsed)) {
+      memberRoleIds = parsed.map((id) => String(id || '').trim()).filter(Boolean);
+    }
+  } catch {
+    memberRoleIds = [];
+  }
+
+  let resolvedRoleId = '';
+  if (kind === 'dm') {
+    const lockedDmRole = defaultRoleId || memberRoleIds[0] || '';
+    if (!lockedDmRole) {
+      throw makeHttpError(400, '目标 1v1 私聊会话未绑定有效角色');
+    }
+    if (cleanRoleId && cleanRoleId !== lockedDmRole) {
+      throw makeHttpError(400, `1v1 私聊定时任务仅允许绑定当前会话角色「${lockedDmRole}」`);
+    }
+    resolvedRoleId = lockedDmRole;
+  } else if (kind === 'assistant' || effectiveRoomId === 'room-assistant-main') {
+    if (cleanRoleId && cleanRoleId !== 'chief') {
+      throw makeHttpError(400, '主助理常驻会话定时任务仅允许绑定主助理角色（chief）');
+    }
+    resolvedRoleId = 'chief';
+  } else {
+    const candidateRoleId = cleanRoleId || defaultRoleId || memberRoleIds[0] || '';
+    if (!candidateRoleId || !memberRoleIds.includes(candidateRoleId)) {
+      throw makeHttpError(400, `角色 ${candidateRoleId || '(空)'} 不是目标频道的成员，无法绑定定时任务`);
+    }
+    resolvedRoleId = candidateRoleId;
+  }
+
+  if (!SAFE_PLAN_ID_RE.test(resolvedRoleId)) {
+    throw makeHttpError(400, 'roleId 格式无效');
+  }
+
+  return { roomId: effectiveRoomId, roleId: resolvedRoleId, roomRow };
 }
 
 function nowIso(ms = Date.now()) {
@@ -713,12 +774,11 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
       usedModel = String(hookRes?.model || usedModel || '');
       summary = String(hookRes?.summary || `已通过聊天室钩子触发定时计划「${row.name}」`);
     } else if (row.target_type === 'room_message') {
-      ensureAgentChatSchema(db);
-      const roomRow =
-        db.db.prepare('SELECT * FROM agent_chat_rooms WHERE id = ?').get(targetRoomId) ||
-        db.db.prepare('SELECT * FROM agent_chat_rooms ORDER BY pinned DESC, created_at ASC LIMIT 1').get();
-      const effectiveRoomId = roomRow ? roomRow.id : DEFAULT_ROOM_ID;
-      const roleId = row.role_id || roomRow?.default_role_id || 'chief';
+      const { roomId: effectiveRoomId, roleId } = resolveAndValidateScheduleRoomRole(db, {
+        targetType: 'room_message',
+        rawRoomId: row.room_id,
+        rawRoleId: row.role_id,
+      });
       const tsUser = nowIso(triggerNowMs);
       const tsAgent = nowIso(triggerNowMs + 1);
       const userMsgId = generateId('msg');
@@ -780,6 +840,19 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         summary = agentContent;
       }
 
+      const scheduleDotReport = buildDotReportPayload({
+        kind: 'schedule_report',
+        title: row.name,
+        source: 'schedule',
+        sourceLabel: '定时巡检',
+        severity: 'info',
+        reason: '按计划自动执行',
+        summary: agentContent,
+        rawDetail: row.goal,
+        occurredAt: tsAgent,
+      });
+      const finalAgentContent = liveReady ? agentContent : formatDotReportMarkdown(scheduleDotReport);
+
       db.db
         .prepare(`
           INSERT INTO agent_chat_messages (
@@ -795,12 +868,18 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
           roleId,
           roleId,
           roleId,
-          agentContent,
+          finalAgentContent,
           agentStatus,
           userMsgId,
           `定时计划「${row.name}」自动入房发言`,
           dshTaskId,
-          JSON.stringify({ scheduleId: row.id, runId, modelUsed: usedModel }),
+          JSON.stringify({
+            scheduleId: row.id,
+            runId,
+            modelUsed: usedModel,
+            scheduleName: row.name,
+            dotReport: scheduleDotReport,
+          }),
           tsAgent,
           tsAgent
         );
@@ -1050,11 +1129,13 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
     );
   }
 
-  const roomId = String(payload.roomId ?? payload.room_id ?? existing?.room_id ?? '').trim();
-  const roleId = String(payload.roleId ?? payload.role_id ?? existing?.role_id ?? 'chief').trim() || 'chief';
-  if (!SAFE_PLAN_ID_RE.test(roleId)) {
-    throw makeHttpError(400, 'roleId 格式无效');
-  }
+  const rawRoomId = String(payload.roomId ?? payload.room_id ?? existing?.room_id ?? '').trim();
+  const rawRoleId = String(payload.roleId ?? payload.role_id ?? existing?.role_id ?? '').trim();
+  const { roomId, roleId } = resolveAndValidateScheduleRoomRole(db, {
+    targetType,
+    rawRoomId,
+    rawRoleId,
+  });
 
   const model = String(payload.model ?? existing?.model ?? '').trim();
   if (model && !ACP_MODEL_ID_RE.test(model)) {
