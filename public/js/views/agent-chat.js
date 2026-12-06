@@ -4587,7 +4587,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   } catch {
     // ignore storage read error
   }
-  const expandedLongMsgIds = new Set();
+  const collapsedLongMsgIds = new Set();
   const expandedHandoffMsgIds = new Set();
   let sessionModelPinBusyRoomId = '';
   const expandedSegmentIds = new Set();
@@ -5528,9 +5528,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function toggleLongMessageInPlace(msgId, triggerBtn = null) {
     if (!msgId) return;
-    const willExpand = !expandedLongMsgIds.has(msgId);
-    if (willExpand) expandedLongMsgIds.add(msgId);
-    else expandedLongMsgIds.delete(msgId);
+    const willExpand = collapsedLongMsgIds.has(msgId);
+    if (willExpand) collapsedLongMsgIds.delete(msgId);
+    else collapsedLongMsgIds.add(msgId);
     const wrap = hostEl.querySelector(`[data-long-msg-wrap="${CSS.escape(msgId)}"]`);
     if (wrap) {
       wrap.classList.toggle('is-expanded', willExpand);
@@ -13717,7 +13717,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     ? `${(charLen / 1000).toFixed(1).replace(/\.0$/, '')}k 字`
                     : `${charLen} 字`;
                 const metaLabel = lineCount >= 14 ? `约 ${lineCount} 行 · ${charLabel}` : charLabel;
-                const isExp = expandedLongMsgIds.has(m.id);
+                const isExp = !collapsedLongMsgIds.has(m.id);
                 return `
                   <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}">
                     <div class="ac-msg-text">${renderMarkdownLite(bodyContent, { roles })}</div>
