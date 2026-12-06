@@ -312,16 +312,37 @@ function durationTextToSeconds(text) {
   return found ? Math.round(total) : null;
 }
 
-function formatResetCountdownLabel({ resetAtUtc = '', resetInSeconds = -1, nowMs = Date.now(), fallbackLabel = '' } = {}) {
+export function formatResetCountdownLabel(arg = {}) {
+  const opts =
+    typeof arg === 'number'
+      ? { resetSeconds: arg }
+      : arg && typeof arg === 'object'
+        ? arg
+        : {};
+  const {
+    resetAtUtc = '',
+    resetAt = '',
+    resetInSeconds = null,
+    resetSeconds = null,
+    nowMs = Date.now(),
+    fallbackLabel = '',
+  } = opts;
+  const effectiveResetAt = resetAtUtc || resetAt || '';
+  const rawSec =
+    resetSeconds !== null && resetSeconds !== undefined
+      ? Number(resetSeconds)
+      : resetInSeconds !== null && resetInSeconds !== undefined
+        ? Number(resetInSeconds)
+        : NaN;
   let rem = null;
-  if (resetAtUtc) {
-    const ts = Date.parse(resetAtUtc);
+  if (effectiveResetAt) {
+    const ts = Date.parse(effectiveResetAt);
     if (Number.isFinite(ts)) {
       rem = Math.floor((ts - nowMs) / 1000);
     }
   }
-  if (rem === null && Number.isFinite(resetInSeconds) && resetInSeconds >= 0) {
-    rem = Math.floor(resetInSeconds);
+  if (rem === null && Number.isFinite(rawSec) && rawSec >= 0) {
+    rem = Math.floor(rawSec);
   }
   if (rem === null) return fallbackLabel ? String(fallbackLabel).trim().slice(0, 48) : '';
   if (rem <= 0) return '即将重置';
@@ -587,7 +608,7 @@ export function parseAgyUsageOutput(rawOutput, nowMs = Date.now()) {
           const resetInSec = hasValidReset ? Math.max(0, Math.round((parsedResetMs - nowMs) / 1000)) : null;
           const resetLabel = hasValidReset
             ? resetInSec > 60
-              ? formatResetCountdownLabel(resetInSec)
+              ? formatResetCountdownLabel({ resetSeconds: resetInSec })
               : '已到重置时间'
             : '正常周期';
           const bucketObj = {
@@ -918,23 +939,75 @@ export function buildAcpTaskSpec({
   if (!model || !ACP_MODEL_ID_RE.test(model)) {
     throw createHttpError(400, '无效的 ACP 模型 ID');
   }
-  const sections = [];
+  const rawRoleId =
+    typeof role === 'string'
+      ? role.trim()
+      : role && typeof role === 'object' && role.id !== undefined && role.id !== null
+        ? String(role.id).trim()
+        : '';
+  const roleId = rawRoleId ? sanitizeRoleId(rawRoleId) : '';
+  const MAX_PROMPT_CHARS = 16000;
+  const MAX_ROLE_CHARS = 1500;
+  const MIN_USER_RESERVE_CHARS = 6500;
+  const CONTEXT_ELLIPSIS = '\n\n...[历史上下文已压缩，中间部分省略]...\n\n';
+
+  let roleBlock = '';
   if (role && typeof role === 'object') {
     const roleLines = [`[角色设定] 你当前扮演「${role.name || role.id}」${role.title ? `（${role.title}）` : ''}。`];
     if (role.definition) roleLines.push(`职责定义：${role.definition}`);
     else if (role.desc) roleLines.push(`职责描述：${role.desc}`);
-    sections.push(roleLines.join('\n'));
+    roleBlock = roleLines.join('\n').slice(0, MAX_ROLE_CHARS);
   }
-  if (promptContext && String(promptContext).trim()) {
-    sections.push(String(promptContext).trim());
+  const rawContext = promptContext ? String(promptContext).trim() : '';
+  const userBlock = `[用户指令]\n${String(userContent || '').trim()}`;
+
+  // Guarantee roleBlock + [用户指令] tail are never blindly sliced off by a large promptContext;
+  // trim ONLY the middle promptContext with head+tail preservation when over budget.
+  const maxUserAllowed = Math.max(
+    MIN_USER_RESERVE_CHARS,
+    MAX_PROMPT_CHARS - roleBlock.length - (roleBlock ? 2 : 0)
+  );
+  let finalUserBlock = userBlock;
+  if (finalUserBlock.length > maxUserAllowed) {
+    const userEllipsis = '\n...[超长用户内容中间部分已省略]...\n';
+    const keepTotal = Math.max(0, maxUserAllowed - userEllipsis.length);
+    const keepHead = Math.ceil(keepTotal * 0.6);
+    const keepTail = keepTotal - keepHead;
+    finalUserBlock =
+      keepTotal > 0
+        ? `${finalUserBlock.slice(0, keepHead)}${userEllipsis}${finalUserBlock.slice(-keepTail)}`
+        : finalUserBlock.slice(0, maxUserAllowed);
   }
-  sections.push(`[用户指令]\n${String(userContent || '').trim()}`);
-  const finalPrompt = sections.join('\n\n').slice(0, 12000);
+
+  let finalContext = rawContext;
+  if (finalContext) {
+    const separatorsLen = (roleBlock ? 2 : 0) + 2;
+    const contextBudget = MAX_PROMPT_CHARS - roleBlock.length - finalUserBlock.length - separatorsLen;
+    if (contextBudget <= 0) {
+      finalContext = '';
+    } else if (finalContext.length > contextBudget) {
+      if (contextBudget <= CONTEXT_ELLIPSIS.length + 40) {
+        finalContext = finalContext.slice(-contextBudget);
+      } else {
+        const keepTotal = contextBudget - CONTEXT_ELLIPSIS.length;
+        const keepHead = Math.ceil(keepTotal * 0.45);
+        const keepTail = keepTotal - keepHead;
+        finalContext = `${finalContext.slice(0, keepHead)}${CONTEXT_ELLIPSIS}${finalContext.slice(-keepTail)}`;
+      }
+    }
+  }
+
+  const sections = [];
+  if (roleBlock) sections.push(roleBlock);
+  if (finalContext) sections.push(finalContext);
+  sections.push(finalUserBlock);
+  const finalPrompt = sections.join('\n\n');
   const safeTtl = parseIntClamped(ttl, 900, 1, 86400);
 
-  // Strict DSH schedule_model.validate_spec contract: ONLY { prompt, scheduled_model, ttl }
+  // DSH schedule_model.validate_spec accepts { prompt, role, scheduled_model, ttl }
   return {
     prompt: finalPrompt,
+    ...(roleId ? { role: roleId } : {}),
     scheduled_model: {
       model,
       effort: effort ? String(effort).slice(0, 32) : null,
@@ -1218,13 +1291,57 @@ function sanitizeTaskId(tid) {
   return id;
 }
 
+function createAbortError(reason) {
+  const msg =
+    reason instanceof Error && reason.message
+      ? reason.message
+      : typeof reason === 'string' && reason.trim()
+        ? reason.trim()
+        : '模型网关请求已取消';
+  const err = new Error(msg);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  if (reason !== undefined) err.cause = reason;
+  return err;
+}
+
+function isAbortError(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+}
+
+function isStaleKeepAliveError(err) {
+  if (!err || isAbortError(err) || err.statusCode) return false;
+  const code = String(err.code || '').toUpperCase();
+  if (code === 'ECONNRESET' || code === 'EPIPE') return true;
+  const msg = String(err.message || '').toLowerCase();
+  return msg.includes('socket hang up');
+}
+
 export class DshAdapter {
   constructor(config, db = null) {
     this.config = config || {};
     this.db = db;
-    // Dedicated HTTPS agents for DSH only — never mutate process.env.NODE_TLS_REJECT_UNAUTHORIZED
-    this._secureAgent = new https.Agent({ rejectUnauthorized: true, keepAlive: false });
-    this._insecureAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: false });
+    // Dedicated HTTP/HTTPS Keep-Alive agents for DSH & Model Gateway — never mutate process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    this._secureAgent = new https.Agent({
+      rejectUnauthorized: true,
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      maxSockets: 24,
+      maxFreeSockets: 8,
+    });
+    this._insecureAgent = new https.Agent({
+      rejectUnauthorized: false,
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      maxSockets: 24,
+      maxFreeSockets: 8,
+    });
+    this._httpAgent = new http.Agent({
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      maxSockets: 24,
+      maxFreeSockets: 8,
+    });
     this._planModelsCache = { at: 0, options: null };
     this._profilesCache = { at: 0, url: '', data: null };
     this._geminiQuotaState = { cache: null, cachedAt: 0, lastManualAt: 0 };
@@ -1232,10 +1349,15 @@ export class DshAdapter {
     this._host12QuotaCache = { at: 0, data: null };
     this._gatewayModelsCache = { at: 0, ids: null, url: '' };
     this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
+    this._inFlightRoles = new Map();
+    this._inFlightPlanModels = new Map();
+    this._inFlightGatewayModels = new Map();
+    this._inFlightHost12Quota = new Map();
   }
 
   invalidateProfilesCache() {
     this._profilesCache = { at: 0, url: '', data: null };
+    this._inFlightRoles.clear();
   }
 
   getCachedGatewayModels() {
@@ -1250,6 +1372,8 @@ export class DshAdapter {
     this._gatewayModelsCache = { at: 0, ids: null, url: '' };
     this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
     this._planModelsCache = { at: 0, options: null };
+    this._inFlightGatewayModels.clear();
+    this._inFlightPlanModels.clear();
   }
 
   _readDbConfigMap() {
@@ -1315,6 +1439,8 @@ export class DshAdapter {
             : row.auto_model === 1 || row.auto_model === '1'
               ? true
               : null;
+        const allowSelfEscalation =
+          row.allow_self_escalation === 1 || row.allow_self_escalation === '1' || row.allow_self_escalation === true;
         map.set(row.role_id, {
           roleId: row.role_id,
           name: row.name || '',
@@ -1325,6 +1451,7 @@ export class DshAdapter {
           keywords: parseJsonSafe(row.keywords_json, []),
           defaultModel: row.default_model || '',
           autoModel,
+          allowSelfEscalation,
           thoughtLevel: normalizeRoleThoughtLevel(row.thought_level),
           enabled: row.enabled !== 0,
           isCustom: Boolean(row.is_custom),
@@ -1585,7 +1712,6 @@ export class DshAdapter {
     const headers = {
       Accept: 'application/json',
       Authorization: `Bearer ${cfg.apiToken}`,
-      Connection: 'close',
     };
 
     let payload = null;
@@ -1599,67 +1725,92 @@ export class DshAdapter {
     }
 
     const reqTimeout = parseIntClamped(timeoutMs, cfg.timeoutMs, 1000, 120000);
+    const isIdempotent = upperMethod === 'GET' || upperMethod === 'HEAD';
 
-    return new Promise((resolve, reject) => {
-      const req = transport.request(
-        {
-          protocol: targetUrl.protocol,
-          hostname: targetUrl.hostname,
-          port: targetUrl.port || (isHttps ? 443 : 80),
-          path: `${targetUrl.pathname}${targetUrl.search}`,
-          method: upperMethod,
-          headers,
-          agent: isHttps ? (cfg.tlsInsecure ? this._insecureAgent : this._secureAgent) : undefined,
-        },
-        (res) => {
-          const chunks = [];
-          let totalBytes = 0;
-          const maxBytes = 8 * 1024 * 1024;
-          res.on('data', (chunk) => {
-            totalBytes += chunk.length;
-            if (totalBytes <= maxBytes) {
-              chunks.push(chunk);
-            }
-          });
-          res.on('end', () => {
-            const rawText = Buffer.concat(chunks).toString('utf8');
-            const parsed = parseJsonSafe(rawText, null);
-            const statusCode = Number(res.statusCode || 500);
-            if (statusCode >= 200 && statusCode < 300) {
-              resolve(parsed !== null ? parsed : rawText);
-              return;
-            }
-            const upstreamMsg =
-              stringifyErrorNode(parsed) ||
-              rawText.slice(0, 240) ||
-              `DSH API error (${statusCode})`;
-            reject(
-              createHttpError(statusCode >= 400 && statusCode < 600 ? statusCode : 502, `DSH: ${upstreamMsg}`, {
-                upstreamStatus: statusCode,
-                upstreamBody: parsed,
-              })
-            );
-          });
-        }
-      );
-
-      req.setTimeout(reqTimeout, () => {
-        req.destroy(createHttpError(504, `DSH 请求超时（>${reqTimeout}ms）`));
-      });
-
-      req.on('error', (err) => {
-        if (err?.statusCode) {
+    const executeAttempt = (allowRetry) =>
+      new Promise((resolve, reject) => {
+        let headersReceived = false;
+        let settled = false;
+        const doneResolve = (val) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const doneReject = (err) => {
+          if (settled) return;
+          settled = true;
           reject(err);
-          return;
+        };
+
+        const req = transport.request(
+          {
+            protocol: targetUrl.protocol,
+            hostname: targetUrl.hostname,
+            port: targetUrl.port || (isHttps ? 443 : 80),
+            path: `${targetUrl.pathname}${targetUrl.search}`,
+            method: upperMethod,
+            headers,
+            agent: isHttps ? (cfg.tlsInsecure ? this._insecureAgent : this._secureAgent) : this._httpAgent,
+          },
+          (res) => {
+            headersReceived = true;
+            const chunks = [];
+            let totalBytes = 0;
+            const maxBytes = 8 * 1024 * 1024;
+            res.on('data', (chunk) => {
+              totalBytes += chunk.length;
+              if (totalBytes <= maxBytes) {
+                chunks.push(chunk);
+              }
+            });
+            res.on('end', () => {
+              const rawText = Buffer.concat(chunks).toString('utf8');
+              const parsed = parseJsonSafe(rawText, null);
+              const statusCode = Number(res.statusCode || 500);
+              if (statusCode >= 200 && statusCode < 300) {
+                doneResolve(parsed !== null ? parsed : rawText);
+                return;
+              }
+              const upstreamMsg =
+                stringifyErrorNode(parsed) ||
+                rawText.slice(0, 240) ||
+                `DSH API error (${statusCode})`;
+              doneReject(
+                createHttpError(statusCode >= 400 && statusCode < 600 ? statusCode : 502, `DSH: ${upstreamMsg}`, {
+                  upstreamStatus: statusCode,
+                  upstreamBody: parsed,
+                })
+              );
+            });
+          }
+        );
+
+        req.setTimeout(reqTimeout, () => {
+          req.destroy(createHttpError(504, `DSH 请求超时（>${reqTimeout}ms）`));
+        });
+
+        req.on('error', (err) => {
+          if (allowRetry && !headersReceived && isStaleKeepAliveError(err)) {
+            if (!settled) {
+              settled = true;
+              executeAttempt(false).then(resolve, reject);
+            }
+            return;
+          }
+          if (err?.statusCode) {
+            doneReject(err);
+            return;
+          }
+          doneReject(createHttpError(502, `无法连接 DSH 服务：${err?.message || 'network error'}`));
+        });
+
+        if (payload !== null) {
+          req.write(payload);
         }
-        reject(createHttpError(502, `无法连接 DSH 服务：${err?.message || 'network error'}`));
+        req.end();
       });
 
-      if (payload !== null) {
-        req.write(payload);
-      }
-      req.end();
-    });
+    return executeAttempt(isIdempotent);
   }
 
   // --- DSH Desk RPC endpoints: POST /v1/tasks/desk ---
@@ -1720,7 +1871,28 @@ export class DshAdapter {
   }
 
   async listPlanModels(opts = {}) {
-    return this.desk('plan-models', {}, opts);
+    if (opts?.override) {
+      return this.desk('plan-models', {}, opts);
+    }
+    const cfg = this.getEffectiveConfig();
+    const force = Boolean(opts?.forceRefresh);
+    const forceKey = `${cfg.url}|force`;
+    const key = `${cfg.url}|${force ? 'force' : 'normal'}`;
+    const existing =
+      this._inFlightPlanModels.get(key) ||
+      (!force ? this._inFlightPlanModels.get(forceKey) : null);
+    if (existing) {
+      return existing;
+    }
+    const promise = Promise.resolve()
+      .then(() => this.desk('plan-models', {}, opts))
+      .finally(() => {
+        if (this._inFlightPlanModels.get(key) === promise) {
+          this._inFlightPlanModels.delete(key);
+        }
+      });
+    this._inFlightPlanModels.set(key, promise);
+    return promise;
   }
 
   async getRoleRules(roleId, opts = {}) {
@@ -1776,8 +1948,18 @@ export class DshAdapter {
   async _rawHttpRequest(
     method,
     targetUrlStr,
-    { tlsInsecure = true, apiKey = '', body = undefined, timeoutMs = DEFAULT_GATEWAY_PROBE_TIMEOUT_MS } = {}
+    {
+      tlsInsecure = true,
+      apiKey = '',
+      body = undefined,
+      timeoutMs = DEFAULT_GATEWAY_PROBE_TIMEOUT_MS,
+      totalTimeoutMs = 0,
+      signal = null,
+    } = {}
   ) {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
     const start = Date.now();
     const upperMethod = String(method || 'GET').toUpperCase();
     const targetUrl = new URL(targetUrlStr);
@@ -1785,7 +1967,6 @@ export class DshAdapter {
     const transport = isHttps ? https : http;
     const headers = {
       Accept: 'application/json',
-      Connection: 'close',
     };
     if (apiKey) {
       headers.Authorization = `Bearer ${apiKey}`;
@@ -1799,58 +1980,166 @@ export class DshAdapter {
       headers['Content-Length'] = Buffer.byteLength(payload);
     }
 
-    return new Promise((resolve, reject) => {
-      const req = transport.request(
-        {
-          protocol: targetUrl.protocol,
-          hostname: targetUrl.hostname,
-          port: targetUrl.port || (isHttps ? 443 : 80),
-          path: `${targetUrl.pathname}${targetUrl.search}`,
-          method: upperMethod,
-          headers,
-          agent: isHttps ? (tlsInsecure ? this._insecureAgent : this._secureAgent) : undefined,
-        },
-        (res) => {
-          const chunks = [];
-          let totalBytes = 0;
-          const maxBytes = 4 * 1024 * 1024;
-          res.on('data', (chunk) => {
-            totalBytes += chunk.length;
-            if (totalBytes <= maxBytes) chunks.push(chunk);
-          });
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
-            resolve({
-              statusCode: Number(res.statusCode || 0),
-              json: parseJsonSafe(text, null),
-              text,
-              latencyMs: Date.now() - start,
-            });
-          });
-        }
-      );
+    const effectiveTotalMs =
+      Number.isFinite(Number(totalTimeoutMs)) && Number(totalTimeoutMs) > 0
+        ? Number(totalTimeoutMs)
+        : 0;
+    const isIdempotent = upperMethod === 'GET' || upperMethod === 'HEAD';
 
-      req.setTimeout(timeoutMs, () => {
-        const timeoutErr = createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`);
-        timeoutErr.code = 'ETIMEDOUT';
-        req.destroy(timeoutErr);
-      });
-      req.on('error', (err) => {
-        if (err?.statusCode === 504 || err?.code === 'ETIMEDOUT') {
-          reject(err.statusCode ? err : createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`));
+    const executeAttempt = (allowRetry) =>
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(createAbortError(signal.reason));
           return;
         }
-        if (err?.statusCode) {
+
+        let headersReceived = false;
+        let settled = false;
+        let totalTimer = null;
+        let onAbort = null;
+        const cleanup = () => {
+          if (totalTimer) {
+            clearTimeout(totalTimer);
+            totalTimer = null;
+          }
+          if (signal && onAbort) {
+            try {
+              signal.removeEventListener('abort', onAbort);
+            } catch {
+              // Ignore removeEventListener errors
+            }
+            onAbort = null;
+          }
+        };
+        const doneResolve = (val) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(val);
+        };
+        const doneReject = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
           reject(err);
-          return;
+        };
+
+        const req = transport.request(
+          {
+            protocol: targetUrl.protocol,
+            hostname: targetUrl.hostname,
+            port: targetUrl.port || (isHttps ? 443 : 80),
+            path: `${targetUrl.pathname}${targetUrl.search}`,
+            method: upperMethod,
+            headers,
+            agent: isHttps ? (tlsInsecure ? this._insecureAgent : this._secureAgent) : this._httpAgent,
+          },
+          (res) => {
+            headersReceived = true;
+            const chunks = [];
+            let totalBytes = 0;
+            const maxBytes = 4 * 1024 * 1024;
+            res.on('data', (chunk) => {
+              totalBytes += chunk.length;
+              if (totalBytes > maxBytes) {
+                const sizeErr = createHttpError(502, `模型网关响应体积超过上限（>${maxBytes} bytes）`);
+                sizeErr.code = 'EMSGSIZE';
+                req.destroy(sizeErr);
+                doneReject(sizeErr);
+                return;
+              }
+              chunks.push(chunk);
+            });
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8');
+              doneResolve({
+                statusCode: Number(res.statusCode || 0),
+                json: parseJsonSafe(text, null),
+                text,
+                latencyMs: Date.now() - start,
+              });
+            });
+            res.on('aborted', () => {
+              if (!settled) {
+                const err = createHttpError(502, '模型网关响应流被上游异常中断（upstream_stream_closed_prematurely）');
+                err.code = 'ECONNRESET';
+                doneReject(err);
+              }
+            });
+            res.on('close', () => {
+              if (!settled && !res.complete) {
+                const err = createHttpError(502, '模型网关响应流提前关闭（upstream_stream_closed_prematurely）');
+                err.code = 'ECONNRESET';
+                doneReject(err);
+              }
+            });
+            res.on('error', (err) => {
+              if (isAbortError(err) || err?.statusCode) {
+                doneReject(err);
+                return;
+              }
+              doneReject(createHttpError(502, `模型网关读取响应失败：${err?.message || 'stream error'}`));
+            });
+          }
+        );
+
+        if (effectiveTotalMs > 0) {
+          const remainingTotalMs = allowRetry
+            ? effectiveTotalMs
+            : Math.max(100, effectiveTotalMs - (Date.now() - start));
+          totalTimer = setTimeout(() => {
+            const totalErr = createHttpError(504, `模型网关总响应超时（>${effectiveTotalMs}ms）`);
+            totalErr.code = 'ETIMEDOUT';
+            req.destroy(totalErr);
+            doneReject(totalErr);
+          }, remainingTotalMs);
         }
-        const netErr = createHttpError(502, `无法连接模型网关：${err?.message || 'network error'}`);
-        netErr.code = err?.code || 'ECONNREFUSED';
-        reject(netErr);
+
+        if (signal) {
+          onAbort = () => {
+            const abortErr = createAbortError(signal.reason);
+            req.destroy(abortErr);
+            doneReject(abortErr);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        req.setTimeout(timeoutMs, () => {
+          const timeoutErr = createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`);
+          timeoutErr.code = 'ETIMEDOUT';
+          req.destroy(timeoutErr);
+          doneReject(timeoutErr);
+        });
+        req.on('error', (err) => {
+          if (allowRetry && !headersReceived && !signal?.aborted && isStaleKeepAliveError(err)) {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              executeAttempt(false).then(resolve, reject);
+            }
+            return;
+          }
+          if (isAbortError(err)) {
+            doneReject(err);
+            return;
+          }
+          if (err?.statusCode === 504 || err?.code === 'ETIMEDOUT') {
+            doneReject(err.statusCode ? err : createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`));
+            return;
+          }
+          if (err?.statusCode) {
+            doneReject(err);
+            return;
+          }
+          const netErr = createHttpError(502, `无法连接模型网关：${err?.message || 'network error'}`);
+          netErr.code = err?.code || 'ECONNREFUSED';
+          doneReject(netErr);
+        });
+        if (payload !== null) req.write(payload);
+        req.end();
       });
-      if (payload !== null) req.write(payload);
-      req.end();
-    });
+
+    return executeAttempt(isIdempotent);
   }
 
   async _rawHttpGet(targetUrlStr, opts = {}) {
@@ -1864,9 +2153,15 @@ export class DshAdapter {
       apiKey = '',
       body = undefined,
       timeoutMs = 45000,
+      firstTokenTimeoutMs = undefined,
+      totalTimeoutMs = undefined,
+      signal = null,
       onDelta = null,
     } = {}
   ) {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
     const start = Date.now();
     const targetUrl = new URL(targetUrlStr);
     const isHttps = targetUrl.protocol === 'https:';
@@ -1874,7 +2169,6 @@ export class DshAdapter {
     const payload = JSON.stringify(body ?? {});
     const headers = {
       Accept: 'text/event-stream, application/json',
-      Connection: 'close',
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': Buffer.byteLength(payload),
     };
@@ -1883,16 +2177,62 @@ export class DshAdapter {
       headers['x-litellm-api-key'] = apiKey;
     }
 
+    const effectiveTotalMs =
+      Number.isFinite(Number(totalTimeoutMs)) && Number(totalTimeoutMs) > 0
+        ? Number(totalTimeoutMs)
+        : Math.max(timeoutMs, 120000);
+    const effectiveFirstTokenMs =
+      firstTokenTimeoutMs === 0 || firstTokenTimeoutMs === null
+        ? 0
+        : Number.isFinite(Number(firstTokenTimeoutMs)) && Number(firstTokenTimeoutMs) > 0
+          ? Math.min(timeoutMs, Number(firstTokenTimeoutMs))
+          : Math.min(timeoutMs, 35000);
+
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(createAbortError(signal.reason));
+        return;
+      }
+
       let settled = false;
+      let firstTokenReceived = false;
+      let firstTokenTimer = null;
+      let totalTimer = null;
+      let onAbort = null;
+
+      const clearFirstTokenTimer = () => {
+        if (firstTokenTimer) {
+          clearTimeout(firstTokenTimer);
+          firstTokenTimer = null;
+        }
+      };
+
+      const cleanup = () => {
+        clearFirstTokenTimer();
+        if (totalTimer) {
+          clearTimeout(totalTimer);
+          totalTimer = null;
+        }
+        if (signal && onAbort) {
+          try {
+            signal.removeEventListener('abort', onAbort);
+          } catch {
+            // Ignore removeEventListener errors
+          }
+          onAbort = null;
+        }
+      };
+
       const doneResolve = (val) => {
         if (settled) return;
         settled = true;
+        cleanup();
         resolve(val);
       };
       const doneReject = (err) => {
         if (settled) return;
         settled = true;
+        cleanup();
         reject(err);
       };
 
@@ -1904,7 +2244,7 @@ export class DshAdapter {
           path: `${targetUrl.pathname}${targetUrl.search}`,
           method: 'POST',
           headers,
-          agent: isHttps ? (tlsInsecure ? this._insecureAgent : this._secureAgent) : undefined,
+          agent: isHttps ? (tlsInsecure ? this._insecureAgent : this._secureAgent) : this._httpAgent,
         },
         (res) => {
           const statusCode = Number(res.statusCode || 0);
@@ -1912,24 +2252,54 @@ export class DshAdapter {
           const isSse = statusCode >= 200 && statusCode < 300 && contentType.includes('text/event-stream');
 
           if (!isSse) {
+            clearFirstTokenTimer();
             const chunks = [];
             let totalBytes = 0;
             const maxBytes = 4 * 1024 * 1024;
             res.on('data', (chunk) => {
               totalBytes += chunk.length;
-              if (totalBytes <= maxBytes) chunks.push(chunk);
+              if (totalBytes > maxBytes) {
+                const sizeErr = createHttpError(502, `模型网关响应体积超过上限（>${maxBytes} bytes）`);
+                sizeErr.code = 'EMSGSIZE';
+                req.destroy(sizeErr);
+                doneReject(sizeErr);
+                return;
+              }
+              chunks.push(chunk);
             });
             res.on('end', () => {
               const text = Buffer.concat(chunks).toString('utf8');
+              const parsedJson = parseJsonSafe(text, null);
+              const fallbackChoice = Array.isArray(parsedJson?.choices) ? parsedJson.choices[0] : null;
+              const fallbackToolCalls = this._normalizeGatewayToolCalls(fallbackChoice?.message?.tool_calls);
               doneResolve({
                 streamed: false,
                 statusCode,
-                json: parseJsonSafe(text, null),
+                json: parsedJson,
                 text,
+                toolCalls: fallbackToolCalls,
                 latencyMs: Date.now() - start,
               });
             });
+            res.on('aborted', () => {
+              if (!settled) {
+                const err = createHttpError(502, '模型网关响应流被上游异常中断（upstream_stream_closed_prematurely）');
+                err.code = 'ECONNRESET';
+                doneReject(err);
+              }
+            });
+            res.on('close', () => {
+              if (!settled && !res.complete) {
+                const err = createHttpError(502, '模型网关响应流提前关闭（upstream_stream_closed_prematurely）');
+                err.code = 'ECONNRESET';
+                doneReject(err);
+              }
+            });
             res.on('error', (err) => {
+              if (isAbortError(err) || err?.statusCode) {
+                doneReject(err);
+                return;
+              }
               doneReject(createHttpError(502, `模型网关读取响应失败：${err?.message || 'stream error'}`));
             });
             return;
@@ -1941,6 +2311,7 @@ export class DshAdapter {
           let actualModel = '';
           let finishReason = '';
           let rawUsage = null;
+          const toolCallsByIndex = new Map();
           const maxBytes = 4 * 1024 * 1024;
           let totalBytes = 0;
 
@@ -1980,6 +2351,44 @@ export class DshAdapter {
                   ? deltaObj.reasoning
                   : '';
 
+            const deltaToolCalls = Array.isArray(deltaObj?.tool_calls) ? deltaObj.tool_calls : null;
+            const hasToolCallDelta = Boolean(deltaToolCalls && deltaToolCalls.length > 0);
+            if (hasToolCallDelta) {
+              for (let idx = 0; idx < deltaToolCalls.length; idx += 1) {
+                const tc = deltaToolCalls[idx];
+                if (!tc || typeof tc !== 'object') continue;
+                const slot = Number.isInteger(tc.index) ? tc.index : idx;
+                let entry = toolCallsByIndex.get(slot);
+                if (!entry) {
+                  entry = {
+                    id: '',
+                    type: 'function',
+                    function: { name: '', arguments: '' },
+                  };
+                  toolCallsByIndex.set(slot, entry);
+                }
+                if (typeof tc.id === 'string' && tc.id) {
+                  entry.id = tc.id;
+                }
+                if (typeof tc.type === 'string' && tc.type) {
+                  entry.type = tc.type;
+                }
+                if (tc.function && typeof tc.function === 'object') {
+                  if (typeof tc.function.name === 'string' && tc.function.name) {
+                    entry.function.name += tc.function.name;
+                  }
+                  if (typeof tc.function.arguments === 'string' && tc.function.arguments) {
+                    entry.function.arguments += tc.function.arguments;
+                  }
+                }
+              }
+            }
+
+            if (!firstTokenReceived && (contentDelta || reasoningDelta || hasToolCallDelta)) {
+              firstTokenReceived = true;
+              clearFirstTokenTimer();
+            }
+
             if (contentDelta) contentAcc += contentDelta;
             if (reasoningDelta) reasoningAcc += reasoningDelta;
             if ((contentDelta || reasoningDelta) && typeof onDelta === 'function') {
@@ -1999,7 +2408,13 @@ export class DshAdapter {
           res.setEncoding('utf8');
           res.on('data', (chunk) => {
             totalBytes += Buffer.byteLength(chunk);
-            if (totalBytes > maxBytes) return;
+            if (totalBytes > maxBytes) {
+              const sizeErr = createHttpError(502, `模型网关流式响应体积超过上限（>${maxBytes} bytes）`);
+              sizeErr.code = 'EMSGSIZE';
+              req.destroy(sizeErr);
+              doneReject(sizeErr);
+              return;
+            }
             lineBuf += chunk;
             let nlIdx = lineBuf.indexOf('\n');
             while (nlIdx >= 0) {
@@ -2013,29 +2428,84 @@ export class DshAdapter {
             if (lineBuf.trim()) {
               processLine(lineBuf);
             }
+            const orderedToolCalls = this._normalizeGatewayToolCalls(
+              Array.from(toolCallsByIndex.entries())
+                .sort((a, b) => a[0] - b[0])
+                .map(([, entry]) => entry)
+            );
             doneResolve({
               streamed: true,
               statusCode,
               content: contentAcc,
               reasoning: reasoningAcc,
+              toolCalls: orderedToolCalls,
               model: actualModel,
-              finishReason: finishReason || 'stop',
+              finishReason: finishReason || (orderedToolCalls.length > 0 ? 'tool_calls' : 'stop'),
               usage: rawUsage,
               latencyMs: Date.now() - start,
             });
           });
+          res.on('aborted', () => {
+            if (!settled) {
+              const err = createHttpError(502, '模型网关流式响应被上游异常中断（upstream_stream_closed_prematurely）');
+              err.code = 'ECONNRESET';
+              doneReject(err);
+            }
+          });
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              const err = createHttpError(502, '模型网关流式响应提前关闭（upstream_stream_closed_prematurely）');
+              err.code = 'ECONNRESET';
+              doneReject(err);
+            }
+          });
           res.on('error', (err) => {
+            if (isAbortError(err) || err?.statusCode) {
+              doneReject(err);
+              return;
+            }
             doneReject(createHttpError(502, `模型网关流式读取中断：${err?.message || 'stream error'}`));
           });
         }
       );
 
+      totalTimer = setTimeout(() => {
+        const totalErr = createHttpError(504, `模型网关总响应超时（>${effectiveTotalMs}ms）`);
+        totalErr.code = 'ETIMEDOUT';
+        req.destroy(totalErr);
+        doneReject(totalErr);
+      }, effectiveTotalMs);
+
+      if (effectiveFirstTokenMs > 0) {
+        firstTokenTimer = setTimeout(() => {
+          if (firstTokenReceived || settled) return;
+          const ftErr = createHttpError(504, `模型网关首字响应超时（>${effectiveFirstTokenMs}ms）`);
+          ftErr.code = 'ETIMEDOUT';
+          req.destroy(ftErr);
+          doneReject(ftErr);
+        }, effectiveFirstTokenMs);
+      }
+
+      if (signal) {
+        onAbort = () => {
+          const abortErr = createAbortError(signal.reason);
+          req.destroy(abortErr);
+          doneReject(abortErr);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       req.setTimeout(timeoutMs, () => {
         const timeoutErr = createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`);
         timeoutErr.code = 'ETIMEDOUT';
         req.destroy(timeoutErr);
+        doneReject(timeoutErr);
       });
       req.on('error', (err) => {
+        if (isAbortError(err)) {
+          doneReject(err);
+          return;
+        }
         if (err?.statusCode === 504 || err?.code === 'ETIMEDOUT') {
           doneReject(err.statusCode ? err : createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`));
           return;
@@ -2053,16 +2523,53 @@ export class DshAdapter {
     });
   }
 
+  _normalizeGatewayToolCalls(rawList) {
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+    return rawList
+      .filter((tc) => tc && typeof tc === 'object')
+      .map((tc, idx) => {
+        const fn = tc.function && typeof tc.function === 'object' ? tc.function : {};
+        const rawArgs = fn.arguments;
+        let argsStr = '';
+        if (typeof rawArgs === 'string') {
+          argsStr = rawArgs;
+        } else if (rawArgs !== undefined && rawArgs !== null) {
+          try {
+            argsStr = JSON.stringify(rawArgs);
+          } catch {
+            argsStr = String(rawArgs);
+          }
+        }
+        return {
+          id: String(tc.id || '').trim() || `call_${idx}`,
+          type: String(tc.type || 'function').trim() || 'function',
+          function: {
+            name: String(fn.name || '').trim(),
+            arguments: argsStr,
+          },
+        };
+      })
+      .filter((tc) => tc.function.name.length > 0);
+  }
+
   async chatCompletionViaGateway({
     model = '',
     messages = [],
+    tools = null,
+    toolChoice = undefined,
     temperature = 0.4,
     reasoningEffort = '',
-    maxTokens = 2048,
+    maxTokens = 16384,
     timeoutMs = 45000,
+    firstTokenTimeoutMs = 30000,
+    totalTimeoutMs = 120000,
+    signal = null,
     override = null,
     onDelta = null,
   } = {}) {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
     const cfg = this.getEffectiveConfig(override);
     const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
     if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
@@ -2077,6 +2584,33 @@ export class DshAdapter {
       .filter((m) => m && typeof m === 'object' && typeof m.role === 'string')
       .map((m) => {
         const role = String(m.role).trim();
+        if (role === 'tool') {
+          const contentStr =
+            typeof m.content === 'string'
+              ? m.content
+              : m.content === null || m.content === undefined
+                ? ''
+                : JSON.stringify(m.content);
+          const toolMsg = {
+            role: 'tool',
+            tool_call_id: String(m.tool_call_id || ''),
+            content: contentStr,
+          };
+          if (m.name) {
+            toolMsg.name = String(m.name);
+          }
+          return toolMsg;
+        }
+        if (role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+          const normalizedToolCalls = this._normalizeGatewayToolCalls(m.tool_calls);
+          if (normalizedToolCalls.length > 0) {
+            return {
+              role: 'assistant',
+              content: typeof m.content === 'string' ? m.content : '',
+              tool_calls: normalizedToolCalls,
+            };
+          }
+        }
         if (Array.isArray(m.content)) {
           const parts = m.content
             .map((part) => {
@@ -2104,9 +2638,14 @@ export class DshAdapter {
           content: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
         };
       })
-      .filter((m) =>
-        m.role && (Array.isArray(m.content) ? m.content.length > 0 : m.content.trim().length > 0)
-      );
+      .filter((m) => {
+        if (!m.role) return false;
+        if (m.role === 'tool') return true;
+        if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+          return true;
+        }
+        return Array.isArray(m.content) ? m.content.length > 0 : m.content.trim().length > 0;
+      });
     if (normalizedMessages.length === 0) {
       throw createHttpError(400, '模型网关对话消息列表不能为空');
     }
@@ -2126,8 +2665,18 @@ export class DshAdapter {
     const safeTemp = Number.isFinite(Number(temperature))
       ? Math.min(2, Math.max(0, Number(temperature)))
       : 0.4;
-    const safeMaxTokens = parseIntClamped(maxTokens, 2048, 16, 32768);
+    const safeMaxTokens = parseIntClamped(maxTokens, 16384, 16, 32768);
     const reqTimeout = parseIntClamped(timeoutMs, 45000, 1000, 120000);
+    const reqFirstTokenTimeout =
+      firstTokenTimeoutMs === 0 || firstTokenTimeoutMs === null
+        ? 0
+        : parseIntClamped(firstTokenTimeoutMs, 30000, 100, 120000);
+    const reqTotalTimeout = parseIntClamped(
+      totalTimeoutMs,
+      Math.max(reqTimeout, 120000),
+      200,
+      600000
+    );
     const wantStream = typeof onDelta === 'function';
 
     const buildBody = (streamFlag) => {
@@ -2151,6 +2700,10 @@ export class DshAdapter {
           payload.reasoning_effort = agyValidEffort;
         }
       }
+      if (Array.isArray(tools) && tools.length > 0) {
+        payload.tools = tools;
+        payload.tool_choice = toolChoice || 'auto';
+      }
       return payload;
     };
 
@@ -2160,6 +2713,9 @@ export class DshAdapter {
           apiKey,
           body: buildBody(true),
           timeoutMs: reqTimeout,
+          firstTokenTimeoutMs: reqFirstTokenTimeout,
+          totalTimeoutMs: reqTotalTimeout,
+          signal,
           onDelta,
         })
       : await this._rawHttpRequest('POST', endpoint, {
@@ -2167,6 +2723,8 @@ export class DshAdapter {
           apiKey,
           body: buildBody(false),
           timeoutMs: reqTimeout,
+          totalTimeoutMs: reqTotalTimeout,
+          signal,
         });
 
     if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -2182,7 +2740,8 @@ export class DshAdapter {
 
     if (res.streamed) {
       const content = String(res.content || '').trim();
-      if (!content) {
+      const toolCalls = this._normalizeGatewayToolCalls(res.toolCalls);
+      if (!content && toolCalls.length === 0) {
         throw createHttpError(502, '模型网关返回了空的回复内容，请检查上游模型配置');
       }
       const actualModel = String(res.model || requestedModel).trim() || requestedModel;
@@ -2194,8 +2753,9 @@ export class DshAdapter {
         promptTokens + completionTokens;
       return {
         content,
+        toolCalls,
         model: actualModel,
-        finishReason: String(res.finishReason || 'stop'),
+        finishReason: String(res.finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop')),
         latencyMs: res.latencyMs,
         usage: rawUsage
           ? {
@@ -2226,7 +2786,8 @@ export class DshAdapter {
         .join('')
         .trim();
     }
-    if (!content) {
+    const toolCalls = this._normalizeGatewayToolCalls(choice?.message?.tool_calls ?? res.toolCalls);
+    if (!content && toolCalls.length === 0) {
       throw createHttpError(502, '模型网关返回了空的回复内容，请检查上游模型配置');
     }
 
@@ -2240,8 +2801,9 @@ export class DshAdapter {
 
     return {
       content,
+      toolCalls,
       model: actualModel,
-      finishReason: String(choice?.finish_reason || 'stop'),
+      finishReason: String(choice?.finish_reason || (toolCalls.length > 0 ? 'tool_calls' : 'stop')),
       latencyMs: res.latencyMs,
       usage: rawUsage
         ? {
@@ -2480,78 +3042,101 @@ export class DshAdapter {
       timeoutMs: parseIntClamped(override?.timeoutMs, 8000, 1000, 30000),
     };
 
-    try {
-      let res = await this._rawHttpRequest('GET', `${gwUrl}/model/info`, reqOpts);
-      if (res.statusCode === 404) {
-        res = await this._rawHttpRequest('GET', `${gwUrl}/v1/model/info`, reqOpts);
+    const dedupKey = !override ? `${gwUrl}|${keyHash}|${forceRefresh ? 'force' : 'normal'}` : '';
+    if (dedupKey) {
+      const existing =
+        this._inFlightGatewayModels.get(dedupKey) ||
+        (!forceRefresh ? this._inFlightGatewayModels.get(`${gwUrl}|${keyHash}|force`) : null);
+      if (existing) {
+        return existing;
       }
+    }
 
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        const rawList = Array.isArray(res.json?.data)
-          ? res.json.data
-          : Array.isArray(res.json)
-            ? res.json
-            : [];
-        const models = rawList
-          .map((item) => this._normalizeGatewayModelEntry(item))
-          .filter(Boolean);
-        const activeIds = [];
-        for (const m of models) {
-          if (m.blocked) continue;
-          if (m.modelName) activeIds.push(m.modelName);
-          if (m.providerModel) activeIds.push(m.providerModel);
+    const executeFetch = async () => {
+      try {
+        let res = await this._rawHttpRequest('GET', `${gwUrl}/model/info`, reqOpts);
+        if (res.statusCode === 404) {
+          res = await this._rawHttpRequest('GET', `${gwUrl}/v1/model/info`, reqOpts);
         }
-        this._gatewayModelsCache = {
-          at: now,
-          ids: [...new Set(activeIds)],
-          url: gwUrl,
-        };
-        const result = {
-          ok: true,
-          synced: true,
+
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          const rawList = Array.isArray(res.json?.data)
+            ? res.json.data
+            : Array.isArray(res.json)
+              ? res.json
+              : [];
+          const models = rawList
+            .map((item) => this._normalizeGatewayModelEntry(item))
+            .filter(Boolean);
+          const activeIds = [];
+          for (const m of models) {
+            if (m.blocked) continue;
+            if (m.modelName) activeIds.push(m.modelName);
+            if (m.providerModel) activeIds.push(m.providerModel);
+          }
+          this._gatewayModelsCache = {
+            at: now,
+            ids: [...new Set(activeIds)],
+            url: gwUrl,
+          };
+          const result = {
+            ok: true,
+            synced: true,
+            configured: true,
+            url: gwUrl,
+            models,
+            error: '',
+            fetchedAt: new Date(now).toISOString(),
+          };
+          this._gatewayModelsInfoCache = { at: now, url: gwUrl, keyHash, data: result };
+          return result;
+        }
+
+        const errMsg =
+          res.statusCode === 401 || res.statusCode === 403
+            ? '模型网关鉴权失败，请检查 LiteLLM Master Key 是否正确'
+            : this._extractGatewayError(res, `模型网关返回 HTTP ${res.statusCode}`);
+        return {
+          ok: false,
+          synced: false,
           configured: true,
           url: gwUrl,
-          models,
-          error: '',
+          statusCode: res.statusCode,
+          models: [],
+          error: errMsg,
           fetchedAt: new Date(now).toISOString(),
         };
-        this._gatewayModelsInfoCache = { at: now, url: gwUrl, keyHash, data: result };
-        return result;
-      }
-
-      const errMsg =
-        res.statusCode === 401 || res.statusCode === 403
-          ? '模型网关鉴权失败，请检查 LiteLLM Master Key 是否正确'
-          : this._extractGatewayError(res, `模型网关返回 HTTP ${res.statusCode}`);
-      return {
-        ok: false,
-        synced: false,
-        configured: true,
-        url: gwUrl,
-        statusCode: res.statusCode,
-        models: [],
-        error: errMsg,
-        fetchedAt: new Date(now).toISOString(),
-      };
-    } catch (err) {
-      const statusCode = Number(err?.statusCode) === 504 ? 504 : 502;
-      const errMsg =
-        statusCode === 504
-          ? err.message
-          : String(err?.message || '').startsWith('无法连接模型网关')
+      } catch (err) {
+        const statusCode = Number(err?.statusCode) === 504 ? 504 : 502;
+        const errMsg =
+          statusCode === 504
             ? err.message
-            : `无法连接模型网关：${err?.message || 'network error'}`;
-      return {
-        ok: false,
-        synced: false,
-        configured: true,
-        url: gwUrl,
-        statusCode,
-        models: [],
-        error: errMsg,
-        fetchedAt: new Date(now).toISOString(),
-      };
+            : String(err?.message || '').startsWith('无法连接模型网关')
+              ? err.message
+              : `无法连接模型网关：${err?.message || 'network error'}`;
+        return {
+          ok: false,
+          synced: false,
+          configured: true,
+          url: gwUrl,
+          statusCode,
+          models: [],
+          error: errMsg,
+          fetchedAt: new Date(now).toISOString(),
+        };
+      }
+    };
+
+    if (!dedupKey) {
+      return executeFetch();
     }
+    const promise = executeFetch().finally(() => {
+      if (this._inFlightGatewayModels.get(dedupKey) === promise) {
+        this._inFlightGatewayModels.delete(dedupKey);
+      }
+    });
+    this._inFlightGatewayModels.set(dedupKey, promise);
+    return promise;
   }
 
   async addGatewayModel(payload = {}, opts = {}) {
@@ -2835,111 +3420,210 @@ export class DshAdapter {
       return null;
     }
     if (!host || !cfg.apiToken) return null;
-    try {
-      const res = await this._rawHttpGet(`http://${host}:4429/v1/quota/summary`, {
-        tlsInsecure: true,
-        apiKey: cfg.apiToken,
-        timeoutMs: 3000,
-      });
-      if (res.statusCode >= 200 && res.statusCode < 300 && res.json && res.json.ok) {
-        this._host12QuotaCache = { at: nowMs, data: res.json };
-        return res.json;
+
+    const dedupKey = !override ? `${host}|${force ? 'force' : 'normal'}` : '';
+    if (dedupKey) {
+      const existing =
+        this._inFlightHost12Quota.get(dedupKey) ||
+        (!force ? this._inFlightHost12Quota.get(`${host}|force`) : null);
+      if (existing) {
+        return existing;
       }
-    } catch {
-      // Optional 12-host quota bridge
     }
-    return this._host12QuotaCache.data || null;
+
+    const executeSummary = async () => {
+      try {
+        const res = await this._rawHttpGet(`http://${host}:4429/v1/quota/summary`, {
+          tlsInsecure: true,
+          apiKey: cfg.apiToken,
+          timeoutMs: 3000,
+        });
+        if (res.statusCode >= 200 && res.statusCode < 300 && res.json && res.json.ok) {
+          this._host12QuotaCache = { at: nowMs, data: res.json };
+          return res.json;
+        }
+      } catch {
+        // Optional 12-host quota bridge
+      }
+      return this._host12QuotaCache.data || null;
+    };
+
+    if (!dedupKey) {
+      return executeSummary();
+    }
+    const promise = executeSummary().finally(() => {
+      if (this._inFlightHost12Quota.get(dedupKey) === promise) {
+        this._inFlightHost12Quota.delete(dedupKey);
+      }
+    });
+    this._inFlightHost12Quota.set(dedupKey, promise);
+    return promise;
+  }
+
+  _normalizeHost12GeminiQuota(summary, nowMs) {
+    const g = summary?.google;
+    const gData = g?.data;
+    if (!gData || !Array.isArray(gData.groups) || gData.groups.length === 0) {
+      return null;
+    }
+    const toWindow = (w) => {
+      if (!w || typeof w !== 'object') return null;
+      let remain = null;
+      if (w.remaining_pct !== undefined && w.remaining_pct !== null) {
+        remain = Number(w.remaining_pct);
+      } else if (w.remaining_fraction !== undefined && w.remaining_fraction !== null) {
+        remain = Number(w.remaining_fraction) * 100;
+      }
+      if (remain === null || !Number.isFinite(remain)) return null;
+      remain = Math.round(Math.max(0, Math.min(100, remain)) * 100) / 100;
+      const used = Math.round((100 - remain) * 100) / 100;
+      const rawResetIso = String(w.reset_time || w.reset_at || w.resetAt || '').trim();
+      const resetMs = rawResetIso ? Date.parse(rawResetIso) : NaN;
+      const hasValidReset = Number.isFinite(resetMs) && resetMs > 0;
+      const resetAt = hasValidReset ? new Date(resetMs).toISOString() : '';
+      const resetInSec = hasValidReset ? Math.max(0, Math.round((resetMs - nowMs) / 1000)) : null;
+      const resetLabel = hasValidReset
+        ? resetInSec > 60
+          ? formatResetCountdownLabel({ resetSeconds: resetInSec })
+          : '已到重置时间'
+        : w.refresh
+          ? `${w.refresh} 后刷新`
+          : '正常周期';
+      return {
+        remainingPct: remain,
+        usedPct: used,
+        remainingPercent: remain,
+        usedPercent: used,
+        resetAt,
+        resetAtUtc: resetAt,
+        resetInSeconds: resetInSec,
+        resetLabel,
+        resetText: resetLabel,
+      };
+    };
+
+    const normalizedGroups = gData.groups
+      .map((grp) => {
+        if (!grp || typeof grp !== 'object') return null;
+        let g5h = toWindow(grp.five_hour);
+        let gWk = toWindow(grp.weekly);
+        if ((!g5h || !gWk) && Array.isArray(grp.buckets)) {
+          for (const b of grp.buckets) {
+            const wk = String(b?.window || '').toLowerCase();
+            if (!g5h && (wk === '5h' || wk === 'five_hour')) g5h = toWindow(b);
+            if (!gWk && (wk === 'weekly' || wk === '7d')) gWk = toWindow(b);
+          }
+        }
+        if (!g5h && !gWk) return null;
+        return {
+          name: String(grp.name || 'Antigravity').trim(),
+          fiveHour: g5h,
+          weekly: gWk,
+        };
+      })
+      .filter(Boolean);
+
+    if (normalizedGroups.length === 0) {
+      return null;
+    }
+
+    const geminiGrp = normalizedGroups.find((x) => /gemini/i.test(x.name)) || normalizedGroups[0];
+    return {
+      status: 'ready',
+      stale: g.status === 'stale',
+      source: gData.source || 'host12-quota',
+      planTier: g.status === 'stale' ? 'Antigravity（缓存快照）' : 'Antigravity',
+      fiveHour: geminiGrp.fiveHour,
+      weekly: geminiGrp.weekly,
+      groups: normalizedGroups,
+      fetchedAt: String(g.as_of || gData.observed_at || summary.updated || new Date(nowMs).toISOString()),
+      reason: g.status === 'stale' ? '来自 12 号机最近一次成功采集的额度快照' : '',
+      cached: false,
+      cooldownBlocked: false,
+      cooldownRemainingSec: 0,
+    };
   }
 
   async fetchGeminiOfficialQuota(opts = {}) {
-    const localRes = await fetchGeminiOfficialQuota({
-      ...opts,
-      state: this._geminiQuotaState,
-    });
-    if (localRes?.status === 'ready' || typeof opts.execFn === 'function') {
-      return localRes;
+    if (typeof opts.execFn === 'function') {
+      return fetchGeminiOfficialQuota({
+        ...opts,
+        state: this._geminiQuotaState,
+      });
     }
-    const summary = await this.fetchHost12QuotaSummary({ force: Boolean(opts.force) });
-    const g = summary?.google;
-    const gData = g?.data;
-    if (gData && Array.isArray(gData.groups) && gData.groups.length > 0) {
-      const nowMs = Date.now();
-      const toWindow = (w) => {
-        if (!w || typeof w !== 'object') return null;
-        let remain = null;
-        if (w.remaining_pct !== undefined && w.remaining_pct !== null) {
-          remain = Number(w.remaining_pct);
-        } else if (w.remaining_fraction !== undefined && w.remaining_fraction !== null) {
-          remain = Number(w.remaining_fraction) * 100;
-        }
-        if (remain === null || !Number.isFinite(remain)) return null;
-        remain = Math.round(Math.max(0, Math.min(100, remain)) * 100) / 100;
-        const used = Math.round((100 - remain) * 100) / 100;
-        const rawResetIso = String(w.reset_time || w.reset_at || w.resetAt || '').trim();
-        const resetMs = rawResetIso ? Date.parse(rawResetIso) : NaN;
-        const hasValidReset = Number.isFinite(resetMs) && resetMs > 0;
-        const resetAt = hasValidReset ? new Date(resetMs).toISOString() : '';
-        const resetInSec = hasValidReset ? Math.max(0, Math.round((resetMs - nowMs) / 1000)) : null;
-        const resetLabel = hasValidReset
-          ? resetInSec > 60
-            ? formatResetCountdownLabel(resetInSec)
-            : '已到重置时间'
-          : w.refresh
-            ? `${w.refresh} 后刷新`
-            : '正常周期';
-        return {
-          remainingPct: remain,
-          usedPct: used,
-          remainingPercent: remain,
-          usedPercent: used,
-          resetAt,
-          resetAtUtc: resetAt,
-          resetInSeconds: resetInSec,
-          resetLabel,
-          resetText: resetLabel,
-        };
+
+    const force = Boolean(opts.force);
+    const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+    const state = this._geminiQuotaState;
+    const cooldownElapsed = state.lastManualAt > 0 ? nowMs - state.lastManualAt : GEMINI_QUOTA_COOLDOWN_MS;
+    const cooldownRemainingSec =
+      state.lastManualAt > 0 && cooldownElapsed < GEMINI_QUOTA_COOLDOWN_MS
+        ? Math.max(1, Math.ceil((GEMINI_QUOTA_COOLDOWN_MS - cooldownElapsed) / 1000))
+        : 0;
+
+    if (force && cooldownRemainingSec > 0) {
+      const base = state.cache || {
+        status: 'unavailable',
+        source: 'host12-quota',
+        planTier: '',
+        fiveHour: null,
+        weekly: null,
+        fetchedAt: '',
+        reason: '暂无已缓存的官方额度数据',
       };
+      return {
+        ...base,
+        cached: true,
+        cooldownBlocked: true,
+        cooldownRemainingSec,
+        reason: `防风控冷却中，请 ${cooldownRemainingSec} 秒后再试`,
+      };
+    }
 
-      const normalizedGroups = gData.groups
-        .map((grp) => {
-          if (!grp || typeof grp !== 'object') return null;
-          let g5h = toWindow(grp.five_hour);
-          let gWk = toWindow(grp.weekly);
-          if ((!g5h || !gWk) && Array.isArray(grp.buckets)) {
-            for (const b of grp.buckets) {
-              const wk = String(b?.window || '').toLowerCase();
-              if (!g5h && (wk === '5h' || wk === 'five_hour')) g5h = toWindow(b);
-              if (!gWk && (wk === 'weekly' || wk === '7d')) gWk = toWindow(b);
-            }
-          }
-          if (!g5h && !gWk) return null;
-          return {
-            name: String(grp.name || 'Antigravity').trim(),
-            fiveHour: g5h,
-            weekly: gWk,
-          };
-        })
-        .filter(Boolean);
-
-      if (normalizedGroups.length > 0) {
-        const geminiGrp = normalizedGroups.find((x) => /gemini/i.test(x.name)) || normalizedGroups[0];
+    if (!force && state.cache) {
+      const isAgyCache = state.cache.source === 'agy-cli';
+      const ttl =
+        state.cache.status === 'ready'
+          ? isAgyCache
+            ? GEMINI_QUOTA_CACHE_TTL_MS
+            : 60_000
+          : GEMINI_QUOTA_UNAVAILABLE_TTL_MS;
+      const hasFreshHost12Upgrade =
+        state.cache.status !== 'ready' &&
+        Array.isArray(this._host12QuotaCache?.data?.google?.data?.groups) &&
+        this._host12QuotaCache.data.google.data.groups.length > 0;
+      if (!hasFreshHost12Upgrade && nowMs - state.cachedAt < ttl) {
         return {
-          status: 'ready',
-          stale: g.status === 'stale',
-          source: gData.source || 'host12-quota',
-          planTier: g.status === 'stale' ? 'Antigravity（缓存快照）' : 'Antigravity',
-          fiveHour: geminiGrp.fiveHour,
-          weekly: geminiGrp.weekly,
-          groups: normalizedGroups,
-          fetchedAt: String(g.as_of || gData.observed_at || summary.updated || new Date().toISOString()),
-          reason: g.status === 'stale' ? '来自 12 号机最近一次成功采集的额度快照' : '',
-          cached: false,
+          ...state.cache,
+          cached: true,
           cooldownBlocked: false,
-          cooldownRemainingSec: 0,
+          cooldownRemainingSec,
         };
       }
     }
-    return localRes;
+
+    // Prefer fast Host-12 HTTP quota bridge first before spawning local agy CLI
+    const summary = await this.fetchHost12QuotaSummary({
+      force,
+      nowMs,
+      override: opts.override || null,
+    });
+    const host12Quota = this._normalizeHost12GeminiQuota(summary, nowMs);
+    if (host12Quota) {
+      if (force) {
+        state.lastManualAt = nowMs;
+      }
+      state.cache = host12Quota;
+      state.cachedAt = nowMs;
+      return host12Quota;
+    }
+
+    // Fallback to local agy CLI only when Host-12 quota bridge is unavailable or lacks Gemini data
+    return fetchGeminiOfficialQuota({
+      ...opts,
+      nowMs,
+      state,
+    });
   }
 
   async fetchGptQuota({ force = false, nowMs = Date.now(), override = null } = {}) {
@@ -3081,7 +3765,7 @@ export class DshAdapter {
 
     const scheduledModel = spec.scheduled_model || spec.scheduledModel;
     if (scheduledModel) {
-      // Strict DSH schedule_model.validate_spec contract: ONLY { prompt, scheduled_model, ttl }
+      // DSH schedule_model.validate_spec accepts { prompt, role, scheduled_model, ttl }
       const modelId =
         typeof scheduledModel === 'string'
           ? scheduledModel.trim()
@@ -3104,6 +3788,9 @@ export class DshAdapter {
         },
         ttl: parseIntClamped(spec.ttl, 900, 1, 86400),
       };
+      if (spec.role !== undefined && spec.role !== null && String(spec.role).trim() !== '') {
+        payload.role = sanitizeRoleId(spec.role);
+      }
       return this._request('POST', '/v1/tasks', {
         body: payload,
         idempotencyKey: opts.idempotencyKey || makeIdempotencyKey('task-acp'),
@@ -3197,38 +3884,51 @@ export class DshAdapter {
   }
 
   async fetchModels({ forceRefresh = false } = {}) {
-    let baseList;
-    if (!this.isLiveReady()) {
-      baseList = decoratePlanModels(DEMO_ACP_MODELS);
+    const cfg = this.getEffectiveConfig();
+    const liveReady = this.isLiveReady();
+    const now = Date.now();
+
+    let planModelsPromise;
+    if (!liveReady) {
+      planModelsPromise = Promise.resolve(decoratePlanModels(DEMO_ACP_MODELS));
+    } else if (!forceRefresh && this._planModelsCache.options && now - this._planModelsCache.at < 30_000) {
+      planModelsPromise = Promise.resolve(this._planModelsCache.options);
     } else {
-      const now = Date.now();
-      if (!forceRefresh && this._planModelsCache.options && now - this._planModelsCache.at < 30_000) {
-        baseList = this._planModelsCache.options;
-      } else {
-        try {
-          const raw = await this.listPlanModels();
+      planModelsPromise = this.listPlanModels({ forceRefresh })
+        .then((raw) => {
           const decorated = decoratePlanModels(raw);
-          this._planModelsCache = { at: now, options: decorated };
-          baseList = decorated;
-        } catch {
-          baseList = this._planModelsCache.options || [];
-        }
-      }
+          this._planModelsCache = { at: Date.now(), options: decorated };
+          return decorated;
+        })
+        .catch(() => this._planModelsCache.options || []);
     }
 
-    const cfg = this.getEffectiveConfig();
-    if (!cfg.modelGatewayKey) {
-      return baseList;
-    }
-    try {
-      const gw = await this.listGatewayModels({ forceRefresh });
-      if (gw.synced && Array.isArray(gw.models)) {
-        return this._mergeGatewayModelsIntoCatalog(baseList, gw.models);
-      }
-    } catch {
-      // Keep base catalog when gateway is temporarily unreachable
-    }
-    return baseList;
+    const gatewayModelsPromise = cfg.modelGatewayKey
+      ? this.listGatewayModels({ forceRefresh }).catch(() => null)
+      : Promise.resolve(null);
+
+    const [baseList, gw] = await Promise.all([planModelsPromise, gatewayModelsPromise]);
+
+    const resolvedGatewayModels = gw && Array.isArray(gw.models) ? gw.models : [];
+    const result =
+      gw && gw.synced && Array.isArray(gw.models)
+        ? this._mergeGatewayModelsIntoCatalog(baseList, gw.models)
+        : [...baseList];
+
+    Object.defineProperty(result, 'gatewayModels', {
+      value: resolvedGatewayModels,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(result, 'gatewayInfo', {
+      value: gw || null,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+
+    return result;
   }
 
   async resolveAcpModel({
@@ -3361,7 +4061,30 @@ export class DshAdapter {
 
   // --- High-level Role Aggregation & Connectivity Probe ---
 
-  async fetchRoles({ includeRemote = true } = {}) {
+  async fetchRoles({ includeRemote = true, forceRefresh = false } = {}) {
+    if (!includeRemote) {
+      return this._fetchRolesUncached({ includeRemote: false, forceRefresh });
+    }
+    const cfg = this.getEffectiveConfig();
+    const force = Boolean(forceRefresh);
+    const forceKey = `${cfg.url}|remote|force`;
+    const dedupKey = `${cfg.url}|remote|${force ? 'force' : 'normal'}`;
+    const existing =
+      this._inFlightRoles.get(dedupKey) ||
+      (!force ? this._inFlightRoles.get(forceKey) : null);
+    if (existing) {
+      return existing;
+    }
+    const promise = this._fetchRolesUncached({ includeRemote: true, forceRefresh: force }).finally(() => {
+      if (this._inFlightRoles.get(dedupKey) === promise) {
+        this._inFlightRoles.delete(dedupKey);
+      }
+    });
+    this._inFlightRoles.set(dedupKey, promise);
+    return promise;
+  }
+
+  async _fetchRolesUncached({ includeRemote = true, forceRefresh = false } = {}) {
     const mergedMap = new Map();
 
     // 1. Seed all builtin DSH roles
@@ -3370,6 +4093,7 @@ export class DshAdapter {
         ...role,
         keywords: [...role.keywords],
         thoughtLevel: 'auto',
+        allowSelfEscalation: false,
         source: 'builtin',
       });
     }
@@ -3377,7 +4101,7 @@ export class DshAdapter {
     // 2. Overlay remote DSH profiles if live ready
     if (includeRemote && this.isLiveReady()) {
       try {
-        const remote = await this.listProfiles({});
+        const remote = await this.listProfiles({}, forceRefresh ? { forceRefresh: true } : {});
         const list = Array.isArray(remote) ? remote : Array.isArray(remote?.items) ? remote.items : [];
         for (const item of list) {
           if (!item || typeof item !== 'object' || !item.id || item.removed) continue;
@@ -3406,6 +4130,7 @@ export class DshAdapter {
               keywords: [],
               defaultModel: DEFAULT_ACP_MODEL,
               autoModel: true,
+              allowSelfEscalation: false,
               thoughtLevel: 'auto',
               enabled: true,
               source: 'dsh',
@@ -3438,6 +4163,7 @@ export class DshAdapter {
             pref.autoModel !== null && pref.autoModel !== undefined
               ? pref.autoModel
               : !pref.defaultModel || pref.defaultModel === existing.defaultModel,
+          allowSelfEscalation: Boolean(pref.allowSelfEscalation),
           thoughtLevel: normalizeRoleThoughtLevel(pref.thoughtLevel ?? existing.thoughtLevel),
           enabled: pref.enabled,
         });
@@ -3459,6 +4185,7 @@ export class DshAdapter {
             pref.autoModel !== null && pref.autoModel !== undefined
               ? pref.autoModel
               : !pref.defaultModel,
+          allowSelfEscalation: Boolean(pref.allowSelfEscalation),
           thoughtLevel: normalizeRoleThoughtLevel(pref.thoughtLevel),
           enabled: pref.enabled,
           source: 'local',
@@ -3487,6 +4214,7 @@ export class DshAdapter {
         defaultModel: r.defaultModel || DEFAULT_ACP_MODEL,
         model: r.defaultModel || DEFAULT_ACP_MODEL,
         autoModel: r.autoModel !== false,
+        allowSelfEscalation: Boolean(r.allowSelfEscalation),
         skills: boundSkills,
       };
     });

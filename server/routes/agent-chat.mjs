@@ -4,7 +4,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { generateId } from '../db.mjs';
 import {
+  ASSISTANT_INBOX_ROOM_ID,
   buildProactivePromptContext,
+  ensureAssistantInboxRoom,
   isSensitiveNote,
   scheduleChatMemoryExtraction,
 } from '../lib/proactive-assistant.mjs';
@@ -80,6 +82,7 @@ import {
   GEN_UI_SYSTEM_PROMPT,
   buildDemoGenUiBlocks,
   extractGenUiFromText,
+  hasDeliveredClientAction,
   panelCardsToGenUiBlocks,
   sanitizeGenUiBlocks,
 } from '../lib/gen-ui.mjs';
@@ -97,12 +100,19 @@ import {
   buildRoutingStatusSnapshot,
   clampEffortToModel,
   defaultCircuitBreaker,
+  detectNaturalEscalationIntent,
   getModelCapability,
+  getModelTierRank,
   normalizeRoutingPreset,
   parseInlineRoutingDirective,
+  resolveEscalationTarget,
   routeModelRequest,
 } from '../lib/model-router.mjs';
 import { isRoleAllowedForHomenetMcp } from './mcp.mjs';
+import {
+  SESSION_TOOL_OPENAI_DEFS,
+  executeSessionTool,
+} from '../lib/session-tools.mjs';
 
 function isRoleAllowedForHubData(db, roleId) {
   if (!db) return true;
@@ -136,7 +146,7 @@ const KURO_HUB_SYSTEM_MANIFEST =
   '[Kuro Hub 系统架构自述] Kuro Hub 是用户的实时家庭网络中枢控制平面（Node.js + SQLite），统一接入 Proxmox VE (PVE)、Headscale Mesh 与 Split DNS、OpenLucky 反向代理 / SSL / WAF、Service Gateway 局域网免密门户、VPS 节点与 Clash/Mihomo 订阅、Homepage 导航门户、安全异常日志、个人随手记/往来账，以及 12 号机 DSH 与 LiteLLM 模型网关。';
 
 const GEN_UI_TRIGGER_RE =
-  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu)/i;
+  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu|vnc|novnc|控制台|终端|terminal|虚拟机|vmid|lxc|容器|关机|重启|开机|复位|跳转)/i;
 
 const CAPABILITY_INQUIRY_RE =
   /^(?:你|小黑|群管家|系统|这里|助手)?(?:可以|能不能|能否|支持|会|是否可以|是否支持|可不可以|怎么|如何).{0,56}(?:吗|么|呢|？|\?)?$/i;
@@ -424,6 +434,97 @@ let liveDshSyncTimer = null;
 let liveDshSyncRunning = false;
 let liveDshSyncContext = null;
 
+// Incremental DSH task event cache & per-room live-sync dedupe/coalescing guards
+const LIVE_TASK_EVENT_CACHE_MAX = 200;
+const ROOM_LIVE_SYNC_COALESCE_MS = 650;
+const ROOM_LIVE_SYNC_TRACK_MAX = 500;
+const liveTaskEventCache = new Map();
+const inFlightRoomLiveSync = new Map();
+const lastRoomLiveSyncAt = new Map();
+
+function getDshEventSeq(ev) {
+  if (!ev || typeof ev !== 'object') return null;
+  const raw = ev.seq ?? ev.index ?? ev.id;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  return Number.isSafeInteger(num) && num >= 0 ? num : null;
+}
+
+function setLiveTaskEventCache(tid, entry) {
+  if (!tid) return;
+  if (liveTaskEventCache.has(tid)) {
+    liveTaskEventCache.delete(tid);
+  }
+  liveTaskEventCache.set(tid, entry);
+  while (liveTaskEventCache.size > LIVE_TASK_EVENT_CACHE_MAX) {
+    const oldestKey = liveTaskEventCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    liveTaskEventCache.delete(oldestKey);
+  }
+}
+
+function setLastRoomLiveSync(roomId, entry) {
+  if (!roomId) return;
+  if (lastRoomLiveSyncAt.has(roomId)) {
+    lastRoomLiveSyncAt.delete(roomId);
+  }
+  lastRoomLiveSyncAt.set(roomId, entry);
+  while (lastRoomLiveSyncAt.size > ROOM_LIVE_SYNC_TRACK_MAX) {
+    const oldestKey = lastRoomLiveSyncAt.keys().next().value;
+    if (oldestKey === undefined) break;
+    lastRoomLiveSyncAt.delete(oldestKey);
+  }
+}
+
+function mergeDshTaskEvents(cached, deltaEvents, queriedAfter = 0) {
+  const prevRaw = Array.isArray(cached?.rawEvents) ? cached.rawEvents : [];
+  let nextLastSeq = Number.isSafeInteger(cached?.lastSeq) && cached.lastSeq >= 0 ? cached.lastSeq : 0;
+  if (!Array.isArray(deltaEvents) || deltaEvents.length === 0) {
+    return { lastSeq: nextLastSeq, rawEvents: prevRaw, hasDelta: false };
+  }
+
+  const deltaHasNumericSeq = deltaEvents.some((ev) => getDshEventSeq(ev) !== null);
+  if (queriedAfter === 0 && !deltaHasNumericSeq) {
+    return { lastSeq: 0, rawEvents: [...deltaEvents], hasDelta: true };
+  }
+
+  const merged = [...prevRaw];
+  const seqToIdx = new Map();
+  const nonSeqKeys = new Set();
+  for (let i = 0; i < merged.length; i++) {
+    const ev = merged[i];
+    const seq = getDshEventSeq(ev);
+    if (seq !== null) {
+      seqToIdx.set(seq, i);
+      if (seq > nextLastSeq) nextLastSeq = seq;
+    } else if (ev && typeof ev === 'object') {
+      nonSeqKeys.add(ev.id ? `id:${ev.id}` : `${ev.at ?? ''}|${ev.status ?? ''}|${ev.detail ?? ''}`);
+    }
+  }
+
+  for (const ev of deltaEvents) {
+    if (!ev || typeof ev !== 'object') continue;
+    const seq = getDshEventSeq(ev);
+    if (seq !== null) {
+      if (seqToIdx.has(seq)) {
+        merged[seqToIdx.get(seq)] = ev;
+      } else {
+        seqToIdx.set(seq, merged.length);
+        merged.push(ev);
+      }
+      if (seq > nextLastSeq) nextLastSeq = seq;
+    } else {
+      const key = ev.id ? `id:${ev.id}` : `${ev.at ?? ''}|${ev.status ?? ''}|${ev.detail ?? ''}`;
+      if (!nonSeqKeys.has(key)) {
+        nonSeqKeys.add(key);
+        merged.push(ev);
+      }
+    }
+  }
+
+  return { lastSeq: nextLastSeq, rawEvents: merged, hasDelta: true };
+}
+
 function stopLiveDshSyncPump() {
   if (liveDshSyncTimer) {
     clearInterval(liveDshSyncTimer);
@@ -570,6 +671,224 @@ function createDeltaEmitter({ roomId, messageId, minIntervalMs = 90 }) {
   };
 }
 
+export const MODEL_ESCALATE_OPEN_TAG = '[[MODEL_ESCALATE]]';
+export const MODEL_ESCALATE_CLOSE_TAG = '[[/MODEL_ESCALATE]]';
+
+const MODEL_SELF_ESCALATION_PROTOCOL_PROMPT = [
+  '[模型能力自知与动态升级交接协议]',
+  '1. 对于常规问答、明确编码、信息整理或你能够稳定高质量完成的问题，请直接自信作答，不要触发升级。',
+  '2. 仅当你思考后确认当前任务涉及深度系统架构权衡、跨模块复杂排障、严格推导或超出当前模型可靠能力边界的高难推理时，不要勉强给出肤浅答案——请只在回复最开头输出以下精确标记并立即停止输出任何其他文字：',
+  '[[MODEL_ESCALATE]]{"targetTier":"L4","reason":"<15-40字简洁中文原因>","summary":"<可选：已梳理的关键线索或约束，≤150字>"}[[/MODEL_ESCALATE]]',
+  '（若需要最高阶攻坚档位可将 targetTier 设为 "L5"；正常作答时严禁输出或提及 [[MODEL_ESCALATE]] 标记。）',
+].join('\n');
+
+const ESCALATE_BLOCK_RE = /\[\[\s*MODEL_ESCALATE\s*\]\]([\s\S]*?)\[\[\s*\/\s*MODEL_ESCALATE\s*\]\]/i;
+const ESCALATE_OPEN_FALLBACK_RE = /^\s*\[\[\s*MODEL_ESCALATE\s*\]\]([\s\S]*)$/i;
+const ESCALATE_STRAY_TAG_RE = /\[\[\s*\/?\s*MODEL_ESCALATE\s*\]\]/gi;
+
+function parseEscalationPayloadFields(rawPayload = '') {
+  const trimmed = String(rawPayload || '').trim();
+  if (!trimmed) {
+    return { targetTier: 'L4', reason: '', summary: '' };
+  }
+  const tryParseJson = (str) => {
+    try {
+      const obj = JSON.parse(str);
+      return obj && typeof obj === 'object' ? obj : null;
+    } catch {
+      return null;
+    }
+  };
+  let parsed = tryParseJson(trimmed);
+  if (!parsed) {
+    const startBrace = trimmed.indexOf('{');
+    const endBrace = trimmed.lastIndexOf('}');
+    if (startBrace >= 0 && endBrace > startBrace) {
+      const candidate = trimmed.slice(startBrace, endBrace + 1);
+      parsed =
+        tryParseJson(candidate) ||
+        tryParseJson(candidate.replace(/,\s*}/g, '}').replace(/'([^']*)'/g, '"$1"'));
+    }
+  }
+  if (parsed) {
+    const rawTier = String(parsed.targetTier ?? parsed.target_tier ?? parsed.tier ?? 'L4').trim();
+    const targetTier = /L5|max|顶级|最强/i.test(rawTier) ? 'L5' : 'L4';
+    const reason = String(parsed.reason ?? parsed.rationale ?? '').trim().slice(0, 120);
+    const summary = String(parsed.summary ?? parsed.context ?? parsed.notes ?? '').trim().slice(0, 240);
+    return { targetTier, reason, summary };
+  }
+  // Graceful regex extraction fallback if JSON is malformed
+  const tierMatch = trimmed.match(/targetTier["'\s:=]+(L[45]|max)/i);
+  const reasonMatch = trimmed.match(/reason["'\s:=]+["']([^"'\n]{2,120})/i);
+  const summaryMatch = trimmed.match(/summary["'\s:=]+["']([^"'\n]{2,240})/i);
+  const targetTier = tierMatch && /L5|max/i.test(tierMatch[1]) ? 'L5' : 'L4';
+  const fallbackReason = reasonMatch
+    ? reasonMatch[1].trim()
+    : trimmed.replace(/[{}"']/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return {
+    targetTier,
+    reason: fallbackReason,
+    summary: summaryMatch ? summaryMatch[1].trim().slice(0, 240) : '',
+  };
+}
+
+export function stripModelEscalationTags(rawText = '') {
+  const text = String(rawText ?? '');
+  if (!text) return '';
+  return text
+    .replace(new RegExp(ESCALATE_BLOCK_RE.source, 'gi'), '')
+    .replace(ESCALATE_STRAY_TAG_RE, '')
+    .trim();
+}
+
+export function parseModelEscalationDirective(rawText = '') {
+  const raw = String(rawText ?? '');
+  const trimmedStart = raw.trimStart();
+  if (!trimmedStart.toUpperCase().startsWith('[[MODEL_ESCALATE')) {
+    return {
+      detected: false,
+      targetTier: '',
+      reason: '',
+      summary: '',
+      strippedContent: raw,
+    };
+  }
+  const closedMatch = raw.match(ESCALATE_BLOCK_RE);
+  if (closedMatch) {
+    const fields = parseEscalationPayloadFields(closedMatch[1] || '');
+    return {
+      detected: true,
+      targetTier: fields.targetTier,
+      reason: fields.reason,
+      summary: fields.summary,
+      strippedContent: stripModelEscalationTags(raw),
+    };
+  }
+  const openMatch = raw.match(ESCALATE_OPEN_FALLBACK_RE);
+  if (openMatch) {
+    const fields = parseEscalationPayloadFields(openMatch[1] || '');
+    return {
+      detected: true,
+      targetTier: fields.targetTier,
+      reason: fields.reason,
+      summary: fields.summary,
+      strippedContent: '',
+    };
+  }
+  return {
+    detected: false,
+    targetTier: '',
+    reason: '',
+    summary: '',
+    strippedContent: raw,
+  };
+}
+
+/**
+ * Zero-leak streaming prefix filter for [[MODEL_ESCALATE]]...[[/MODEL_ESCALATE]].
+ * Normal responses flush immediately on the very first non-'[' character (zero latency).
+ * Escalation directives are buffered and completely suppressed across arbitrary chunk boundaries.
+ */
+export function createEscalationPrefixFilter({
+  onContent = null,
+  onReasoning = null,
+  onSentinelDetected = null,
+} = {}) {
+  const SENTINEL_PREFIX = '[[MODEL_ESCALATE';
+  const SENTINEL_FULL = '[[MODEL_ESCALATE]]';
+  let mode = 'buffering'; // 'buffering' | 'passthrough' | 'suppressing'
+  let rawBuffer = '';
+  let emittedLength = 0;
+
+  const emitPassthrough = (deltaText) => {
+    emittedLength = rawBuffer.length;
+    if (typeof onContent === 'function') {
+      onContent(rawBuffer, deltaText);
+    }
+  };
+
+  const pushChunk = (delta = '', { reasoning = '' } = {}) => {
+    if (typeof reasoning === 'string' && reasoning && typeof onReasoning === 'function') {
+      onReasoning(reasoning);
+    }
+    const piece = typeof delta === 'string' ? delta : '';
+    if (!piece) return mode;
+
+    rawBuffer += piece;
+
+    if (mode === 'suppressing') {
+      return mode;
+    }
+    if (mode === 'passthrough') {
+      emitPassthrough(piece);
+      return mode;
+    }
+
+    // mode === 'buffering'
+    const trimmed = rawBuffer.trimStart();
+    if (!trimmed) {
+      if (rawBuffer.length > 32) {
+        mode = 'passthrough';
+        emitPassthrough(rawBuffer);
+      }
+      return mode;
+    }
+
+    if (trimmed[0] !== '[') {
+      mode = 'passthrough';
+      emitPassthrough(rawBuffer);
+      return mode;
+    }
+
+    const upper = trimmed.toUpperCase();
+    const cmpLen = Math.min(upper.length, SENTINEL_FULL.length);
+    if (upper.slice(0, cmpLen) !== SENTINEL_FULL.slice(0, cmpLen)) {
+      mode = 'passthrough';
+      emitPassthrough(rawBuffer);
+      return mode;
+    }
+
+    if (upper.length >= SENTINEL_PREFIX.length) {
+      mode = 'suppressing';
+      if (typeof onSentinelDetected === 'function') {
+        onSentinelDetected();
+      }
+      return mode;
+    }
+
+    return mode;
+  };
+
+  const pushCumulative = (cumulativeContent = '', { reasoning = '' } = {}) => {
+    const next = typeof cumulativeContent === 'string' ? cumulativeContent : '';
+    const delta = next.length >= rawBuffer.length && next.startsWith(rawBuffer)
+      ? next.slice(rawBuffer.length)
+      : next;
+    return pushChunk(delta, { reasoning });
+  };
+
+  const flush = () => {
+    if (mode === 'buffering' && rawBuffer.length > 0) {
+      mode = 'passthrough';
+      emitPassthrough(rawBuffer.slice(emittedLength));
+    }
+    return {
+      mode,
+      content: rawBuffer,
+      suppressed: mode === 'suppressing',
+    };
+  };
+
+  const getState = () => ({
+    mode,
+    bufferLength: rawBuffer.length,
+    suppressed: mode === 'suppressing',
+    hasEmitted: emittedLength > 0,
+  });
+
+  return { pushChunk, pushCumulative, flush, getState };
+}
+
 export function cancelDemoTimer(messageId) {
   activeInProcessStartTimes.delete(messageId);
   const timer = activeDemoTimers.get(messageId);
@@ -644,6 +963,9 @@ export function cleanupAgentChatTimers() {
   }
   activeDemoTimers.clear();
   activeInProcessStartTimes.clear();
+  liveTaskEventCache.clear();
+  inFlightRoomLiveSync.clear();
+  lastRoomLiveSyncAt.clear();
   return acpPool.shutdown();
 }
 
@@ -1085,6 +1407,7 @@ export function ensureAgentChatSchema(db) {
       keywords_json TEXT NOT NULL DEFAULT '[]',
       default_model TEXT NOT NULL DEFAULT '',
       auto_model INTEGER,
+      allow_self_escalation INTEGER NOT NULL DEFAULT 0,
       thought_level TEXT NOT NULL DEFAULT 'auto',
       enabled INTEGER NOT NULL DEFAULT 1,
       is_custom INTEGER NOT NULL DEFAULT 0,
@@ -1112,6 +1435,7 @@ export function ensureAgentChatSchema(db) {
       parent_room_id TEXT NOT NULL DEFAULT '',
       spawned_by_msg_id TEXT NOT NULL DEFAULT '',
       archived INTEGER NOT NULL DEFAULT 0,
+      settled INTEGER NOT NULL DEFAULT 0,
       session_group_id TEXT NOT NULL DEFAULT '',
       subagent_source TEXT NOT NULL DEFAULT '',
       subagent_role_key TEXT NOT NULL DEFAULT '',
@@ -1403,6 +1727,7 @@ export function ensureAgentChatSchema(db) {
     ['parent_room_id', "ALTER TABLE agent_chat_rooms ADD COLUMN parent_room_id TEXT NOT NULL DEFAULT ''"],
     ['spawned_by_msg_id', "ALTER TABLE agent_chat_rooms ADD COLUMN spawned_by_msg_id TEXT NOT NULL DEFAULT ''"],
     ['archived', 'ALTER TABLE agent_chat_rooms ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'],
+    ['settled', 'ALTER TABLE agent_chat_rooms ADD COLUMN settled INTEGER NOT NULL DEFAULT 0'],
     ['session_group_id', "ALTER TABLE agent_chat_rooms ADD COLUMN session_group_id TEXT NOT NULL DEFAULT ''"],
     ['subagent_source', "ALTER TABLE agent_chat_rooms ADD COLUMN subagent_source TEXT NOT NULL DEFAULT ''"],
     ['subagent_role_key', "ALTER TABLE agent_chat_rooms ADD COLUMN subagent_role_key TEXT NOT NULL DEFAULT ''"],
@@ -1443,6 +1768,9 @@ export function ensureAgentChatSchema(db) {
   }
   if (!existingRolePrefCols.has('thought_level')) {
     db.db.exec("ALTER TABLE agent_chat_role_prefs ADD COLUMN thought_level TEXT NOT NULL DEFAULT 'auto'");
+  }
+  if (!existingRolePrefCols.has('allow_self_escalation')) {
+    db.db.exec('ALTER TABLE agent_chat_role_prefs ADD COLUMN allow_self_escalation INTEGER NOT NULL DEFAULT 0');
   }
 
   const ts = nowIso();
@@ -1686,6 +2014,7 @@ function mapRoomRow(row) {
     reuseCount: Number(row.reuse_count || 0),
     modelOverride: row.model_override || '',
     archived: Boolean(row.archived),
+    settled: Boolean(row.settled),
     lastReadAt: row.last_read_at || '',
     ...(row.messageCount !== undefined ? { messageCount: Number(row.messageCount || 0) } : {}),
     ...(row.lastMessagePreview !== undefined ? { lastMessagePreview: String(row.lastMessagePreview || '') } : {}),
@@ -1821,6 +2150,7 @@ function mapMessageRow(row) {
     routingBadge: String(meta?.routingBadge || ''),
     routingMeta: meta?.routingMeta && typeof meta.routingMeta === 'object' ? meta.routingMeta : null,
     modelSwitches: Array.isArray(meta?.modelSwitches) ? meta.modelSwitches : [],
+    modelHandoff: meta?.modelHandoff && typeof meta.modelHandoff === 'object' ? meta.modelHandoff : null,
     elapsedMs: derivedElapsed,
     tokenEst,
     createdAt: row.created_at,
@@ -2527,6 +2857,116 @@ function getActiveSegmentAfterLastDivider(messages = [], explicitDividerId = '')
 
 const RECALL_ARCHIVED_HISTORY_RE =
   /(?:(?:clear|清空|重置)(?:上下文)?(?:之前|前|后)|被(?:我)?(?:clear|清空|压缩|折叠)|折叠(?:起来)?的(?:内容|历史|消息|记录)|压缩(?:掉|前|之前|后)?的(?:内容|历史|消息|记录)|翻(?:一下|一翻|看)?(?:之前|历史|旧)|上一段(?:对话|话题|讨论|聊)|更早(?:之前)?(?:聊|说|讨论|的(?:消息|记录|对话))|之前(?:清空|折叠|压缩|聊过)的(?:内容|什么|方案|记录))/i;
+
+const SESSION_META_INQUIRY_RE =
+  /(?:几个会话|几个对话|多少个?(?:会话|对话)|哪些(?:会话|对话)|会话列表|所有会话|其他会话|归档.*(?:会话|对话)|有哪些频道|几个频道|多少个?频道|子代理列表|几个子代理)/i;
+
+export function buildSessionMetadataAwarenessBlock(db, room, role, userContent = '') {
+  if (!db?.db || !room || !room.id) return '';
+  const kind = String(room.kind || 'channel').trim();
+  const isDetailedInquiry = SESSION_META_INQUIRY_RE.test(String(userContent || ''));
+  const isAssistant = kind === 'assistant' || room.id === ASSISTANT_ROOM_ID;
+  const isDm = kind === 'dm';
+  const isSubagent = kind === 'subagent';
+  if (!isAssistant && !isDm && !isDetailedInquiry) return '';
+
+  try {
+    const roleId = String(role?.id || room.defaultRoleId || room.default_role_id || 'chief').trim();
+    const roleName = isAssistant
+      ? '小黑'
+      : String(role?.name || roleId).trim();
+    const parts = [];
+
+    if (isAssistant || isDm) {
+      const sessionGroupId =
+        String(room.sessionGroupId || room.session_group_id || '').trim() ||
+        (isAssistant ? ASSISTANT_ROOM_ID : `room-dm-${roleId}`);
+      const rows = db.db
+        .prepare(`
+          SELECT
+            r.id,
+            r.name,
+            r.archived,
+            r.pinned,
+            r.updated_at,
+            (SELECT COUNT(*) FROM agent_chat_messages m WHERE m.room_id = r.id AND m.sender_type IN ('user', 'agent')) AS msg_count,
+            (SELECT COUNT(*) FROM agent_chat_messages m WHERE m.room_id = r.id AND m.sender_type = 'agent' AND m.status IN ('running', 'queued')) AS running_count
+          FROM agent_chat_rooms r
+          WHERE r.kind IN ('assistant', 'dm') AND r.session_group_id = ?
+          ORDER BY r.archived ASC, r.pinned DESC, r.updated_at DESC, r.rowid DESC
+        `)
+        .all(sessionGroupId);
+
+      const activeList = rows.filter((r) => !Number(r.archived || 0));
+      const archivedList = rows.filter((r) => Number(r.archived || 0) !== 0);
+      const curRow = rows.find((r) => r.id === room.id);
+      const curTitle = String(curRow?.name || room.name || '新对话').trim();
+      const curArchived = Boolean(curRow ? Number(curRow.archived || 0) : room.archived);
+      const maxActiveShow = isDetailedInquiry ? 12 : 6;
+      const fmtItem = (r) => {
+        const title = String(r.name || '新对话').trim().slice(0, 32);
+        const tags = [];
+        if (r.id === room.id) tags.push('当前');
+        if (Number(r.running_count || 0) > 0) tags.push('运行中');
+        tags.push(`${Number(r.msg_count || 0)}条消息`);
+        return `「${title}」(${tags.join(' · ')})`;
+      };
+
+      const activeSummary = activeList.slice(0, maxActiveShow).map(fmtItem).join('、');
+      const moreActive = activeList.length > maxActiveShow ? ` 等共 ${activeList.length} 个` : '';
+      let line = `[本角色会话实况 · 仅元数据，各会话聊天上下文严格隔离] 当前角色「${roleName}（${roleId}）」共有 ${activeList.length} 个活跃会话、${archivedList.length} 个已归档会话；当前处于会话「${curTitle}」（${curArchived ? '已归档' : '活跃'}）。`;
+      if (activeSummary) {
+        line += `活跃会话：${activeSummary}${moreActive}。`;
+      }
+      if (archivedList.length > 0 && isDetailedInquiry) {
+        const archSummary = archivedList.slice(0, 8).map(fmtItem).join('、');
+        line += `已归档会话：${archSummary}${archivedList.length > 8 ? ` 等共 ${archivedList.length} 个` : ''}。`;
+      }
+      parts.push(line);
+
+      // Child subagents under current session
+      const subRows = db.db
+        .prepare(`
+          SELECT id, name, subagent_state
+          FROM agent_chat_rooms
+          WHERE parent_room_id = ? AND kind = 'subagent' AND archived = 0
+          ORDER BY updated_at DESC
+          LIMIT 8
+        `)
+        .all(room.id);
+      if (subRows.length > 0) {
+        parts.push(
+          `当前会话下挂载 ${subRows.length} 个活跃子代理：${subRows
+            .map((s) => `「${String(s.name || s.id).slice(0, 28)}」(${s.subagent_state || 'idle'})`)
+            .join('、')}。`
+        );
+      }
+    }
+
+    if ((isAssistant || kind === 'channel' || isSubagent) && isDetailedInquiry) {
+      const channelRows = db.db
+        .prepare(`
+          SELECT id, name, origin, archived
+          FROM agent_chat_rooms
+          WHERE kind = 'channel' AND archived = 0
+          ORDER BY pinned DESC, updated_at DESC
+          LIMIT 12
+        `)
+        .all();
+      if (channelRows.length > 0) {
+        parts.push(
+          `[当前活跃 #频道 实况] 共 ${channelRows.length} 个活跃频道：${channelRows
+            .map((c) => `#${String(c.name || c.id).slice(0, 28)}${c.origin === 'assistant_spawn' ? '(派生)' : ''}`)
+            .join('、')}。`
+        );
+      }
+    }
+
+    return parts.join('\n');
+  } catch {
+    return '';
+  }
+}
 
 export function buildArchivedHistoryRecallBlock({
   messages = [],
@@ -3742,7 +4182,7 @@ export function assembleRoomContext({
   if (!skipPageContextForChitchat && shouldInjectGenUiPrompt(currentQuery) && budgetTokens >= 800) {
     const candidateGenUi = truncateToTokens(
       GEN_UI_SYSTEM_PROMPT,
-      Math.max(240, Math.floor(budgetTokens * 0.16))
+      Math.max(520, Math.floor(budgetTokens * 0.16))
     );
     const genUiTok = estimateTokens(candidateGenUi);
     if (usedTokens + genUiTok <= budgetTokens) {
@@ -6682,6 +7122,7 @@ async function dispatchRoleMessagesInRoom({
   textAttachmentBlock = '',
   imageDataUrls = [],
   modelOverride = '',
+  fromSessionTool = false,
   nowMs = Date.now(),
 }) {
   const agentMessages = [];
@@ -6691,20 +7132,46 @@ async function dispatchRoleMessagesInRoom({
   const isDemoMode = demoMode !== undefined ? Boolean(demoMode) : Boolean(dsh?.config?.demoMode);
   const isAssistantRoom = updatedRoom?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
   const isChitchat = isCasualGreetingOrChitchat(content);
+  let modelsResp = null;
   let catalogModels = [];
   try {
-    catalogModels = await dsh.fetchModels({ forceRefresh: false });
+    modelsResp = await dsh.fetchModels({ forceRefresh: false });
+    catalogModels = Array.isArray(modelsResp)
+      ? modelsResp
+      : Array.isArray(modelsResp?.models)
+        ? modelsResp.models
+        : [];
   } catch {
+    modelsResp = null;
     catalogModels = [];
   }
+  const cachedGwModels = typeof dsh.getCachedGatewayModels === 'function' ? dsh.getCachedGatewayModels() : null;
+  const respGatewayModels = Array.isArray(modelsResp?.gatewayModels) ? modelsResp.gatewayModels : null;
+  const derivedCatalogGwModels = catalogModels
+    .filter((m) => m && (m.gatewayManaged || m.gatewaySynced) && (m.id || m.modelName))
+    .map((m) => ({
+      modelName: String(m.modelName || m.id || '').trim(),
+      providerModel: String(m.providerModel || '').trim(),
+      blocked: Boolean(m.blocked || m.available === false),
+    }));
   let cachedGwInfo = null;
-  if (gatewayAvailable && typeof dsh.listGatewayModels === 'function') {
+  if (respGatewayModels && respGatewayModels.length > 0) {
+    cachedGwInfo = { synced: true, models: respGatewayModels };
+  } else if (derivedCatalogGwModels.length > 0) {
+    cachedGwInfo = { synced: true, models: derivedCatalogGwModels };
+  } else if (Array.isArray(cachedGwModels?.ids) && cachedGwModels.ids.length > 0) {
+    cachedGwInfo = {
+      synced: true,
+      models: cachedGwModels.ids.map((id) => ({ modelName: String(id), providerModel: '', blocked: false })),
+    };
+  } else if (gatewayAvailable && typeof dsh.listGatewayModels === 'function') {
     try {
       cachedGwInfo = await dsh.listGatewayModels({ forceRefresh: false });
     } catch {
       cachedGwInfo = null;
     }
   }
+  const resolvedGatewayModels = Array.isArray(cachedGwInfo?.models) ? cachedGwInfo.models : null;
   const cachedQuotaSummary =
     typeof dsh.getCachedHost12QuotaSummary === 'function' ? dsh.getCachedHost12QuotaSummary() : null;
   if (!cachedQuotaSummary && liveReady && typeof dsh.fetchHost12QuotaSummary === 'function') {
@@ -6713,7 +7180,7 @@ async function dispatchRoleMessagesInRoom({
   const autoRoutingPreset = getAutoRoutingPreset(db);
   const routerCatalogSets = extractRouterCatalogSets(catalogModels, {
     gwInfo: cachedGwInfo,
-    cachedGwModels: dsh.getCachedGatewayModels?.(),
+    cachedGwModels,
     liveReady,
     gatewayAvailable,
   });
@@ -6957,6 +7424,16 @@ async function dispatchRoleMessagesInRoom({
     } catch {
       proactiveBrainText = '';
     }
+    const sessionMetaAwarenessText = buildSessionMetadataAwarenessBlock(
+      db,
+      updatedRoom,
+      roleObj,
+      cleanedDirectiveText || content
+    );
+    const combinedBrainAndSessionText = [sessionMetaAwarenessText, proactiveBrainText]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join('\n\n');
     const targetRoleContextRow = getRoleContextRow(db, roomId, targetRoleId);
     const targetCompactedAfterMsgId = String(
       targetRoleContextRow?.compacted_after_msg_id ?? targetRoleContextRow?.compactedAfterMsgId ?? ''
@@ -6975,13 +7452,13 @@ async function dispatchRoleMessagesInRoom({
       replyToMessageIds,
       pageContext: effectivePageContextForRole,
       pageSnapshotText: effectivePageSnapshotForRole?.summaryText || '',
-      proactiveBrainText,
+      proactiveBrainText: combinedBrainAndSessionText,
       routeMode: routing?.routeMode || '',
       nowMs,
     });
     const promptContext = roleContext.promptContext;
     const roleQuoteAnchorText = roleContext.quoteAnchorText || '';
-    const roleProactiveBrainText = roleContext.proactiveBrainText || proactiveBrainText || '';
+    const roleProactiveBrainText = roleContext.proactiveBrainText || combinedBrainAndSessionText || '';
     const roleLayer2Text = roleContext.layer2Text || '';
     const roleArchivedRecallText = roleContext.archivedRecallText || '';
 
@@ -7046,12 +7523,15 @@ async function dispatchRoleMessagesInRoom({
             : tierPlan.tier === 'fast'
               ? '轻量短指令 → 助理动态选用快速档位 (low)'
               : '常规协作任务 → 助理动态选用均衡档位 (medium)';
-    const isAutoTierEligible =
-      roleObj.autoModel === true ||
-      (roleObj.autoModel !== false &&
-        (!roleObj.defaultModel ||
-          roleObj.defaultModel.startsWith('antigravity/gemini-4-') ||
-          roleObj.defaultModel === DEFAULT_ACP_MODEL));
+    const disabledModelSet = new Set(getDisabledModelIds(db));
+    const explicitRoomModelOverride = String(modelOverride || updatedRoom?.modelOverride || '').trim();
+    const activeRoomModelOverride =
+      explicitRoomModelOverride && !disabledModelSet.has(explicitRoomModelOverride)
+        ? explicitRoomModelOverride
+        : '';
+    const isRoomPinned = Boolean(activeRoomModelOverride);
+    const isAutoMode = !isRoomPinned && roleObj.autoModel === true;
+    const isAutoTierEligible = isAutoMode;
 
     const roleManualThoughtRaw = String(roleObj?.thoughtLevel || '').trim().toLowerCase();
     const roleManualThought = VALID_THOUGHT_LEVELS.has(roleManualThoughtRaw) ? roleManualThoughtRaw : '';
@@ -7061,7 +7541,6 @@ async function dispatchRoleMessagesInRoom({
         ? 'high'
         : tierPlan.thoughtLevel || 'medium');
 
-    const disabledModelSet = new Set(getDisabledModelIds(db));
     const effectiveRoleDefaultModel =
       roleObj.defaultModel && !disabledModelSet.has(roleObj.defaultModel)
         ? roleObj.defaultModel
@@ -7069,6 +7548,10 @@ async function dispatchRoleMessagesInRoom({
     const effectiveDynamicModel = !disabledModelSet.has(dynamicGeminiModel)
       ? dynamicGeminiModel
       : '';
+    const routerInputText = inlineDirective
+      ? `/${inlineDirective} ${effectiveUserContent}`
+      : effectiveUserContent;
+    const naturalEsc = detectNaturalEscalationIntent(routerInputText);
 
     // Lookup previous assistant turn's routingMeta for multi-turn hysteresis
     let previousTurnMeta = null;
@@ -7091,17 +7574,17 @@ async function dispatchRoleMessagesInRoom({
       }
     }
 
-    // Unified 4-Pool Auto-Router decision
+    // Unified 4-Pool Auto-Router decision (strictly Auto mode ONLY)
     let adoptedRouteResult = null;
     let routingBadge = '';
     let routingMeta = null;
     let routingFallbackChain = [];
+    let explicitSingleTurnEscalation = null;
+    let initialModelHandoff = null;
+    let explicitTopTierEffort = '';
 
-    if (isAutoTierEligible && (liveReady || gatewayAvailable) && !isDemoMode && !useTeam) {
+    if (isAutoMode && (liveReady || gatewayAvailable) && !isDemoMode && !useTeam) {
       const allowGatewayForRouter = Boolean(fastGatewayEligible);
-      const routerInputText = inlineDirective
-        ? `/${inlineDirective} ${effectiveUserContent}`
-        : effectiveUserContent;
       const routerCandidate = routeModelRequest({
         text: routerInputText,
         roleId: targetRoleId,
@@ -7149,17 +7632,106 @@ async function dispatchRoleMessagesInRoom({
           useModelGateway = true;
         }
       }
+    } else if (!isAutoMode && (liveReady || gatewayAvailable) && !isDemoMode && !useTeam) {
+      const fixedBaseModel = activeRoomModelOverride || effectiveRoleDefaultModel || DEFAULT_ACP_MODEL;
+      const fixedBaseEffort =
+        roleManualThought || extractModelEffortSuffix(fixedBaseModel) || tierPlan.thoughtLevel || 'medium';
+      if (naturalEsc.isExplicitUpgradeRequest && fixedBaseModel) {
+        const allowGatewayForEsc = Boolean(fastGatewayEligible);
+        const escTarget = resolveEscalationTarget({
+          fromModel: fixedBaseModel,
+          fromTier: `L${getModelTierRank(fixedBaseModel)}`,
+          targetTier: naturalEsc.targetTier || 'L4',
+          roleId: targetRoleId,
+          preset: autoRoutingPreset,
+          quotaSummary: cachedQuotaSummary,
+          availableGatewayIds: allowGatewayForEsc ? routerCatalogSets.availableGatewayIds : new Set(),
+          availableDshIds: liveReady ? routerCatalogSets.availableDshIds : new Set(),
+          disabledIds: disabledModelSet,
+          circuitBreaker: defaultCircuitBreaker,
+          liveReady,
+          gatewayAvailable: allowGatewayForEsc,
+          hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
+          nowMs,
+        });
+        if (
+          escTarget.canEscalate &&
+          escTarget.model &&
+          escTarget.model !== fixedBaseModel &&
+          getModelTierRank(escTarget.model) > getModelTierRank(fixedBaseModel)
+        ) {
+          explicitSingleTurnEscalation = escTarget;
+          initialModelHandoff = {
+            stage: 'transferring',
+            trigger: 'explicit_request',
+            fromModel: fixedBaseModel,
+            fromEffort: fixedBaseEffort,
+            fromTier: `L${getModelTierRank(fixedBaseModel)}`,
+            toModel: escTarget.model,
+            toEffort: escTarget.effort || 'high',
+            toTier: escTarget.tier || 'L4',
+            reason: naturalEsc.reason || '用户明确要求本轮使用更强模型作答',
+            summary: '',
+            startedAt: agentTs,
+            completedAt: '',
+          };
+          routingFallbackChain = [
+            {
+              model: escTarget.model,
+              effort: escTarget.effort || 'high',
+              transport: escTarget.transport,
+              pool: escTarget.pool,
+              poolLabel: escTarget.poolLabel,
+              isPaidFallback: Boolean(escTarget.isPaidFallback),
+            },
+          ];
+          routingBadge = `✦ ${escTarget.tier || 'L4'} 升级`;
+          routingMeta = {
+            tier: escTarget.tier || 'L4',
+            tierLabel: escTarget.tierLabel || '深度架构',
+            legacyTier: 'deep',
+            effort: escTarget.effort || 'high',
+            pool: escTarget.pool,
+            poolLabel: escTarget.poolLabel,
+            transport: escTarget.transport,
+            isPaidFallback: Boolean(escTarget.isPaidFallback),
+            escalatedFrom: fixedBaseModel,
+            escalationTrigger: 'explicit_request',
+            naturalUpgradeRequest: true,
+          };
+          tierReason = `单轮显式升级：${fixedBaseModel} → ${escTarget.model}（${initialModelHandoff.reason}）`;
+          if (escTarget.transport === 'dsh_acp' && liveReady) {
+            useModelGateway = false;
+          } else if (escTarget.transport === 'gateway' && allowGatewayForEsc) {
+            useModelGateway = true;
+          }
+        } else {
+          const bumped = clampEffortToModel(
+            naturalEsc.targetTier === 'L5' ? 'xhigh' : 'high',
+            fixedBaseModel
+          );
+          explicitTopTierEffort = bumped || 'high';
+          tierReason = `当前固定模型 ${fixedBaseModel} 已属高阶档位 → 本轮自动提升思考深度 (${explicitTopTierEffort})`;
+        }
+      } else if (fixedBaseModel) {
+        tierReason = isRoomPinned
+          ? `本会话已锁定模型 → ${fixedBaseModel}`
+          : `角色固定模型 → ${fixedBaseModel}`;
+      }
     }
 
-    // Transport fix: if explicit user/role model is opencode/* or DSH-only (not in LiteLLM gateway),
+    // Transport fix: if explicit user/role/room-pinned model is opencode/* or DSH-only (not in LiteLLM gateway),
     // dispatch via dsh_acp instead of letting resolveGatewayChatModel silently hijack it.
-    if (!adoptedRouteResult && useModelGateway && effectiveRoleDefaultModel && liveReady) {
+    const fixedTransportCandidate = explicitSingleTurnEscalation
+      ? explicitSingleTurnEscalation.model
+      : activeRoomModelOverride || effectiveRoleDefaultModel;
+    if (!adoptedRouteResult && useModelGateway && fixedTransportCandidate && liveReady) {
       const gwSet = routerCatalogSets.availableGatewayIds;
       const dshSet = routerCatalogSets.availableDshIds;
-      const isOpenCodeModel = /^opencode\//i.test(effectiveRoleDefaultModel);
+      const isOpenCodeModel = /^opencode\//i.test(fixedTransportCandidate);
       const missingFromGateway =
-        gwSet instanceof Set && gwSet.size > 0 && !gwSet.has(effectiveRoleDefaultModel);
-      if (isOpenCodeModel || (missingFromGateway && dshSet.has(effectiveRoleDefaultModel))) {
+        gwSet instanceof Set && gwSet.size > 0 && !gwSet.has(fixedTransportCandidate);
+      if (isOpenCodeModel || (missingFromGateway && dshSet.has(fixedTransportCandidate))) {
         useModelGateway = false;
       }
     }
@@ -7168,9 +7740,9 @@ async function dispatchRoleMessagesInRoom({
     const isUnconfigured = !liveReady && !useModelGateway && !useLocalAcp && !isDemoMode;
 
     const isRoleModelDshSchedulable = Boolean(
-      effectiveRoleDefaultModel &&
+      fixedTransportCandidate &&
         catalogModels.some(
-          (m) => m && m.id === effectiveRoleDefaultModel && m.available !== false && m.isDshSchedulable === true
+          (m) => m && m.id === fixedTransportCandidate && m.available !== false && m.isDshSchedulable === true
         )
     );
     const shouldUseDshAcp =
@@ -7180,15 +7752,22 @@ async function dispatchRoleMessagesInRoom({
       !useLocalAcp &&
       (configuredExecMode === 'dsh_acp' ||
         Boolean(adoptedRouteResult && adoptedRouteResult.transport === 'dsh_acp') ||
-        isAcpModelId(effectiveRoleDefaultModel || roleObj.defaultModel) ||
+        Boolean(explicitSingleTurnEscalation && explicitSingleTurnEscalation.transport === 'dsh_acp') ||
+        isAcpModelId(fixedTransportCandidate || roleObj.defaultModel) ||
         isRoleModelDshSchedulable);
     let selectedAcpModel = '';
     let autoModelSelected = false;
     if (!isUnconfigured && (useLocalAcp || shouldUseDshAcp || useModelGateway)) {
-      if (adoptedRouteResult) {
+      if (explicitSingleTurnEscalation) {
+        selectedAcpModel = explicitSingleTurnEscalation.model;
+        autoModelSelected = false;
+      } else if (activeRoomModelOverride) {
+        selectedAcpModel = activeRoomModelOverride;
+        autoModelSelected = false;
+      } else if (adoptedRouteResult) {
         selectedAcpModel = adoptedRouteResult.model;
         autoModelSelected = true;
-      } else if (isAutoTierEligible) {
+      } else if (isAutoMode) {
         selectedAcpModel = await dsh.resolveAcpModel({
           dynamicModel: effectiveDynamicModel,
           roleDefaultModel: effectiveRoleDefaultModel,
@@ -7225,31 +7804,30 @@ async function dispatchRoleMessagesInRoom({
         'deepseek/deepseek-chat',
       ]);
     }
-    const explicitRoomModelOverride = String(
-      modelOverride || (updatedRoom?.kind === 'subagent' ? updatedRoom.modelOverride : '') || ''
-    ).trim();
     const effectiveExecMode = isUnconfigured
       ? 'unconfigured'
       : useModelGateway
         ? 'model_gateway'
         : useLocalAcp
           ? 'local_acp'
-          : shouldUseDshAcp && (explicitRoomModelOverride || selectedAcpModel)
+          : shouldUseDshAcp && (activeRoomModelOverride || selectedAcpModel)
             ? 'dsh_acp'
             : 'dsh_role';
     if (
       !isUnconfigured &&
-      explicitRoomModelOverride &&
-      !disabledModelSet.has(explicitRoomModelOverride)
+      !explicitSingleTurnEscalation &&
+      activeRoomModelOverride
     ) {
-      selectedAcpModel = explicitRoomModelOverride;
+      selectedAcpModel = activeRoomModelOverride;
       autoModelSelected = false;
     }
     let effectiveModelUsed = isUnconfigured
       ? ''
-      : (explicitRoomModelOverride && !disabledModelSet.has(explicitRoomModelOverride)
-          ? explicitRoomModelOverride
-          : selectedAcpModel || effectiveRoleDefaultModel || DEFAULT_ACP_MODEL);
+      : explicitSingleTurnEscalation
+        ? explicitSingleTurnEscalation.model
+        : activeRoomModelOverride
+          ? activeRoomModelOverride
+          : selectedAcpModel || effectiveRoleDefaultModel || DEFAULT_ACP_MODEL;
     if (!isUnconfigured && effectiveModelUsed && disabledModelSet.has(effectiveModelUsed)) {
       effectiveModelUsed = await pickEnabledFallbackModel(db, dsh, disabledModelSet, [
         dsh.getEffectiveConfig()?.defaultAcpModel,
@@ -7263,9 +7841,10 @@ async function dispatchRoleMessagesInRoom({
       !isUnconfigured &&
       !useModelGateway &&
       !adoptedRouteResult &&
+      !explicitSingleTurnEscalation &&
       targetRoleId === 'chief' &&
       !isLiveChiefSmartTier &&
-      isAutoTierEligible &&
+      isAutoMode &&
       !disabledModelSet.has(DEFAULT_ACP_MODEL) &&
       (!effectiveModelUsed || effectiveModelUsed === 'antigravity/gemini-4-hydrogen')
     ) {
@@ -7277,15 +7856,19 @@ async function dispatchRoleMessagesInRoom({
     const modelSuffixEffort = extractModelEffortSuffix(effectiveModelUsed);
     let effectiveThoughtLevel = isUnconfigured
       ? ''
-      : adoptedRouteResult
-        ? adoptedRouteResult.effort
-        : roleManualThought
-          ? roleManualThought
-          : modelSuffixEffort
-            ? modelSuffixEffort
-            : targetRoleId === 'chief' && !isLiveChiefSmartTier
-              ? 'high'
-              : tierPlan.thoughtLevel || 'medium';
+      : explicitSingleTurnEscalation
+        ? explicitSingleTurnEscalation.effort || 'high'
+        : explicitTopTierEffort
+          ? explicitTopTierEffort
+          : adoptedRouteResult
+            ? adoptedRouteResult.effort
+            : roleManualThought
+              ? roleManualThought
+              : modelSuffixEffort
+                ? modelSuffixEffort
+                : targetRoleId === 'chief' && !isLiveChiefSmartTier
+                  ? 'high'
+                  : tierPlan.thoughtLevel || 'medium';
     let dshScheduledEffort = null;
     if (!isUnconfigured && effectiveModelUsed) {
       const matchedCatalogModel = catalogModels.find((m) => m && m.id === effectiveModelUsed);
@@ -7358,7 +7941,24 @@ async function dispatchRoleMessagesInRoom({
         ];
 
     const initialModelSwitches = [];
-    if (!isUnconfigured && tierPlan.tier === 'deep' && effectiveModelUsed === 'antigravity/gemini-4-carbon') {
+    if (initialModelHandoff) {
+      initialModelSwitches.push({
+        fromModel: initialModelHandoff.fromModel,
+        fromThought: initialModelHandoff.fromEffort,
+        toModel: initialModelHandoff.toModel,
+        toThought: initialModelHandoff.toEffort,
+        reason: `单轮显式升级：${initialModelHandoff.reason}`,
+        at: agentTs,
+      });
+      initialTraces.push({
+        id: generateId('tr'),
+        tool: 'model_handoff',
+        name: 'model_handoff',
+        status: 'ok',
+        output: `model_handoff (explicit_request): ${initialModelHandoff.fromModel} (${initialModelHandoff.fromEffort || '-'}) → ${initialModelHandoff.toModel} (${initialModelHandoff.toEffort || '-'}) · ${initialModelHandoff.reason}`,
+        at: agentTs,
+      });
+    } else if (!isUnconfigured && tierPlan.tier === 'deep' && effectiveModelUsed === 'antigravity/gemini-4-carbon') {
       const baseThought = targetRoleId === 'chief' ? 'high' : 'medium';
       initialModelSwitches.push({
         fromModel: DEFAULT_ACP_MODEL,
@@ -7465,6 +8065,7 @@ async function dispatchRoleMessagesInRoom({
           routeCode: routing.reason || routing.routeMode,
           ...(pageContext ? { pageContext } : {}),
           ...(initialModelSwitches.length > 0 ? { modelSwitches: initialModelSwitches } : {}),
+          ...(initialModelHandoff ? { modelHandoff: initialModelHandoff } : {}),
           isConcurrent: seqAlloc.isConcurrent,
           inFlightAction: inFlightDecision.action,
           ...(interruptedMsgId ? { interruptedMsgId, mergedPrompt: true } : {}),
@@ -7562,16 +8163,28 @@ async function dispatchRoleMessagesInRoom({
         imageDataUrls,
         selectedModel: effectiveModelUsed,
         thoughtLevel: effectiveThoughtLevel,
-        tier: adoptedRouteResult ? adoptedRouteResult.legacyTier : tierPlan.tier,
+        tier: explicitSingleTurnEscalation
+          ? 'deep'
+          : adoptedRouteResult
+            ? adoptedRouteResult.legacyTier
+            : tierPlan.tier,
         fallbackChain: routingFallbackChain,
         routingMeta,
         routingBadge,
         tierReason,
+        isAutoMode,
+        allowSelfEscalation: roleObj.allowSelfEscalation === true,
+        autoRoutingPreset,
+        cachedQuotaSummary,
+        routerCatalogSets,
+        gatewayModels: resolvedGatewayModels,
+        initialModelHandoff,
         copilotCtx: effectiveCopilotCtxForRole,
         pageContext: effectivePageContextForRole,
         activePageSnapshot: effectivePageSnapshotForRole,
         isChitchat: effectiveIsChitchat,
         isSocialFastChat,
+        fromSessionTool,
       });
     } else if (useLocalAcp) {
       scheduleLocalAcpExecution(db, dsh, {
@@ -11017,9 +11630,9 @@ export function extractDshAnswerText(taskObj) {
   return '';
 }
 
-async function syncLiveRoomTasks(db, dsh, roomId, messages) {
+async function syncLiveRoomTasks(db, dsh, roomId, messages, { force = false } = {}) {
   if (!dsh?.isLiveReady()) return;
-  const livePending = messages.filter(
+  const livePending = (Array.isArray(messages) ? messages : []).filter(
     (m) =>
       m.senderType === 'agent' &&
       m.dshTaskId &&
@@ -11029,60 +11642,119 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
   );
   if (livePending.length === 0) return;
 
-  await Promise.all(
-    livePending.map(async (msg) => {
-      try {
-        const taskData = await dsh.getTask(msg.dshTaskId);
-        if (!taskData || typeof taskData !== 'object') return;
-        const nextStatus = String(taskData.status || msg.status || 'running');
-        const extractedAnswer = extractDshAnswerText(taskData);
-        let nextContent = extractedAnswer || msg.content;
-        let nextTraces = Array.isArray(msg.traces) ? msg.traces : [];
-        let nextApproval = msg.approval;
-        let nextReviewCard = msg.reviewCard;
-        let nextUsage = msg.usage;
+  const pendingKey = livePending
+    .map((m) => `${m.dshTaskId}:${m.status}:${isPlaceholderAgentContent(m.content) ? 'p' : 'c'}`)
+    .sort()
+    .join(',');
 
-        let fetchedEvents = [];
+  if (!force) {
+    const inFlight = inFlightRoomLiveSync.get(roomId);
+    if (inFlight && inFlight.pendingKey === pendingKey) {
+      return inFlight.promise;
+    }
+    const lastSync = lastRoomLiveSyncAt.get(roomId);
+    if (
+      lastSync &&
+      lastSync.pendingKey === pendingKey &&
+      Date.now() - lastSync.at < ROOM_LIVE_SYNC_COALESCE_MS
+    ) {
+      return;
+    }
+  }
+
+  const runSync = async () => {
+    const postPendingKeys = [];
+    await Promise.all(
+      livePending.map(async (msg) => {
+        const tid = msg.dshTaskId;
+        const cachedEvState = liveTaskEventCache.get(tid) || null;
+        const eventAfter = cachedEvState ? cachedEvState.lastSeq : 0;
         try {
-          const events = await dsh.getTaskEvents(msg.dshTaskId, 0);
-          if (Array.isArray(events) && events.length > 0) {
-            fetchedEvents = events;
-            nextTraces = events.map((ev, idx) => ({
-              id: `${msg.dshTaskId}-ev-${ev.seq ?? idx}`,
-              tool: ev.status || 'event',
-              output: String(ev.detail || ev.status || ''),
-              at: ev.at ? new Date(Number(ev.at) * 1000).toISOString() : nowIso(),
-            }));
+          const [taskRes, eventsRes, dashboardRes] = await Promise.allSettled([
+            dsh.getTask(tid),
+            typeof dsh.getTaskEvents === 'function' ? dsh.getTaskEvents(tid, eventAfter) : Promise.resolve([]),
+            msg.dshTeam && typeof dsh.getTaskDashboard === 'function'
+              ? dsh.getTaskDashboard(tid)
+              : Promise.resolve(null),
+          ]);
+          if (taskRes.status === 'rejected') {
+            throw taskRes.reason;
           }
-        } catch {
-          // Optional events sync
-        }
-
-        if (nextStatus === 'approval_required') {
-          const summary = `DSH 任务 ${msg.dshTaskId.slice(0, 8)} 等待人工审批`;
-          nextApproval = {
-            state: 'pending',
-            digest: String(taskData.digest || ''),
-            scope: 'once',
-            scopes: ['once', 'session', 'all'],
-            roleId: msg.roleId,
-            summary,
-            desc: summary,
-            risk: 'high',
-          };
-          if (!nextContent) {
-            nextContent = '任务触发受控操作，等待审批放行。';
+          const taskData = taskRes.value;
+          if (!taskData || typeof taskData !== 'object') {
+            postPendingKeys.push(`${tid}:${msg.status}:${isPlaceholderAgentContent(msg.content) ? 'p' : 'c'}`);
+            return;
           }
-        } else if (nextApproval && nextApproval.state === 'pending' && nextStatus !== 'approval_required') {
-          nextApproval = {
-            ...nextApproval,
-            state: nextStatus === 'denied' ? 'denied' : 'approved',
-          };
-        }
+          const nextStatus = String(taskData.status || msg.status || 'running');
+          const extractedAnswer = extractDshAnswerText(taskData);
+          let nextContent = extractedAnswer || msg.content;
+          let nextTraces = Array.isArray(msg.traces) ? msg.traces : [];
+          let nextApproval = msg.approval;
+          let nextReviewCard = msg.reviewCard;
+          let nextUsage = msg.usage;
 
-        if (msg.dshTeam) {
-          try {
-            const dashboard = await dsh.getTaskDashboard(msg.dshTaskId);
+          let fetchedEvents = [];
+          if (eventsRes.status === 'fulfilled') {
+            const rawDelta = Array.isArray(eventsRes.value) ? eventsRes.value : [];
+            const mergedState = mergeDshTaskEvents(cachedEvState, rawDelta, eventAfter);
+            fetchedEvents = mergedState.rawEvents;
+            if (TERMINAL_STATUSES.has(nextStatus)) {
+              liveTaskEventCache.delete(tid);
+            } else if (mergedState.rawEvents.length > 0 || mergedState.lastSeq > 0) {
+              setLiveTaskEventCache(tid, {
+                lastSeq: mergedState.lastSeq,
+                rawEvents: mergedState.rawEvents,
+              });
+            }
+            if (
+              mergedState.rawEvents.length > 0 &&
+              (mergedState.hasDelta || !Array.isArray(msg.traces) || msg.traces.length === 0)
+            ) {
+              nextTraces = mergedState.rawEvents.map((ev, idx) => ({
+                id: `${tid}-ev-${ev.seq ?? idx}`,
+                tool: ev.status || 'event',
+                output: String(ev.detail || ev.status || ''),
+                at:
+                  ev.at !== undefined && ev.at !== null && ev.at !== ''
+                    ? Number.isFinite(Number(ev.at))
+                      ? new Date(Number(ev.at) * 1000).toISOString()
+                      : String(ev.at)
+                    : nowIso(),
+              }));
+            }
+          } else {
+            if (TERMINAL_STATUSES.has(nextStatus)) {
+              liveTaskEventCache.delete(tid);
+            }
+            if (Array.isArray(cachedEvState?.rawEvents) && cachedEvState.rawEvents.length > 0) {
+              fetchedEvents = cachedEvState.rawEvents;
+            }
+          }
+
+          if (nextStatus === 'approval_required') {
+            const summary = `DSH 任务 ${tid.slice(0, 8)} 等待人工审批`;
+            nextApproval = {
+              state: 'pending',
+              digest: String(taskData.digest || ''),
+              scope: 'once',
+              scopes: ['once', 'session', 'all'],
+              roleId: msg.roleId,
+              summary,
+              desc: summary,
+              risk: 'high',
+            };
+            if (!nextContent) {
+              nextContent = '任务触发受控操作，等待审批放行。';
+            }
+          } else if (nextApproval && nextApproval.state === 'pending' && nextStatus !== 'approval_required') {
+            nextApproval = {
+              ...nextApproval,
+              state: nextStatus === 'denied' ? 'denied' : 'approved',
+            };
+          }
+
+          if (msg.dshTeam && dashboardRes.status === 'fulfilled') {
+            const dashboard = dashboardRes.value;
             if (dashboard && typeof dashboard === 'object') {
               if (dashboard.review || msg.reviewMode === 'egm') {
                 nextReviewCard = {
@@ -11093,252 +11765,275 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
                 };
               }
             }
-          } catch {
-            // Optional dashboard sync
           }
-        }
 
-        if (TERMINAL_STATUSES.has(nextStatus)) {
-          try {
-            const usage = await dsh.getTaskUsage(msg.dshTaskId);
-            if (usage && typeof usage === 'object') nextUsage = usage;
-          } catch {
-            // Optional usage sync
+          if (TERMINAL_STATUSES.has(nextStatus)) {
+            const [usageRes, artifactsRes] = await Promise.allSettled([
+              typeof dsh.getTaskUsage === 'function' ? dsh.getTaskUsage(tid) : Promise.resolve(null),
+              typeof dsh.getTaskArtifacts === 'function' ? dsh.getTaskArtifacts(tid) : Promise.resolve(null),
+            ]);
+            if (usageRes.status === 'fulfilled' && usageRes.value && typeof usageRes.value === 'object') {
+              nextUsage = usageRes.value;
+            }
+            if (artifactsRes.status === 'fulfilled' && artifactsRes.value) {
+              try {
+                const remoteArtifacts = artifactsRes.value;
+                const artList = Array.isArray(remoteArtifacts)
+                  ? remoteArtifacts
+                  : Array.isArray(remoteArtifacts?.items)
+                    ? remoteArtifacts.items
+                    : [];
+                const existingArts = db.db
+                  .prepare('SELECT title FROM agent_chat_artifacts WHERE message_id = ?')
+                  .all(msg.id)
+                  .map((r) => r.title);
+                for (const art of artList.slice(0, 5)) {
+                  const title = String(art.title || art.name || art.filename || 'DSH 产物');
+                  if (existingArts.includes(title)) continue;
+                  insertArtifact(db, {
+                    roomId,
+                    messageId: msg.id,
+                    dshTaskId: tid,
+                    roleId: msg.roleId,
+                    roleName: msg.senderName || resolveRoleDisplayName(db, msg.roleId),
+                    title,
+                    kind: art.kind || 'markdown',
+                    filename: art.filename || '',
+                    content: String(art.content || art.body || art.text || nextContent || title),
+                    summary: String(art.summary || '').slice(0, 200),
+                  });
+                }
+              } catch {
+                // Optional artifacts sync
+              }
+            }
+            liveTaskEventCache.delete(tid);
           }
-          try {
-            const remoteArtifacts = await dsh.getTaskArtifacts(msg.dshTaskId);
-            const artList = Array.isArray(remoteArtifacts)
-              ? remoteArtifacts
-              : Array.isArray(remoteArtifacts?.items)
-                ? remoteArtifacts.items
-                : [];
-            const existingArts = db.db
-              .prepare('SELECT title FROM agent_chat_artifacts WHERE message_id = ?')
-              .all(msg.id)
-              .map((r) => r.title);
-            for (const art of artList.slice(0, 5)) {
-              const title = String(art.title || art.name || art.filename || 'DSH 产物');
-              if (existingArts.includes(title)) continue;
-              insertArtifact(db, {
+
+          const isFailureStatus =
+            nextStatus === 'failed' || nextStatus === 'error' || nextStatus === 'expired';
+          let failureErrDetail = '';
+          if (isFailureStatus) {
+            failureErrDetail = extractDshErrorText(taskData, nextTraces);
+            if (!extractedAnswer || isPlaceholderAgentContent(nextContent)) {
+              nextContent = failureErrDetail
+                ? `执行失败：${failureErrDetail}`
+                : nextStatus === 'expired'
+                  ? '执行超时：任务已过期，请切换模型或稍后重试。'
+                  : '执行失败：上游模型或执行器返回异常，请检查模型可用性或切换模型后重试。';
+            }
+          }
+
+          const extractedLiveUi = extractGenUiFromText(nextContent);
+          const liveContent = extractedLiveUi.cleanedContent || nextContent;
+          const liveUiBlocks = extractedLiveUi.uiBlocks;
+          const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
+          if (liveUiBlocks.length > 0) {
+            curLiveMeta.uiBlocks = liveUiBlocks;
+          }
+          if (isFailureStatus) {
+            curLiveMeta.error = failureErrDetail || liveContent;
+          }
+          if (TERMINAL_STATUSES.has(nextStatus) && !curLiveMeta.elapsedMs) {
+            const eventTimes = (Array.isArray(nextTraces) ? nextTraces : [])
+              .map((ev) => Date.parse(ev?.at || ''))
+              .filter((n) => Number.isFinite(n) && n > 0);
+            if (eventTimes.length >= 2) {
+              const dshDuration = Math.max(...eventTimes) - Math.min(...eventTimes);
+              if (dshDuration > 0 && dshDuration < 3600_000) {
+                curLiveMeta.elapsedMs = Math.max(200, dshDuration);
+              }
+            }
+          }
+
+          let liveSyncedTodos = [];
+          let liveAutoArtifacts = [];
+          if (nextStatus === 'completed' && msg.status !== 'completed') {
+            try {
+              const effRoleName = msg.senderName || resolveRoleDisplayName(db, msg.roleId);
+              liveSyncedTodos = syncExtractedTodosForMessage(db, {
                 roomId,
                 messageId: msg.id,
-                dshTaskId: msg.dshTaskId,
+                content: liveContent,
+                isChitchat: false,
                 roleId: msg.roleId,
-                roleName: msg.senderName || resolveRoleDisplayName(db, msg.roleId),
-                title,
-                kind: art.kind || 'markdown',
-                filename: art.filename || '',
-                content: String(art.content || art.body || art.text || nextContent || title),
-                summary: String(art.summary || '').slice(0, 200),
+                roleName: effRoleName,
+              });
+              if (liveSyncedTodos.length > 0) {
+                curLiveMeta.todos = liveSyncedTodos;
+              }
+              const triggerId = String(curLiveMeta?.triggerMessageId || msg.replyToMsgId || '').trim();
+              const triggerUserMsg = triggerId
+                ? messages.find((m) => m && m.id === triggerId) || null
+                : null;
+              liveAutoArtifacts = await maybeAutoArchiveGeneratedArtifact({
+                db,
+                room: getRoomById(db, roomId),
+                roomId,
+                messageId: msg.id,
+                roleId: msg.roleId,
+                roleName: effRoleName,
+                content: liveContent,
+                userContent: String(triggerUserMsg?.content || ''),
+                isChitchat: false,
+                isSocialFastChat: false,
+              });
+              if (liveAutoArtifacts.length > 0) {
+                const prevArts = Array.isArray(curLiveMeta.artifacts) ? curLiveMeta.artifacts : [];
+                curLiveMeta.artifacts = [...prevArts, ...liveAutoArtifacts];
+              }
+            } catch {
+              // Non-fatal post-completion todo/artifact hook
+            }
+          }
+
+          if (
+            !TERMINAL_STATUSES.has(nextStatus) ||
+            (nextStatus === 'completed' && isPlaceholderAgentContent(liveContent))
+          ) {
+            postPendingKeys.push(`${tid}:${nextStatus}:${isPlaceholderAgentContent(liveContent) ? 'p' : 'c'}`);
+          }
+
+          const nextTracesJson = JSON.stringify(nextTraces);
+          const nextApprovalJson = JSON.stringify(nextApproval);
+          const nextReviewCardJson = JSON.stringify(nextReviewCard);
+          const nextUsageJson = JSON.stringify(nextUsage);
+          const nextMetaJson = JSON.stringify(curLiveMeta);
+          const didChange =
+            nextStatus !== msg.status ||
+            liveContent !== msg.content ||
+            nextTracesJson !== JSON.stringify(Array.isArray(msg.traces) ? msg.traces : []) ||
+            nextApprovalJson !== JSON.stringify(msg.approval) ||
+            nextReviewCardJson !== JSON.stringify(msg.reviewCard) ||
+            nextUsageJson !== JSON.stringify(msg.usage) ||
+            nextMetaJson !== JSON.stringify(msg.meta && typeof msg.meta === 'object' ? msg.meta : {});
+
+          if (!didChange) {
+            if (fetchedEvents.length > 0) {
+              syncObservedAcpSubagents(db, {
+                parentRoomId: roomId,
+                parentMessageId: msg.id,
+                dshTaskId: tid,
+                events: fetchedEvents,
+                parentTerminal: TERMINAL_STATUSES.has(nextStatus),
               });
             }
-          } catch {
-            // Optional artifacts sync
+            return;
           }
-        }
 
-        const isFailureStatus =
-          nextStatus === 'failed' || nextStatus === 'error' || nextStatus === 'expired';
-        let failureErrDetail = '';
-        if (isFailureStatus) {
-          failureErrDetail = extractDshErrorText(taskData, nextTraces);
-          if (!extractedAnswer || isPlaceholderAgentContent(nextContent)) {
-            nextContent = failureErrDetail
-              ? `执行失败：${failureErrDetail}`
-              : nextStatus === 'expired'
-                ? '执行超时：任务已过期，请切换模型或稍后重试。'
-                : '执行失败：上游模型或执行器返回异常，请检查模型可用性或切换模型后重试。';
-          }
-        }
-
-        const extractedLiveUi = extractGenUiFromText(nextContent);
-        const liveContent = extractedLiveUi.cleanedContent || nextContent;
-        const liveUiBlocks = extractedLiveUi.uiBlocks;
-        const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
-        if (liveUiBlocks.length > 0) {
-          curLiveMeta.uiBlocks = liveUiBlocks;
-        }
-        if (isFailureStatus) {
-          curLiveMeta.error = failureErrDetail || liveContent;
-        }
-        if (TERMINAL_STATUSES.has(nextStatus) && !curLiveMeta.elapsedMs) {
-          const eventTimes = (Array.isArray(nextTraces) ? nextTraces : [])
-            .map((ev) => Date.parse(ev?.at || ''))
-            .filter((n) => Number.isFinite(n) && n > 0);
-          if (eventTimes.length >= 2) {
-            const dshDuration = Math.max(...eventTimes) - Math.min(...eventTimes);
-            if (dshDuration > 0 && dshDuration < 3600_000) {
-              curLiveMeta.elapsedMs = Math.max(200, dshDuration);
-            }
-          }
-        }
-
-        let liveSyncedTodos = [];
-        let liveAutoArtifacts = [];
-        if (nextStatus === 'completed' && msg.status !== 'completed') {
-          try {
-            const effRoleName = msg.senderName || resolveRoleDisplayName(db, msg.roleId);
-            liveSyncedTodos = syncExtractedTodosForMessage(db, {
-              roomId,
-              messageId: msg.id,
-              content: liveContent,
-              isChitchat: false,
-              roleId: msg.roleId,
-              roleName: effRoleName,
-            });
-            if (liveSyncedTodos.length > 0) {
-              curLiveMeta.todos = liveSyncedTodos;
-            }
-            const triggerId = String(curLiveMeta?.triggerMessageId || msg.replyToMsgId || '').trim();
-            const triggerUserMsg = triggerId
-              ? messages.find((m) => m && m.id === triggerId) || null
-              : null;
-            liveAutoArtifacts = await maybeAutoArchiveGeneratedArtifact({
-              db,
-              room: getRoomById(db, roomId),
-              roomId,
-              messageId: msg.id,
-              roleId: msg.roleId,
-              roleName: effRoleName,
-              content: liveContent,
-              userContent: String(triggerUserMsg?.content || ''),
-              isChitchat: false,
-              isSocialFastChat: false,
-            });
-            if (liveAutoArtifacts.length > 0) {
-              const prevArts = Array.isArray(curLiveMeta.artifacts) ? curLiveMeta.artifacts : [];
-              curLiveMeta.artifacts = [...prevArts, ...liveAutoArtifacts];
-            }
-          } catch {
-            // Non-fatal post-completion todo/artifact hook
-          }
-        }
-
-        const nextTracesJson = JSON.stringify(nextTraces);
-        const nextApprovalJson = JSON.stringify(nextApproval);
-        const nextReviewCardJson = JSON.stringify(nextReviewCard);
-        const nextUsageJson = JSON.stringify(nextUsage);
-        const nextMetaJson = JSON.stringify(curLiveMeta);
-        const didChange =
-          nextStatus !== msg.status ||
-          liveContent !== msg.content ||
-          nextTracesJson !== JSON.stringify(Array.isArray(msg.traces) ? msg.traces : []) ||
-          nextApprovalJson !== JSON.stringify(msg.approval) ||
-          nextReviewCardJson !== JSON.stringify(msg.reviewCard) ||
-          nextUsageJson !== JSON.stringify(msg.usage) ||
-          nextMetaJson !== JSON.stringify(msg.meta && typeof msg.meta === 'object' ? msg.meta : {});
-
-        if (!didChange) {
+          const ts = nowIso();
+          db.db
+            .prepare(`
+              UPDATE agent_chat_messages
+              SET status = ?, content = ?, traces_json = ?, approval_json = ?,
+                  review_card_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
+              WHERE id = ?
+            `)
+            .run(
+              nextStatus,
+              liveContent,
+              nextTracesJson,
+              nextApprovalJson,
+              nextReviewCardJson,
+              nextUsageJson,
+              nextMetaJson,
+              ts,
+              msg.id
+            );
+          emitAgentChatEvent('message_updated', {
+            roomId,
+            messageId: msg.id,
+            status: nextStatus,
+            at: ts,
+          });
           if (fetchedEvents.length > 0) {
             syncObservedAcpSubagents(db, {
               parentRoomId: roomId,
               parentMessageId: msg.id,
-              dshTaskId: msg.dshTaskId,
+              dshTaskId: tid,
               events: fetchedEvents,
               parentTerminal: TERMINAL_STATUSES.has(nextStatus),
+              ts,
             });
           }
-          return;
-        }
-
-        const ts = nowIso();
-        db.db
-          .prepare(`
-            UPDATE agent_chat_messages
-            SET status = ?, content = ?, traces_json = ?, approval_json = ?,
-                review_card_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
-            WHERE id = ?
-          `)
-          .run(
-            nextStatus,
-            liveContent,
-            nextTracesJson,
-            nextApprovalJson,
-            nextReviewCardJson,
-            nextUsageJson,
-            nextMetaJson,
-            ts,
-            msg.id
-          );
-        emitAgentChatEvent('message_updated', {
-          roomId,
-          messageId: msg.id,
-          status: nextStatus,
-          at: ts,
-        });
-        if (fetchedEvents.length > 0) {
-          syncObservedAcpSubagents(db, {
-            parentRoomId: roomId,
-            parentMessageId: msg.id,
-            dshTaskId: msg.dshTaskId,
-            events: fetchedEvents,
-            parentTerminal: TERMINAL_STATUSES.has(nextStatus),
-            ts,
-          });
-        }
-        if (TERMINAL_STATUSES.has(nextStatus)) {
-          syncSubagentTerminalState(db, {
-            roomId,
-            messageId: msg.id,
-            status: nextStatus,
-            content: liveContent,
-            traces: nextTraces,
-            modelUsed: String(curLiveMeta?.modelUsed || curLiveMeta?.acpModel || ''),
-            ts,
-          });
-        }
-        if (TERMINAL_STATUSES.has(nextStatus) || nextStatus === 'approval_required') {
-          emitAgentChatEvent('rooms_changed', { roomId, action: 'message_updated', at: ts });
-        }
-        if (liveSyncedTodos.length > 0) {
-          emitAgentChatEvent('todos_updated', { roomId, at: ts });
-        }
-      } catch (err) {
-        const errStatus = Number(err?.statusCode || err?.status || 0);
-        if (errStatus === 404 || errStatus === 410) {
-          try {
-            const ts = nowIso();
-            const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
-            const errDetail = `DSH 远端任务 ${msg.dshTaskId} 已不存在或已过期（HTTP ${errStatus}），请点击重试重新发起。`;
-            const nextContent =
-              !String(msg.content || '').trim() || isPlaceholderAgentContent(msg.content)
-                ? `执行失败：${errDetail}`
-                : `${msg.content}\n\n> ⚠️ ${errDetail}`;
-            const nextMeta = {
-              ...curLiveMeta,
-              error: errDetail,
-              dshTaskGone: true,
-              dshGoneStatus: errStatus,
-            };
-            db.db
-              .prepare(`
-                UPDATE agent_chat_messages
-                SET status = 'failed', content = ?, meta_json = ?, updated_at = ?
-                WHERE id = ? AND status NOT IN ('completed', 'failed', 'error', 'denied', 'cancelled', 'expired')
-              `)
-              .run(nextContent, JSON.stringify(nextMeta), ts, msg.id);
-            emitAgentChatEvent('message_updated', {
-              roomId,
-              messageId: msg.id,
-              status: 'failed',
-              at: ts,
-            });
+          if (TERMINAL_STATUSES.has(nextStatus)) {
             syncSubagentTerminalState(db, {
               roomId,
               messageId: msg.id,
-              status: 'failed',
-              content: nextContent,
+              status: nextStatus,
+              content: liveContent,
+              traces: nextTraces,
+              modelUsed: String(curLiveMeta?.modelUsed || curLiveMeta?.acpModel || ''),
               ts,
             });
-            emitAgentChatEvent('rooms_changed', { roomId, action: 'message_failed', at: ts });
-          } catch {
-            // Ignore DB errors during shutdown
           }
+          if (TERMINAL_STATUSES.has(nextStatus) || nextStatus === 'approval_required') {
+            emitAgentChatEvent('rooms_changed', { roomId, action: 'message_updated', at: ts });
+          }
+          if (liveSyncedTodos.length > 0) {
+            emitAgentChatEvent('todos_updated', { roomId, at: ts });
+          }
+        } catch (err) {
+          const errStatus = Number(err?.statusCode || err?.status || 0);
+          if (errStatus === 404 || errStatus === 410) {
+            liveTaskEventCache.delete(tid);
+            try {
+              const ts = nowIso();
+              const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
+              const errDetail = `DSH 远端任务 ${tid} 已不存在或已过期（HTTP ${errStatus}），请点击重试重新发起。`;
+              const nextContent =
+                !String(msg.content || '').trim() || isPlaceholderAgentContent(msg.content)
+                  ? `执行失败：${errDetail}`
+                  : `${msg.content}\n\n> ⚠️ ${errDetail}`;
+              const nextMeta = {
+                ...curLiveMeta,
+                error: errDetail,
+                dshTaskGone: true,
+                dshGoneStatus: errStatus,
+              };
+              db.db
+                .prepare(`
+                  UPDATE agent_chat_messages
+                  SET status = 'failed', content = ?, meta_json = ?, updated_at = ?
+                  WHERE id = ? AND status NOT IN ('completed', 'failed', 'error', 'denied', 'cancelled', 'expired')
+                `)
+                .run(nextContent, JSON.stringify(nextMeta), ts, msg.id);
+              emitAgentChatEvent('message_updated', {
+                roomId,
+                messageId: msg.id,
+                status: 'failed',
+                at: ts,
+              });
+              syncSubagentTerminalState(db, {
+                roomId,
+                messageId: msg.id,
+                status: 'failed',
+                content: nextContent,
+                ts,
+              });
+              emitAgentChatEvent('rooms_changed', { roomId, action: 'message_failed', at: ts });
+            } catch {
+              // Ignore DB errors during shutdown
+            }
+          }
+          // Keep existing local snapshot if DSH poll fails momentarily for transient errors
         }
-        // Keep existing local snapshot if DSH poll fails momentarily for transient errors
-      }
-    })
-  );
+      })
+    );
+    setLastRoomLiveSync(roomId, {
+      at: Date.now(),
+      pendingKey: postPendingKeys.sort().join(','),
+    });
+  };
+
+  const syncEntry = { pendingKey, promise: null };
+  syncEntry.promise = runSync().finally(() => {
+    if (inFlightRoomLiveSync.get(roomId) === syncEntry) {
+      inFlightRoomLiveSync.delete(roomId);
+    }
+  });
+  inFlightRoomLiveSync.set(roomId, syncEntry);
+  return syncEntry.promise;
 }
 
 function buildDemoCompletionPayload({
@@ -11939,7 +12634,7 @@ async function resolveGatewayChatModel(
   preferredModel = '',
   roleDefaultModel = '',
   disabledSet = new Set(),
-  { tier = 'default', avoidPaidApi = true } = {}
+  { tier = 'default', avoidPaidApi = true, gatewayModels = null } = {}
 ) {
   const isDisabled = (id) => Boolean(id && disabledSet && disabledSet.has(id));
   const cleanPref = isDisabled(String(preferredModel || '').trim()) ? '' : String(preferredModel || '').trim();
@@ -11947,7 +12642,15 @@ async function resolveGatewayChatModel(
   const rawCfgDefault = String(dsh?.getEffectiveConfig?.()?.defaultAcpModel || '').trim();
   const cfgDefault = isDisabled(rawCfgDefault) ? '' : rawCfgDefault;
   try {
-    const gwInfo = await dsh.listGatewayModels({ forceRefresh: false });
+    const gwInfo =
+      Array.isArray(gatewayModels) && gatewayModels.length > 0
+        ? {
+            synced: true,
+            models: gatewayModels.map((m) =>
+              typeof m === 'string' ? { modelName: m, providerModel: '', blocked: false } : m
+            ),
+          }
+        : await dsh.listGatewayModels({ forceRefresh: false });
     if (gwInfo?.synced && Array.isArray(gwInfo.models)) {
       const active = gwInfo.models.filter(
         (m) => m && !m.blocked && m.modelName && !isDisabled(m.modelName) && !isDisabled(m.providerModel)
@@ -12016,6 +12719,279 @@ async function resolveGatewayChatModel(
   return cleanPref || cleanRole || cfgDefault || (!isDisabled(DEFAULT_ACP_MODEL) ? DEFAULT_ACP_MODEL : rawCfgDefault || DEFAULT_ACP_MODEL);
 }
 
+function formatSessionToolTraceSummary(toolName, args = {}, res = null) {
+  const cleanName = String(toolName || '').trim().replace(/^hub_/, '');
+  if (!res || res.ok === false) {
+    return `${cleanName || 'session_tool'} 失败：${String(res?.error || '未知错误').slice(0, 140)}`;
+  }
+  switch (cleanName) {
+    case 'session_list':
+      return `查询会话列表：共 ${Number(res.total || 0)} 个（活跃 ${Number(res.activeCount || 0)} / 归档 ${Number(res.archivedCount || 0)}）`;
+    case 'session_read':
+      return `读取会话「${res.title || res.roomId}」最近 ${Number(res.messageCount || 0)} 条消息`;
+    case 'session_create':
+      return `新建会话「${res.title || res.roomId}」(${res.roomId})${res.dispatched ? ' 并已派发首条指令' : ''}`;
+    case 'session_send':
+      return `向会话「${res.title || res.roomId}」(${res.roomId}) 派发指令`;
+    case 'session_manage':
+      return `对会话「${res.title || res.roomId}」(${res.roomId}) 执行 ${String(res.action || args?.action || '')}`;
+    default:
+      return `${cleanName || 'session_tool'} 执行完成`;
+  }
+}
+
+function mergeGatewayUsageTotals(prevUsage, nextUsage, fallbackModel = '') {
+  if (!prevUsage && !nextUsage) return null;
+  const p = prevUsage && typeof prevUsage === 'object' ? prevUsage : {};
+  const n = nextUsage && typeof nextUsage === 'object' ? nextUsage : {};
+  const promptTokens =
+    (Number(p.prompt_tokens ?? p.inputTokens ?? 0) || 0) +
+    (Number(n.prompt_tokens ?? n.inputTokens ?? 0) || 0);
+  const completionTokens =
+    (Number(p.completion_tokens ?? p.outputTokens ?? 0) || 0) +
+    (Number(n.completion_tokens ?? n.outputTokens ?? 0) || 0);
+  const summedTotal =
+    (Number(p.total_tokens ?? p.totalTokens ?? 0) || 0) +
+    (Number(n.total_tokens ?? n.totalTokens ?? 0) || 0);
+  const totalTokens = summedTotal > 0 ? summedTotal : promptTokens + completionTokens;
+  return {
+    ...p,
+    ...n,
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+    inputTokens: promptTokens,
+    outputTokens: completionTokens,
+    totalTokens,
+    model: String(n.model || p.model || fallbackModel || ''),
+  };
+}
+
+export async function stopRoomInFlightTasks(db, dsh, roomId) {
+  ensureAgentChatSchema(db);
+  const cleanRoomId = String(roomId || '').trim();
+  if (!cleanRoomId) {
+    return { ok: false, error: 'roomId 不能为空', cancelledCount: 0, cancelledIds: [] };
+  }
+  const activeRows = db.db
+    .prepare(
+      "SELECT * FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'agent' AND status IN ('running', 'queued')"
+    )
+    .all(cleanRoomId);
+
+  const ts = nowIso();
+  const cancelledIds = [];
+  for (const row of activeRows) {
+    abortActiveGatewayMessage(row.id);
+    cancelDemoTimer(row.id);
+    const meta = parseJsonSafe(row.meta_json, {});
+    if (meta?.acpRunId) {
+      await acpPool.cancelRun(meta.acpRunId, 1500).catch(() => {});
+    }
+    if (row.dsh_task_id && typeof dsh?.cancelTask === 'function' && dsh.isLiveReady?.()) {
+      await dsh.cancelTask(row.dsh_task_id).catch(() => {});
+    }
+    const prevTraces = parseJsonSafe(row.traces_json, []);
+    const nextTraces = [
+      ...(Array.isArray(prevTraces) ? prevTraces : []),
+      {
+        id: generateId('tr'),
+        tool: 'session_stop',
+        name: 'session_stop',
+        status: 'ok',
+        output: '任务已通过会话管理工具停止',
+        at: ts,
+      },
+    ];
+    const nextContent = `【${row.sender_name || 'Agent'}】任务已停止。`;
+    db.db
+      .prepare(
+        "UPDATE agent_chat_messages SET status = 'cancelled', content = ?, traces_json = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(nextContent, JSON.stringify(nextTraces), ts, row.id);
+    cancelledIds.push(row.id);
+    emitAgentChatEvent('message_updated', {
+      roomId: cleanRoomId,
+      messageId: row.id,
+      status: 'cancelled',
+      at: ts,
+    });
+    syncSubagentTerminalState(db, {
+      roomId: cleanRoomId,
+      messageId: row.id,
+      status: 'cancelled',
+      content: nextContent,
+      traces: nextTraces,
+      modelUsed: String(meta?.modelUsed || ''),
+      ts,
+    });
+  }
+
+  if (cancelledIds.length > 0) {
+    emitAgentChatEvent('rooms_changed', {
+      roomId: cleanRoomId,
+      action: 'session_stopped',
+      at: ts,
+    });
+  }
+  return {
+    ok: true,
+    roomId: cleanRoomId,
+    cancelledCount: cancelledIds.length,
+    cancelledIds,
+  };
+}
+
+export async function dispatchSessionMessageFromTool({
+  db,
+  dsh,
+  copilotCtx = null,
+  roomId,
+  content,
+  callerRoom = null,
+  callerRole = null,
+} = {}) {
+  ensureAgentChatSchema(db);
+  const cleanRoomId = String(roomId || '').trim();
+  const cleanContent = String(content || '').trim();
+  if (!cleanRoomId) {
+    return { ok: false, error: '目标会话 roomId 不能为空' };
+  }
+  if (!cleanContent) {
+    return { ok: false, error: '消息内容不能为空' };
+  }
+
+  const room = getRoomById(db, cleanRoomId);
+  if (!room) {
+    return { ok: false, error: `会话 ${cleanRoomId} 不存在` };
+  }
+
+  const nowMs = Date.now();
+  const userTs = nowIso(nowMs);
+  if (room.settled || room.archived) {
+    db.db
+      .prepare('UPDATE agent_chat_rooms SET archived = 0, settled = 0, updated_at = ? WHERE id = ?')
+      .run(userTs, cleanRoomId);
+    room.archived = false;
+    room.settled = false;
+    emitAgentChatEvent('room_updated', {
+      roomId: cleanRoomId,
+      action: 'unsettled',
+      settled: false,
+      at: userTs,
+    });
+  }
+
+  const roles =
+    dsh && typeof dsh.fetchRoles === 'function'
+      ? await dsh.fetchRoles({ includeRemote: true })
+      : [...BUILTIN_DSH_ROLES];
+  const roleById = new Map(roles.map((r) => [r.id, r]));
+  const existingMessages = getRoomMessages(db, cleanRoomId);
+  const currentDividerId = room.dividerMsgId || '';
+
+  const routing = resolveRouting({
+    room: { ...room, dividerMsgId: currentDividerId },
+    content: cleanContent,
+    roles,
+    messages: existingMessages,
+    nowMs,
+  });
+
+  const callerRoleId = String(callerRole?.id || '').trim();
+  const callerName = String(
+    callerRole?.name || (callerRoom?.kind === 'assistant' ? '小黑' : '会话调度')
+  ).trim();
+  const senderId = callerRoleId ? `session-tool:${callerRoleId}` : 'session-tool';
+  const senderName = `${callerName}（跨会话派发）`;
+  const userMsgId = generateId('msg');
+  const userMeta = {
+    routeCode: routing.reason || routing.routeMode,
+    fromSessionTool: true,
+    callerRoomId: String(callerRoom?.id || '').trim(),
+    callerRoleId,
+  };
+
+  db.db
+    .prepare(`
+      INSERT INTO agent_chat_messages (
+        id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+        content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+        dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+        usage_json, meta_json, created_at, updated_at
+      ) VALUES (?, ?, 'user', ?, ?, '', 1, ?, 'completed', '', ?, ?, ?, '', 0, '', '[]', 'null', 'null', 'null', ?, ?, ?)
+    `)
+    .run(
+      userMsgId,
+      cleanRoomId,
+      senderId,
+      senderName,
+      cleanContent,
+      JSON.stringify(routing.replyQuote || null),
+      routing.routeMode,
+      routing.routeReason,
+      JSON.stringify(userMeta),
+      userTs,
+      userTs
+    );
+
+  const userMessage = mapMessageRow(
+    db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(userMsgId)
+  );
+  existingMessages.push(userMessage);
+
+  db.db
+    .prepare(`
+      UPDATE agent_chat_rooms
+      SET last_active_role_id = ?, last_user_msg_at = ?, settled = 0, updated_at = ?
+      WHERE id = ?
+    `)
+    .run(routing.primaryRoleId, userTs, userTs, cleanRoomId);
+  maybeAutoTitleSession(db, room, cleanContent, userTs);
+
+  emitAgentChatEvent('message_created', {
+    roomId: cleanRoomId,
+    messageId: userMsgId,
+    senderType: 'user',
+    roleId: '',
+    status: 'completed',
+    at: userTs,
+  });
+  emitAgentChatEvent('rooms_changed', {
+    roomId: cleanRoomId,
+    action: 'message_created',
+    at: userTs,
+  });
+
+  const updatedRoom = getRoomById(db, cleanRoomId);
+  const configuredExecMode = getEffectiveExecutionMode(db, dsh);
+  const { agentMessages } = await dispatchRoleMessagesInRoom({
+    db,
+    dsh,
+    roomId: cleanRoomId,
+    updatedRoom,
+    roles,
+    roleById,
+    existingMessages,
+    userMsgId,
+    content: cleanContent,
+    routing,
+    currentDividerId,
+    copilotCtx,
+    configuredExecMode,
+    fromSessionTool: true,
+    nowMs,
+  });
+
+  return {
+    ok: true,
+    roomId: cleanRoomId,
+    messageId: userMsgId,
+    userMessage,
+    agentMessages,
+  };
+}
+
 function scheduleModelGatewayExecution(
   db,
   dsh,
@@ -12045,17 +13021,30 @@ function scheduleModelGatewayExecution(
     routingMeta = null,
     routingBadge = '',
     tierReason = '',
+    isAutoMode = false,
+    allowSelfEscalation = false,
+    autoRoutingPreset = DEFAULT_ROUTING_PRESET,
+    cachedQuotaSummary = null,
+    routerCatalogSets = null,
+    gatewayModels = null,
+    initialModelHandoff = null,
     copilotCtx = null,
     pageContext = null,
     activePageSnapshot = null,
     isChitchat = false,
     isSocialFastChat: explicitSocialFastChat = false,
+    fromSessionTool = false,
   }
 ) {
   const speakerName = displaySenderName || resolveDisplaySenderName(role, room);
   const isGroupSocialRoute = GROUP_SOCIAL_ROUTE_MODES.has(String(routeMode || ''));
   const isSocialFastChat = Boolean(explicitSocialFastChat || isChitchat || isGroupSocialRoute);
   const isAssistantRoom = room?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
+  const sessionToolsEnabled = Boolean(
+    !isSocialFastChat &&
+      !fromSessionTool &&
+      (isAssistantRoom || room?.kind === 'dm' || (room?.kind === 'channel' && role?.id === 'chief'))
+  );
   const controller = new AbortController();
   activeGatewayControllers.set(messageId, controller);
   activeInProcessStartTimes.set(messageId, Date.now());
@@ -12097,16 +13086,19 @@ function scheduleModelGatewayExecution(
         if (safeWriteResult?.targetView && !targetViews.includes(safeWriteResult.targetView)) {
           targetViews.unshift(safeWriteResult.targetView);
         }
-        for (const v of targetViews.slice(0, 4)) {
-          if (controller.signal.aborted) return;
-          const mutatedThisView =
-            Array.isArray(safeWriteResult?.mutatedViews) && safeWriteResult.mutatedViews.includes(v);
-          if (!mutatedThisView && activePageSnapshot && activePageSnapshot.view === v && activePageSnapshot.summaryText) {
-            snapshots.push(activePageSnapshot);
-          } else {
-            const snap = await extractPageSnapshot(copilotCtx, v);
-            if (snap) snapshots.push(snap);
-          }
+        const resolvedSnapshots = await Promise.all(
+          targetViews.slice(0, 4).map(async (v) => {
+            const mutatedThisView =
+              Array.isArray(safeWriteResult?.mutatedViews) && safeWriteResult.mutatedViews.includes(v);
+            if (!mutatedThisView && activePageSnapshot && activePageSnapshot.view === v && activePageSnapshot.summaryText) {
+              return activePageSnapshot;
+            }
+            return extractPageSnapshot(copilotCtx, v).catch(() => null);
+          })
+        );
+        if (controller.signal.aborted) return;
+        for (const snap of resolvedSnapshots) {
+          if (snap) snapshots.push(snap);
         }
       }
       if (controller.signal.aborted) return;
@@ -12115,6 +13107,10 @@ function scheduleModelGatewayExecution(
       const sysLines = [
         `你是 Kuro Hub 中的「${speakerName}」（${role.title || role.name}）。`,
       ];
+      const liveSessionMetaText = buildSessionMetadataAwarenessBlock(db, room, role, userContent);
+      if (liveSessionMetaText && !String(proactiveBrainText || '').includes('[本角色会话实况')) {
+        sysLines.push(liveSessionMetaText);
+      }
       if (!isSocialFastChat) {
         sysLines.push(KURO_HUB_SYSTEM_MANIFEST);
       }
@@ -12143,6 +13139,11 @@ function scheduleModelGatewayExecution(
       sysLines.push(
         '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
       );
+      if (sessionToolsEnabled) {
+        sysLines.push(
+          '[会话操控工具能力] 你已配备 5 个原生会话管理工具（session_list / session_read / session_create / session_send / session_manage），像 Codex 一样按需自主调用：可查询会话、跨会话按需读取历史、开启新空白会话并派发首条任务、向其他会话发指令、或归档/恢复/收起/取消收起/重命名/置顶/停止会话（不支持永久删除）。每次新建、读取或操作其他会话后，必须在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
+        );
+      }
       if (room?.kind === 'channel' && room?.id !== ASSISTANT_ROOM_ID) {
         const gwRoleList = Array.isArray(roles) && roles.length > 0 ? roles : BUILTIN_DSH_ROLES;
         const rawGwMembers = room.memberRoleIds ?? room.member_role_ids;
@@ -12275,8 +13276,9 @@ function scheduleModelGatewayExecution(
             }
           : { role: 'user', content: effectiveContent };
 
-      const llmMessages = [
-        { role: 'system', content: sysLines.join('\n\n') },
+      const baseSysLines = [...sysLines];
+      const baseLlmMessages = [
+        { role: 'system', content: baseSysLines.join('\n\n') },
         ...recentHistory,
         finalUserMessage,
       ];
@@ -12328,41 +13330,73 @@ function scheduleModelGatewayExecution(
           selectedModel,
           role.defaultModel,
           disabledGwSet,
-          { tier, avoidPaidApi: true }
+          { tier, avoidPaidApi: true, gatewayModels }
         );
         pushAttempt({ model: resolvedPrimary, effort: baseEffort });
       }
 
+      let gwCatalogModelIds =
+        routerCatalogSets?.availableGatewayIds instanceof Set && routerCatalogSets.availableGatewayIds.size > 0
+          ? new Set(routerCatalogSets.availableGatewayIds)
+          : null;
+
       // Always ensure cross-pool non-paid resilience even for pinned/manual models (auto_model = 0)
-      if (gwAttempts.length < 3 && typeof dsh?.listGatewayModels === 'function') {
-        try {
-          const catalog = await dsh.listGatewayModels();
-          const modelNames = Array.isArray(catalog?.models)
-            ? catalog.models.map((m) => String(m?.modelName || m?.id || '').trim()).filter(Boolean)
-            : [];
-          const availableSet = new Set(modelNames);
-          const primaryPool = gwAttempts[0]?.pool || getModelCapability(gwAttempts[0]?.model)?.pool || '';
-          const crossPoolFallbacks = [
-            'codex/gpt-6-luna',
-            'antigravity/claude-sonnet-5-5',
-            'codex/gpt-5.6-luna',
-            'antigravity/gemini-4-neon',
-            'antigravity/claude-opus-5-5',
-          ];
-          const orderedBackups = [
-            ...crossPoolFallbacks.filter((m) => (getModelCapability(m)?.pool || '') !== primaryPool),
-            ...crossPoolFallbacks.filter((m) => (getModelCapability(m)?.pool || '') === primaryPool),
-          ];
-          for (const backupModel of orderedBackups) {
-            if (gwAttempts.length >= 3) break;
-            if (!availableSet.has(backupModel) || disabledGwSet.has(backupModel) || isPaidApiGatewayModel(backupModel)) {
-              continue;
-            }
-            if (defaultCircuitBreaker.isCoolingDown(backupModel)?.cooling) continue;
-            pushAttempt({ model: backupModel, effort: baseEffort });
+      if (gwAttempts.length < 3 || !gwCatalogModelIds) {
+        let availableSet = null;
+        if (Array.isArray(gatewayModels) && gatewayModels.length > 0) {
+          const preloadedNames = gatewayModels
+            .filter((m) => !(m && typeof m === 'object' && m.blocked))
+            .map((m) => (typeof m === 'string' ? m.trim() : String(m?.modelName || m?.id || '').trim()))
+            .filter(Boolean);
+          if (preloadedNames.length > 0) {
+            availableSet = new Set(preloadedNames);
           }
-        } catch {
-          // Optional catalog lookup for cross-pool backup
+        }
+        if (!availableSet && gwCatalogModelIds && gwCatalogModelIds.size > 0) {
+          availableSet = new Set(gwCatalogModelIds);
+        }
+        if (!availableSet && typeof dsh?.listGatewayModels === 'function') {
+          try {
+            const catalog = await dsh.listGatewayModels({ forceRefresh: false });
+            const modelNames = Array.isArray(catalog?.models)
+              ? catalog.models
+                  .filter((m) => !m?.blocked)
+                  .map((m) => String(m?.modelName || m?.id || '').trim())
+                  .filter(Boolean)
+              : [];
+            if (modelNames.length > 0) {
+              availableSet = new Set(modelNames);
+            }
+          } catch {
+            // Optional catalog lookup for cross-pool backup
+          }
+        }
+        if (availableSet && availableSet.size > 0) {
+          if (!gwCatalogModelIds) {
+            gwCatalogModelIds = availableSet;
+          }
+          if (gwAttempts.length < 3) {
+            const primaryPool = gwAttempts[0]?.pool || getModelCapability(gwAttempts[0]?.model)?.pool || '';
+            const crossPoolFallbacks = [
+              'codex/gpt-6-luna',
+              'antigravity/claude-sonnet-5-5',
+              'codex/gpt-5.6-luna',
+              'antigravity/gemini-4-neon',
+              'antigravity/claude-opus-5-5',
+            ];
+            const orderedBackups = [
+              ...crossPoolFallbacks.filter((m) => (getModelCapability(m)?.pool || '') !== primaryPool),
+              ...crossPoolFallbacks.filter((m) => (getModelCapability(m)?.pool || '') === primaryPool),
+            ];
+            for (const backupModel of orderedBackups) {
+              if (gwAttempts.length >= 3) break;
+              if (!availableSet.has(backupModel) || disabledGwSet.has(backupModel) || isPaidApiGatewayModel(backupModel)) {
+                continue;
+              }
+              if (defaultCircuitBreaker.isCoolingDown(backupModel)?.cooling) continue;
+              pushAttempt({ model: backupModel, effort: baseEffort });
+            }
+          }
         }
       }
 
@@ -12375,13 +13409,88 @@ function scheduleModelGatewayExecution(
         }
       }
 
+      // Evaluate eligibility for Model Self-Awareness & Dynamic Escalation Handoff
+      let activeModelHandoff = initialModelHandoff ? { ...initialModelHandoff } : null;
+      let escalationCount = activeModelHandoff ? 1 : 0;
+      const primaryProbeModel = gwAttempts[0]?.model || selectedModel;
+      const selfEscalationEligible = Boolean(
+        (isAutoMode || allowSelfEscalation || role?.allowSelfEscalation === true) &&
+          !isSocialFastChat &&
+          !isChitchat &&
+          !activeModelHandoff &&
+          primaryProbeModel
+      );
+      let canSelfEscalate = false;
+      if (selfEscalationEligible) {
+        const escProbe = resolveEscalationTarget({
+          fromModel: primaryProbeModel,
+          fromTier: routingMeta?.tier || `L${getModelTierRank(primaryProbeModel)}`,
+          targetTier: 'L4',
+          roleId: role?.id || '',
+          preset: autoRoutingPreset,
+          quotaSummary: cachedQuotaSummary,
+          availableGatewayIds: gwCatalogModelIds,
+          availableDshIds: new Set(),
+          disabledIds: disabledGwSet,
+          circuitBreaker: defaultCircuitBreaker,
+          liveReady: false,
+          gatewayAvailable: true,
+          hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
+        });
+        canSelfEscalate = Boolean(
+          escProbe.canEscalate &&
+            escProbe.transport === 'gateway' &&
+            escProbe.model &&
+            escProbe.model !== primaryProbeModel
+        );
+      }
+
+      const llmMessages = canSelfEscalate
+        ? [
+            {
+              role: 'system',
+              content: [...baseSysLines, MODEL_SELF_ESCALATION_PROTOCOL_PROMPT].join('\n\n'),
+            },
+            ...recentHistory,
+            finalUserMessage,
+          ]
+        : baseLlmMessages;
+
       const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
+      let handoffDeltaEmitter = null;
       let gwRes;
       let usedAttempt = gwAttempts[0];
       const failoverSwitches = [];
+      const handoffSwitches = [];
+      const sessionToolTraces = [];
       try {
         await acquireGatewayCallSlot(controller.signal);
         slotAcquired = true;
+
+        // For explicit_request single-turn escalation on fixed-model rooms, emit handoff animation right before streaming
+        if (activeModelHandoff && activeModelHandoff.trigger === 'explicit_request') {
+          const handoffAt = activeModelHandoff.startedAt || nowIso();
+          emitAgentChatEvent('message_handoff', {
+            roomId,
+            messageId,
+            modelHandoff: activeModelHandoff,
+            modelUsed: usedAttempt?.model || activeModelHandoff.toModel,
+            thoughtLevel: usedAttempt?.effort || activeModelHandoff.toEffort,
+            at: handoffAt,
+          });
+          emitAgentChatEvent('message_delta', {
+            roomId,
+            messageId,
+            content: '',
+            thinkingText: '',
+            resetStream: true,
+            modelHandoff: activeModelHandoff,
+            modelUsed: usedAttempt?.model || activeModelHandoff.toModel,
+            thoughtLevel: usedAttempt?.effort || activeModelHandoff.toEffort,
+            at: handoffAt,
+          });
+        }
+
         for (let attemptIdx = 0; attemptIdx < gwAttempts.length; attemptIdx++) {
           if (controller.signal.aborted) return;
           const cand = gwAttempts[attemptIdx];
@@ -12394,27 +13503,205 @@ function scheduleModelGatewayExecution(
           const reqTotalTimeoutMs = isFastFlashModel ? 90000 : isDeepRun ? 180000 : 120000;
           let receivedTextChunk = false;
           try {
-            gwRes = await dsh.chatCompletionViaGateway({
-              model: cand.model,
-              messages: llmMessages,
-              temperature: 0.4,
-              reasoningEffort: cand.effort,
-              maxTokens: tier === 'deep' ? 6144 : 3072,
-              firstTokenTimeoutMs: reqFirstTokenTimeoutMs,
-              timeoutMs: reqTimeoutMs,
-              totalTimeoutMs: reqTotalTimeoutMs,
-              signal: controller.signal,
-              onDelta: ({ content: partialContent, reasoning }) => {
-                if (controller.signal.aborted) return;
-                if (typeof partialContent === 'string' && partialContent.length > 0) {
-                  receivedTextChunk = true;
-                }
-                gwDeltaEmitter.push({
-                  ...(typeof partialContent === 'string' ? { content: partialContent } : {}),
-                  ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+            const roundMessages = [...llmMessages];
+            let attemptUseTools = sessionToolsEnabled;
+            let retriedWithoutTools = false;
+            let cumulativeUsage = null;
+            let cumulativeLatencyMs = 0;
+            let roundGwRes = null;
+
+            for (let toolRound = 0; toolRound < 5; toolRound++) {
+              if (controller.signal.aborted) return;
+              const passToolsThisRound = attemptUseTools && toolRound < 4;
+              receivedTextChunk = false;
+              const prefixFilter =
+                canSelfEscalate && toolRound === 0
+                  ? createEscalationPrefixFilter({
+                      onContent: (fullContent) => {
+                        receivedTextChunk = true;
+                        gwDeltaEmitter.push({ content: fullContent });
+                      },
+                      onReasoning: (fullReasoning) => {
+                        gwDeltaEmitter.push({ thinkingText: fullReasoning });
+                      },
+                    })
+                  : null;
+
+              let stepRes;
+              try {
+                stepRes = await dsh.chatCompletionViaGateway({
+                  model: cand.model,
+                  messages: roundMessages,
+                  temperature: 0.4,
+                  reasoningEffort: cand.effort,
+                  maxTokens: tier === 'deep' ? 6144 : 3072,
+                  ...(passToolsThisRound
+                    ? { tools: SESSION_TOOL_OPENAI_DEFS, toolChoice: 'auto' }
+                    : {}),
+                  firstTokenTimeoutMs: reqFirstTokenTimeoutMs,
+                  timeoutMs: reqTimeoutMs,
+                  totalTimeoutMs: reqTotalTimeoutMs,
+                  signal: controller.signal,
+                  onDelta: ({ delta, content: partialContent, reasoning }) => {
+                    if (controller.signal.aborted) return;
+                    if (prefixFilter) {
+                      if (typeof delta === 'string' && delta.length > 0) {
+                        prefixFilter.pushChunk(delta, {
+                          reasoning: typeof reasoning === 'string' ? reasoning : '',
+                        });
+                      } else if (typeof partialContent === 'string' && partialContent.length > 0) {
+                        prefixFilter.pushCumulative(partialContent, {
+                          reasoning: typeof reasoning === 'string' ? reasoning : '',
+                        });
+                      } else if (typeof reasoning === 'string' && reasoning) {
+                        prefixFilter.pushChunk('', { reasoning });
+                      }
+                      return;
+                    }
+                    if (typeof partialContent === 'string' && partialContent.length > 0) {
+                      receivedTextChunk = true;
+                      if (activeModelHandoff && activeModelHandoff.stage === 'transferring') {
+                        activeModelHandoff.stage = 'completed';
+                        activeModelHandoff.completedAt = nowIso();
+                      }
+                    }
+                    gwDeltaEmitter.push({
+                      ...(typeof partialContent === 'string' ? { content: partialContent } : {}),
+                      ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+                    });
+                  },
                 });
-              },
-            });
+              } catch (roundErr) {
+                if (controller.signal.aborted) return;
+                const roundStatus = Number(roundErr?.statusCode || roundErr?.status || 0);
+                if (
+                  passToolsThisRound &&
+                  !retriedWithoutTools &&
+                  !receivedTextChunk &&
+                  roundStatus === 400
+                ) {
+                  attemptUseTools = false;
+                  retriedWithoutTools = true;
+                  toolRound -= 1;
+                  continue;
+                }
+                throw roundErr;
+              }
+
+              if (prefixFilter) {
+                prefixFilter.flush();
+              }
+              cumulativeLatencyMs += Number(stepRes?.latencyMs || 0);
+              cumulativeUsage = mergeGatewayUsageTotals(
+                cumulativeUsage,
+                stepRes?.usage,
+                stepRes?.model || cand.model
+              );
+
+              const toolCalls = Array.isArray(stepRes?.toolCalls)
+                ? stepRes.toolCalls.filter((tc) => tc && (tc.function?.name || tc.name))
+                : [];
+              if (passToolsThisRound && toolCalls.length > 0) {
+                roundMessages.push({
+                  role: 'assistant',
+                  content: typeof stepRes.content === 'string' ? stepRes.content : '',
+                  tool_calls: toolCalls,
+                });
+
+                for (const tc of toolCalls) {
+                  if (controller.signal.aborted) return;
+                  const fnName = String(tc?.function?.name || tc?.name || '').trim();
+                  const rawArgs = tc?.function?.arguments;
+                  let parsedArgs = {};
+                  if (typeof rawArgs === 'string' && rawArgs.trim()) {
+                    try {
+                      const p = JSON.parse(rawArgs);
+                      if (p && typeof p === 'object') parsedArgs = p;
+                    } catch {
+                      parsedArgs = {};
+                    }
+                  } else if (rawArgs && typeof rawArgs === 'object') {
+                    parsedArgs = rawArgs;
+                  }
+
+                  const toolRes = await executeSessionTool({
+                    db,
+                    dsh,
+                    callerRoom: room,
+                    callerRole: role,
+                    toolName: fnName,
+                    args: parsedArgs,
+                    emitEvent: emitAgentChatEvent,
+                    dispatchMessage: (p) =>
+                      dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
+                    stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
+                  });
+
+                  const traceAt = nowIso();
+                  const traceEntry = {
+                    id: generateId('tr'),
+                    tool: fnName || 'session_tool',
+                    name: fnName || 'session_tool',
+                    status: toolRes?.ok ? 'ok' : 'error',
+                    output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
+                    at: traceAt,
+                  };
+                  sessionToolTraces.push(traceEntry);
+
+                  try {
+                    const curRow = db.db
+                      .prepare('SELECT status, traces_json FROM agent_chat_messages WHERE id = ?')
+                      .get(messageId);
+                    if (
+                      curRow &&
+                      !TERMINAL_STATUSES.has(curRow.status) &&
+                      curRow.status !== 'cancelling'
+                    ) {
+                      const prevTraces = parseJsonSafe(curRow.traces_json, []);
+                      db.db
+                        .prepare(
+                          'UPDATE agent_chat_messages SET traces_json = ?, updated_at = ? WHERE id = ?'
+                        )
+                        .run(
+                          JSON.stringify([...(Array.isArray(prevTraces) ? prevTraces : []), traceEntry]),
+                          traceAt,
+                          messageId
+                        );
+                      emitAgentChatEvent('message_updated', {
+                        roomId,
+                        messageId,
+                        status: curRow.status,
+                        at: traceAt,
+                      });
+                    }
+                  } catch {
+                    // Non-fatal interim trace persistence
+                  }
+
+                  roundMessages.push({
+                    role: 'tool',
+                    tool_call_id: String(tc?.id || generateId('tc')),
+                    name: fnName,
+                    content: JSON.stringify(toolRes),
+                  });
+                }
+
+                receivedTextChunk = false;
+                continue;
+              }
+
+              roundGwRes = {
+                ...stepRes,
+                latencyMs: cumulativeLatencyMs || Number(stepRes?.latencyMs || 0),
+                usage: cumulativeUsage || stepRes?.usage || null,
+              };
+              break;
+            }
+
+            if (!roundGwRes) {
+              throw new Error('模型工具调用循环未产出最终回复');
+            }
+            gwRes = roundGwRes;
             defaultCircuitBreaker.recordSuccess(cand.model);
             break;
           } catch (attemptErr) {
@@ -12450,8 +13737,235 @@ function scheduleModelGatewayExecution(
             });
           }
         }
+
+        // Mid-thinking self-escalation interception: strictly max 1 escalation per turn, strictly upward
+        if (
+          !controller.signal.aborted &&
+          gwRes &&
+          canSelfEscalate &&
+          escalationCount < 1 &&
+          sessionToolTraces.length === 0
+        ) {
+          const escParsed = parseModelEscalationDirective(gwRes.content);
+          if (escParsed.detected) {
+            const fromModelActual = usedAttempt?.model || gwRes.model || selectedModel;
+            const fromRank = getModelTierRank(fromModelActual);
+            const fromEffortActual = usedAttempt?.effort || baseEffort;
+            const escTarget = resolveEscalationTarget({
+              fromModel: fromModelActual,
+              fromTier: routingMeta?.tier || `L${fromRank}`,
+              targetTier: escParsed.targetTier || 'L4',
+              roleId: role?.id || '',
+              preset: autoRoutingPreset,
+              quotaSummary: cachedQuotaSummary,
+              availableGatewayIds: gwCatalogModelIds,
+              availableDshIds: new Set(),
+              disabledIds: disabledGwSet,
+              circuitBreaker: defaultCircuitBreaker,
+              liveReady: false,
+              gatewayAvailable: true,
+              hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
+            });
+
+            if (
+              escTarget.canEscalate &&
+              escTarget.model &&
+              escTarget.model !== fromModelActual &&
+              getModelTierRank(escTarget.model) > fromRank
+            ) {
+              escalationCount += 1;
+              gwDeltaEmitter.stop();
+
+              const handoffStartedAt = nowIso();
+              const handoffReason = String(
+                escParsed.reason || '当前问题需要更深度推理与全局研判，交由高阶模型接棒'
+              ).slice(0, 120);
+              const handoffSummary = String(escParsed.summary || '').slice(0, 240);
+              const targetEffort = escTarget.effort || 'high';
+              activeModelHandoff = {
+                stage: 'transferring',
+                trigger: 'self_escalation',
+                fromModel: fromModelActual,
+                fromEffort: fromEffortActual,
+                fromTier: routingMeta?.tier || `L${fromRank}`,
+                toModel: escTarget.model,
+                toEffort: targetEffort,
+                toTier: escTarget.tier || 'L4',
+                reason: handoffReason,
+                summary: handoffSummary,
+                startedAt: handoffStartedAt,
+                completedAt: '',
+              };
+
+              const handoffSwitchEntry = {
+                fromModel: fromModelActual,
+                fromThought: fromEffortActual,
+                toModel: escTarget.model,
+                toThought: targetEffort,
+                reason: `模型自知升级交接：${handoffReason}`,
+                at: handoffStartedAt,
+              };
+              handoffSwitches.push(handoffSwitchEntry);
+
+              // Immediately persist transferring handoff state in SQLite so page refresh sees it
+              const midRow = db.db
+                .prepare('SELECT status, meta_json FROM agent_chat_messages WHERE id = ?')
+                .get(messageId);
+              if (!midRow || TERMINAL_STATUSES.has(midRow.status) || midRow.status === 'cancelling') {
+                return;
+              }
+              const midMeta = parseJsonSafe(midRow.meta_json, {});
+              const midPrevSwitches = Array.isArray(midMeta?.modelSwitches) ? midMeta.modelSwitches : [];
+              const midNextMeta = {
+                ...midMeta,
+                modelHandoff: activeModelHandoff,
+                modelUsed: escTarget.model,
+                thoughtLevel: targetEffort,
+                modelSwitches: [...midPrevSwitches, ...failoverSwitches, handoffSwitchEntry],
+              };
+              db.db
+                .prepare('UPDATE agent_chat_messages SET meta_json = ?, updated_at = ? WHERE id = ?')
+                .run(JSON.stringify(midNextMeta), handoffStartedAt, messageId);
+
+              // Immediately emit SSE handoff & resetStream events for smooth frontend handoff animation
+              emitAgentChatEvent('message_handoff', {
+                roomId,
+                messageId,
+                modelHandoff: activeModelHandoff,
+                modelUsed: escTarget.model,
+                thoughtLevel: targetEffort,
+                at: handoffStartedAt,
+              });
+              emitAgentChatEvent('message_delta', {
+                roomId,
+                messageId,
+                content: '',
+                thinkingText: '',
+                resetStream: true,
+                modelHandoff: activeModelHandoff,
+                modelUsed: escTarget.model,
+                thoughtLevel: targetEffort,
+                at: handoffStartedAt,
+              });
+
+              // Build clean handoff messages WITHOUT self-escalation protocol (prevents any loop)
+              const handoffNoteLines = [
+                '[模型升级交接上下文]',
+                `前序模型 ${fromModelActual} 在初步研判后确认本任务超出其能力边界，已将本轮作答正式交接给你（${escTarget.model}）。`,
+                `交接原因：${handoffReason}`,
+              ];
+              if (handoffSummary) {
+                handoffNoteLines.push(`前序已梳理线索与约束：${handoffSummary}`);
+              }
+              handoffNoteLines.push(
+                '请直接围绕用户原始问题给出深度、严谨、完整的高质量回答；不要提及内部交接协议或任何 [[MODEL_ESCALATE]] 标记。'
+              );
+              const handoffMessages = [
+                {
+                  role: 'system',
+                  content: [...baseSysLines, handoffNoteLines.join('\n')].join('\n\n'),
+                },
+                ...recentHistory,
+                finalUserMessage,
+              ];
+
+              handoffDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
+              const handoffRes = await dsh.chatCompletionViaGateway({
+                model: escTarget.model,
+                messages: handoffMessages,
+                temperature: 0.4,
+                reasoningEffort: targetEffort,
+                maxTokens: 6144,
+                firstTokenTimeoutMs: 55000,
+                timeoutMs: 120000,
+                totalTimeoutMs: 180000,
+                signal: controller.signal,
+                onDelta: ({ content: partialContent, reasoning }) => {
+                  if (controller.signal.aborted) return;
+                  if (
+                    activeModelHandoff &&
+                    activeModelHandoff.stage === 'transferring' &&
+                    ((typeof partialContent === 'string' && partialContent.length > 0) ||
+                      (typeof reasoning === 'string' && reasoning.length > 0))
+                  ) {
+                    activeModelHandoff.stage = 'completed';
+                    activeModelHandoff.completedAt = nowIso();
+                  }
+                  const safePartial =
+                    typeof partialContent === 'string' ? stripModelEscalationTags(partialContent) : undefined;
+                  handoffDeltaEmitter.push({
+                    ...(safePartial !== undefined ? { content: safePartial } : {}),
+                    ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+                  });
+                },
+              });
+              defaultCircuitBreaker.recordSuccess(escTarget.model);
+              if (activeModelHandoff && activeModelHandoff.stage !== 'completed') {
+                activeModelHandoff.stage = 'completed';
+                activeModelHandoff.completedAt = nowIso();
+              }
+
+              const prevLatency = Number(gwRes.latencyMs || 0);
+              const nextLatency = Number(handoffRes.latencyMs || 0);
+              const prevUsage = gwRes.usage && typeof gwRes.usage === 'object' ? gwRes.usage : null;
+              const hUsage = handoffRes.usage && typeof handoffRes.usage === 'object' ? handoffRes.usage : null;
+              const combinedUsage =
+                hUsage || prevUsage
+                  ? {
+                      ...(hUsage || prevUsage),
+                      prompt_tokens: Number(prevUsage?.prompt_tokens || 0) + Number(hUsage?.prompt_tokens || 0),
+                      completion_tokens:
+                        Number(prevUsage?.completion_tokens || 0) + Number(hUsage?.completion_tokens || 0),
+                      total_tokens: Number(prevUsage?.total_tokens || 0) + Number(hUsage?.total_tokens || 0),
+                      inputTokens: Number(prevUsage?.inputTokens || 0) + Number(hUsage?.inputTokens || 0),
+                      outputTokens: Number(prevUsage?.outputTokens || 0) + Number(hUsage?.outputTokens || 0),
+                      totalTokens: Number(prevUsage?.totalTokens || 0) + Number(hUsage?.totalTokens || 0),
+                      model: handoffRes.model || escTarget.model,
+                    }
+                  : null;
+
+              gwRes = {
+                ...handoffRes,
+                model: handoffRes.model || escTarget.model,
+                latencyMs: prevLatency + nextLatency,
+                usage: combinedUsage || handoffRes.usage,
+              };
+              usedAttempt = {
+                model: escTarget.model,
+                effort: targetEffort,
+                pool: escTarget.pool,
+                poolLabel: escTarget.poolLabel,
+                isPaidFallback: Boolean(escTarget.isPaidFallback),
+              };
+            } else if (!escParsed.strippedContent) {
+              // No higher model available right now: re-run cleanly without escalation protocol so user gets a real answer
+              gwDeltaEmitter.stop();
+              handoffDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
+              const directRetryRes = await dsh.chatCompletionViaGateway({
+                model: fromModelActual,
+                messages: baseLlmMessages,
+                temperature: 0.4,
+                reasoningEffort: clampEffortToModel('high', fromModelActual) || fromEffortActual,
+                maxTokens: 6144,
+                firstTokenTimeoutMs: 55000,
+                timeoutMs: 120000,
+                totalTimeoutMs: 180000,
+                signal: controller.signal,
+                onDelta: ({ content: partialContent, reasoning }) => {
+                  if (controller.signal.aborted) return;
+                  handoffDeltaEmitter.push({
+                    ...(typeof partialContent === 'string' ? { content: partialContent } : {}),
+                    ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+                  });
+                },
+              });
+              gwRes = directRetryRes;
+            }
+          }
+        }
       } finally {
         gwDeltaEmitter.stop();
+        handoffDeltaEmitter?.stop?.();
         if (slotAcquired) {
           slotAcquired = false;
           releaseGatewayCallSlot();
@@ -12459,6 +13973,10 @@ function scheduleModelGatewayExecution(
       }
       if (controller.signal.aborted || !gwRes) return;
       const gwReasoningEffort = usedAttempt?.effort ?? baseEffort;
+      if (activeModelHandoff && activeModelHandoff.stage !== 'completed') {
+        activeModelHandoff.stage = 'completed';
+        activeModelHandoff.completedAt = nowIso();
+      }
 
       const latest = db.db
         .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
@@ -12497,7 +14015,27 @@ function scheduleModelGatewayExecution(
         output: `model_switch: ${sw.fromModel} (${sw.fromThought || '-'}) → ${sw.toModel} (${sw.toThought || '-'}) · ${sw.reason}`,
         at: sw.at,
       }));
+      const alreadyHasHandoffTrace = existingTraces.some((tr) => tr?.tool === 'model_handoff');
+      const handoffTraces =
+        activeModelHandoff && !alreadyHasHandoffTrace
+          ? [
+              {
+                id: generateId('tr'),
+                tool: 'model_handoff',
+                name: 'model_handoff',
+                status: 'ok',
+                output: `model_handoff (${activeModelHandoff.trigger}): ${activeModelHandoff.fromModel} (${activeModelHandoff.fromEffort || '-'}) → ${activeModelHandoff.toModel} (${activeModelHandoff.toEffort || '-'}) · ${activeModelHandoff.reason}`,
+                at: activeModelHandoff.startedAt || ts,
+              },
+            ]
+          : [];
       const safeWriteTraces = safeWriteResult?.trace ? [safeWriteResult.trace] : [];
+      const existingTraceIds = new Set(
+        (Array.isArray(existingTraces) ? existingTraces : []).map((tr) => tr?.id).filter(Boolean)
+      );
+      const remainingSessionToolTraces = sessionToolTraces.filter(
+        (tr) => !existingTraceIds.has(tr.id)
+      );
       const mutatedViews = Array.isArray(safeWriteResult?.mutatedViews)
         ? safeWriteResult.mutatedViews
         : [];
@@ -12506,13 +14044,17 @@ function scheduleModelGatewayExecution(
         safeWriteTraces.length === 0 &&
         snapshotTraces.length === 0 &&
         recallTraces.length === 0 &&
-        failoverTraces.length === 0;
+        failoverTraces.length === 0 &&
+        handoffTraces.length === 0 &&
+        sessionToolTraces.length === 0;
       const mergedTraces = [
         ...existingTraces,
         ...safeWriteTraces,
         ...snapshotTraces,
         ...recallTraces,
         ...failoverTraces,
+        ...handoffTraces,
+        ...remainingSessionToolTraces,
         ...(suppressGatewayChatTrace
           ? []
           : [
@@ -12533,7 +14075,7 @@ function scheduleModelGatewayExecution(
         )
         .join('\n');
       const nextUsage = gwRes.usage
-        ? { ...gwRes.usage, thoughtLevel }
+        ? { ...gwRes.usage, thoughtLevel: gwReasoningEffort }
         : {
             prompt_tokens: estimateTokens(llmPromptTextForEst),
             completion_tokens: estimateTokens(gwRes.content),
@@ -12546,11 +14088,12 @@ function scheduleModelGatewayExecution(
               estimateTokens(llmPromptTextForEst) +
               estimateTokens(gwRes.content),
             model: gwRes.model,
-            thoughtLevel,
+            thoughtLevel: gwReasoningEffort,
           };
 
-      const gwExtractedUi = extractGenUiFromText(gwRes.content);
-      const gwFinalContent = gwExtractedUi.cleanedContent || gwRes.content;
+      const sanitizedGwContent = stripModelEscalationTags(gwRes.content);
+      const gwExtractedUi = extractGenUiFromText(sanitizedGwContent);
+      const gwFinalContent = gwExtractedUi.cleanedContent || sanitizedGwContent;
       const gwPanelUiBlocks = !isChitchat && panelCards.length > 0 ? panelCardsToGenUiBlocks(panelCards) : [];
       const gwUiBlocks = sanitizeGenUiBlocks(
         gwExtractedUi.uiBlocks.length > 0 ? gwExtractedUi.uiBlocks : gwPanelUiBlocks
@@ -12578,11 +14121,31 @@ function scheduleModelGatewayExecution(
       });
 
       const prevSwitches = Array.isArray(latestMeta?.modelSwitches) ? latestMeta.modelSwitches : [];
-      const combinedSwitches = [...prevSwitches, ...failoverSwitches];
+      const seenSwitchKeys = new Set(
+        prevSwitches.map((s) => `${s?.fromModel || ''}->${s?.toModel || ''}@${s?.at || ''}`)
+      );
+      const newSwitches = [...failoverSwitches, ...handoffSwitches].filter((s) => {
+        const key = `${s?.fromModel || ''}->${s?.toModel || ''}@${s?.at || ''}`;
+        if (seenSwitchKeys.has(key)) return false;
+        seenSwitchKeys.add(key);
+        return true;
+      });
+      const combinedSwitches = [...prevSwitches, ...newSwitches];
       const fallbackUsed = failoverSwitches.length > 0;
       const baseRoutingMeta =
         (latestMeta?.routingMeta && typeof latestMeta.routingMeta === 'object' ? latestMeta.routingMeta : null) ||
         (routingMeta && typeof routingMeta === 'object' ? routingMeta : null);
+      const escalationMetaPatch = activeModelHandoff
+        ? {
+            escalatedFrom: activeModelHandoff.fromModel,
+            escalationTrigger: activeModelHandoff.trigger,
+            tier: activeModelHandoff.toTier || baseRoutingMeta?.tier || 'L4',
+            effort: gwReasoningEffort,
+            pool: usedAttempt?.pool || baseRoutingMeta?.pool || '',
+            poolLabel: usedAttempt?.poolLabel || baseRoutingMeta?.poolLabel || '',
+            isPaidFallback: Boolean(usedAttempt?.isPaidFallback),
+          }
+        : null;
       const nextRoutingMeta = baseRoutingMeta
         ? {
             ...baseRoutingMeta,
@@ -12596,26 +14159,37 @@ function scheduleModelGatewayExecution(
                   isPaidFallback: Boolean(usedAttempt?.isPaidFallback),
                 }
               : {}),
+            ...(escalationMetaPatch || {}),
           }
-        : fallbackUsed
+        : fallbackUsed || escalationMetaPatch
           ? {
-              fallbackUsed: true,
-              fallbackFrom: gwAttempts[0]?.model || selectedModel,
-              pool: usedAttempt?.pool || '',
-              poolLabel: usedAttempt?.poolLabel || '',
-              isPaidFallback: Boolean(usedAttempt?.isPaidFallback),
+              ...(fallbackUsed
+                ? {
+                    fallbackUsed: true,
+                    fallbackFrom: gwAttempts[0]?.model || selectedModel,
+                    pool: usedAttempt?.pool || '',
+                    poolLabel: usedAttempt?.poolLabel || '',
+                    isPaidFallback: Boolean(usedAttempt?.isPaidFallback),
+                  }
+                : {}),
+              ...(escalationMetaPatch || {}),
               effort: gwReasoningEffort,
             }
           : null;
-      const nextRoutingBadge = fallbackUsed
-        ? usedAttempt?.isPaidFallback
-          ? '⚡ 熔断兜底'
-          : latestMeta?.routingBadge || routingBadge || '✦ 降级切流'
-        : latestMeta?.routingBadge || routingBadge || '';
+      const nextRoutingBadge = activeModelHandoff
+        ? `✦ ${activeModelHandoff.toTier || 'L4'} 升级`
+        : fallbackUsed
+          ? usedAttempt?.isPaidFallback
+            ? '⚡ 熔断兜底'
+            : latestMeta?.routingBadge || routingBadge || '✦ 降级切流'
+          : latestMeta?.routingBadge || routingBadge || '';
       const baseTierReason = String(latestMeta?.tierReason || tierReason || '').trim();
-      const nextTierReason = fallbackUsed
-        ? `${baseTierReason ? `${baseTierReason} · ` : ''}主选 ${gwAttempts[0]?.model || selectedModel} 异常熔断 → 已无缝切至 ${gwRes.model}${usedAttempt?.isPaidFallback ? '（付费兜底）' : ''}`
-        : baseTierReason;
+      const nextTierReason =
+        activeModelHandoff && activeModelHandoff.trigger === 'self_escalation'
+          ? `${baseTierReason ? `${baseTierReason} · ` : ''}模型自知升级：${activeModelHandoff.fromModel} → ${activeModelHandoff.toModel}（${activeModelHandoff.reason}）`
+          : fallbackUsed
+            ? `${baseTierReason ? `${baseTierReason} · ` : ''}主选 ${gwAttempts[0]?.model || selectedModel} 异常熔断 → 已无缝切至 ${gwRes.model}${usedAttempt?.isPaidFallback ? '（付费兜底）' : ''}`
+            : baseTierReason;
 
       const nextMeta = {
         ...latestMeta,
@@ -12627,6 +14201,7 @@ function scheduleModelGatewayExecution(
         ...(nextRoutingBadge ? { routingBadge: nextRoutingBadge } : {}),
         ...(nextRoutingMeta ? { routingMeta: nextRoutingMeta } : {}),
         ...(combinedSwitches.length > 0 ? { modelSwitches: combinedSwitches } : {}),
+        ...(activeModelHandoff ? { modelHandoff: activeModelHandoff } : {}),
         latencyMs: gwRes.latencyMs,
         elapsedMs: gwRes.latencyMs,
         ...(mutatedViews.length > 0 ? { mutatedViews } : {}),
@@ -15132,6 +16707,8 @@ export async function handleAgentChatRoutes(ctx) {
 
       const ts = nowIso();
       const createThoughtLevel = normalizeRoleThoughtLevel(body.thoughtLevel);
+      const createAllowSelfEscalationInt =
+        body.allowSelfEscalation !== undefined ? (parseBool(body.allowSelfEscalation, false) ? 1 : 0) : 0;
       const createAutoModelInt =
         body.autoModel !== undefined
           ? parseBool(body.autoModel, true)
@@ -15144,8 +16721,8 @@ export async function handleAgentChatRoutes(ctx) {
         .prepare(`
           INSERT INTO agent_chat_role_prefs (
             role_id, name, desc, definition, avatar, color, keywords_json,
-            default_model, auto_model, thought_level, enabled, is_custom, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            default_model, auto_model, allow_self_escalation, thought_level, enabled, is_custom, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
           ON CONFLICT(role_id) DO UPDATE SET
             name = excluded.name,
             desc = excluded.desc,
@@ -15155,6 +16732,7 @@ export async function handleAgentChatRoutes(ctx) {
             keywords_json = excluded.keywords_json,
             default_model = excluded.default_model,
             auto_model = excluded.auto_model,
+            allow_self_escalation = excluded.allow_self_escalation,
             thought_level = excluded.thought_level,
             enabled = excluded.enabled,
             updated_at = excluded.updated_at
@@ -15169,6 +16747,7 @@ export async function handleAgentChatRoutes(ctx) {
           JSON.stringify(keywords),
           defaultModel,
           createAutoModelInt,
+          createAllowSelfEscalationInt,
           createThoughtLevel,
           enabled ? 1 : 0,
           ts
@@ -15256,6 +16835,14 @@ export async function handleAgentChatRoutes(ctx) {
       body.thoughtLevel !== undefined
         ? normalizeRoleThoughtLevel(body.thoughtLevel)
         : normalizeRoleThoughtLevel(existing.thoughtLevel);
+    const nextAllowSelfEscalationInt =
+      body.allowSelfEscalation !== undefined
+        ? parseBool(body.allowSelfEscalation, false)
+          ? 1
+          : 0
+        : existing.allowSelfEscalation === true
+          ? 1
+          : 0;
     const nextAutoModelInt =
       body.autoModel !== undefined
         ? parseBool(body.autoModel, true)
@@ -15276,8 +16863,8 @@ export async function handleAgentChatRoutes(ctx) {
       .prepare(`
         INSERT INTO agent_chat_role_prefs (
           role_id, name, desc, definition, avatar, color, keywords_json,
-          default_model, auto_model, thought_level, enabled, is_custom, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          default_model, auto_model, allow_self_escalation, thought_level, enabled, is_custom, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(role_id) DO UPDATE SET
           name = excluded.name,
           desc = excluded.desc,
@@ -15287,6 +16874,7 @@ export async function handleAgentChatRoutes(ctx) {
           keywords_json = excluded.keywords_json,
           default_model = excluded.default_model,
           auto_model = excluded.auto_model,
+          allow_self_escalation = excluded.allow_self_escalation,
           thought_level = excluded.thought_level,
           enabled = excluded.enabled,
           updated_at = excluded.updated_at
@@ -15301,6 +16889,7 @@ export async function handleAgentChatRoutes(ctx) {
         JSON.stringify(keywords),
         defaultModel,
         nextAutoModelInt,
+        nextAllowSelfEscalationInt,
         nextThoughtLevel,
         enabled ? 1 : 0,
         existing.builtin ? 0 : 1,
@@ -15707,7 +17296,11 @@ export async function handleAgentChatRoutes(ctx) {
         ? parseBool(url.searchParams.get('includeArchived'), true)
         : true;
 
-      const whereClauses = ["kind IN ('assistant', 'dm')"];
+      const whereClauses = [
+        "kind IN ('assistant', 'dm')",
+        "id != 'room-chief-inbox'",
+        "COALESCE(origin, '') != 'inbox'",
+      ];
       const params = [];
       if (groupId) {
         whereClauses.push('session_group_id = ?');
@@ -16075,6 +17668,20 @@ export async function handleAgentChatRoutes(ctx) {
       const pinned = body.pinned !== undefined ? parseBool(body.pinned, existing.pinned) : existing.pinned;
       const archived =
         body.archived !== undefined ? parseBool(body.archived, existing.archived) : existing.archived;
+      const settled = archived
+        ? false
+        : body.settled !== undefined
+          ? parseBool(body.settled, existing.settled)
+          : Boolean(existing.settled);
+      let nextModelOverride = existing.modelOverride || '';
+      if (body.modelOverride !== undefined) {
+        const rawMo = String(body.modelOverride ?? '').trim();
+        const cleanMo = rawMo === 'dsh-auto' || rawMo === 'auto' ? '' : rawMo;
+        if (cleanMo && (cleanMo.length > 150 || !ACP_MODEL_ID_RE.test(cleanMo))) {
+          return sendError(res, 400, '无效的模型 ID');
+        }
+        nextModelOverride = cleanMo;
+      }
 
       const ts = nowIso();
       db.db
@@ -16082,7 +17689,8 @@ export async function handleAgentChatRoutes(ctx) {
           UPDATE agent_chat_rooms
           SET name = ?, description = ?, default_role_id = ?, member_role_ids_json = ?,
               auto_egm_review = ?, team_mode = ?, context_budget_tokens = ?,
-              continuous_window_sec = ?, idle_split_minutes = ?, pinned = ?, archived = ?, updated_at = ?
+              continuous_window_sec = ?, idle_split_minutes = ?, pinned = ?, archived = ?,
+              settled = ?, model_override = ?, updated_at = ?
           WHERE id = ?
         `)
         .run(
@@ -16097,6 +17705,8 @@ export async function handleAgentChatRoutes(ctx) {
           idleSplitMinutes,
           pinned ? 1 : 0,
           archived ? 1 : 0,
+          settled ? 1 : 0,
+          nextModelOverride,
           ts,
           roomId
         );
@@ -16142,11 +17752,11 @@ export async function handleAgentChatRoutes(ctx) {
         module: 'agent_chat',
         action: 'update_room',
         target: roomId,
-        detail: `Updated room "${name}" (archived=${archived}, members=[${memberRoleIds.join(',')}])`,
+        detail: `Updated room "${name}" (archived=${archived}, settled=${settled}, members=[${memberRoleIds.join(',')}])`,
       });
 
-      emitAgentChatEvent('room_updated', { roomId, action: 'updated', at: ts });
-      emitAgentChatEvent('rooms_changed', { roomId, action: 'updated', at: ts });
+      emitAgentChatEvent('room_updated', { roomId, action: 'updated', settled, at: ts });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'updated', settled, at: ts });
       sendJson(res, 200, { ok: true, room: getRoomById(db, roomId) });
       return true;
     }
@@ -16237,6 +17847,57 @@ export async function handleAgentChatRoutes(ctx) {
       });
       return true;
     }
+  }
+
+  // 7a2. PATCH / PUT /api/agent-chat/rooms/:id/model-override (pin or clear room-level model override)
+  const roomModelOverrideMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/model-override$/);
+  if (roomModelOverrideMatch && (method === 'PATCH' || method === 'PUT')) {
+    const roomId = safeDecodeURIComponent(roomModelOverrideMatch[1]).trim();
+    const existing = getRoomById(db, roomId);
+    if (!existing) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+    const body = await readJsonBody(req);
+    const rawOverride =
+      body.modelOverride !== undefined
+        ? body.modelOverride
+        : body.model !== undefined
+          ? body.model
+          : '';
+    const trimmedOverride = String(rawOverride ?? '').trim();
+    const cleanOverride =
+      trimmedOverride === 'dsh-auto' || trimmedOverride === 'auto' ? '' : trimmedOverride;
+    if (cleanOverride && (cleanOverride.length > 150 || !ACP_MODEL_ID_RE.test(cleanOverride))) {
+      return sendError(res, 400, '无效的模型 ID');
+    }
+    const ts = nowIso();
+    db.db
+      .prepare('UPDATE agent_chat_rooms SET model_override = ?, updated_at = ? WHERE id = ?')
+      .run(cleanOverride, ts, roomId);
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'set_room_model_override',
+      target: roomId,
+      detail: cleanOverride
+        ? `Pinned room "${existing.name}" modelOverride to ${cleanOverride}`
+        : `Cleared room "${existing.name}" modelOverride`,
+    });
+    const updated = getRoomById(db, roomId);
+    emitAgentChatEvent('room_updated', {
+      roomId,
+      action: 'model_override_updated',
+      modelOverride: cleanOverride,
+      at: ts,
+    });
+    emitAgentChatEvent('rooms_changed', {
+      roomId,
+      action: 'model_override_updated',
+      modelOverride: cleanOverride,
+      at: ts,
+    });
+    sendJson(res, 200, { ok: true, room: updated });
+    return true;
   }
 
   // 7b. POST /api/agent-chat/rooms/:id/read (mark room read)
@@ -17005,6 +18666,9 @@ export async function handleAgentChatRoutes(ctx) {
   const roomMsgsMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/messages$/);
   if (roomMsgsMatch) {
     const roomId = safeDecodeURIComponent(roomMsgsMatch[1]).trim();
+    if (roomId === ASSISTANT_INBOX_ROOM_ID) {
+      ensureAssistantInboxRoom(db);
+    }
     const room = getRoomById(db, roomId);
     if (!room) {
       return sendError(res, 404, `房间 ${roomId} 不存在`);
@@ -17013,17 +18677,20 @@ export async function handleAgentChatRoutes(ctx) {
     if (method === 'GET') {
       reapStaleInProcessMessages(db, roomId);
       let messages = getRoomMessages(db, roomId);
-      await syncLiveRoomTasks(db, dsh, roomId, messages);
+      const syncTargets = [[roomId, messages]];
       if (dsh.isLiveReady()) {
         const spawnedRoomIds = [
-          ...new Set(messages.map((m) => m?.spawnedChannel?.roomId).filter(Boolean)),
-        ];
+          ...new Set(messages.map((m) => m?.spawnedChannel?.roomId).filter((id) => id && id !== roomId)),
+        ].slice(-6);
         for (const spRoomId of spawnedRoomIds) {
-          if (spRoomId !== roomId) {
-            await syncLiveRoomTasks(db, dsh, spRoomId, getRoomMessages(db, spRoomId));
-          }
+          syncTargets.push([spRoomId, getRoomMessages(db, spRoomId)]);
         }
       }
+      await Promise.all(
+        syncTargets.map(([targetRoomId, targetMessages]) =>
+          syncLiveRoomTasks(db, dsh, targetRoomId, targetMessages)
+        )
+      );
       if (parseBool(url?.searchParams?.get('markRead'), false)) {
         markRoomAsRead(db, roomId);
       }
@@ -17278,12 +18945,15 @@ export async function handleAgentChatRoutes(ctx) {
 
       const copilotCtx = buildCopilotCtx(ctx, actor);
       const isChitchatMsg = isCasualGreetingOrChitchat(content);
-      const activePageSnapshot =
+      const needPageSnapshot = Boolean(
         !isChitchatMsg && pageContext && pageContext.enabled !== false && pageContext.view
-          ? await extractPageSnapshot(copilotCtx, pageContext.view)
-          : null;
-
-      const roles = await dsh.fetchRoles({ includeRemote: true });
+      );
+      const [activePageSnapshot, roles] = await Promise.all([
+        needPageSnapshot
+          ? extractPageSnapshot(copilotCtx, pageContext.view).catch(() => null)
+          : Promise.resolve(null),
+        dsh.fetchRoles({ includeRemote: true }),
+      ]);
       const roleById = new Map(roles.map((r) => [r.id, r]));
       const existingMessages = getRoomMessages(db, roomId);
       const existingMsgById = new Map(existingMessages.map((m) => [m.id, m]));
@@ -17363,6 +19033,27 @@ export async function handleAgentChatRoutes(ctx) {
           );
           existingMessages.push(dividerMessage);
         }
+      }
+
+      // Step 1a: Auto-unsettle settled session when user sends a new message
+      if (room.settled) {
+        const unsettleTs = nowIso(nowMs);
+        db.db
+          .prepare('UPDATE agent_chat_rooms SET settled = 0, updated_at = ? WHERE id = ?')
+          .run(unsettleTs, roomId);
+        room.settled = false;
+        emitAgentChatEvent('room_updated', {
+          roomId,
+          action: 'unsettled',
+          settled: false,
+          at: unsettleTs,
+        });
+        emitAgentChatEvent('rooms_changed', {
+          roomId,
+          action: 'unsettled',
+          settled: false,
+          at: unsettleTs,
+        });
       }
 
       // Step 1b: In resident main assistant session, evaluate multi-role collaboration & auto-spawn #channel
@@ -17909,11 +19600,15 @@ export async function handleAgentChatRoutes(ctx) {
           (latestRoomForPostStats?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID
             ? 'chief'
             : String(latestRoomForPostStats?.defaultRoleId || latestRoomForPostStats?.default_role_id || '').trim());
+        const actionDelivered = (Array.isArray(agentMessages) ? agentMessages : []).some((m) =>
+          hasDeliveredClientAction(m?.uiBlocks || m?.meta?.uiBlocks)
+        );
         scheduleChatMemoryExtraction(db, {
           roomId,
           messageId: userMessage?.id || '',
           roleId: primaryRoleId,
           targetRoleIds: extractedRoleIds,
+          actionDelivered,
         });
       } catch {
         // non-blocking proactive memory hook
@@ -18715,6 +20410,23 @@ export async function handleAgentChatRoutes(ctx) {
           ? clampInt(body.sortOrder, existingTodo.sort_order, 0, 100000)
           : existingTodo.sort_order;
       const ts = nowIso();
+      let inboxSyncResult = null;
+      if (status === 'done' && existingTodo.status !== 'done') {
+        const { checkCanCompleteTodo, completeInboxTaskByTodo } = await import('../lib/inbox-aggregator.mjs');
+        const roomRow = getRoomById(db, roomId);
+        const check = checkCanCompleteTodo(db, roomId, todoId);
+        const isInboxTrackedTask = Boolean(check.linkedItemKey) || roomRow?.origin === 'inbox_task';
+        if (isInboxTrackedTask) {
+          if (!check.canComplete) {
+            return sendJson(res, 409, {
+              ok: false,
+              error: check.blockReason || '关联的小黑追踪会话仍有任务在执行中，请等会话任务结束后再标记完成',
+              linkedSession: check.sessionState,
+            });
+          }
+          inboxSyncResult = completeInboxTaskByTodo(db, roomId, todoId, { actor });
+        }
+      }
 
       db.db
         .prepare(`
@@ -18729,14 +20441,24 @@ export async function handleAgentChatRoutes(ctx) {
         module: 'agent_chat',
         action: 'update_todo',
         target: `${roomId}/${todoId}`,
-        detail: `Updated todo "${title}" (status=${status})`,
+        detail: `Updated todo "${title}" (status=${status}${inboxSyncResult?.archivedRoomIds?.length ? `, archived=${inboxSyncResult.archivedRoomIds.join(',')}` : ''})`,
       });
 
       emitAgentChatEvent('todos_updated', { roomId, at: ts });
       const updatedTodo = mapTodoRow(
         db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(todoId)
       );
-      sendJson(res, 200, { ok: true, todo: updatedTodo, todos: getRoomTodos(db, roomId) });
+      sendJson(res, 200, {
+        ok: true,
+        todo: updatedTodo,
+        todos: getRoomTodos(db, roomId),
+        ...(inboxSyncResult
+          ? {
+              archivedRoomIds: inboxSyncResult.archivedRoomIds || [],
+              linkedItemKeys: inboxSyncResult.linkedItemKeys || [],
+            }
+          : {}),
+      });
       return true;
     }
 
