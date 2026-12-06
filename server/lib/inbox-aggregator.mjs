@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { REPLY_MARKDOWN_FORMAT_PROMPT } from '../adapters/dsh.mjs';
 import { generateId } from '../db.mjs';
 import { emitAgentChatEvent } from './agent-chat-events.mjs';
 import {
@@ -1985,8 +1986,10 @@ export async function askInboxItem(
     content: cleanPrompt,
   });
 
-  const systemPrompt =
-    '你是 Kuro Hub 收件箱条目就地问答助手（小黑）。请严格围绕当前单一收件箱条目的上下文，用简洁、直接、结构化的中文回答用户追问。严禁编造未出现的日志或数据；如信息不足，明确指出需要核查的具体面板或命令。';
+  const systemPrompt = [
+    '你是 Kuro Hub 收件箱条目就地问答助手（小黑）。请严格围绕当前单一收件箱条目的上下文，用简洁、直接、结构化的中文回答用户追问。严禁编造未出现的日志或数据；如信息不足，明确指出需要核查的具体面板或命令。',
+    REPLY_MARKDOWN_FORMAT_PROMPT,
+  ].join('\n\n');
   const contextText = buildItemScopedContextText(item);
   const historyLines = priorTurns
     .slice(-8)

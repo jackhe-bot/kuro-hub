@@ -394,13 +394,43 @@ function renderMarkdownLite(rawText) {
   const text = String(rawText ?? '').trim();
   if (!text) return '';
   const lines = text.split(/\r?\n/);
-  const parts = [];
-  let listType = null;
+  const renderedBlocks = [];
+  let activeList = null;
+
+  const normalizePlain = (src) =>
+    String(src || '')
+      .trim()
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1')
+      .replace(/\*([^*\n]+)\*/g, '$1')
+      .trim();
+
+  const isColonLeadIn = (plain) => {
+    const s = String(plain || '').trim();
+    if (s.length < 2 || s.length > 160) return false;
+    if (!/[：:]\s*$/.test(s)) return false;
+    if (/https?:$/i.test(s)) return false;
+    return true;
+  };
+
+  const isLeadInTarget = (blk) =>
+    Boolean(
+      blk &&
+        (blk.kind === 'ul' ||
+          blk.kind === 'ol' ||
+          blk.kind === 'code' ||
+          blk.kind === 'quote' ||
+          blk.kind === 'table')
+    );
 
   const closeList = () => {
-    if (listType) {
-      parts.push(`</${listType}>`);
-      listType = null;
+    if (activeList) {
+      renderedBlocks.push({
+        kind: activeList.kind,
+        html: `<${activeList.kind} class="ibx-md-list">${activeList.items.join('')}</${activeList.kind}>`,
+      });
+      activeList = null;
     }
   };
 
@@ -425,11 +455,12 @@ function renderMarkdownLite(rawText) {
         j += 1;
       }
       i = j;
-      parts.push(
-        `<div class="ibx-md-pre-wrap">${
+      renderedBlocks.push({
+        kind: 'code',
+        html: `<div class="ibx-md-pre-wrap">${
           lang ? `<div class="ibx-md-pre-lang">${esc(lang)}</div>` : ''
-        }<pre class="ibx-md-pre"><code class="ibx-md-codeblock">${esc(codeLines.join('\n'))}</code></pre></div>`
-      );
+        }<pre class="ibx-md-pre"><code class="ibx-md-codeblock">${esc(codeLines.join('\n'))}</code></pre></div>`,
+      });
       continue;
     }
 
@@ -474,14 +505,17 @@ function renderMarkdownLite(rawText) {
             .join('')}</tbody>`
         : '';
 
-      parts.push(`<div class="ibx-md-table-wrap"><table class="ibx-md-table">${theadHtml}${tbodyHtml}</table></div>`);
+      renderedBlocks.push({
+        kind: 'table',
+        html: `<div class="ibx-md-table-wrap"><table class="ibx-md-table">${theadHtml}${tbodyHtml}</table></div>`,
+      });
       continue;
     }
 
     // Horizontal rule
     if (/^(?:[-*_]\s*){3,}$/.test(line)) {
       closeList();
-      parts.push('<hr class="ibx-md-hr" />');
+      renderedBlocks.push({ kind: 'hr', html: '<hr class="ibx-md-hr" />' });
       continue;
     }
 
@@ -499,7 +533,7 @@ function renderMarkdownLite(rawText) {
         .filter((ql) => ql.length > 0)
         .map((ql) => `<p class="ibx-md-p">${formatInlineMd(esc(ql))}</p>`)
         .join('');
-      if (qHtml) parts.push(`<blockquote class="ibx-md-quote">${qHtml}</blockquote>`);
+      if (qHtml) renderedBlocks.push({ kind: 'quote', html: `<blockquote class="ibx-md-quote">${qHtml}</blockquote>` });
       continue;
     }
 
@@ -508,39 +542,83 @@ function renderMarkdownLite(rawText) {
     if (headMatch) {
       closeList();
       const level = headMatch[1].length;
-      parts.push(`<div class="ibx-md-h ibx-md-h${level}">${formatInlineMd(esc(headMatch[2].trim()))}</div>`);
+      renderedBlocks.push({
+        kind: 'h',
+        level,
+        innerHtml: formatInlineMd(esc(headMatch[2].trim())),
+      });
       continue;
     }
 
     // Unordered list
     const ulMatch = line.match(/^[-*•]\s+(.+)$/);
     if (ulMatch) {
-      if (listType !== 'ul') {
+      if (!activeList || activeList.kind !== 'ul') {
         closeList();
-        listType = 'ul';
-        parts.push('<ul class="ibx-md-list">');
+        activeList = { kind: 'ul', items: [] };
       }
-      parts.push(`<li>${formatInlineMd(esc(ulMatch[1].trim()))}</li>`);
+      activeList.items.push(`<li>${formatInlineMd(esc(ulMatch[1].trim()))}</li>`);
       continue;
     }
 
     // Ordered list
     const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
     if (olMatch) {
-      if (listType !== 'ol') {
+      if (!activeList || activeList.kind !== 'ol') {
         closeList();
-        listType = 'ol';
-        parts.push('<ol class="ibx-md-list">');
+        activeList = { kind: 'ol', items: [] };
       }
-      parts.push(`<li>${formatInlineMd(esc(olMatch[1].trim()))}</li>`);
+      activeList.items.push(`<li>${formatInlineMd(esc(olMatch[1].trim()))}</li>`);
       continue;
     }
 
     closeList();
-    parts.push(`<p class="ibx-md-p">${formatInlineMd(esc(line))}</p>`);
+    renderedBlocks.push({
+      kind: 'p',
+      plainText: normalizePlain(line),
+      innerHtml: formatInlineMd(esc(line)),
+    });
   }
   closeList();
-  return parts.join('');
+
+  const totalBlocks = renderedBlocks.length;
+  return renderedBlocks
+    .map((blk, bIdx) => {
+      const prev = bIdx > 0 ? renderedBlocks[bIdx - 1] : null;
+      const next = bIdx + 1 < totalBlocks ? renderedBlocks[bIdx + 1] : null;
+
+      if (blk.kind === 'h') {
+        const cls = ['ibx-md-h', `ibx-md-h${blk.level}`];
+        if (prev && prev.kind !== 'hr' && prev.kind !== 'h') {
+          cls.push('ibx-md-section-break');
+        }
+        return `<div class="${cls.join(' ')}">${blk.innerHtml}</div>`;
+      }
+
+      if (blk.kind === 'p') {
+        const cls = ['ibx-md-p'];
+        const isLeadIn = isColonLeadIn(blk.plainText) && isLeadInTarget(next);
+        if (isLeadIn) {
+          cls.push('ibx-md-leadin');
+          if (prev && prev.kind !== 'hr' && prev.kind !== 'h') {
+            cls.push('ibx-md-section-break');
+          }
+        } else if (
+          bIdx === 0 &&
+          totalBlocks >= 2 &&
+          next &&
+          (next.kind === 'ul' || next.kind === 'ol')
+        ) {
+          cls.push('ibx-md-opening');
+        } else if (prev && (prev.kind === 'ul' || prev.kind === 'ol')) {
+          cls.push('ibx-md-after-list');
+        }
+        return `<p class="${cls.join(' ')}">${blk.innerHtml}</p>`;
+      }
+
+      return blk.html;
+    })
+    .join('');
 }
 
 function stripPlainText(raw) {
@@ -3299,11 +3377,11 @@ export function renderView(hostEl, ctx = {}) {
         dndStart,
         dndEnd,
         sources: {
-          chat: c.sources?.chat !== undefined ? Boolean(c.sources.chat) : true,
-          gmail: Boolean(c.sources?.gmail),
-          infra: Boolean(c.sources?.infra),
-          ledger: Boolean(c.sources?.ledger),
-          notes: Boolean(c.sources?.notes),
+          chat: true,
+          gmail: true,
+          infra: true,
+          ledger: true,
+          notes: true,
         },
         gmailPollMinutes,
         ledgerAlertAmount,
@@ -5603,113 +5681,11 @@ export function renderView(hostEl, ctx = {}) {
               state.drawerLoading
                 ? `<div class="ibx-skel-list"><div class="ibx-skel-row"></div><div class="ibx-skel-row"></div><div class="ibx-skel-row"></div></div>`
                 : `
-              <!-- 区块 1 · 监控数据源与巡检频率 -->
-              <section class="ibx-drawer-sec">
-                <div class="ibx-drawer-sec-head">
-                  <span class="ibx-drawer-sec-title">${ico('radar', 13)} 监控数据源与巡检频率</span>
-                  <span class="ibx-pill ibx-pill-micro ${enabledSourceCount > 0 ? 'is-ok' : ''}">${esc(enabledSourceCount)}/4 已开启</span>
-                </div>
-
-                <div class="ibx-src-list">
-                  <div class="ibx-src-item">
-                    <div class="ibx-src-item-main">
-                      <div class="ibx-src-item-info">
-                        <div class="ibx-toggle-label">${ico('mail', 13)} Gmail 重要邮件</div>
-                        <div class="ibx-toggle-hint">自动过滤新闻与推广，收录 CI 失败、安全告警、账单及命中规则的邮件</div>
-                      </div>
-                      <label class="ibx-switch" title="${sources.gmail ? '已开启 Gmail 巡检' : '已关闭 Gmail 巡检'}">
-                        <input type="checkbox" data-ibx-cfg="src.gmail" ${sources.gmail ? 'checked' : ''} />
-                        <span class="ibx-switch-track"></span>
-                      </label>
-                    </div>
-                    <div class="ibx-src-subrow${sources.gmail ? '' : ' is-muted'}">
-                      <span class="ibx-src-sublabel">巡检频率</span>
-                      <select class="ibx-select ibx-select-compact" data-ibx-cfg="gmailPollMinutes" aria-label="Gmail 巡检频率">
-                        ${pollOptions
-                          .map(
-                            (opt) =>
-                              `<option value="${opt.value}"${cfg.gmailPollMinutes === opt.value ? ' selected' : ''}>每 ${esc(opt.label)}</option>`
-                          )
-                          .join('')}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div class="ibx-src-item">
-                    <div class="ibx-src-item-main">
-                      <div class="ibx-src-item-info">
-                        <div class="ibx-toggle-label">${ico('shield', 13)} 基础设施与网关安全</div>
-                        <div class="ibx-toggle-hint">监控 OpenLucky 反代、WAF 拦截、GitLab / Kuro 网关、PVE 与 Mesh 异常</div>
-                      </div>
-                      <label class="ibx-switch" title="${sources.infra ? '已开启基础设施监控' : '已关闭基础设施监控'}">
-                        <input type="checkbox" data-ibx-cfg="src.infra" ${sources.infra ? 'checked' : ''} />
-                        <span class="ibx-switch-track"></span>
-                      </label>
-                    </div>
-                  </div>
-
-                  <div class="ibx-src-item">
-                    <div class="ibx-src-item-main">
-                      <div class="ibx-src-item-info">
-                        <div class="ibx-toggle-label">${ico('credit-card', 13)} 往来账大额变动</div>
-                        <div class="ibx-toggle-hint">单笔往来账达到或超过设定金额阈值时自动提醒</div>
-                      </div>
-                      <label class="ibx-switch" title="${sources.ledger ? '已开启往来账大额提醒' : '已关闭往来账大额提醒'}">
-                        <input type="checkbox" data-ibx-cfg="src.ledger" ${sources.ledger ? 'checked' : ''} />
-                        <span class="ibx-switch-track"></span>
-                      </label>
-                    </div>
-                    <div class="ibx-src-subrow${sources.ledger ? '' : ' is-muted'}">
-                      <span class="ibx-src-sublabel">大额阈值（元）</span>
-                      <div class="ibx-num-wrap">
-                        <span class="ibx-num-prefix">¥</span>
-                        <input
-                          type="number"
-                          class="ibx-input ibx-input-compact"
-                          data-ibx-cfg="ledgerAlertAmount"
-                          min="0"
-                          max="1000000"
-                          step="any"
-                          value="${esc(cfg.ledgerAlertAmount)}"
-                          aria-label="往来账大额变动提醒阈值"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="ibx-src-item">
-                    <div class="ibx-src-item-main">
-                      <div class="ibx-src-item-info">
-                        <div class="ibx-toggle-label">${ico('file', 13)} 随手记待办感知</div>
-                        <div class="ibx-toggle-hint">自动感知随手记里的新增待办、关键项目进度与线索</div>
-                      </div>
-                      <label class="ibx-switch" title="${sources.notes ? '已开启随手记感知' : '已关闭随手记感知'}">
-                        <input type="checkbox" data-ibx-cfg="src.notes" ${sources.notes ? 'checked' : ''} />
-                        <span class="ibx-switch-track"></span>
-                      </label>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="ibx-toggle-row ibx-cap-row">
-                  <div>
-                    <div class="ibx-toggle-label">每小时提醒上限</div>
-                    <div class="ibx-toggle-hint">避免突发告警刷屏，超出部分静默记入收件箱</div>
-                  </div>
-                  <select class="ibx-select ibx-select-compact" data-ibx-cfg="maxProactivePerHour" aria-label="每小时提醒上限">
-                    ${MAX_PROACTIVE_OPTIONS.map(
-                      (opt) =>
-                        `<option value="${opt.value}"${cfg.maxProactivePerHour === opt.value ? ' selected' : ''}>${esc(opt.label)}</option>`
-                    ).join('')}
-                  </select>
-                </div>
-              </section>
-
-              <!-- 区块 2 · 关注规则清单（核心区） -->
+              <!-- 区块 1 · 动态关注规则清单（核心区） -->
               <section class="ibx-drawer-sec ibx-drawer-sec-concerns">
                 <div class="ibx-drawer-sec-head">
                   <div class="ibx-drawer-sec-title-wrap">
-                    <span class="ibx-drawer-sec-title">${ico('sparkles', 13)} 关注规则清单</span>
+                    <span class="ibx-drawer-sec-title">${ico('sparkles', 13)} 动态关注规则清单</span>
                     <span class="ibx-pill ibx-pill-micro ${activeConcernCount > 0 ? 'is-accent' : ''}">
                       ${state.drawerConcerns.length ? `${esc(activeConcernCount)}/${esc(state.drawerConcerns.length)} 生效` : '0 条'}
                     </span>
@@ -5723,7 +5699,7 @@ export function renderView(hostEl, ctx = {}) {
                 ${concernsListHtml}
               </section>
 
-              <!-- 区块 3 · 夜间免打扰与中枢控制 -->
+              <!-- 区块 2 · 夜间免打扰与中枢控制 -->
               <section class="ibx-drawer-sec">
                 <div class="ibx-drawer-sec-head">
                   <span class="ibx-drawer-sec-title">${ico('moon', 13)} 夜间免打扰与中枢控制</span>
@@ -5817,10 +5793,10 @@ export function renderView(hostEl, ctx = {}) {
               ? ''
               : `
             <footer class="ibx-drawer-foot">
-              <span class="ibx-drawer-foot-hint">保存区块 1 与区块 3 全部配置</span>
+              <span class="ibx-drawer-foot-hint">动态文字规则实时生效；下方保存免打扰与全局说明</span>
               <button type="button" class="ibx-btn is-sm is-primary" data-ibx-drawer-act="save-config" ${state.drawerSavingConfig ? 'disabled' : ''}>
                 ${ico(state.drawerSavingConfig ? 'refresh' : 'check', 13, state.drawerSavingConfig ? 'ibx-spin' : '')}
-                <span>${state.drawerSavingConfig ? '保存中…' : '保存巡检与免打扰配置'}</span>
+                <span>${state.drawerSavingConfig ? '保存中…' : '保存免打扰与全局说明'}</span>
               </button>
             </footer>
           `

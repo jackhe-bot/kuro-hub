@@ -10,7 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=202612
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261206v69';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261206v73';
-import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v54';
+import { mountAssistantBrainPane, mountProactiveSettingsSection, mountRoleMemoryPanel } from '../kuro-proactive-ui.js?v=20261206v89';
 import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js?v=20261206v73';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
@@ -1028,6 +1028,15 @@ function resolveThinkingStageLabel(m, rawPlaceholder = '') {
     const rawTo = String(m.modelHandoff.toModel || '').trim();
     const cleanTo = rawTo ? shortModelName(rawTo).replace(/-(?:minimal|low|medium|high|xhigh)$/i, '') : '';
     return cleanTo ? `正在交接给 ${cleanTo} 深度思考…` : '正在交接给更强模型深度思考…';
+  }
+  const isSteeringActiveNow =
+    Boolean(m?.meta?.steering?.active) ||
+    (m?.meta?.steering?.applied !== true &&
+      Array.isArray(m?.meta?.guided_notes) &&
+      m.meta.guided_notes.length > 0 &&
+      (m.status === 'running' || m.status === 'queued'));
+  if (isSteeringActiveNow) {
+    return '正在吸收你的新引导并调整回答…';
   }
   const explicitStage = String(m?.meta?.liveStage || '').trim();
   if (explicitStage) return explicitStage;
@@ -3667,8 +3676,38 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
 
   const isTableSep = (line) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(String(line || ''));
 
+  const normalizeParagraphPlainText = (rawLines) =>
+    rawLines
+      .map((l) => String(l || '').trim())
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1')
+      .replace(/\*([^*\n]+)\*/g, '$1')
+      .trim();
+
+  const isColonLeadInText = (plainText, lineCount = 1) => {
+    const s = String(plainText || '').trim();
+    if (s.length < 2) return false;
+    if (!/[：:]\s*$/.test(s)) return false;
+    if (/https?:$/i.test(s)) return false;
+    return lineCount <= 1 ? s.length <= 160 : s.length <= 100;
+  };
+
+  const isLeadInTargetBlock = (blk) =>
+    Boolean(
+      blk &&
+        (blk.kind === 'ul' ||
+          blk.kind === 'ol' ||
+          blk.kind === 'code' ||
+          blk.kind === 'quote' ||
+          blk.kind === 'callout' ||
+          blk.kind === 'table')
+    );
+
   const blocks = text.split(/```([\s\S]*?)```/g);
-  let out = '';
+  const renderedBlocks = [];
 
   for (let i = 0; i < blocks.length; i += 1) {
     if (i % 2 === 1) {
@@ -3683,7 +3722,9 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
           body = rawBlock.slice(firstNl + 1);
         }
       }
-      out += `
+      renderedBlocks.push({
+        kind: 'code',
+        html: `
         <div class="ac-code-block">
           <div class="ac-code-head">
             <span class="ac-code-lang"><span class="ac-code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="mono">${esc(lang)}</span></span>
@@ -3691,7 +3732,8 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
           </div>
           <pre class="ac-code">${esc(body)}</pre>
         </div>
-      `;
+      `,
+      });
       continue;
     }
 
@@ -3699,10 +3741,34 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
     let idx = 0;
     let paraLines = [];
 
-    const flushPara = () => {
+    const pushParagraphLines = (chunkLines) => {
+      if (!chunkLines.length) return;
+      renderedBlocks.push({
+        kind: 'p',
+        innerHtml: chunkLines.map((l) => renderInline(l)).join('<br>'),
+        plainText: normalizeParagraphPlainText(chunkLines),
+        lineCount: chunkLines.length,
+      });
+    };
+
+    const flushPara = (beforeStructuralBlock = false) => {
       if (!paraLines.length) return;
-      const html = paraLines.map((l) => renderInline(l)).join('<br>');
-      out += `<p>${html}</p>`;
+      if (beforeStructuralBlock && paraLines.length >= 2) {
+        const lastLine = paraLines[paraLines.length - 1];
+        const prevLine = String(paraLines[paraLines.length - 2] || '').trim();
+        const lastPlain = normalizeParagraphPlainText([lastLine]);
+        if (
+          isColonLeadInText(lastPlain, 1) &&
+          lastPlain.length <= 80 &&
+          /[。！？.!?…）)】]$/.test(prevLine)
+        ) {
+          pushParagraphLines(paraLines.slice(0, -1));
+          pushParagraphLines([lastLine]);
+          paraLines = [];
+          return;
+        }
+      }
+      pushParagraphLines(paraLines);
       paraLines = [];
     };
 
@@ -3710,17 +3776,17 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
       const line = lines[idx];
       const trimmed = line.trim();
 
-      // Blank line -> true paragraph break
+      // Blank line -> true paragraph break (preserve structural-block split if this is the trailing newline right before ```)
       if (!trimmed) {
-        flushPara();
+        flushPara(idx === lines.length - 1 && i + 1 < blocks.length);
         idx += 1;
         continue;
       }
 
       // Horizontal rule
       if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
-        flushPara();
-        out += '<hr class="ac-md-hr">';
+        flushPara(false);
+        renderedBlocks.push({ kind: 'hr', html: '<hr class="ac-md-hr">' });
         idx += 1;
         continue;
       }
@@ -3728,17 +3794,22 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
       // Headings (# to ####)
       const hMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
       if (hMatch) {
-        flushPara();
+        flushPara(false);
         const lvl = hMatch[1].length;
         const tag = lvl === 1 ? 'h2' : lvl === 2 ? 'h3' : lvl === 3 ? 'h4' : 'h5';
-        out += `<${tag} class="ac-md-h ac-md-h${lvl}">${renderInline(hMatch[2])}</${tag}>`;
+        renderedBlocks.push({
+          kind: 'h',
+          level: lvl,
+          tag,
+          innerHtml: renderInline(hMatch[2]),
+        });
         idx += 1;
         continue;
       }
 
       // GFM Pipe Table
       if (trimmed.includes('|') && idx + 1 < lines.length && isTableSep(lines[idx + 1])) {
-        flushPara();
+        flushPara(true);
         const headers = splitTableRow(trimmed);
         idx += 2;
         const bodyRows = [];
@@ -3755,13 +3826,16 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
                 .join('')}</tr>`
           )
           .join('');
-        out += `<div class="ac-md-table-wrap"><table class="ac-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`;
+        renderedBlocks.push({
+          kind: 'table',
+          html: `<div class="ac-md-table-wrap"><table class="ac-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`,
+        });
         continue;
       }
 
       // Blockquote / GitHub Callout (> [!TIP] / > ...)
       if (/^>\s?/.test(trimmed)) {
-        flushPara();
+        flushPara(true);
         const qLines = [];
         while (idx < lines.length && /^\s*>\s?/.test(lines[idx])) {
           qLines.push(lines[idx].replace(/^\s*>\s?/, ''));
@@ -3784,7 +3858,10 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
             .filter((p) => p.trim())
             .map((p) => `<p>${p.split('\n').map((l) => renderInline(l)).join('<br>')}</p>`)
             .join('');
-          out += `<div class="ac-md-callout ${calloutMeta.cls}"><div class="ac-md-callout-title">${calloutMeta.title}</div><div class="ac-md-callout-body">${bodyHtml}</div></div>`;
+          renderedBlocks.push({
+            kind: 'callout',
+            html: `<div class="ac-md-callout ${calloutMeta.cls}"><div class="ac-md-callout-title">${calloutMeta.title}</div><div class="ac-md-callout-body">${bodyHtml}</div></div>`,
+          });
         } else {
           const qHtml = qLines
             .join('\n')
@@ -3792,14 +3869,17 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
             .filter((p) => p.trim())
             .map((p) => `<p>${p.split('\n').map((l) => renderInline(l)).join('<br>')}</p>`)
             .join('');
-          out += `<blockquote class="ac-md-quote">${qHtml}</blockquote>`;
+          renderedBlocks.push({
+            kind: 'quote',
+            html: `<blockquote class="ac-md-quote">${qHtml}</blockquote>`,
+          });
         }
         continue;
       }
 
       // Unordered list (- / * / •) + Task checkboxes
       if (/^\s*[-*•]\s+/.test(line)) {
-        flushPara();
+        flushPara(true);
         const items = [];
         while (idx < lines.length && /^\s*[-*•]\s+/.test(lines[idx])) {
           const itemRaw = lines[idx].replace(/^\s*[-*•]\s+/, '');
@@ -3814,20 +3894,26 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
           }
           idx += 1;
         }
-        out += `<ul class="ac-md-ul">${items.join('')}</ul>`;
+        renderedBlocks.push({
+          kind: 'ul',
+          html: `<ul class="ac-md-ul">${items.join('')}</ul>`,
+        });
         continue;
       }
 
       // Ordered list (1. / 1) )
       if (/^\s*\d+[.)]\s+/.test(line)) {
-        flushPara();
+        flushPara(true);
         const items = [];
         while (idx < lines.length && /^\s*\d+[.)]\s+/.test(lines[idx])) {
           const itemRaw = lines[idx].replace(/^\s*\d+[.)]\s+/, '');
           items.push(`<li>${renderInline(itemRaw)}</li>`);
           idx += 1;
         }
-        out += `<ol class="ac-md-ol">${items.join('')}</ol>`;
+        renderedBlocks.push({
+          kind: 'ol',
+          html: `<ol class="ac-md-ol">${items.join('')}</ol>`,
+        });
         continue;
       }
 
@@ -3836,8 +3922,48 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
       idx += 1;
     }
 
-    flushPara();
+    flushPara(i + 1 < blocks.length);
   }
+
+  const totalBlocks = renderedBlocks.length;
+  const out = renderedBlocks
+    .map((blk, bIdx) => {
+      const prev = bIdx > 0 ? renderedBlocks[bIdx - 1] : null;
+      const next = bIdx + 1 < totalBlocks ? renderedBlocks[bIdx + 1] : null;
+
+      if (blk.kind === 'h') {
+        const cls = ['ac-md-h', `ac-md-h${blk.level}`];
+        if (prev && prev.kind !== 'hr' && prev.kind !== 'h') {
+          cls.push('ac-md-section-break');
+        }
+        return `<${blk.tag} class="${cls.join(' ')}">${blk.innerHtml}</${blk.tag}>`;
+      }
+
+      if (blk.kind === 'p') {
+        const cls = [];
+        const isLeadIn = isColonLeadInText(blk.plainText, blk.lineCount) && isLeadInTargetBlock(next);
+        if (isLeadIn) {
+          cls.push('ac-md-leadin');
+          if (prev && prev.kind !== 'hr' && prev.kind !== 'h') {
+            cls.push('ac-md-section-break');
+          }
+        } else if (
+          bIdx === 0 &&
+          totalBlocks >= 2 &&
+          next &&
+          (next.kind === 'ul' || next.kind === 'ol')
+        ) {
+          cls.push('ac-md-opening');
+        } else if (prev && (prev.kind === 'ul' || prev.kind === 'ol')) {
+          cls.push('ac-md-after-list');
+        }
+        const classAttr = cls.length ? ` class="${cls.join(' ')}"` : '';
+        return `<p${classAttr}>${blk.innerHtml}</p>`;
+      }
+
+      return blk.html;
+    })
+    .join('');
 
   return out || '<p></p>';
 }
@@ -4350,6 +4476,33 @@ const __acHubSwrCache = {
   usageDays: 7,
   messagesByRoom: new Map(),
 };
+
+// Module-level store of in-flight optimistic messages so concurrent SSE refreshes never wipe them
+const pendingOptimisticByRoom = new Map(); // roomId -> Map<optId, msgObj>
+
+function registerOptimisticMessages(roomId, msgList = []) {
+  if (!roomId || !Array.isArray(msgList) || msgList.length === 0) return;
+  let roomMap = pendingOptimisticByRoom.get(roomId);
+  if (!roomMap) {
+    roomMap = new Map();
+    pendingOptimisticByRoom.set(roomId, roomMap);
+  }
+  for (const m of msgList) {
+    if (m && m.id) roomMap.set(m.id, m);
+  }
+}
+
+function clearOptimisticMessages(roomId, ids = []) {
+  if (!roomId || !Array.isArray(ids) || ids.length === 0) return;
+  const roomMap = pendingOptimisticByRoom.get(roomId);
+  if (!roomMap) return;
+  for (const id of ids) {
+    if (id) roomMap.delete(id);
+  }
+  if (roomMap.size === 0) {
+    pendingOptimisticByRoom.delete(roomId);
+  }
+}
 
 export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let destroyed = false;
@@ -6794,6 +6947,67 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           }
         }
         hydratedRoomsForAutoAction.add(reqRoomId);
+
+        // Preserve any still-in-flight optimistic messages (and optimistic steering notes) not yet reconciled
+        const pendingRoomOptMap = pendingOptimisticByRoom.get(reqRoomId);
+        if (pendingRoomOptMap && pendingRoomOptMap.size > 0) {
+          const serverIdSet = new Set(nextMsgs.map((m) => m && m.id).filter(Boolean));
+          const freshlyArrivedServerMsgs = nextMsgs.filter((m) => m && m.id && !prevMsgIdSet.has(m.id));
+          for (const optMsg of pendingRoomOptMap.values()) {
+            if (!optMsg || !optMsg.id || serverIdSet.has(optMsg.id)) continue;
+            if (
+              optMsg.senderType === 'user' &&
+              freshlyArrivedServerMsgs.some(
+                (sm) => sm.senderType === 'user' && String(sm.content || '') === String(optMsg.content || '')
+              )
+            ) {
+              continue;
+            }
+            if (
+              optMsg.senderType === 'agent' &&
+              freshlyArrivedServerMsgs.some(
+                (sm) =>
+                  sm.senderType === 'agent' &&
+                  (sm.status === 'queued' || sm.status === 'running') &&
+                  (!optMsg.roleId || !sm.roleId || sm.roleId === optMsg.roleId)
+              )
+            ) {
+              continue;
+            }
+            const steerTargetId = optMsg.meta?.steeringTargetMsgId;
+            if (steerTargetId) {
+              const tIdx = nextMsgs.findIndex((x) => x && x.id === steerTargetId);
+              if (tIdx >= 0) {
+                const tMsg = nextMsgs[tIdx];
+                const existingNotes = Array.isArray(tMsg.meta?.guided_notes) ? tMsg.meta.guided_notes : [];
+                const alreadyHas = existingNotes.some(
+                  (g) => g && (g.userMsgId === optMsg.id || (g.text === optMsg.content && !g._optimistic))
+                );
+                if (!alreadyHas) {
+                  const nextNotes = [
+                    ...existingNotes,
+                    { text: optMsg.content, at: optMsg.createdAt, userMsgId: optMsg.id, _optimistic: true },
+                  ];
+                  nextMsgs[tIdx] = {
+                    ...tMsg,
+                    meta: {
+                      ...(tMsg.meta || {}),
+                      guided_notes: nextNotes,
+                      steering: {
+                        active: true,
+                        applied: false,
+                        count: nextNotes.length,
+                        latestText: String(optMsg.content || '').slice(0, 140),
+                        updatedAt: optMsg.createdAt,
+                      },
+                    },
+                  };
+                }
+              }
+            }
+            nextMsgs.push(optMsg);
+          }
+        }
 
         messages = nextMsgs;
         activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
@@ -10376,13 +10590,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     sending = true;
     mentionOpen = false;
     skillMenuOpen = false;
-    const inAssistant = !inSubagent && (isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID);
+    const sendRoomId = activeRoomId;
+    const inAssistant = !inSubagent && (isAssistantRoom(curRoom) || sendRoomId === ASSISTANT_ROOM_ID);
     const inDm = !inSubagent && isDmRoom(curRoom);
     const effectiveTeamEgm = !inSubagent && !inAssistant && !inDm && Boolean(teamEgmMode);
 
     // If sending in an archived session, reactivate it immediately
     if (curRoom?.archived) {
-      patchChannelRoom(activeRoomId, { archived: false })
+      patchChannelRoom(sendRoomId, { archived: false })
         .then((unarchRoom) => {
           if (!destroyed && unarchRoom) {
             const idx = rooms.findIndex((r) => r.id === unarchRoom.id);
@@ -10411,6 +10626,156 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     syncComposerAttachTrayInPlace();
     syncComposerQuoteBarInPlace();
     syncComposerUiInPlace();
+
+    // 0ms Instant Optimistic Echo (Codex / T3 Code responsiveness + live steering preview)
+    const activeInFlightAgent = messages
+      .slice()
+      .reverse()
+      .find((m) => m && m.senderType === 'agent' && (m.status === 'running' || m.status === 'queued') && !m._optimistic);
+    const optRand = Math.random().toString(36).slice(2, 7);
+    const optNow = new Date().toISOString();
+    const optUserId = `opt_u_${Date.now()}_${optRand}`;
+    const optUserMsg = {
+      id: optUserId,
+      roomId: sendRoomId,
+      senderType: 'user',
+      senderName: '杰',
+      content: rawText,
+      attachments: prevAttachments,
+      replyToMessageIds: quoteIds,
+      replyToSnapshots: prevQuotes,
+      createdAt: optNow,
+      updatedAt: optNow,
+      meta: {
+        _optimistic: true,
+        ...(activeInFlightAgent
+          ? { steeringTargetMsgId: activeInFlightAgent.id, steeringState: 'guiding', steeringAt: optNow }
+          : {}),
+      },
+      _optimistic: true,
+    };
+
+    let optAgentId = '';
+    let steeredAgentId = '';
+    let rolledBackAgentSnapshot = null;
+    const optMsgsToRegister = [optUserMsg];
+
+    if (activeInFlightAgent) {
+      // Case A: User is steering a running/queued reply — attach optimistic steering note, no duplicate thinking bubble
+      const agentIdx = messages.findIndex((m) => m && m.id === activeInFlightAgent.id);
+      if (agentIdx >= 0) {
+        steeredAgentId = activeInFlightAgent.id;
+        rolledBackAgentSnapshot = messages[agentIdx];
+        const prevNotes = Array.isArray(activeInFlightAgent.meta?.guided_notes)
+          ? activeInFlightAgent.meta.guided_notes
+          : [];
+        const nextNotes = [
+          ...prevNotes,
+          { text: rawText, at: optNow, userMsgId: optUserId, _optimistic: true },
+        ];
+        const nextSteerAgent = {
+          ...activeInFlightAgent,
+          meta: {
+            ...(activeInFlightAgent.meta || {}),
+            guided_notes: nextNotes,
+            steering: {
+              active: true,
+              applied: false,
+              count: nextNotes.length,
+              latestText: rawText.slice(0, 140),
+              updatedAt: optNow,
+            },
+          },
+        };
+        messages = messages.map((m, i) => (i === agentIdx ? nextSteerAgent : m));
+      }
+      messages = [...messages, optUserMsg];
+    } else {
+      // Case B: Normal turn — show user bubble immediately, plus lightweight agent shimmer for 1v1 or single-@mention
+      const rMapNow = roleMap();
+      let expectedRoleId = '';
+      let expectedRoleName = '';
+      if (inAssistant) {
+        expectedRoleId = explicitRoleIds.length === 1 ? explicitRoleIds[0] : 'chief';
+        expectedRoleName =
+          expectedRoleId === 'chief' ? '小黑' : rMapNow.get(expectedRoleId)?.name || expectedRoleId;
+      } else if (inDm) {
+        expectedRoleId =
+          curRoom?.dmRoleId ||
+          curRoom?.targetRoleId ||
+          curRoom?.defaultRoleId ||
+          (Array.isArray(curRoom?.members) && curRoom.members.length === 1 ? curRoom.members[0] : '') ||
+          (String(curRoom?.id || '').startsWith('room-dm-') ? String(curRoom.id).slice('room-dm-'.length) : '') ||
+          'chief';
+        expectedRoleName =
+          rMapNow.get(expectedRoleId)?.name ||
+          String(curRoom?.name || expectedRoleId)
+            .replace(/^💬\s*/, '')
+            .replace(/\s*·\s*私聊$/, '');
+      } else if (inSubagent) {
+        expectedRoleId = String(
+          curRoom?.defaultRoleId ||
+            curRoom?.dmRoleId ||
+            (Array.isArray(curRoom?.members) && curRoom.members.length ? curRoom.members[0] : '') ||
+            'researcher'
+        ).trim();
+        expectedRoleName = rMapNow.get(expectedRoleId)?.name || curRoom?.name || expectedRoleId || '子代理';
+      } else if (explicitRoleIds.length === 1) {
+        expectedRoleId = explicitRoleIds[0];
+        expectedRoleName = rMapNow.get(expectedRoleId)?.name || expectedRoleId;
+      }
+
+      if (expectedRoleId) {
+        optAgentId = `opt_a_${Date.now()}_${optRand}`;
+        const optAgentMsg = {
+          id: optAgentId,
+          roomId: sendRoomId,
+          senderType: 'agent',
+          roleId: expectedRoleId,
+          roleName: expectedRoleName,
+          status: 'queued',
+          content: '',
+          traces: [],
+          createdAt: optNow,
+          updatedAt: optNow,
+          meta: { _optimistic: true },
+          _optimistic: true,
+        };
+        optMsgsToRegister.push(optAgentMsg);
+        messages = [...messages, optUserMsg, optAgentMsg];
+      } else {
+        messages = [...messages, optUserMsg];
+      }
+    }
+
+    registerOptimisticMessages(sendRoomId, optMsgsToRegister);
+    userDetachedScroll = false;
+
+    // Optimistically refresh room list & session rail metadata at 0ms
+    const optPreviewText = String(rawText || (prevAttachments.length ? '[附件]' : '')).slice(0, 120);
+    const patchOptimisticRoom = (r) =>
+      r && r.id === sendRoomId
+        ? {
+            ...r,
+            ...(optPreviewText ? { lastMessagePreview: optPreviewText } : {}),
+            updatedAt: optNow,
+            runningCount: Math.max(1, Number(r.runningCount || 0)),
+            settled: false,
+          }
+        : r;
+    if (inSubagent && curRoom) {
+      upsertSubagentRoom({ ...curRoom, updatedAt: optNow, subagentState: 'running', runningCount: 1 });
+    } else {
+      rooms = rooms.map(patchOptimisticRoom);
+      sessionPopData = {
+        ...sessionPopData,
+        active: (sessionPopData.active || []).map(patchOptimisticRoom),
+        archived: (sessionPopData.archived || []).map(patchOptimisticRoom),
+        sessions: (sessionPopData.sessions || []).map(patchOptimisticRoom),
+      };
+    }
+    updateChatStageInPlace({ scrollBottom: true, forceStream: true });
+    refreshSessionRailDom();
 
     try {
       const payload = inAssistant
@@ -10442,7 +10807,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             inFlightPolicy: 'auto',
             forceNewSubagent: false,
           };
-      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/messages`, payload);
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(sendRoomId)}/messages`, payload);
+      clearOptimisticMessages(sendRoomId, [optUserId, optAgentId]);
+      if (destroyed) return;
+
       if (res?.room && res.room.id) {
         const normUpdatedRoom = normalizeRoomContract(res.room);
         if (normUpdatedRoom) {
@@ -10480,9 +10848,90 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       if (Array.isArray(res?.agentMessages)) {
         for (const am of res.agentMessages) {
-          if (am?.id) liveAutoRunEligibleMsgIds.add(am.id);
+          if (am?.id) {
+            liveAutoRunEligibleMsgIds.add(am.id);
+            if (am.status === 'queued' || am.status === 'running') {
+              sessionRunningMsgIds.add(am.id);
+              completedRevealIds.delete(am.id);
+            }
+          }
         }
       }
+
+      // Reconcile optimistic messages directly in-place (zero blocking fetchRoomMessages roundtrip!)
+      if (activeRoomId === sendRoomId) {
+        let nextList = [...messages];
+
+        if (res?.userMessage?.id) {
+          const realUserMsg = res.userMessage;
+          const optUIdx = nextList.findIndex((m) => m && m.id === optUserId);
+          // Remove any pre-existing duplicate delivered via SSE race
+          nextList = nextList.filter((m, idx) => !(m && m.id === realUserMsg.id && idx !== optUIdx));
+          const updatedOptUIdx = nextList.findIndex((m) => m && m.id === optUserId);
+          if (updatedOptUIdx >= 0) {
+            nextList[updatedOptUIdx] = realUserMsg;
+          } else {
+            nextList.push(realUserMsg);
+          }
+          if (res?.dividerMessage?.id && !nextList.some((m) => m && m.id === res.dividerMessage.id)) {
+            const insertAt = nextList.findIndex((m) => m && m.id === realUserMsg.id);
+            if (insertAt >= 0) {
+              nextList.splice(insertAt, 0, res.dividerMessage);
+            }
+          }
+        } else {
+          nextList = nextList.filter((m) => !(m && m.id === optUserId));
+        }
+
+        const serverAgentMsgs = Array.isArray(res?.agentMessages) ? res.agentMessages.filter((a) => a && a.id) : [];
+        if (res?.inFlightAction === 'guide' && serverAgentMsgs.length > 0) {
+          if (optAgentId) {
+            nextList = nextList.filter((m) => !(m && m.id === optAgentId));
+          }
+          for (const am of serverAgentMsgs) {
+            const matchIdx = nextList.findIndex((m) => m && m.id === am.id);
+            if (matchIdx >= 0) {
+              const prevItem = nextList[matchIdx];
+              const keepLiveContent =
+                (!am.content || isPlaceholderStreamingText(am.content)) &&
+                Boolean(prevItem.content) &&
+                !isPlaceholderStreamingText(prevItem.content) &&
+                (am.status === 'running' || am.status === 'queued');
+              nextList[matchIdx] = {
+                ...prevItem,
+                ...am,
+                content: keepLiveContent ? prevItem.content : am.content,
+                meta: { ...(prevItem.meta || {}), ...(am.meta || {}) },
+              };
+            } else {
+              nextList.push(am);
+            }
+          }
+        } else if (serverAgentMsgs.length > 0) {
+          const agentIdSet = new Set(serverAgentMsgs.map((a) => a.id));
+          const optAIdxBefore = optAgentId ? nextList.findIndex((m) => m && m.id === optAgentId) : -1;
+          nextList = nextList.filter((m) => !(m && (m.id === optAgentId || agentIdSet.has(m.id))));
+          if (optAIdxBefore >= 0 && optAIdxBefore <= nextList.length) {
+            nextList.splice(optAIdxBefore, 0, ...serverAgentMsgs);
+          } else {
+            const userIdxNow = res?.userMessage?.id
+              ? nextList.findIndex((m) => m && m.id === res.userMessage.id)
+              : -1;
+            if (userIdxNow >= 0) {
+              nextList.splice(userIdxNow + 1, 0, ...serverAgentMsgs);
+            } else {
+              nextList.push(...serverAgentMsgs);
+            }
+          }
+        } else if (optAgentId) {
+          nextList = nextList.filter((m) => !(m && m.id === optAgentId));
+        }
+
+        messages = nextList;
+        __acHubSwrCache.messagesByRoom.set(sendRoomId, messages);
+        updateChatStageInPlace({ scrollBottom: true, forceStream: true });
+      }
+
       const spawnedMsg = (Array.isArray(res?.agentMessages) ? res.agentMessages : []).find(
         (am) => am?.spawnedChannel?.roomId
       );
@@ -10501,9 +10950,43 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           new CustomEvent('homenet:assistant-messages-updated', { detail: { source: 'agent-chat' } })
         );
       }
-      await fetchRoomMessages({ silent: false, scrollBottom: true, markRead: true });
+      if (!res?.userMessage) {
+        // Fallback background sync only when server response omitted userMessage
+        fetchRoomMessages({ silent: true, scrollBottom: false, markRead: true });
+      }
       schedulePoll();
     } catch (err) {
+      clearOptimisticMessages(sendRoomId, [optUserId, optAgentId]);
+      if (!destroyed && activeRoomId === sendRoomId) {
+        messages = messages.filter((m) => !(m && (m.id === optUserId || (optAgentId && m.id === optAgentId))));
+        if (steeredAgentId) {
+          messages = messages.map((m) => {
+            if (!m || m.id !== steeredAgentId) return m;
+            const curNotes = Array.isArray(m.meta?.guided_notes) ? m.meta.guided_notes : [];
+            const cleanedNotes = curNotes.filter((g) => !(g && g.userMsgId === optUserId));
+            const nextMeta = { ...(m.meta || {}) };
+            if (cleanedNotes.length > 0) {
+              nextMeta.guided_notes = cleanedNotes;
+              nextMeta.steering = {
+                active: true,
+                applied: false,
+                count: cleanedNotes.length,
+                latestText: String(cleanedNotes[cleanedNotes.length - 1]?.text || '').slice(0, 140),
+                updatedAt: cleanedNotes[cleanedNotes.length - 1]?.at || m.updatedAt,
+              };
+            } else {
+              delete nextMeta.guided_notes;
+              if (rolledBackAgentSnapshot?.meta?.steering) {
+                nextMeta.steering = rolledBackAgentSnapshot.meta.steering;
+              } else {
+                delete nextMeta.steering;
+              }
+            }
+            return { ...m, meta: nextMeta };
+          });
+        }
+        updateChatStageInPlace({ forceStream: true });
+      }
       composerText = rawText;
       composerHtml = prevHtml;
       composerAttachments = prevAttachments;
@@ -13589,6 +14072,61 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const delegatedCardsHtml = renderDelegatedSubagentsHtml(m, rMap, curRoom);
     const syncedSubagentBannerHtml = renderSyncedFromSubagentHtml(m);
+
+    // Codex / T3-Code style steering indicators (user steering pill + agent live/applied banner)
+    let userSteerBadgeHtml = '';
+    if (isUser) {
+      const explicitTargetId = String(m.meta?.steeringTargetMsgId || '').trim();
+      const targetAgent =
+        (explicitTargetId ? messages.find((x) => x && x.id === explicitTargetId) : null) ||
+        messages.find(
+          (x) =>
+            x &&
+            x.senderType === 'agent' &&
+            Array.isArray(x.meta?.guided_notes) &&
+            x.meta.guided_notes.some((g) => g && g.userMsgId === m.id)
+        ) ||
+        null;
+      if (targetAgent || m.meta?.steeringState) {
+        const isActivelyGuiding = targetAgent
+          ? targetAgent.status === 'running' || targetAgent.status === 'queued'
+          : m.meta?.steeringState === 'guiding';
+        userSteerBadgeHtml = isActivelyGuiding
+          ? `<span class="ac-steer-user-pill is-active" title="已注入正在执行的思考中，将在本轮回复中一并响应"><span class="ac-steer-pulse" aria-hidden="true"></span><span>↳ 引导中</span></span>`
+          : `<span class="ac-steer-user-pill is-applied" title="该条追问已作为引导融入上方回复"><span>↳ 已融入回复</span></span>`;
+      }
+    }
+
+    const guidedNotes = !isUser && Array.isArray(m.meta?.guided_notes) ? m.meta.guided_notes : [];
+    const steeringMeta =
+      !isUser && m.meta?.steering && typeof m.meta.steering === 'object' ? m.meta.steering : null;
+    let steerBannerHtml = '';
+    let steerAppliedPillHtml = '';
+    if (!isUser && isStreamingStatus && (guidedNotes.length > 0 || steeringMeta?.active)) {
+      const latestSteerText = String(
+        steeringMeta?.latestText || guidedNotes[guidedNotes.length - 1]?.text || ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      const steerCnt = Math.max(guidedNotes.length, Number(steeringMeta?.count || 0), 1);
+      steerBannerHtml = `
+        <div class="ac-steer-banner is-guiding">
+          <span class="ac-steer-pulse" aria-hidden="true"></span>
+          <span class="ac-steer-tag">↳ 引导中${steerCnt > 1 ? ` · ${steerCnt} 条` : ''}</span>
+          ${latestSteerText ? `<span class="ac-steer-quote">「${esc(latestSteerText.slice(0, 60))}${latestSteerText.length > 60 ? '…' : ''}」</span>` : ''}
+          <span class="ac-steer-hint">正在融合调整回答…</span>
+        </div>
+      `;
+    } else if (!isUser && !isStreamingStatus && (guidedNotes.length > 0 || steeringMeta?.applied)) {
+      const appliedCnt = Math.max(guidedNotes.length, Number(steeringMeta?.count || 0), 1);
+      const appliedTip = guidedNotes
+        .map((g) => String(g?.text || '').trim())
+        .filter(Boolean)
+        .join('；')
+        .slice(0, 180);
+      steerAppliedPillHtml = `<span class="ac-pill indigo ac-steer-applied-pill" title="已吸收你中途追加的引导${appliedTip ? `：${esc(appliedTip)}` : ''}">↳ 已吸收 ${appliedCnt} 条引导</span>`;
+    }
+
     const hasRealContentYet =
       hasRenderedHtmlPreview ||
       isStillRevealing ||
@@ -13616,6 +14154,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       Boolean(liveThinkingDataPre?.hasFeed);
     const isThinkingOnlyBubble =
       showThinkingStagePre &&
+      !steerBannerHtml &&
       !errorFallbackText &&
       !delegatedCardsHtml &&
       !syncedSubagentBannerHtml &&
@@ -13631,7 +14170,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const effectiveStepsHtml = isStreamingStatus ? '' : stepsHtml;
 
     return `
-      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${hasDotReport ? ' is-dot-report-msg' : ''}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
+      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${hasDotReport ? ' is-dot-report-msg' : ''}${m._optimistic ? ' is-optimistic' : ''}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
         ${avatarHtml}
         <div class="ac-msg-col">
           <div class="ac-msg-meta">
@@ -13650,6 +14189,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${!isUser && !isAiUnconfigured && switchCount > 0 ? `<span class="ac-pill teal" title="执行过程中动态切换了模型或思考强度">⇄ 切换 ${switchCount} 次</span>` : ''}
             ${routeBadge}
             ${statusPill}
+            ${userSteerBadgeHtml}
+            ${steerAppliedPillHtml}
             <span class="mono">${esc(fmtClock(m.createdAt))}</span>
             ${!isUser && !isStreamingStatus && m.elapsedMs ? `<span class="mono">⏱ ${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
             ${!isUser && !isAiUnconfigured && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
@@ -13660,6 +14201,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${modelHandoffHtml}
             ${effectiveStepsHtml}
             ${delegatedCardsHtml}
+            ${steerBannerHtml}
             ${
               errorFallbackText
                 ? `<div class="ac-msg-error-callout">${AC_ICONS.alert}<span>${esc(errorFallbackText)}</span></div>`
@@ -15506,6 +16048,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           Array.isArray(m.meta?.uiBlocks) ? m.meta.uiBlocks.length : 0,
           m.meta?.dotReport ? `${m.meta.dotReport.kind || ''}:${m.meta.dotReport.title || ''}:${m.meta.dotReport.occurrenceCount || 1}` : '',
           m.meta?.dotReportItemStates ? JSON.stringify(m.meta.dotReportItemStates) : '',
+          Array.isArray(m.meta?.guided_notes) ? m.meta.guided_notes.length : 0,
+          m.meta?.steering
+            ? `${m.meta.steering.active ? 1 : 0}:${m.meta.steering.applied ? 1 : 0}:${m.meta.steering.phase || ''}:${m.meta.steering.count || 0}`
+            : '',
+          m.meta?.steeringState || '',
+          m._optimistic ? '1' : '',
           scPart,
           delSubPart,
           syncSubPart,
@@ -16184,15 +16732,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                         )
                         .join('')}</div>`
                     : `<div class="ac-rrd-sec-muted">暂未装配专属 Skill</div>`
-                }
-              </div>
-
-              <div class="ac-rrd-sec">
-                <div class="ac-rrd-sec-lbl">路由触发关键词 (${rKeywords.length})</div>
-                ${
-                  rKeywords.length
-                    ? `<div class="ac-tags">${rKeywords.map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}</div>`
-                    : `<div class="ac-rrd-sec-muted">未设置关键词</div>`
                 }
               </div>
 
@@ -19634,19 +20173,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
             <div class="ac-re-field">
               <label class="ac-field-label" for="acRdDef">系统提示词</label>
-              <textarea class="ac-input ac-re-textarea" id="acRdDef" rows="5" maxlength="500" placeholder="描述角色思考风格、输出格式与复核规范…">${esc(draft.definition)}</textarea>
-            </div>
-
-            <div class="ac-re-field">
-              <label class="ac-field-label" for="acRdKeywords">路由触发关键词（逗号或空格分隔）</label>
-              <input class="ac-input" id="acRdKeywords" name="homenet_role_keywords" autocomplete="off" value="${esc(draft.keywordsText)}" placeholder="例如：pve, 虚拟机, 巡检, 证书, waf" />
-              <div class="ac-re-kw-preview" id="acRdKeywordsPreview">
-                ${
-                  parsedKeywords.length
-                    ? `${parsedKeywords.slice(0, 8).map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}${parsedKeywords.length > 8 ? `<span class="ac-pill">+${parsedKeywords.length - 8}</span>` : ''}`
-                    : `<span class="ac-re-muted-hint">未设置关键词</span>`
-                }
-              </div>
+              <textarea class="ac-input ac-re-textarea" id="acRdDef" rows="5" maxlength="500" placeholder="用自然语言描述角色职责边界、思考风格、触发场景与输出规范…">${esc(draft.definition)}</textarea>
+              <div class="ac-re-muted-hint">小黑的语义调度会自动依据「职责定位」与「系统提示词」动态分派任务，无需维护死板关键词。</div>
             </div>
 
             <div class="ac-re-profile-footer">
@@ -23317,20 +23845,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    hostEl.querySelector('#acRdKeywords')?.addEventListener('input', (e) => {
-      if (roleDetailDraft) roleDetailDraft.keywordsText = e.target.value;
-      const previewEl = hostEl.querySelector('#acRdKeywordsPreview');
-      if (previewEl) {
-        const kws = String(e.target.value || '')
-          .split(/[,，\s]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        previewEl.innerHTML = kws.length
-          ? `${kws.slice(0, 8).map((k) => renderHashLabel(k, { tone: 'indigo' })).join('')}${kws.length > 8 ? `<span class="ac-pill">+${kws.length - 8}</span>` : ''}`
-          : `<span class="ac-re-muted-hint">未设置关键词</span>`;
-      }
-    });
-
     hostEl.querySelector('#acRdName')?.addEventListener('input', (e) => {
       if (roleDetailDraft) roleDetailDraft.name = e.target.value;
       const previewName = hostEl.querySelector('#acRdPreviewName');
@@ -25763,6 +26277,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
         if (ev.resetStream) {
           revealStates.delete(ev.messageId);
+          completedRevealIds.delete(ev.messageId);
           target.content = typeof ev.content === 'string' ? ev.content : '';
           const streamElReset = hostEl.querySelector('#acStream');
           const msgElReset = streamElReset
@@ -25785,6 +26300,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (ev.meta && typeof ev.meta === 'object') {
           target.meta = { ...(target.meta || {}), ...ev.meta };
         }
+        let steeringUpdatedInDelta = false;
+        if (ev.steering && typeof ev.steering === 'object') {
+          const prevSt = target.meta?.steering;
+          const prevStKey = prevSt
+            ? `${prevSt.active ? 1 : 0}:${prevSt.applied ? 1 : 0}:${prevSt.phase || ''}:${prevSt.count || 0}:${prevSt.latestText || ''}`
+            : '';
+          const nextStKey = `${ev.steering.active ? 1 : 0}:${ev.steering.applied ? 1 : 0}:${ev.steering.phase || ''}:${ev.steering.count || 0}:${ev.steering.latestText || ''}`;
+          target.meta = { ...(target.meta || {}), steering: ev.steering };
+          if (prevStKey !== nextStKey) steeringUpdatedInDelta = true;
+        }
         if (typeof ev.liveStage === 'string') {
           target.meta = { ...(target.meta || {}), liveStage: ev.liveStage };
         }
@@ -25793,6 +26318,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
         target.status = 'running';
         if (ev.at) target.updatedAt = ev.at;
+
+        if ((ev.resetStream || steeringUpdatedInDelta) && !hasSilentStreamRenderBlocker()) {
+          updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
+        }
 
         const streamElNow = hostEl.querySelector('#acStream');
         const msgElNow = streamElNow
@@ -26048,6 +26577,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (ev.meta && typeof ev.meta === 'object') {
           target.meta = { ...(target.meta || {}), ...ev.meta };
         }
+        const hasSteeringUpdate = Boolean(ev.steering && typeof ev.steering === 'object');
+        if (hasSteeringUpdate) {
+          target.meta = { ...(target.meta || {}), steering: ev.steering };
+        }
         if (typeof ev.liveStage === 'string') {
           target.meta = { ...(target.meta || {}), liveStage: ev.liveStage };
         }
@@ -26055,12 +26588,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           target.meta = { ...(target.meta || {}), liveThought: ev.liveThought };
         }
         if (ev.at) target.updatedAt = ev.at;
-        const streamElNow = hostEl.querySelector('#acStream');
-        const msgElNow = streamElNow
-          ? streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
-          : null;
-        if (msgElNow && !hasSilentStreamRenderBlocker()) {
-          patchLiveThinkingStageDom(msgElNow, target);
+        if (hasSteeringUpdate && !hasSilentStreamRenderBlocker()) {
+          updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
+        } else {
+          const streamElNow = hostEl.querySelector('#acStream');
+          const msgElNow = streamElNow
+            ? streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
+            : null;
+          if (msgElNow && !hasSilentStreamRenderBlocker()) {
+            patchLiveThinkingStageDom(msgElNow, target);
+          }
         }
       }
     }
@@ -26070,9 +26607,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (target) {
         target.status = ev.status;
         if (typeof ev.content === 'string') target.content = ev.content;
+        if (ev.meta && typeof ev.meta === 'object') {
+          target.meta = { ...(target.meta || {}), ...ev.meta };
+        }
+        if (ev.steering && typeof ev.steering === 'object') {
+          target.meta = { ...(target.meta || {}), steering: ev.steering };
+        }
         if (ev.at) target.updatedAt = ev.at;
       }
       finishStreamRevealNow(ev.messageId);
+      if (
+        target &&
+        !hasSilentStreamRenderBlocker() &&
+        (target.meta?.steering || (Array.isArray(target.meta?.guided_notes) && target.meta.guided_notes.length > 0))
+      ) {
+        updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
+      }
     }
 
     if (ev.type === 'message_updated' && ev.roomId && isTerminalMsgStatus) {

@@ -1076,6 +1076,12 @@ export function resolveDshSchedulableModelAndEffort({
   };
 }
 
+export const REPLY_MARKDOWN_FORMAT_PROMPT = [
+  '[回复排版规范]',
+  '- 当回答包含 2 个及以上独立部分（如结论、待补充信息、排查方向、可能原因、操作步骤）时，使用简洁的 `###` 小标题分段，每段之间留空行，不要把多个主题平铺在纯文本里；列表项保持简明清晰。',
+  '- 简短单句或单一主题回复保持自然精炼，无需强行套用小标题。',
+].join('\n');
+
 export function buildAcpTaskSpec({
   role = null,
   promptContext = '',
@@ -1108,13 +1114,15 @@ export function buildAcpTaskSpec({
     roleBlock = roleLines.join('\n').slice(0, MAX_ROLE_CHARS);
   }
   const rawContext = promptContext ? String(promptContext).trim() : '';
+  const formatBlock = rawContext.includes('[回复排版规范]') ? '' : REPLY_MARKDOWN_FORMAT_PROMPT;
+  const headerBlock = [roleBlock, formatBlock].filter(Boolean).join('\n\n');
   const userBlock = `[用户指令]\n${String(userContent || '').trim()}`;
 
-  // Guarantee roleBlock + [用户指令] tail are never blindly sliced off by a large promptContext;
+  // Guarantee headerBlock + [用户指令] tail are never blindly sliced off by a large promptContext;
   // trim ONLY the middle promptContext with head+tail preservation when over budget.
   const maxUserAllowed = Math.max(
     MIN_USER_RESERVE_CHARS,
-    MAX_PROMPT_CHARS - roleBlock.length - (roleBlock ? 2 : 0)
+    MAX_PROMPT_CHARS - headerBlock.length - (headerBlock ? 2 : 0)
   );
   let finalUserBlock = userBlock;
   if (finalUserBlock.length > maxUserAllowed) {
@@ -1130,8 +1138,8 @@ export function buildAcpTaskSpec({
 
   let finalContext = rawContext;
   if (finalContext) {
-    const separatorsLen = (roleBlock ? 2 : 0) + 2;
-    const contextBudget = MAX_PROMPT_CHARS - roleBlock.length - finalUserBlock.length - separatorsLen;
+    const separatorsLen = (headerBlock ? 2 : 0) + 2;
+    const contextBudget = MAX_PROMPT_CHARS - headerBlock.length - finalUserBlock.length - separatorsLen;
     if (contextBudget <= 0) {
       finalContext = '';
     } else if (finalContext.length > contextBudget) {
@@ -1147,7 +1155,7 @@ export function buildAcpTaskSpec({
   }
 
   const sections = [];
-  if (roleBlock) sections.push(roleBlock);
+  if (headerBlock) sections.push(headerBlock);
   if (finalContext) sections.push(finalContext);
   sections.push(finalUserBlock);
   const finalPrompt = sections.join('\n\n');

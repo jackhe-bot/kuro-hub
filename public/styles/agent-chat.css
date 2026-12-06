@@ -3230,6 +3230,7 @@ select.ac-input option {
   position: sticky;
   top: 78px;
   z-index: 22;
+  flex-shrink: 0;
 }
 
 /* 4. Single-Layer 💬 Chat Sidebar, Stage Inline Rename, Spawned #Channel Card & Right Assistant Drawer */
@@ -11297,6 +11298,12 @@ select.ac-input option {
     overflow-x: hidden;
   }
 
+  .app-shell:has(.sidebar.is-chat-mode) .ac-settings-subbar {
+    position: sticky;
+    top: 0;
+    z-index: 22;
+  }
+
   .view-host:has(.ac-root-chat) {
     flex: 1 1 0%;
     min-height: 0;
@@ -16411,12 +16418,12 @@ body.ac-pane-resizing-body * {
 
 /* Headings Hierarchy */
 .ac-md-h {
-  margin: 18px 0 9px;
+  margin: 18px 0 8px;
   font-family: var(--ac-font-prose);
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-weight: 660;
+  letter-spacing: -0.012em;
   color: var(--text-primary);
-  line-height: 1.38;
+  line-height: 1.4;
 }
 
 .ac-md-h:first-child {
@@ -16424,35 +16431,53 @@ body.ac-pane-resizing-body * {
 }
 
 .ac-md-h1 {
-  font-size: 17px;
+  font-size: 16.5px;
+  font-weight: 680;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--ios-divider);
 }
 
 .ac-md-h2 {
   font-size: 15.5px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ios-divider) 72%, transparent);
+  font-weight: 660;
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ios-divider) 68%, transparent);
 }
 
 .ac-md-h3 {
-  font-size: 14.5px;
-  color: color-mix(in srgb, var(--accent-text) 32%, var(--text-primary));
+  font-size: 14.8px;
+  font-weight: 640;
+  color: var(--text-primary);
+  position: relative;
+  padding-left: 11px;
+}
+
+.ac-md-h3::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.22em;
+  bottom: 0.22em;
+  width: 2.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #2563eb) 62%, transparent);
 }
 
 .ac-md-h4 {
-  font-size: 13.5px;
+  font-size: 13.8px;
+  font-weight: 620;
   color: var(--text-secondary);
 }
 
 /* Unordered & Ordered Lists + Task Checkboxes */
 .ac-msg-text ul.ac-md-ul,
 .ac-msg-text ol.ac-md-ol {
-  margin: 8px 0 14px;
+  margin: 6px 0 10px;
   padding-left: 20px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+  line-height: 1.68;
 }
 
 .ac-msg-text ul.ac-md-ul:last-child,
@@ -16747,7 +16772,7 @@ body.ac-pane-resizing-body * {
   line-height: 1.76;
 }
 
-.ac-msg-bubble.ac-reply-style-casual .ac-msg-text p {
+.ac-msg-bubble.ac-reply-style-casual .ac-msg-text p:not(.ac-md-leadin):not(.ac-md-opening):not(.ac-md-after-list) {
   margin: 0 0 11px;
 }
 
@@ -16795,8 +16820,8 @@ body.ac-pane-resizing-body * {
   line-height: 1.82;
 }
 
-.ac-msg-bubble.ac-reply-style-report .ac-msg-text p {
-  margin: 0 0 14px;
+.ac-msg-bubble.ac-reply-style-report .ac-msg-text p:not(.ac-md-leadin):not(.ac-md-opening):not(.ac-md-after-list) {
+  margin: 0 0 13px;
 }
 
 .ac-msg-bubble.ac-reply-style-report .ac-msg-text p:last-child {
@@ -16828,8 +16853,8 @@ body.ac-pane-resizing-body * {
   font-family: var(--ac-font-editorial);
 }
 
-.ac-msg-bubble.ac-reply-style-creative .ac-msg-text p {
-  margin: 0 0 16px;
+.ac-msg-bubble.ac-reply-style-creative .ac-msg-text p:not(.ac-md-leadin):not(.ac-md-opening):not(.ac-md-after-list) {
+  margin: 0 0 15px;
 }
 
 .ac-msg-bubble.ac-reply-style-creative .ac-msg-text p:last-child {
@@ -16868,6 +16893,169 @@ body.ac-pane-resizing-body * {
 
 [data-theme="dark"] .ac-md-table-wrap {
   background: color-mix(in srgb, var(--ios-surface-low) 90%, transparent);
+}
+
+/* ============================================================================
+ * Editorial Magazine Typography & Smart Section Grouping (Claude / Linear)
+ * Tight intra-section cohesion + crisp hairline inter-section separation
+ * ============================================================================ */
+
+/* Opening conclusion paragraph bound tightly to its supporting bullets */
+.ac-msg-text p.ac-md-opening {
+  margin: 0 0 8px;
+  font-weight: 560;
+  line-height: 1.66;
+  color: var(--text-primary);
+}
+
+/* Colon lead-in paragraph ("请你补充下面任意一项，我就能直接定位：") */
+.ac-msg-text p.ac-md-leadin {
+  margin: 0 0 7px;
+  font-size: 14.5px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+/* Inter-section hairline boundary for colon lead-ins following prior blocks */
+.ac-msg-text p.ac-md-leadin.ac-md-section-break,
+.ac-msg-text ul + p.ac-md-leadin,
+.ac-msg-text ol + p.ac-md-leadin,
+.ac-msg-text .ac-code-block + p.ac-md-leadin,
+.ac-msg-text blockquote + p.ac-md-leadin,
+.ac-msg-text .ac-md-callout + p.ac-md-leadin,
+.ac-msg-text .ac-md-table-wrap + p.ac-md-leadin,
+.ac-msg-text p + p.ac-md-leadin {
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider, rgba(15, 23, 42, 0.09)) 78%, transparent);
+  margin-bottom: 7px;
+}
+
+/* Inter-section hairline boundary for explicit Markdown headings */
+.ac-msg-text .ac-md-h.ac-md-section-break {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider, rgba(15, 23, 42, 0.09)) 78%, transparent);
+  margin-bottom: 8px;
+}
+
+/* Keep the subtle editorial accent bar aligned with text lines below top padding */
+.ac-msg-text .ac-md-h3.ac-md-section-break::before {
+  top: calc(16px + 0.22em);
+}
+
+/* Closing / follow-up note immediately after a list */
+.ac-msg-text p.ac-md-after-list,
+.ac-msg-text ul + p:not(.ac-md-leadin),
+.ac-msg-text ol + p:not(.ac-md-leadin) {
+  margin-top: 16px;
+  padding-top: 13px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider, rgba(15, 23, 42, 0.07)) 65%, transparent);
+}
+
+.ac-msg-text p.ac-md-after-list:last-child,
+.ac-msg-text ul + p:not(.ac-md-leadin):last-child,
+.ac-msg-text ol + p:not(.ac-md-leadin):last-child {
+  margin-bottom: 0;
+}
+
+/* Dark theme hairline & accent calibration */
+[data-theme="dark"] .ac-msg-text p.ac-md-leadin.ac-md-section-break,
+[data-theme="dark"] .ac-msg-text ul + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text ol + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text .ac-code-block + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text blockquote + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text .ac-md-callout + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text .ac-md-table-wrap + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text p + p.ac-md-leadin,
+[data-theme="dark"] .ac-msg-text .ac-md-h.ac-md-section-break {
+  border-top-color: rgba(148, 163, 184, 0.16);
+}
+
+[data-theme="dark"] .ac-msg-text p.ac-md-after-list,
+[data-theme="dark"] .ac-msg-text ul + p:not(.ac-md-leadin),
+[data-theme="dark"] .ac-msg-text ol + p:not(.ac-md-leadin) {
+  border-top-color: rgba(148, 163, 184, 0.12);
+}
+
+[data-theme="dark"] .ac-md-h3::before {
+  background: color-mix(in srgb, var(--accent, #60a5fa) 74%, transparent);
+}
+
+/* User bubble high-contrast safeguard */
+.ac-msg.user .ac-msg-text p.ac-md-opening,
+.ac-msg.user .ac-msg-text p.ac-md-leadin,
+.ac-msg.user .ac-msg-text p.ac-md-after-list,
+.ac-msg.user .ac-msg-text .ac-md-h {
+  color: #ffffff;
+}
+
+.ac-msg.user .ac-msg-text p.ac-md-leadin.ac-md-section-break,
+.ac-msg.user .ac-msg-text ul + p.ac-md-leadin,
+.ac-msg.user .ac-msg-text ol + p.ac-md-leadin,
+.ac-msg.user .ac-msg-text p + p.ac-md-leadin,
+.ac-msg.user .ac-msg-text .ac-md-h.ac-md-section-break,
+.ac-msg.user .ac-msg-text p.ac-md-after-list,
+.ac-msg.user .ac-msg-text ul + p:not(.ac-md-leadin),
+.ac-msg.user .ac-msg-text ol + p:not(.ac-md-leadin) {
+  border-top-color: rgba(255, 255, 255, 0.24);
+}
+
+.ac-msg.user .ac-msg-text .ac-md-h3::before {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+/* Compact / mobile & side-drawer proportional scaling */
+.ac-btw-msg.assistant .ac-msg-text p.ac-md-leadin,
+.qa-agent-text.ac-msg-text p.ac-md-leadin {
+  font-size: 13.5px;
+}
+
+.ac-btw-msg.assistant .ac-msg-text p.ac-md-leadin.ac-md-section-break,
+.ac-btw-msg.assistant .ac-msg-text .ac-md-h.ac-md-section-break,
+.qa-agent-text.ac-msg-text p.ac-md-leadin.ac-md-section-break,
+.qa-agent-text.ac-msg-text .ac-md-h.ac-md-section-break {
+  margin-top: 14px;
+  padding-top: 11px;
+}
+
+.ac-btw-msg.assistant .ac-msg-text .ac-md-h3.ac-md-section-break::before,
+.qa-agent-text.ac-msg-text .ac-md-h3.ac-md-section-break::before {
+  top: calc(11px + 0.22em);
+}
+
+.ac-btw-msg.assistant .ac-msg-text p.ac-md-after-list,
+.qa-agent-text.ac-msg-text p.ac-md-after-list {
+  margin-top: 12px;
+  padding-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .ac-msg-text p.ac-md-leadin.ac-md-section-break,
+  .ac-msg-text ul + p.ac-md-leadin,
+  .ac-msg-text ol + p.ac-md-leadin,
+  .ac-msg-text .ac-code-block + p.ac-md-leadin,
+  .ac-msg-text blockquote + p.ac-md-leadin,
+  .ac-msg-text .ac-md-callout + p.ac-md-leadin,
+  .ac-msg-text .ac-md-table-wrap + p.ac-md-leadin,
+  .ac-msg-text p + p.ac-md-leadin,
+  .ac-msg-text .ac-md-h.ac-md-section-break {
+    margin-top: 16px;
+    padding-top: 12px;
+  }
+
+  .ac-msg-text .ac-md-h3.ac-md-section-break::before {
+    top: calc(12px + 0.22em);
+  }
+
+  .ac-msg-text p.ac-md-after-list,
+  .ac-msg-text ul + p:not(.ac-md-leadin),
+  .ac-msg-text ol + p:not(.ac-md-leadin) {
+    margin-top: 13px;
+    padding-top: 10px;
+  }
 }
 
 /* ============================================================================
@@ -26977,5 +27165,238 @@ body.ac-pane-resizing-body * {
   .ac-wfc-hint {
     margin-left: 0;
     flex-basis: 100%;
+  }
+}
+
+/* ============================================================================
+   0ms Optimistic Echo & Codex / T3-Code Style Live Steering UX
+   ============================================================================ */
+
+@keyframes acMsgPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes acSteerPulse {
+  0%, 100% {
+    transform: scale(0.9);
+    opacity: 0.78;
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.42);
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0);
+  }
+}
+
+@keyframes acSteerBannerSweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+/* 0ms Optimistic Message Entrance (smooth pop-in, zero opacity jump on reconcile) */
+.ac-msg.is-optimistic {
+  animation: acMsgPopIn 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+/* Shared Live Steering Pulse Dot */
+.ac-steer-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4f46e5, #3b82f6);
+  flex-shrink: 0;
+  animation: acSteerPulse 1.65s ease-in-out infinite;
+}
+
+/* User Message Steering Pill (in .ac-msg-meta) */
+.ac-steer-user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 19px;
+  padding: 0 7.5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.ac-steer-user-pill.is-active {
+  color: #4338ca;
+  background: rgba(99, 102, 241, 0.11);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  box-shadow: 0 1px 4px -1px rgba(79, 70, 229, 0.16);
+}
+
+.ac-steer-user-pill.is-applied {
+  color: var(--text-secondary, #475569);
+  background: rgba(99, 102, 241, 0.06);
+  border: 1px solid rgba(100, 116, 139, 0.2);
+}
+
+/* Agent Card Live Steering Banner */
+.ac-steer-banner.is-guiding {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 6.5px 11px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #3730a3;
+  background: linear-gradient(
+    90deg,
+    rgba(99, 102, 241, 0.1) 0%,
+    rgba(59, 130, 246, 0.08) 55%,
+    rgba(99, 102, 241, 0.045) 100%
+  );
+  border: 1px solid rgba(99, 102, 241, 0.24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.ac-steer-banner.is-guiding::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: acSteerBannerSweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ac-steer-tag {
+  font-weight: 700;
+  color: #4338ca;
+  white-space: nowrap;
+  flex-shrink: 0;
+  letter-spacing: -0.01em;
+}
+
+.ac-steer-quote {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #312e81;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.ac-steer-hint {
+  margin-left: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 560;
+  color: #4f46e5;
+  opacity: 0.85;
+}
+
+/* Completed Agent Meta Applied Pill */
+.ac-steer-applied-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  letter-spacing: 0.01em;
+}
+
+/* Dark Theme: Steering Indicators */
+[data-theme='dark'] .ac-steer-pulse {
+  background: linear-gradient(135deg, #818cf8, #60a5fa);
+  box-shadow: 0 0 0 0 rgba(129, 140, 248, 0.48);
+}
+
+[data-theme='dark'] .ac-steer-user-pill.is-active {
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(129, 140, 248, 0.42);
+  box-shadow: 0 1px 6px -1px rgba(99, 102, 241, 0.3);
+}
+
+[data-theme='dark'] .ac-steer-user-pill.is-applied {
+  color: #cbd5e1;
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+[data-theme='dark'] .ac-steer-banner.is-guiding {
+  color: #e0e7ff;
+  background: linear-gradient(
+    90deg,
+    rgba(99, 102, 241, 0.2) 0%,
+    rgba(59, 130, 246, 0.14) 55%,
+    rgba(30, 41, 59, 0.48) 100%
+  );
+  border-color: rgba(129, 140, 248, 0.34);
+}
+
+[data-theme='dark'] .ac-steer-banner.is-guiding::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(199, 210, 254, 0.14) 50%,
+    transparent 100%
+  );
+}
+
+[data-theme='dark'] .ac-steer-tag {
+  color: #c7d2fe;
+}
+
+[data-theme='dark'] .ac-steer-quote {
+  color: #e2e8f0;
+}
+
+[data-theme='dark'] .ac-steer-hint {
+  color: #a5b4fc;
+}
+
+[data-theme='dark'] .ac-steer-applied-pill {
+  border-color: rgba(129, 140, 248, 0.32);
+}
+
+@media (max-width: 640px) {
+  .ac-steer-banner.is-guiding {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .ac-steer-hint {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ac-msg.is-optimistic,
+  .ac-steer-pulse,
+  .ac-steer-banner.is-guiding::after {
+    animation: none !important;
   }
 }
