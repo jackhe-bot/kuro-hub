@@ -15,6 +15,9 @@ RUN if [ -n "$APK_MIRROR" ]; then sed -i "s|https://dl-cdn.alpinelinux.org|${APK
     && chown -R node:node /app
 
 COPY --chown=node:node package.json LICENSE ./
+COPY --chown=node:node core ./core
+COPY --chown=node:node plugins ./plugins
+COPY --chown=node:node extensions ./extensions
 COPY --chown=node:node server ./server
 COPY --chown=node:node public ./public
 COPY --chown=node:node scripts ./scripts
