@@ -1,0 +1,98 @@
+{
+  "name": "kuro-hub-desktop",
+  "version": "1.0.0",
+  "description": "Kuro Hub Cross-Platform Resilient Desktop Client (Electron 45 + Built-in Node 24 + Dual-Mode Local/Remote + Fault Takeover)",
+  "type": "module",
+  "main": "src/main/index.mjs",
+  "scripts": {
+    "start": "node scripts/launch-electron.mjs",
+    "smoke": "node scripts/launch-electron.mjs --smoke-test",
+    "stage:hub": "node scripts/stage-hub.mjs",
+    "build:win": "npm run stage:hub && electron-builder --win --publish never",
+    "build:win:dir": "npm run stage:hub && electron-builder --win --dir --publish never",
+    "build:mac": "npm run stage:hub && electron-builder --mac --publish never",
+    "build:linux": "npm run stage:hub && electron-builder --linux --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "io.kurohub.desktop",
+    "productName": "Kuro Hub",
+    "asar": true,
+    "asarUnpack": [
+      "src/worker/**/*"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build-resources"
+    },
+    "files": [
+      "package.json",
+      "src/**/*",
+      "build-resources/icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "staged-hub",
+        "to": "hub",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build-resources/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Kuro-Hub-${version}-win-${arch}-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Kuro-Hub-${version}-win-${arch}-Portable.${ext}"
+    },
+    "mac": {
+      "icon": "build-resources/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Kuro-Hub-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "icon": "build-resources/icon.png",
+      "category": "Utility",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "artifactName": "Kuro-Hub-${version}-linux-${arch}.${ext}"
+    }
+  }
+}

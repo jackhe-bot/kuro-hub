@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kuro Hub Desktop</title>
+  <link rel="stylesheet" href="./shell.css" />
+</head>
+<body>
+  <!-- Permanent 44px Native App Chrome (never depends on remote network) -->
+  <header class="topbar" id="topbar">
+    <div class="topbar-left">
+      <div class="brand-dot" aria-hidden="true">K</div>
+      <button class="hub-pill" id="hubSwitcherBtn" title="切换本地单机或远端 Kuro Hub (Ctrl+Shift+S)">
+        <span class="status-dot" id="statusDot"></span>
+        <span class="hub-name" id="activeHubName">Kuro Hub</span>
+        <span class="mode-badge" id="activeModeBadge">本地单机</span>
+        <span class="chevron">▾</span>
+      </button>
+      <span class="status-text" id="statusText">初始化中…</span>
+    </div>
+
+    <div class="topbar-right">
+      <button class="icon-btn" id="btnReload" title="刷新当前页面">↻ 刷新</button>
+      <button class="icon-btn" id="btnSwitchLocal" title="一键切换到离线可用的本地单机模式" hidden>⚡ 本地单机</button>
+      <button class="icon-btn" id="btnDiagnostics" title="查看本地 Node 24 后端与网络诊断">诊断</button>
+      <button class="icon-btn" id="btnExtensions" title="打开本机外部扩展目录 (extensions/)">扩展目录</button>
+    </div>
+  </header>
+
+  <!-- Degraded heartbeat notice (shown when remote drops mid-session) -->
+  <div class="degraded-banner" id="degradedBanner" hidden>
+    <span id="degradedMsg">连接暂时中断，正在后台自动重连…</span>
+    <div class="degraded-actions">
+      <button class="mini-btn" id="degradedRetryBtn">立即重连</button>
+      <button class="mini-btn ghost" id="degradedLocalBtn">切换本地单机</button>
+    </div>
+  </div>
+
+  <!-- Main Stage (visible whenever WebContentsView is hidden during loading/fault/drawer) -->
+  <main class="stage" id="stage">
+    <!-- Loading Card -->
+    <section class="card center-card" id="loadingView">
+      <div class="spinner"></div>
+      <h1 id="loadingTitle">正在启动 Kuro Hub…</h1>
+      <p class="muted" id="loadingDetail">正在通过内置 Node 24 独立进程初始化服务…</p>
+    </section>
+
+    <!-- Fault / Offline / Unresponsive / Crashed Takeover Card -->
+    <section class="card center-card fault-card" id="faultView" hidden>
+      <div class="fault-icon" id="faultIcon">!</div>
+      <h1 id="faultTitle">无法连接到服务器</h1>
+      <p class="muted" id="faultDetail"></p>
+      <div class="fault-meta">
+        <span class="code-pill" id="faultCode"></span>
+        <span class="retry-pill" id="retryCountdown" hidden></span>
+      </div>
+      <div class="actions-row">
+        <button class="btn primary" id="btnFaultRetry">立即重试</button>
+        <button class="btn accent" id="btnFaultLocal">切换到本地单机模式（离线可用）</button>
+        <button class="btn" id="btnFaultSwitch">切换其他服务器</button>
+        <button class="btn ghost" id="btnFaultDiag">查看诊断日志</button>
+      </div>
+    </section>
+
+    <!-- Self-Signed Certificate TOFU Prompt Card -->
+    <section class="card center-card cert-card" id="certView" hidden>
+      <div class="fault-icon cert-icon">🔒</div>
+      <h1>检测到自签名或私有 HTTPS 证书</h1>
+      <p class="muted" id="certDetail"></p>
+      <dl class="cert-grid" id="certGrid"></dl>
+      <div class="actions-row">
+        <button class="btn primary" id="btnTrustCert">信任此服务器指纹并继续</button>
+        <button class="btn" id="btnCertCancel">切换其他服务器</button>
+      </div>
+    </section>
+
+    <!-- Profile Switcher & Manager Overlay -->
+    <section class="overlay-panel" id="switcherPanel" hidden>
+      <div class="panel-header">
+        <div>
+          <h2>Kuro Hub 实例切换与管理</h2>
+          <p class="muted small">每个实例拥有独立会话隔离；断网时可随时一键切回本地单机模式。</p>
+        </div>
+        <button class="btn ghost" id="btnCloseSwitcher">返回工作区</button>
+      </div>
+
+      <div class="panel-grid">
+        <div class="panel-col">
+          <h3>已保存的 Hub 实例</h3>
+          <div class="profile-list" id="profileList"></div>
+
+          <div class="prefs-box">
+            <label class="checkbox-row">
+              <input type="checkbox" id="prefMinimizeToTray" />
+              <span>关闭窗口时最小化到系统托盘</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="prefAutoReconnect" />
+              <span>断网或故障时自动后台探测并无缝重连</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="prefLaunchAtLogin" />
+              <span>开机自动启动 Kuro Hub</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-col">
+          <h3>添加远端自托管 Hub</h3>
+          <form class="remote-form" id="remoteForm">
+            <label>
+              <span>服务器名称</span>
+              <input type="text" id="inputName" placeholder="例如：家里 NAS / 公司 Homelab" required />
+            </label>
+            <label>
+              <span>服务器地址（支持内网 IP、域名或自签名 HTTPS）</span>
+              <input type="text" id="inputUrl" placeholder="例如：https://hub.home.lan 或 http://192.168.31.10:8787" required />
+            </label>
+            <label>
+              <span>备注（可选）</span>
+              <input type="text" id="inputDesc" placeholder="例如：飞牛 NAS Docker 版" />
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="inputActivateNow" checked />
+              <span>保存后立即连接</span>
+            </label>
+            <div class="form-error" id="formError" hidden></div>
+            <button type="submit" class="btn primary">保存远端 Hub</button>
+          </form>
+
+          <div class="trusted-certs-box" id="trustedCertsBox" hidden>
+            <h3>已信任的自签名证书（TOFU）</h3>
+            <div id="trustedCertsList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Diagnostics Overlay -->
+    <section class="overlay-panel" id="diagPanel" hidden>
+      <div class="panel-header">
+        <div>
+          <h2>运行状态与容错诊断</h2>
+          <p class="muted small" id="runtimeSummary"></p>
+        </div>
+        <div class="actions-row compact">
+          <button class="btn" id="btnRestartLocal">重启本地后端</button>
+          <button class="btn" id="btnOpenDataDir">打开数据目录</button>
+          <button class="btn" id="btnOpenExtDir">打开扩展目录</button>
+          <button class="btn" id="btnDevTools">页面 DevTools</button>
+          <button class="btn ghost" id="btnCloseDiag">返回工作区</button>
+        </div>
+      </div>
+
+      <div class="diag-grid">
+        <div class="diag-card">
+          <h3>本地单机后端（内置 Node 24 + node:sqlite）</h3>
+          <pre class="log-box" id="localBackendLogs"></pre>
+        </div>
+        <div class="diag-card">
+          <h3>客户端连接与容错事件流</h3>
+          <pre class="log-box" id="clientEventLogs"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="./shell.js"></script>
+</body>
+</html>

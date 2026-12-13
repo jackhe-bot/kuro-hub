@@ -10,3 +10,4 @@ node_modules
 *.sqlite*
 *.pem
 *.key
+desktop/
