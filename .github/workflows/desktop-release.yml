@@ -61,12 +61,7 @@ jobs:
 
       - name: Sync version from Git tag (if tag build)
         if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}" -replace '^(desktop-)?v', ''
-          if ($tag -match '^\d+\.\d+\.\d+') {
-            node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');" $tag
-          }
+        run: node scripts/sync-version.mjs "${{ github.ref_name }}"
 
       - name: Run Electron 45 + Node 24 + node:sqlite smoke test
         run: npm run smoke
@@ -127,12 +122,7 @@ jobs:
 
       - name: Sync version from Git tag (if tag build)
         if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          TAG="${GITHUB_REF_NAME#desktop-}"
-          TAG="${TAG#v}"
-          if [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');" "$TAG"
-          }
+        run: node scripts/sync-version.mjs "${{ github.ref_name }}"
 
       - name: Run Electron 45 + Node 24 + node:sqlite smoke test
         run: npm run smoke
@@ -181,12 +171,7 @@ jobs:
 
       - name: Sync version from Git tag (if tag build)
         if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          TAG="${GITHUB_REF_NAME#desktop-}"
-          TAG="${TAG#v}"
-          if [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');" "$TAG"
-          }
+        run: node scripts/sync-version.mjs "${{ github.ref_name }}"
 
       - name: Package Linux AppImage & deb
         run: npm run build:linux
