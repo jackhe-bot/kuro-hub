@@ -2,6 +2,9 @@
   "name": "kuro-hub-desktop",
   "version": "1.0.0",
   "description": "Kuro Hub Cross-Platform Resilient Desktop Client (Electron 45 + Built-in Node 24 + Dual-Mode Local/Remote + Fault Takeover)",
+  "author": "Kuro Hub <maintainer@kurohub.io>",
+  "homepage": "https://github.com/jackhe-bot/kuro-hub",
+  "license": "MIT",
   "type": "module",
   "main": "src/main/index.mjs",
   "scripts": {
