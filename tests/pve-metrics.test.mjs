@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import nodeVm from 'node:vm';
 import { applyGuestTelemetry } from '../server/adapters/pve-metrics.mjs';
-import { PveAdapter } from '../server/adapters/pve.mjs';
+import { PveAdapter, parseQgaFsInfo } from '../server/adapters/pve.mjs';
 
 const GiB = 1024 ** 3;
 const vm = {vmid: 102, type: 'qemu', status: 'running', mem: Math.round(15.2 * GiB), maxmem: 16 * GiB, maxdisk: 512 * GiB};
@@ -78,4 +80,146 @@ test('current allocation and dynamic minimum stay separate from configured maxim
   assert.equal(result.memoryUsage.minBytes,8*GiB);
   assert.equal(result.memoryUsage.allocatedBytes,16*GiB);
   assert.equal(result.memoryUsage.dynamic,true);
+});
+
+test('PVE REST API QGA get-fsinfo fallback populates guest disk without SSH helper', async () => {
+  const prevHost = process.env.PVE_ISO_RENAME_HOST;
+  delete process.env.PVE_ISO_RENAME_HOST;
+  try {
+    const adapter = new PveAdapter({ mode: 'demo' });
+    const host = { id: 'pve1', name: 'pve1', url: 'https://192.0.2.10:8006', protectedVmids: [], vmIpHints: {} };
+    const calls = [];
+    adapter._requestHost = async (_h, _m, path) => {
+      calls.push(path);
+      if (path === '/api2/json/nodes') return [{ node: 'pve', status: 'online' }];
+      if (path.endsWith('/qemu')) {
+        return [
+          { vmid: 100, name: 'istoreos', status: 'running', cpu: 0.03, cpus: 2, mem: Math.round(0.8 * GiB), maxmem: 2 * GiB, disk: 0, maxdisk: 16 * GiB, uptime: 1000 },
+          { vmid: 102, name: 'ubuntu', status: 'running', cpu: 0.07, cpus: 8, mem: Math.round(12 * GiB), maxmem: 16 * GiB, disk: 0, maxdisk: 512 * GiB, uptime: 2000 },
+          { vmid: 103, name: 'windows', status: 'running', cpu: 0.05, cpus: 8, mem: Math.round(9 * GiB), maxmem: 12 * GiB, disk: 0, maxdisk: 512 * GiB, uptime: 3000 },
+          { vmid: 104, name: 'dsh-center', status: 'running', cpu: 0.01, cpus: 4, mem: Math.round(4 * GiB), maxmem: 8 * GiB, disk: 0, maxdisk: 100 * GiB, uptime: 4000 },
+        ];
+      }
+      if (path.endsWith('/qemu/100/agent/get-fsinfo')) {
+        return {
+          result: [
+            { name: 'root', mountpoint: '/', type: 'squashfs', 'total-bytes': 100 * 1024 ** 2, 'used-bytes': 100 * 1024 ** 2 },
+            { name: 'sda2', mountpoint: '/overlay', type: 'ext4', 'total-bytes': 14 * GiB, 'used-bytes': 3 * GiB },
+          ],
+        };
+      }
+      if (path.endsWith('/qemu/102/agent/get-fsinfo')) {
+        return {
+          result: [
+            { name: 'loop0', mountpoint: '/snap/core20/1', type: 'squashfs', 'total-bytes': 64 * 1024 ** 2, 'used-bytes': 64 * 1024 ** 2 },
+            { name: 'sda1', mountpoint: '/boot/efi', type: 'vfat', 'total-bytes': 512 * 1024 ** 2, 'used-bytes': 10 * 1024 ** 2 },
+            { name: 'sda2', mountpoint: '/', type: 'ext4', 'total-bytes': 500 * GiB, 'used-bytes': 174 * GiB },
+          ],
+        };
+      }
+      if (path.endsWith('/qemu/103/agent/get-fsinfo')) {
+        return {
+          result: [
+            { name: '\\\\?\\Volume{win}\\', mountpoint: 'C:\\', type: 'NTFS', 'total-bytes': 411 * GiB, 'used-bytes': 157 * GiB },
+            { name: '\\\\?\\Volume{cd}\\', mountpoint: 'D:\\', type: 'CDFS' },
+          ],
+        };
+      }
+      if (path.endsWith('/qemu/104/agent/get-fsinfo')) {
+        throw new Error('QEMU guest agent is not running');
+      }
+      if (path.endsWith('/status')) return { memory: { used: 32 * GiB, total: 48 * GiB }, cpuinfo: { cpus: 16 }, rootfs: { used: GiB, total: 10 * GiB } };
+      if (path.includes('/access/permissions')) return { '/': { 'VM.Audit': 1 } };
+      if (path.endsWith('/version')) return { version: '9.2' };
+      return [];
+    };
+
+    const overview = await adapter._fetchSingleHostOverview(host);
+    const istore = overview.vms.find((v) => v.vmid === 100);
+    const ubuntu = overview.vms.find((v) => v.vmid === 102);
+    const win = overview.vms.find((v) => v.vmid === 103);
+    const dsh = overview.vms.find((v) => v.vmid === 104);
+
+    assert.equal(istore.diskUsage.status, 'reported');
+    assert.equal(istore.diskUsage.filesystem.mountpoint, '/');
+    assert.equal(istore.diskUsage.filesystem.usedBytes, 3 * GiB);
+
+    assert.equal(ubuntu.diskUsage.status, 'reported');
+    assert.equal(ubuntu.diskUsage.filesystem.mountpoint, '/');
+    assert.equal(ubuntu.diskUsage.filesystem.usedBytes, 174 * GiB);
+    assert.equal(ubuntu.diskUsage.filesystem.filesystems.length, 1);
+
+    assert.equal(win.diskUsage.status, 'reported');
+    assert.equal(win.diskUsage.filesystem.mountpoint, 'C:\\');
+    assert.equal(win.diskUsage.filesystem.usedBytes, 157 * GiB);
+
+    // VM without QGA fails gracefully without breaking other VMs
+    assert.equal(dsh.diskUsage.status, 'unavailable');
+    assert.equal(dsh.diskUsage.allocatedBytes, 100 * GiB);
+    assert.equal(dsh.memoryUsage.status, 'unavailable');
+    assert.equal(dsh.memoryUsage.hostBytes, Math.round(4 * GiB));
+
+    // Second immediate call uses cached QGA fsinfo without spamming PVE API
+    const qgaCallsBefore = calls.filter((p) => p.includes('/agent/get-fsinfo')).length;
+    assert.equal(qgaCallsBefore, 4);
+    await adapter._fetchSingleHostOverview(host);
+    const qgaCallsAfter = calls.filter((p) => p.includes('/agent/get-fsinfo')).length;
+    assert.equal(qgaCallsAfter, 4);
+  } finally {
+    if (prevHost !== undefined) process.env.PVE_ISO_RENAME_HOST = prevHost;
+  }
+});
+
+test('parseQgaFsInfo rejects invalid/overflowing byte counts safely', () => {
+  assert.equal(parseQgaFsInfo({ result: [{ name: 'sda1', mountpoint: '/', type: 'ext4', 'total-bytes': 100, 'used-bytes': 101 }] }), null);
+  assert.equal(parseQgaFsInfo({ result: [{ name: 'sda1', mountpoint: '/', type: 'tmpfs', 'total-bytes': 100, 'used-bytes': 10 }] }), null);
+});
+
+test('Home PVE card and pve-usage compact cards fall back cleanly when guest telemetry is unavailable', () => {
+  const homeSrc = readFileSync(new URL('../public/js/views/home.js', import.meta.url), 'utf8');
+  const startIdx = homeSrc.indexOf('function fmtShortGiB(');
+  const endIdx = homeSrc.indexOf('function extractHostLabel(');
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'extractVmMetrics section located in home.js');
+  const homeCtx = nodeVm.createContext({ fmtBytes: (n) => `${n} B` });
+  nodeVm.runInContext(homeSrc.slice(startIdx, endIdx), homeCtx);
+
+  // 1) Running VM with unavailable guest telemetry falls back to PVE host memory & disk allocation
+  const hostOnlyVm = applyGuestTelemetry(vm, null);
+  const mHost = homeCtx.extractVmMetrics(hostOnlyVm);
+  assert.equal(mHost.memLabel, '宿主内存');
+  assert.equal(mHost.memIsHostOnly, true);
+  assert.equal(Math.round(mHost.memPct), 95);
+  assert.equal(mHost.memSub, '15.2G/16.0G');
+  assert.equal(mHost.diskPct, null);
+  assert.equal(mHost.diskSub, '分配 512G');
+
+  // 2) Running VM with guest telemetry preserves guest-internal accuracy as primary source
+  const reportedVm = applyGuestTelemetry(vm, sample());
+  const mRep = homeCtx.extractVmMetrics(reportedVm);
+  assert.equal(mRep.memLabel, '内存');
+  assert.equal(mRep.memIsHostOnly, false);
+  assert.equal(mRep.memPct, 37.5);
+  assert.equal(mRep.memSub, '6.0G/16.0G');
+  assert.equal(mRep.diskLabel, '磁盘映射');
+  assert.equal(mRep.diskSub, '200G/512G');
+
+  // 3) Truly empty/unreported capacity stays 未上报
+  const emptyVm = applyGuestTelemetry({ vmid: 109, type: 'qemu', status: 'running', mem: 0, maxmem: 0, disk: 0, maxdisk: 0 }, null);
+  const mEmpty = homeCtx.extractVmMetrics(emptyVm);
+  assert.equal(mEmpty.memPct, null);
+  assert.equal(mEmpty.memSub, '未上报');
+  assert.equal(mEmpty.diskPct, null);
+  assert.equal(mEmpty.diskSub, '未上报');
+
+  // 4) pve-usage compact memory card displays host memory without false danger alarm
+  const usageSrc = readFileSync(new URL('../public/js/views/pve-usage.js', import.meta.url), 'utf8')
+    .replace(/^import[^\n]+\n/, '')
+    .replaceAll('export function ', 'function ');
+  const usageCtx = nodeVm.createContext({ esc: (s) => String(s).replaceAll('"', '&quot;'), fmtBytes: (n) => `${n} B` });
+  nodeVm.runInContext(usageSrc, usageCtx);
+  const compactHtml = usageCtx.guestMemoryCompactHtml(hostOnlyVm);
+  assert.match(compactHtml, /<span>宿主内存<\/span>/);
+  assert.match(compactHtml, /width:95\.0%/);
+  assert.doesNotMatch(compactHtml.replace(/title="[^"]*"/, ''), /未上报/);
+  assert.doesNotMatch(compactHtml, /progress-fill danger/);
 });

@@ -1,12 +1,20 @@
 # Kuro Hub
 
 > 零外部依赖的 Node.js 24 + 原生 SQLite 自托管 **微内核全插件 AI 协同与 HomeLab 控制平面**。
-> 采用 **极简微内核 (`core/`) + 一切能力皆插件 (`plugins/<id>/`) + 单插件独立数据库隔离 (`data/plugins/<id>/`)** 架构：内置固定 5 协议模型网关（支持动态添加 OpenAI / DeepSeek / Anthropic / Gemini / Ollama / LiteLLM / OpenRouter 等 17+ 预设 Provider 与自适应额度面板）、AES-256-GCM 密钥库插件、全插件自动继承 MCP 能力、自定义 Agent 主动感知插件，以及明暗双主题 **Apple Liquid Glass** 4 插槽 Bento 首页。
+> 采用 **极简微内核 (`core/`) + 一等公民 Agent Harness (`core/server/agent-harness/`) + 一切能力皆插件 (`plugins/<id>/`) + 单插件独立数据库隔离 (`data/plugins/<id>/`)** 架构：内置 24 轮可控自主执行循环（原生双传输 MCP Client、`tool_search` 延迟加载、`Pre/PostToolUse` 安全脱敏 Hook、单工具 `ApprovalGate` 与两级自动 Token Compaction）、固定 5 协议多模型网关、AES-256-GCM 密钥库插件、`UnifiedScheduler` + `worker_threads` 隔离底座，以及明暗双主题 **Apple Liquid Glass** 4 插槽 Bento 首页与高容错跨平台桌面客户端。
 
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B%20(Zero%20Deps)-339933)](#一键部署)
+[![Agent Harness](https://img.shields.io/badge/Agent%20Harness-MCP%20%2B%20Hooks%20%2B%2024%20Rounds-7C3AED)](#核心特性)
 [![SQLite](https://img.shields.io/badge/Database-Per--Plugin%20Isolated%20SQLite-003B57)](#微内核与插件目录)
 [![Security](https://img.shields.io/badge/Security-Vault%20AES--256--GCM%20%26%20CSRF-0A84FF)](#安全加固与红队防线清单)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+
+<p align="center">
+  <img src="docs/images/home-dark.png" alt="Kuro Hub 暗夜模式首页" width="100%" />
+</p>
+<p align="center">
+  <sub>Kuro Hub 暗夜曜石（Apple Graphite）液态玻璃首页 · 4 插槽 Bento 控制台、Chat / Panel 双工作区与实时安全健康大盘</sub>
+</p>
 
 ---
 
@@ -64,6 +72,20 @@ irm https://raw.githubusercontent.com/jackhe-bot/kuro-hub/main/scripts/install.p
 
 ## 核心特性
 
+### 0. 一等公民 Agent Harness、微内核稳定性底座与前端工程化
+- **可控自主 Agent 执行环 (`core/server/agent-harness/`)**：
+  - **24 轮深度工具循环 + 重复调用死循环熔断**：默认放开至 24 轮（可配），内置相同工具/参数连续调用熔断器与 UTF-8 字节级工具输出首尾折叠，防止长日志撑爆上下文或烧干模型额度。
+  - **原生零依赖 MCP Client + `tool_search` 延迟按需加载**：完整支持 `stdio` 本地子进程与 `Streamable HTTP / SSE` 远端 MCP Server；工具总数超过阈值自动切换 `tool_search` + `tool_call` 按需检索，大幅节省 Tool Schema Token。
+  - **`PreToolUse` / `PostToolUse` 生命周期 Hooks & 单工具 `ApprovalGate`**：内置高危破坏性命令拦截与 API Key/Bearer 凭据自动脱敏 Hook；高危工具可精确挂起单次调用（支持 `once` / `session` / `all` 放行），无需中止整个任务。
+  - **两级自动 Token Compaction & 原生轮间 Steering**：超出上下文水位先零成本折叠旧工具输出，再将中段历史压缩为结构化交接摘要并保持静态 System 前缀稳定（最大化 KV Prompt Cache 命中率）；支持轮间与流式答复后直接注入用户新引导。
+  - **统一 `RuntimeRegistry` 主次反转**：确立 `builtin_loop` 为一等公民默认主引擎，将远程 `dsh_worker`（支持 SSE 优先 + 自适应轮询降级，并可作为 `dsh_delegate` 工具按需调用）与 `local_acp` 温进程池统一收口为可插拔重型执行器。
+- **统一微内核稳定性底座 (`core/server/`)**：
+  - **`UnifiedScheduler` (`core/server/unified-scheduler.mjs`)**：统一托管后台周期任务，提供并发防重入锁、异常隔离与运行遥测快照 (`getSchedulerSnapshot()`)。
+  - **`MigrationLedger` & Schema 基线 (`core/server/schema-bootstrap.mjs`)**：统一登记核心域与插件域 SQLite 表归属，可随时盘点已纳管与未纳管表资产。
+  - **Node 原生 `worker_threads` 任务隔离池 (`core/server/worker-pool.mjs`)**：支持 `sqlite_readonly_query`、`gzip`/`gunzip`、`sha256` 等重任务卸载与超时自动重建，保护主事件循环中的 VNC WebSocket 与 SSE 零卡顿。
+- **前端自动内容哈希与虚拟滚动**：
+  - 通过 `node scripts/build-assets.mjs` 自动生成 `public/asset-manifest.json` 并在服务端动态重写 HTML 资产 `?v=<sha256>` 参数，彻底消除手工维护缓存版本号；提供零依赖可变高度虚拟滚动组件 (`public/js/components/virtual-list.js`)，保障桌面与 iPad 长对话流畅渲染。
+
 ### 1. 全链路交互式双拓扑升级
 - **总览三通道空间分支架构拓扑**：采用 Apple × Ubiquiti UniFi × Cloudflare Zero Trust 风格 SVG 渲染，将家庭网络按**反代入口平面（浏览器 → OpenLucky 网关 → 服务分组胶囊）**、**代理出口平面（客户端 → Clash 订阅与 VPS 区域卫星卡，含延迟与月度配额进度条）**、**私有组网平面（客户端 → Headscale 协调中心 → Tailnet 核心节点）**三大通道清晰分流；自动按 `tailscaleIp` 绘制**跨平面云边桥接连线**并智能排布避免交叉，支持按平面聚焦、悬停全链路聚光灯（Hover Spotlight）、点击直达视图与动效暂停/恢复。
 - **Headscale 角色分区与子网卫星气泡拓扑**：以 Headscale 协调中心 / DERP Core 与同心雷达环为枢纽，按设备角色自动分区排布——**左侧子网路由网关**、**右侧云端 VPS 节点（在线节点间自动渲染 `P2P WG` 直连弧线）**、**底部个人工作站与移动终端**；携带子网路由或 Exit Node 的节点向外延伸渲染**子网卫星气泡**（已审批实线绿标 `LAN <CIDR>` / `Exit Node`、待审批虚线橙标「待审」），支持按在线/路由筛选与点击定位节点卡片。
@@ -117,60 +139,9 @@ irm https://raw.githubusercontent.com/jackhe-bot/kuro-hub/main/scripts/install.p
 
 ## 系统架构
 
-```mermaid
-flowchart TB
-  subgraph Clients["客户端与访问入口"]
-    AdminUI["管理员浏览器 (明暗双主题 SPA 控制台)"]
-    GuestUI["订阅访客浏览器 (/share/:token 隔离页)"]
-    ClashClient["Clash Verge / Mihomo 客户端 (/sub/:token)"]
-    WebhookSrc["外部流量采集脚本 (/api/webhook/usage)"]
-  end
+![Kuro Hub 全栈微内核与跨平台客户端架构](docs/images/kuro-hub-architecture.svg)
 
-  subgraph Core["HomeNet Hub (Node.js 24 零依赖控制平面)"]
-    Guard["安全入口闸门 (路径穿越/点文件/CSRF 同源/严格 CSP)"]
-    Auth["鉴权中心 (scrypt / Session / OIDC PKCE & id_token 校验 / Token / ForwardAuth)"]
-    SubEngine["Clash YAML 构建、设备门控与熔断引擎 (clash-builder.mjs)"]
-    VncProxy["零依赖 VNC / 终端 WebSocket 代理 (vnc-proxy.mjs / CSWSH & 30s 单次令牌)"]
-    Scheduler["后台调度器 (60s 维护与日志清理 / 5m 异常汇聚 / TCP 探针 / 6h SSL 续订守护)"]
-    SQLite[("原生 SQLite WAL (含 security_events / subscription_devices / pve_hosts)")]
-    BackupStore[("本地快照目录 (backups/openlucky, 保留 30 份)")]
-  end
-
-  subgraph Integrations["外部基础设施集成"]
-    OIDC["OIDC 身份提供商 (如 Authentik)"]
-    Headscale["Headscale 控制平面 (v0.23 - v0.29+)"]
-    OpenLucky["OpenLucky 反代网关 (v0.1.0)"]
-    WAF["边缘 WAF (ModSecurity + OWASP CRS / 受控 Sync Hook / 只读 routes.json)"]
-    PVE["Proxmox VE 多主机集群 (API Token / 作用域 TLS / vncwebsocket & termproxy)"]
-    VPSNodes["VPS 代理节点 (TCP 探针 / 3x-ui / Xray Stats / Webhook)"]
-  end
-
-  AdminUI --> Guard
-  AdminUI <-->|同源 WSS + Session Cookie + 单次令牌| VncProxy
-  GuestUI --> Guard
-  ClashClient --> Guard
-  WebhookSrc --> Guard
-
-  Guard --> Auth
-  Guard --> SubEngine
-  Auth <--> OIDC
-  Auth <--> SQLite
-  SubEngine <--> SQLite
-  VncProxy <--> SQLite
-  Scheduler <--> SQLite
-  Scheduler -.->|TCP RTT 探测| VPSNodes
-  Scheduler -.->|6h 证书自动续订巡检| OpenLucky
-  Scheduler -.->|5m 异常与攻击日志汇聚| WAF
-  Scheduler -.->|5m 访问异常日志汇聚| OpenLucky
-
-  Guard <-->|Bearer API Key| Headscale
-  Guard -->|写前强制导出快照| BackupStore
-  Guard <-->|Session Cookie + X-OpenLucky| OpenLucky
-  Guard <-->|受控 HTTP Hook + 只读路由表 (无 docker.sock)| WAF
-  Guard <-->|PVEAPIToken + 核心节点保护锁| PVE
-  VncProxy <-->|PVEAPIToken + 服务端票据注入 (原生 TLS/Net)| PVE
-  Guard <-->|节点适配器| VPSNodes
-```
+> 架构全景涵盖跨平台桌面端（Electron 45 内置 Node 24 容错双模壳）与 Web / iPad PWA 入口、严格同源安全网关、`core/server/` 微内核与一等公民 Agent Harness、`UnifiedScheduler` + `worker_threads` 稳定性底座、原生 `node:sqlite` WAL + AES-256-GCM Vault，以及多协议模型网关、外部 MCP Servers、可插拔重型执行器（DSH / Local ACP）与无 `docker.sock` 的 HomeLab 控制平面。
 
 更多前后端模块化设计、SQLite 表结构、WAF 无 `docker.sock` 联动架构与安全边界详解，请参阅 [系统架构与安全设计文档](docs/ARCHITECTURE.md)。
 
@@ -622,10 +593,17 @@ PVE VNC/终端与原生后台 WebSocket 转发在正常 EOF/关闭时先发送 F
 推荐 Node.js 24、Linux。应用运行无 npm 外部依赖；辅助程序测试需要 Python 3 和 PyYAML。
 
 ```sh
-python3 -m pip install -r requirements-test.txt
+# 更新前端静态资源内容哈希清单（生成 public/asset-manifest.json，无需手工改 ?v=）
+node scripts/build-assets.mjs
+
+# 运行全部单元测试与核心微内核回归
 npm test
+node --test tests/agent-harness.test.mjs tests/agent-harness-v2.test.mjs tests/core-platform-infra.test.mjs tests/frontend-infra.test.mjs
+
+# 辅助脚本测试与本地镜像构建
+python3 -m pip install -r requirements-test.txt
 npm run test:python
-docker build -t homenet-hub:local .
+docker build -t kuro-hub:local .
 ```
 
 `npm test` 自动发现全部 `tests/*.test.mjs` 单元回归，再运行 11 组 E2E；Python 入口覆盖所有辅助程序测试及 ISO 文件安全检查。测试使用临时数据库和模拟上游，不需要生产密码，不执行在线服务升级。Linux 是 CI 验收平台；Windows 部分测试存在 SQLite 文件清理和 POSIX 系统调用限制。

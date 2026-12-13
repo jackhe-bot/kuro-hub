@@ -43,7 +43,7 @@ import {
 import {
   shouldRenderDigestCard,
   renderStructuredDigestCardHtml,
-} from './agent-digest.js?v=20261212v139';
+} from './agent-digest.js?v=20261214v161';
 
 const expandedDigestRawMsgIds = new Set();
 
@@ -5880,7 +5880,7 @@ export function renderPanelCardsHtml(panelCards, { compact = false } = {}) {
 export function renderSpawnedChannelCardHtml(
   spawnedChannel,
   roles = [],
-  { editingKey = '', draftName = '', cardKey = '' } = {}
+  { editingKey = '', draftName = '', cardKey = '', aiRenamingRoomId = '' } = {}
 ) {
   if (!spawnedChannel || typeof spawnedChannel !== 'object') return '';
   const sc = spawnedChannel;
@@ -5892,6 +5892,7 @@ export function renderSpawnedChannelCardHtml(
   const messageCount = Number(sc.messageCount || 0);
   const effectiveCardKey = cardKey || `spawn-${roomId}`;
   const isEditing = Boolean(editingKey && editingKey === effectiveCardKey && exists);
+  const isAiRenaming = Boolean(aiRenamingRoomId && aiRenamingRoomId === roomId);
 
   const rMap = new Map((Array.isArray(roles) ? roles : []).map((r) => [r.id, r]));
   let memberRoles = [];
@@ -5973,7 +5974,14 @@ export function renderSpawnedChannelCardHtml(
                       data-spawn-card-key="${esc(effectiveCardKey)}"
                       data-spawn-cur-name="${esc(name)}"
                       title="原地修改协同频道名称"
-                    >✎ 改名</button>`
+                    >✎ 改名</button>
+                    <button
+                      type="button"
+                      class="ac-btn subtle sm ac-spawn-edit-btn ac-spawn-ai-rename-btn"
+                      data-spawn-ai-rename-btn="${esc(roomId)}"
+                      title="让 AI 根据任务内容自动提炼简洁频道名称"
+                      ${isAiRenaming ? 'disabled' : ''}
+                    >${isAiRenaming ? '✨ 起名中…' : '✨ AI起名'}</button>`
                   : ''
               }
             `
@@ -8259,6 +8267,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let editingSpawnCardKey = '';
   let editingSpawnDraftName = '';
   let renamingBusy = false;
+  let aiRenamingRoomId = '';
 
   // Usage & Quota tab state
   let usageTab = 'quota'; // 'quota' | 'models'
@@ -8464,6 +8473,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       roleId: 'chief',
       model: '',
       effort: 'medium',
+      notifyPolicy: 'always',
+      alertEmail: '',
       enabled: true,
     };
   }
@@ -8851,7 +8862,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (btn) {
       const meta = btn.getAttribute('data-long-meta') || '';
       btn.setAttribute('aria-expanded', String(willExpand));
-      btn.textContent = willExpand ? '收起正文 ⌃' : `展开全文（${meta}）⌄`;
+      btn.innerHTML = willExpand
+        ? '<span>收起正文</span><span class="ac-chevron-icon is-up" aria-hidden="true"></span>'
+        : `<span>展开全文（${esc(meta)}）</span><span class="ac-chevron-icon" aria-hidden="true"></span>`;
       const bar = btn.closest('.ac-msg-collapse-bar');
       if (bar) bar.classList.toggle('is-expanded', willExpand);
     }
@@ -10226,6 +10239,53 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return null;
     } finally {
       renamingBusy = false;
+    }
+  }
+
+  async function handleAiRenameRoom(targetRoomId) {
+    if (!targetRoomId || renamingBusy || aiRenamingRoomId) return null;
+    aiRenamingRoomId = targetRoomId;
+    render({ preserveFocus: false });
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(targetRoomId)}/ai-rename`, {});
+      if (destroyed) return null;
+      const updated = res?.room || null;
+      const nextName = String(res?.name || updated?.name || '').trim();
+      if (updated) {
+        const idx = rooms.findIndex((r) => r.id === updated.id);
+        if (idx >= 0) {
+          rooms[idx] = { ...rooms[idx], ...updated };
+        } else {
+          rooms = [...rooms, updated];
+        }
+      }
+      if (nextName) {
+        messages = messages.map((m) => {
+          if (m?.spawnedChannel?.roomId === targetRoomId) {
+            return {
+              ...m,
+              spawnedChannel: {
+                ...m.spawnedChannel,
+                name: nextName,
+              },
+            };
+          }
+          return m;
+        });
+      }
+      broadcastChannelsSync('agent-chat');
+      syncGlobalAiSummary();
+      if (nextName) {
+        const via = res?.source === 'ai' ? 'AI 已重新命名为' : '已自动提炼名称为';
+        toast(`${via} #${nextName}`, 'ok');
+      }
+      return updated;
+    } catch (err) {
+      if (!destroyed) toast(err?.message || 'AI 起名失败', 'danger');
+      return null;
+    } finally {
+      aiRenamingRoomId = '';
+      if (!destroyed) render({ preserveFocus: false });
     }
   }
 
@@ -16656,6 +16716,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       ['kind', '#acSchedKind'],
       ['model', '#acSchedModel'],
       ['effort', '#acSchedEffort'],
+      ['notifyPolicy', '#acSchedNotifyPolicy'],
+      ['alertEmail', '#acSchedAlertEmail'],
     ];
     for (const [k, sel] of textMap) {
       const el = formEl.querySelector(sel);
@@ -17242,6 +17304,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         roleId: String(schedFormDraft.roleId || 'chief').trim(),
         model: String(schedFormDraft.model || '').trim(),
         effort: String(schedFormDraft.effort || 'medium').trim(),
+        notifyPolicy: schedFormDraft.notifyPolicy === 'only_on_issue' ? 'only_on_issue' : 'always',
+        alertEmail: String(schedFormDraft.alertEmail || '').trim(),
         enabled: Boolean(schedFormDraft.enabled),
       };
     }
@@ -20747,7 +20811,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       confirmActed: actedInteractiveMsgIds.has(m.id),
                     })}`;
                   }
-                  return `${compactTimelinePrefix}<div class="ac-msg-text">${renderMarkdownLite(bodyContent, { roles, attachedMediaUrls })}</div><div class="ac-digest-foot is-raw"><button type="button" class="ac-digest-btn" data-toggle-digest-raw="${esc(m.id)}" aria-expanded="true">切回重点摘要 ⌃</button>${
+                  return `${compactTimelinePrefix}<div class="ac-msg-text">${renderMarkdownLite(bodyContent, { roles, attachedMediaUrls })}</div><div class="ac-digest-foot is-raw"><button type="button" class="ac-digest-btn" data-toggle-digest-raw="${esc(m.id)}" aria-expanded="true"><span>切回重点摘要</span><span class="ac-chevron-icon is-up" aria-hidden="true"></span></button>${
                     hasRightDetail
                       ? `<button type="button" class="ac-digest-btn is-accent" data-ac-digest-inspect="${esc(m.id)}">右侧看详情 →</button>`
                       : ''
@@ -20784,7 +20848,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       data-toggle-long-msg="${esc(m.id)}"
                       data-long-meta="${esc(metaLabel)}"
                       aria-expanded="${String(isExp)}"
-                    >${isExp ? '收起正文 ⌃' : `展开全文（${esc(metaLabel)}）⌄`}</button>
+                    >${
+                      isExp
+                        ? '<span>收起正文</span><span class="ac-chevron-icon is-up" aria-hidden="true"></span>'
+                        : `<span>展开全文（${esc(metaLabel)}）</span><span class="ac-chevron-icon" aria-hidden="true"></span>`
+                    }</button>
                   </div>
                 `;
               })()
@@ -20818,6 +20886,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     editingKey: editingSpawnCardKey,
                     draftName: editingSpawnDraftName,
                     cardKey: `chat-${m.id}`,
+                    aiRenamingRoomId,
                   })
                 : ''
             }
@@ -23536,7 +23605,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       .filter(Boolean)
       .join(',');
     const missionSig = `#mc=${activeMission ? 1 : 0}:${showRawMission ? 1 : 0}:${foldedIds ? foldedIds.size : 0}:${activeMission?.isCompleted ? 1 : 0}:${splitModeBit}:${inlineDagSig}:${retryStepSig}:${synthEvSig}`;
-    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}${inboxSig}${missionSig}#vr=${vaultReqSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
+    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}${inboxSig}${missionSig}#vr=${vaultReqSig}#${traceOpenSig}#${editingSpawnCardKey}#air=${aiRenamingRoomId}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -26058,7 +26127,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     <button type="button" class="ac-history-fold-btn" data-expand-history="step">
                       <span>展开更早的 ${Math.min(EXPAND_HISTORY_STEP, hiddenCount)} 条历史消息</span>
                       <span class="mono ac-history-fold-rem">(${hiddenCount})</span>
-                      <span aria-hidden="true">⌃</span>
+                      <span class="ac-chevron-icon is-up" aria-hidden="true"></span>
                     </button>
                     ${
                       hiddenCount > EXPAND_HISTORY_STEP
@@ -31109,6 +31178,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             </div>
           </div>
 
+          ${
+            !isDsh
+              ? `
+          <div class="ac-form-grid-2">
+            <div>
+              <label class="ac-field-label" for="acSchedNotifyPolicy">通知与告警策略</label>
+              <select class="ac-input" id="acSchedNotifyPolicy">
+                <option value="always" ${(schedFormDraft.notifyPolicy || 'always') === 'always' ? 'selected' : ''}>每次执行都生成待处理提醒</option>
+                <option value="only_on_issue" ${schedFormDraft.notifyPolicy === 'only_on_issue' ? 'selected' : ''}>🔇 仅异常时提醒并发邮件（无问题静默）</option>
+              </select>
+            </div>
+            <div>
+              <label class="ac-field-label" for="acSchedAlertEmail">异常告警邮箱（可选）</label>
+              <input class="ac-input" id="acSchedAlertEmail" type="email" value="${esc(schedFormDraft.alertEmail || '')}" placeholder="留空则发往默认 Gmail / 告警邮箱" />
+            </div>
+          </div>
+          `
+              : ''
+          }
+
           <div>
             <label class="ac-field-label" for="acSchedGoal">任务说明与执行指令 *</label>
             <textarea class="ac-input" id="acSchedGoal" rows="3" style="height:auto;padding:8px 10px;" required placeholder="描述到期触发时希望角色自动执行的巡检、汇总或任务步骤…">${esc(schedFormDraft.goal)}</textarea>
@@ -31254,6 +31343,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           syncSchedDraftFromDom(inner);
           schedFormDraft.kind = e.target.value;
           redraw();
+        });
+        formEl.querySelector('#acSchedNotifyPolicy')?.addEventListener('change', (e) => {
+          schedFormDraft.notifyPolicy = e.target.value === 'only_on_issue' ? 'only_on_issue' : 'always';
+        });
+        formEl.querySelector('#acSchedAlertEmail')?.addEventListener('input', (e) => {
+          schedFormDraft.alertEmail = e.target.value;
         });
         formEl.addEventListener('submit', (e) => {
           e.preventDefault();
@@ -31411,6 +31506,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                           <div class="ac-sched-res-card-head">
                             <div class="ac-sched-res-title-row">
                               <span class="ac-pill ${st.tone}">${esc(st.label)}</span>
+                              ${
+                                run.outcome === 'issue_found'
+                                  ? `<span class="ac-pill warn" title="巡检检测到异常项">⚠️ 发现异常</span>`
+                                  : run.outcome === 'silent_ok'
+                                    ? `<span class="ac-pill" title="巡检无异常，已静默归档，不触发红点提醒">🔇 正常静默</span>`
+                                    : ''
+                              }
+                              ${
+                                run.alertEmailStatus === 'sent'
+                                  ? `<span class="ac-pill ok" title="已自动发送异常告警邮件">📧 已发告警邮件</span>`
+                                  : run.alertEmailStatus === 'failed'
+                                    ? `<span class="ac-pill danger" title="异常告警邮件发送失败，请检查发件通道">📧 邮件失败</span>`
+                                    : run.alertEmailStatus === 'unconfigured'
+                                      ? `<span class="ac-pill warn" title="检测到异常但尚未配置 Gmail 或 Webhook 告警邮箱">📧 未配邮箱</span>`
+                                      : ''
+                              }
                               <h3 class="ac-sched-res-title" title="${esc(run.scheduleName || '定时任务')}">${esc(run.scheduleName || '定时任务')}</h3>
                               ${isPending ? `<span class="ac-sched-unread-dot" title="待处理结果" aria-label="待处理"></span>` : ''}
                             </div>
@@ -31761,6 +31872,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                                 <span class="ac-pill blue mono">${esc(describeScheduleFreq(it))}</span>
                                 <span class="ac-pill ${statusCls}">${esc(statusText)}</span>
                                 <span class="ac-pill ac-sched-unattended-pill" title="后台全自动无人值守执行，不提问、不阻塞，仅输出结果">无人值守</span>
+                                ${
+                                  it.notifyPolicy === 'only_on_issue'
+                                    ? `<span class="ac-pill" title="定期巡检无问题自动静默；发现异常时弹窗提醒并发送告警邮件${it.alertEmail ? `（${esc(it.alertEmail)}）` : ''}">🔇 仅异常发邮件</span>`
+                                    : ''
+                                }
                                 ${
                                   isRunningNow
                                     ? `<span class="ac-sched-running-pill" title="定时任务正在无人值守后台执行中"><span class="ac-sched-pulse-dot" aria-hidden="true"></span><span>执行中</span></span>`
@@ -34816,6 +34932,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    streamEl.querySelectorAll('[data-spawn-ai-rename-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-spawn-ai-rename-btn') || '';
+        if (rid) handleAiRenameRoom(rid);
+      });
+    });
+
     streamEl.querySelectorAll('[data-spawn-title-dbl]').forEach((el) => {
       el.addEventListener('dblclick', () => {
         const cardKey = el.getAttribute('data-spawn-card-key') || '';
@@ -36601,6 +36724,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ['roleId', '#acSchedRoleId'],
         ['model', '#acSchedModel'],
         ['effort', '#acSchedEffort'],
+        ['notifyPolicy', '#acSchedNotifyPolicy'],
+        ['alertEmail', '#acSchedAlertEmail'],
       ];
       for (const [k, sel] of liveTextFields) {
         const el = schedFormEl.querySelector(sel);
@@ -36695,6 +36820,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           roleId: item.roleId || 'chief',
           model: item.model || '',
           effort: item.effort || 'medium',
+          notifyPolicy: item.notifyPolicy === 'only_on_issue' ? 'only_on_issue' : 'always',
+          alertEmail: item.alertEmail || '',
           enabled: Boolean(item.enabled),
         };
         openScheduleFormModal();

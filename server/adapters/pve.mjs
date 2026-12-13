@@ -460,6 +460,102 @@ function extractAgentIps(agentData) {
   return ips;
 }
 
+const QGA_IGNORED_FS_TYPES = new Set([
+  'tmpfs', 'devtmpfs', 'squashfs', 'proc', 'sysfs', 'cgroup', 'cgroup2',
+  'iso9660', 'udf', 'cdfs', 'efivarfs', 'nfs', 'nfs4', 'cifs', 'smb', 'smb3',
+  'autofs', 'tracefs', 'debugfs', 'ramfs', 'hugetlbfs', 'mqueue', 'pstore',
+  'securityfs', 'configfs', 'rpc_pipefs', 'devpts', 'binfmt_misc', 'fusectl',
+]);
+
+function isIgnoredQgaMount(mountpoint, fsType) {
+  const mp = String(mountpoint || '');
+  const ft = String(fsType || '').toLowerCase();
+  if (!mp || mp.length > 512) return true;
+  if (QGA_IGNORED_FS_TYPES.has(ft) || ft.startsWith('fuse.')) return true;
+  if (mp === '/boot' || mp.startsWith('/boot/') || mp.startsWith('/snap/') || mp.startsWith('/run/') || mp === '/run' || mp.startsWith('/dev') || mp.startsWith('/proc') || mp.startsWith('/sys') || mp.startsWith('/var/lib/docker') || mp.startsWith('/var/lib/containerd')) {
+    return true;
+  }
+  return false;
+}
+
+export function parseQgaFsInfo(agentFsData, checkedAt = new Date().toISOString()) {
+  const list = Array.isArray(agentFsData?.result) ? agentFsData.result : [];
+  if (list.length === 0) return null;
+
+  const validEntries = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const mountpoint = String(entry.mountpoint || '').trim();
+    const fsType = String(entry.type || '').trim();
+    const totalBytes = Number(entry['total-bytes']);
+    const usedBytes = Number(entry['used-bytes']);
+    if (!mountpoint || !Number.isSafeInteger(totalBytes) || !Number.isSafeInteger(usedBytes)) continue;
+    if (totalBytes <= 0 || usedBytes < 0 || usedBytes > totalBytes) continue;
+    const freeBytes = totalBytes - usedBytes;
+    const source = String(entry.name || mountpoint).slice(0, 512);
+    validEntries.push({
+      source,
+      device: source,
+      mountpoint,
+      fsType: fsType.slice(0, 128),
+      totalBytes,
+      usedBytes,
+      freeBytes,
+      availableBytes: freeBytes,
+    });
+  }
+  if (validEntries.length === 0) return null;
+
+  // Windows QGA: strictly report only the single C:\ volume (matches normalizeGuestFilesystem contract)
+  const winRoot = validEntries.find((e) => e.mountpoint === 'C:\\');
+  if (winRoot) {
+    const row = { ...winRoot, device: 'C:' };
+    return {
+      checkedAt,
+      sourceType: 'qga-fsinfo',
+      rootFilesystem: row,
+      filesystems: [row],
+    };
+  }
+
+  // Linux / OpenWrt QGA: filter local writable filesystems, deduplicating by source (shortest mountpoint wins)
+  const bySource = new Map();
+  let overlayEntry = null;
+  let rootOverlayEntry = null;
+  for (const e of validEntries) {
+    const ft = e.fsType.toLowerCase();
+    if (e.mountpoint === '/overlay' && !QGA_IGNORED_FS_TYPES.has(ft) && ft !== 'overlay') {
+      overlayEntry = e;
+      continue;
+    }
+    if (e.mountpoint === '/' && ft === 'overlay') {
+      rootOverlayEntry = e;
+      continue;
+    }
+    if (ft === 'overlay' || isIgnoredQgaMount(e.mountpoint, e.fsType)) continue;
+    const prev = bySource.get(e.source);
+    if (!prev || e.mountpoint.length < prev.mountpoint.length) {
+      bySource.set(e.source, e);
+    }
+  }
+
+  const rows = Array.from(bySource.values()).slice(0, 64);
+  let root = rows.find((r) => r.mountpoint === '/');
+  if (!root && (overlayEntry || rootOverlayEntry)) {
+    const chosen = overlayEntry || rootOverlayEntry;
+    root = { ...chosen, mountpoint: '/' };
+    rows.unshift(root);
+  }
+  if (!root) return null;
+
+  return {
+    checkedAt,
+    sourceType: 'pve-qga-fsinfo',
+    rootFilesystem: root,
+    filesystems: rows.slice(0, 64),
+  };
+}
+
 function normalizeSnapshots(rawSnapshots) {
   if (!Array.isArray(rawSnapshots)) return [];
   return rawSnapshots
@@ -552,6 +648,7 @@ export class PveAdapter {
     this._secureAgent = new https.Agent({ rejectUnauthorized: true, keepAlive: false });
     this._insecureAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: false });
     this._guestTelemetryCache = createTelemetryCache((context, operation) => this._loadGuestTelemetrySnapshot(context.host, context.node, operation));
+    this._qgaFsCache = new Map();
     this._lastGuestHostIndex = new Map();
     this._lastNodeHostIndex = new Map();
     this._initDemoState();
@@ -1440,10 +1537,73 @@ export class PveAdapter {
     };
   }
 
-  async _getGuestTelemetry(host, node) {
-    const target = process.env.PVE_ISO_RENAME_HOST;
-    if (host.isDemo || !target || new URL(host.url).hostname !== target) return new Map();
-    return this._guestTelemetryCache.get(`${host.id}:${host.url}:${node}`, {host, node});
+  async _getQgaFilesystemForVm(host, node, vmid) {
+    const cacheKey = `${host.id}:${host.url}:${node}:${vmid}`;
+    const now = Date.now();
+    let entry = this._qgaFsCache.get(cacheKey);
+    if (entry?.inFlight) return entry.inFlight;
+    if (entry && now - entry.at < 25000) return entry.value;
+    if (!entry) {
+      if (this._qgaFsCache.size >= 256) {
+        this._qgaFsCache.delete(this._qgaFsCache.keys().next().value);
+      }
+      entry = { at: 0, value: null, inFlight: null };
+      this._qgaFsCache.set(cacheKey, entry);
+    }
+    entry.inFlight = this._requestHost(
+      host,
+      'GET',
+      `/api2/json/nodes/${encodeURIComponent(node)}/qemu/${vmid}/agent/get-fsinfo`,
+      null,
+      1800
+    )
+      .then((res) => parseQgaFsInfo(res, new Date().toISOString()))
+      .catch(() => null)
+      .then((parsed) => {
+        entry.at = Date.now();
+        entry.value = parsed;
+        entry.inFlight = null;
+        return parsed;
+      });
+    return entry.inFlight;
+  }
+
+  async _getGuestTelemetry(host, node, runningQemuVmids = []) {
+    if (host.isDemo) return new Map();
+    const target = String(process.env.PVE_ISO_RENAME_HOST || '').trim();
+    let sshMap = new Map();
+    if (target) {
+      let matches = false;
+      try {
+        matches = new URL(host.url).hostname === target;
+      } catch {
+        matches = false;
+      }
+      if (matches) {
+        sshMap = await this._guestTelemetryCache.get(`${host.id}:${host.url}:${node}`, { host, node });
+      }
+    }
+
+    const vmidsToProbe = Array.isArray(runningQemuVmids)
+      ? runningQemuVmids.filter((id) => Number.isInteger(id) && !sshMap.get(id)?.filesystem).slice(0, 16)
+      : [];
+    if (vmidsToProbe.length === 0) return sshMap;
+
+    const probed = await Promise.all(
+      vmidsToProbe.map(async (vmid) => [vmid, await this._getQgaFilesystemForVm(host, node, vmid)])
+    );
+    let merged = null;
+    for (const [vmid, fsInfo] of probed) {
+      if (!fsInfo) continue;
+      if (!merged) merged = new Map(sshMap);
+      const existing = merged.get(vmid);
+      merged.set(vmid, {
+        ...(existing || { vmid, node }),
+        checkedAt: existing?.checkedAt || fsInfo.checkedAt,
+        filesystem: fsInfo,
+      });
+    }
+    return merged || sshMap;
   }
 
   _loadGuestTelemetrySnapshot(host, node, operation) {
@@ -1532,7 +1692,13 @@ export class PveAdapter {
           cpuModel: String(statusRes?.cpuinfo?.model || ''),
         });
 
-        const telemetry = isOnline ? await this._getGuestTelemetry(host, nodeName) : new Map();
+        const runningQemuVmids = isOnline
+          ? (Array.isArray(qemuRes) ? qemuRes : [])
+              .filter((q) => Number(q.template || 0) !== 1 && String(q.status || '').toLowerCase() === 'running')
+              .map((q) => Number(q.vmid))
+              .filter((id) => Number.isInteger(id))
+          : [];
+        const telemetry = isOnline ? await this._getGuestTelemetry(host, nodeName, runningQemuVmids) : new Map();
         const mapGuest = (g, type) => {
           const vmid = Number(g.vmid);
           if (!Number.isInteger(vmid)) return null;
@@ -1945,7 +2111,8 @@ export class PveAdapter {
     const mem = Number(statusRes?.mem || 0);
     const maxmem = Number(statusRes?.maxmem || 0);
 
-    const telemetry = await this._getGuestTelemetry(host, node);
+    const isRunningQemu = type === 'qemu' && String(statusRes?.status || '').toLowerCase() === 'running';
+    const telemetry = await this._getGuestTelemetry(host, node, isRunningQemu ? [vmid] : []);
     return applyGuestTelemetry({
       hostId: host.id,
       hostName: host.name,

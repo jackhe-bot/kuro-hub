@@ -175,7 +175,8 @@ test('2. Markdown ## / ### structured report parses headings, nested bullets, an
   });
 
   assert.ok(html.includes('另有 1 条细节，展开原文查看'));
-  assert.ok(html.includes('查看完整原文（520 字）⌄'));
+  assert.ok(html.includes('查看完整原文（520 字）'));
+  assert.ok(html.includes('ac-chevron-icon'));
   assert.ok(html.includes('右侧看详情 →'));
   assert.ok(!html.includes('已过滤过程播报'));
 });

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
 import { generateId } from './db.mjs';
 import {
   DEFAULT_ACP_MODEL,
@@ -9,6 +11,7 @@ import {
 import { ASSISTANT_ROOM_ID, DEFAULT_ROOM_ID, ensureAgentChatSchema } from './routes/agent-chat.mjs';
 import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
 import { buildDotReportPayload, formatDotReportMarkdown } from './lib/dot-report.mjs';
+import { callHost12GmailControlPlane } from './lib/proactive-assistant.mjs';
 
 export const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -35,6 +38,10 @@ const VALID_LOCAL_TARGET_TYPES = new Set([
   'dsh_team',
   'dsh_acp',
 ]);
+const VALID_NOTIFY_POLICIES = new Set(['always', 'only_on_issue']);
+const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
+const PATROL_NOTIFY_POLICY_RE =
+  /巡检|异常|告警|感知|监控|健康检查|安全检查|待办.*线索/i;
 
 const ACTIVE_MSG_STATUSES = new Set(['queued', 'running', 'streaming']);
 const INTERACTIVE_BLOCKED_MSG_STATUSES = new Set([
@@ -71,13 +78,158 @@ export const UNATTENDED_SCHEDULE_DIRECTIVE = [
 export const UNATTENDED_INTERACTIVE_ABORT_NOTE =
   '> ⚠️ **无人值守说明**：定时任务运行期间无人类参与，系统已自动结束交互/审批等待。如需进一步确认或执行受限操作，请点击「基于此结果开启会话」。';
 
-export function buildUnattendedSchedulePrompt(goal, { scheduleName = '' } = {}) {
+export const SILENT_PATROL_PROTOCOL_DIRECTIVE = [
+  '【静默巡检协议（仅异常告警模式 · only_on_issue）】',
+  '1. 若本次巡检核验后确认一切正常、无真实故障/无异常告警/无新增待办线索：请在回复第一行以 `[ALL_CLEAR]` 开头，并用 1~2 句话极简说明核验正常即可，系统将自动静默归档，不产生未读提醒、不发邮件。',
+  '2. 若发现任何真实故障、异常告警、证书临期、资源告急或新增需跟进待办：请在回复第一行以 `[ISSUE_FOUND]` 开头，清晰列出异常项、影响范围与建议处理措施，系统将保留未读告警并自动触发邮件通知。',
+].join('\n');
+
+export function inferDefaultNotifyPolicy({ id = '', name = '', goal = '' } = {}) {
+  const cleanId = String(id || '').trim();
+  if (cleanId.startsWith('sched_concern_') || cleanId.startsWith('sched_migrated_')) {
+    return 'only_on_issue';
+  }
+  const combined = `${String(name || '')}\n${String(goal || '')}`;
+  if (PATROL_NOTIFY_POLICY_RE.test(combined)) {
+    return 'only_on_issue';
+  }
+  return 'always';
+}
+
+function normalizeNotifyPolicy(rawPolicy, fallbackSpec = null) {
+  const clean = String(rawPolicy ?? '').trim().toLowerCase();
+  if (VALID_NOTIFY_POLICIES.has(clean)) {
+    return clean;
+  }
+  if (fallbackSpec && typeof fallbackSpec === 'object') {
+    return inferDefaultNotifyPolicy(fallbackSpec);
+  }
+  return 'always';
+}
+
+function validateAlertEmailInput(rawEmail) {
+  const clean = String(rawEmail ?? '').trim();
+  if (!clean) return '';
+  const parts = clean
+    .split(/[,;\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  for (const addr of parts) {
+    if (!EMAIL_RE.test(addr)) {
+      throw makeHttpError(400, `告警收件邮箱格式无效: ${addr}`);
+    }
+  }
+  return parts.join(', ');
+}
+
+const NO_ISSUE_INSPECTION_PATTERNS = [
+  /无异常/,
+  /一切正常/,
+  /均在线且实测响应正常/,
+  /全部正常/,
+  /未发现(?:任何)?(?:新增|遗漏|异常|故障|告警|待办|风险)/,
+  /真实服务不可达告警\s*[：:]\s*无/,
+  /SSL\s*证书临期告警\s*[：:]\s*无/i,
+  /明确待办(?:与项目线索)?\s*[（(]\s*0\s*条\s*[）)]/,
+  /未识别到包含行动项/,
+  /0\s*条待办/,
+  /错误为\s*0\s*次/,
+  /无须(?:人工)?处理/,
+  /无需(?:人工)?处理/,
+  /\bno issues? found\b/i,
+  /\ball clear\b/i,
+];
+
+const NEGATED_ISSUE_SCRUB_PATTERNS = [
+  /(?:真实服务|服务|节点|主机|站点|端口|域名)?不可达(?:告警|异常|服务|节点)?\s*[：:]\s*(?:无|0\b|暂无|未发现|none\b)/gi,
+  /(?:SSL\s*)?证书(?:临期|过期|已过期)(?:告警|异常|提示)?\s*[：:]\s*(?:无|0\b|暂无|未发现|none\b)/gi,
+  /(?:离线|宕机|故障|不可达|严重告警|高危告警|临期告警|告警|异常|待办|风险|错误)(?:节点|主机|服务|数量|告警|记录|项|数)?\s*[：:]\s*(?:无|0\b|暂无|none\b|0\s*(?:台|个|项|条|次))/gi,
+  /(?:无|零|0\s*(?:台|个|项|条|次)?|未发现(?:任何)?)\s*(?:新增|遗漏|真实)?(?:服务|节点|主机|站点)?(?:不可达|离线|宕机|故障|异常|严重告警|告警|过期证书|证书过期|证书已过期)/gi,
+  /(?:HTTP\s*)?50[234](?:\s*\/\s*50[234])*\s*(?:错误|报错|告警|异常)?\s*(?:为|共|计|[：:])\s*0\s*(?:次|条|个)?/gi,
+  /0\s*(?:次|条|个)\s*(?:HTTP\s*)?50[234]/gi,
+  /未(?:出现|发生|检测到|发现|识别到)(?:任何)?[^\n。；;]{0,28}(?:不可达|离线|宕机|50[234]|异常|告警|故障|过期|失败|风险|待办)/gi,
+  /不(?:存在|需要)[^\n。；;]{0,18}(?:立即处理|人工处理|人工介入|离线|不可达|宕机|异常|告警)/gi,
+  /(?:无需|无须)(?:人工)?(?:立即)?(?:处理|干预|介入|操作)/gi,
+];
+
+const ACTIVE_ISSUE_INSPECTION_PATTERNS = [
+  /巡检告警|严重告警|高危告警|紧急告警|故障告警|异常告警|触发告警/,
+  /(?:发现|检测到|存在|新增|出现)\s*[1-9]\d*\s*(?:条|个|项|台|处|次|起)\s*(?:新增|遗漏|未处理|待处理|严重|高危|重要|明确)?(?:异常|告警|待办|故障|风险|错误|问题|线索|离线|不可达|宕机|过期|失败)/,
+  /明确待办(?:与项目线索)?\s*[（(]\s*[1-9]\d*\s*条\s*[）)]/,
+  /(?:节点|主机|宿主机|VM|VPS|容器|服务|NAS|网关|代理)[^\n。；;]{0,24}(?:离线|宕机|不可达|失联|崩溃|无响应|超时|拒绝连接)/i,
+  /(?:离线|宕机|不可达)(?:\s*[：:]\s*[^\s无0暂无]|(?=\s*[，,。；;！!\n]|$))/,
+  /(?:磁盘|存储|内存|CPU|负载|水位)[^\n。；;]{0,18}(?:满|爆满|不足|告警|告急|超过\s*(?:85|9\d)%|占用\s*(?:9\d|100)%|使用率\s*(?:9\d|100)%)/i,
+  /证书(?:已过期|即将过期|过期|失效|剩余\s*[0-9]\s*天)/,
+  /(?:需要|请|建议)(?:立即|尽快|马上)(?:处理|排查|修复|介入|人工|扩容|重启|续签)/,
+  /执行失败|巡检失败|检查失败|探测失败|连接失败|备份失败/,
+  /(?:HTTP\s*)?50[234]\s*(?:错误|报错|告警|异常)?\s*[（(]?\s*[1-9]\d*\s*(?:次|条|个)?/i,
+  /(?:出现|发生|累计|共)\s*[1-9]\d*\s*(?:次|条|个)\s*(?:HTTP\s*)?50[234]/i,
+  /(?:发现|存在)(?:异常|故障|问题|漏洞|安全风险|入侵|攻击)/,
+  /\b(?:critical alert|service down|unreachable|offline|outage|disk full|cert(?:ificate)? expired|action required|issues?\s+found)\b/i,
+];
+
+function scrubNegatedIssuePhrases(text) {
+  let scrubbed = String(text || '');
+  for (const re of NEGATED_ISSUE_SCRUB_PATTERNS) {
+    scrubbed = scrubbed.replace(re, ' ');
+  }
+  return scrubbed;
+}
+
+export function detectInspectionOutcome(summary, status = 'completed') {
+  const normStatus = String(status || '').trim().toLowerCase();
+  if (normStatus !== 'completed') {
+    return 'failed';
+  }
+  const text = String(summary || '').trim();
+  if (!text) {
+    return 'normal';
+  }
+  if (
+    /\[ISSUE_FOUND\]/i.test(text) ||
+    text.includes(UNATTENDED_INTERACTIVE_ABORT_NOTE) ||
+    text.includes('原待确认项（已自动跳过阻塞）')
+  ) {
+    return 'issue_found';
+  }
+  if (/\[(?:ALL_CLEAR|NO_ISSUE|SILENT_OK)\]/i.test(text)) {
+    return 'silent_ok';
+  }
+
+  const scrubbed = scrubNegatedIssuePhrases(text);
+  const hasActiveIssue = ACTIVE_ISSUE_INSPECTION_PATTERNS.some((re) => re.test(scrubbed));
+  if (hasActiveIssue) {
+    return 'issue_found';
+  }
+
+  const hasNoIssueSignal = NO_ISSUE_INSPECTION_PATTERNS.some((re) => re.test(text));
+  if (hasNoIssueSignal) {
+    return 'silent_ok';
+  }
+
+  return 'normal';
+}
+
+export function isNoIssueInspectionResult(summary, status = 'completed') {
+  return detectInspectionOutcome(summary, status) === 'silent_ok';
+}
+
+export function buildUnattendedSchedulePrompt(goal, { scheduleName = '', notifyPolicy = undefined } = {}) {
   const cleanGoal = String(goal || '').trim();
   const header = scheduleName ? `[定时任务: ${String(scheduleName).trim()}]` : '[定时任务]';
+  const effectivePolicy =
+    notifyPolicy === 'only_on_issue' || notifyPolicy === 'always'
+      ? notifyPolicy
+      : inferDefaultNotifyPolicy({ name: scheduleName, goal: cleanGoal });
+  const patrolSuffix =
+    effectivePolicy === 'only_on_issue' && !cleanGoal.includes('[ALL_CLEAR]')
+      ? `\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
+      : '';
   if (cleanGoal.includes('无人值守定时执行模式')) {
-    return `${header}\n\n${cleanGoal}`;
+    return `${header}\n\n${cleanGoal}${patrolSuffix}`;
   }
-  return `${header}\n\n${UNATTENDED_SCHEDULE_DIRECTIVE}\n\n### 任务目标与指令\n${cleanGoal}`;
+  return `${header}\n\n${UNATTENDED_SCHEDULE_DIRECTIVE}${patrolSuffix}\n\n### 任务目标与指令\n${cleanGoal}`;
 }
 
 function safeParseJson(raw, fallback = null) {
@@ -300,8 +452,9 @@ export function seedDefaultSkillGithubSyncSchedule(db) {
         INSERT OR IGNORE INTO agent_chat_schedules (
           id, name, goal, schedule_type, cron_expr, interval_minutes, time_hm, date_ymd, weekday,
           target_type, room_id, role_id, model, effort, enabled, finished,
+          notify_policy, alert_email,
           next_run_at, last_run_at, last_status, created_at, updated_at
-        ) VALUES (?, ?, ?, 'weekly', '', 0, '10:00', '', 1, 'room_message', ?, 'chief', '', 'medium', 1, 0, ?, NULL, '', ?, ?)
+        ) VALUES (?, ?, ?, 'weekly', '', 0, '10:00', '', 1, 'room_message', ?, 'chief', '', 'medium', 1, 0, 'only_on_issue', '', ?, NULL, '', ?, ?)
       `)
       .run(
         SKILL_GITHUB_SYNC_SCHEDULE_ID,
@@ -322,6 +475,345 @@ export function seedDefaultSkillGithubSyncSchedule(db) {
   }
 
   return inserted;
+}
+
+// =============================================================================
+// Silent Patrol Email Alerting (Zero External Dependencies)
+// =============================================================================
+
+let _customInspectionEmailSender = null;
+
+export function setInspectionEmailSender(fn) {
+  _customInspectionEmailSender = typeof fn === 'function' ? fn : null;
+}
+
+function readDbSettingString(db, key) {
+  if (!db?.db || !key) return '';
+  try {
+    const row = db.db.prepare('SELECT value_json FROM settings WHERE key = ?').get(key);
+    if (!row || row.value_json === undefined || row.value_json === null) return '';
+    const raw = String(row.value_json).trim();
+    if (!raw) return '';
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed === 'string') return parsed.trim();
+      if (parsed && typeof parsed === 'object') {
+        return String(parsed.value ?? parsed.email ?? parsed.url ?? '').trim();
+      }
+      return '';
+    } catch {
+      return raw;
+    }
+  } catch {
+    return '';
+  }
+}
+
+function readConfiguredDshUrl(db) {
+  if (db?.db) {
+    try {
+      const row = db.db
+        .prepare("SELECT value FROM agent_chat_config WHERE key = 'dsh_url'")
+        .get();
+      const val = String(row?.value || '').trim();
+      if (val) return val;
+    } catch {
+      // agent_chat_config table may not exist in isolated unit tests
+    }
+  }
+  const cfgUrl = String(db?.config?.dsh?.url || '').trim();
+  if (cfgUrl) return cfgUrl;
+  return String(process.env.DSH_URL || '').trim();
+}
+
+function postJsonAlertWebhook(urlStr, payload, { timeoutMs = 15000, headers = {} } = {}) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      resolve({ ok: false, status: 0, error: `无效的告警 Webhook URL: ${urlStr}` });
+      return;
+    }
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const bodyStr = JSON.stringify(payload ?? {});
+    const req = lib.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(bodyStr),
+          Connection: 'close',
+          ...headers,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const status = Number(res.statusCode || 0);
+          if (status >= 200 && status < 300) {
+            resolve({ ok: true, status, text });
+          } else {
+            resolve({
+              ok: false,
+              status,
+              error: `Webhook 返回 HTTP ${status}${text ? `: ${text.slice(0, 200)}` : ''}`,
+            });
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('告警 Webhook 请求超时'));
+    });
+    req.on('error', (err) => {
+      resolve({ ok: false, status: 0, error: String(err?.message || err || '网络请求失败') });
+    });
+    req.write(bodyStr);
+    req.end();
+  });
+}
+
+function persistAlertEmailStatus(db, runId, statusValue) {
+  if (!db?.db || !runId) return;
+  try {
+    db.db
+      .prepare('UPDATE agent_chat_schedule_runs SET alert_email_status = ? WHERE id = ?')
+      .run(String(statusValue || ''), runId);
+  } catch {
+    // ignore if DB is closed or column unavailable
+  }
+}
+
+export async function sendInspectionAlertEmail(
+  db,
+  { schedule = {}, run = {}, summary = '', error = '', sender = null } = {}
+) {
+  const scheduleId = String(schedule?.id || run?.scheduleId || run?.schedule_id || '').trim();
+  const scheduleName =
+    String(schedule?.name || run?.title || '定时巡检')
+      .replace(/^\[定时\]\s*/, '')
+      .trim() || '定时巡检';
+  const runId = String(run?.id || '').trim();
+  const runStatus = String(run?.status || (error ? 'failed' : 'completed')).trim() || 'completed';
+
+  const to = String(
+    schedule?.alertEmail ||
+      schedule?.alert_email ||
+      readDbSettingString(db, 'schedule_alert_email') ||
+      process.env.ALERT_EMAIL_TO ||
+      ''
+  ).trim();
+
+  const subject = `[Kuro Hub 巡检告警] ${scheduleName}`;
+  const startedAtMs = Number(run?.startedAt ?? run?.started_at ?? Date.now());
+  const finishedAtMs = Number(run?.finishedAt ?? run?.finished_at ?? Date.now());
+  const bodyLines = [
+    `巡检任务：${scheduleName}${scheduleId ? ` (${scheduleId})` : ''}`,
+    `执行状态：${runStatus === 'failed' ? '执行失败 (failed)' : '发现异常 (issue_found)'}`,
+    `执行记录：${runId || '(unknown)'}`,
+    `触发时间：${Number.isFinite(startedAtMs) && startedAtMs > 0 ? new Date(startedAtMs).toISOString() : nowIso()}`,
+    `完成时间：${Number.isFinite(finishedAtMs) && finishedAtMs > 0 ? new Date(finishedAtMs).toISOString() : nowIso()}`,
+  ];
+  if (error) {
+    bodyLines.push('', '=== 错误信息 ===', String(error).trim());
+  }
+  if (summary) {
+    bodyLines.push('', '=== 巡检结果摘要 ===', String(summary).trim().slice(0, 8000));
+  }
+  const text = bodyLines.join('\n');
+
+  const effectiveSender =
+    typeof sender === 'function'
+      ? sender
+      : typeof _customInspectionEmailSender === 'function'
+        ? _customInspectionEmailSender
+        : null;
+
+  try {
+    if (effectiveSender) {
+      const maybePromise = effectiveSender({
+        to,
+        subject,
+        text,
+        scheduleId,
+        scheduleName,
+        runId,
+        status: runStatus,
+        summary: String(summary || ''),
+        error: String(error || ''),
+        schedule,
+        run,
+      });
+      const res =
+        maybePromise && typeof maybePromise.then === 'function'
+          ? await maybePromise
+          : maybePromise;
+      if (res && res.skipped && res.reason === 'unconfigured') {
+        persistAlertEmailStatus(db, runId, 'unconfigured');
+        return { ok: false, status: 'unconfigured', skipped: true, reason: 'unconfigured' };
+      }
+      if (res && res.ok === false) {
+        persistAlertEmailStatus(db, runId, 'failed');
+        return {
+          ok: false,
+          status: 'failed',
+          transport: 'custom',
+          error: String(res.error || '自定义邮件发送器返回失败'),
+        };
+      }
+      persistAlertEmailStatus(db, runId, 'sent');
+      return { ok: true, status: 'sent', transport: 'custom', to, subject, data: res ?? { ok: true } };
+    }
+
+    const gmailUrl = String(process.env.GMAIL_CONTROL_PLANE_URL || '').trim();
+    const dshUrl = readConfiguredDshUrl(db);
+    const hasGmailTransport = Boolean(gmailUrl || dshUrl);
+
+    if (hasGmailTransport && to) {
+      const gmailRes = await callHost12GmailControlPlane(db, {
+        tool: 'gmail_send_email',
+        arguments: {
+          to,
+          subject,
+          body: text,
+        },
+        timeoutMs: 15000,
+        ...(gmailUrl ? { endpointUrl: gmailUrl } : {}),
+      });
+      if (gmailRes?.ok) {
+        persistAlertEmailStatus(db, runId, 'sent');
+        return { ok: true, status: 'sent', transport: 'gmail', to, subject, data: gmailRes.data ?? null };
+      }
+      if (!gmailRes?.skipped) {
+        persistAlertEmailStatus(db, runId, 'failed');
+        return {
+          ok: false,
+          status: 'failed',
+          transport: 'gmail',
+          to,
+          subject,
+          error: String(gmailRes?.error || 'Gmail 告警邮件发送失败'),
+        };
+      }
+    }
+
+    const webhookUrl = String(
+      process.env.ALERT_EMAIL_WEBHOOK_URL || readDbSettingString(db, 'alert_email_webhook_url') || ''
+    ).trim();
+    if (webhookUrl) {
+      const hookRes = await postJsonAlertWebhook(webhookUrl, {
+        to,
+        subject,
+        text,
+        scheduleId,
+        runId,
+        status: runStatus,
+      });
+      if (hookRes?.ok) {
+        persistAlertEmailStatus(db, runId, 'sent');
+        return { ok: true, status: 'sent', transport: 'webhook', to, subject };
+      }
+      persistAlertEmailStatus(db, runId, 'failed');
+      return {
+        ok: false,
+        status: 'failed',
+        transport: 'webhook',
+        to,
+        subject,
+        error: String(hookRes?.error || '告警 Webhook 发送失败'),
+      };
+    }
+
+    persistAlertEmailStatus(db, runId, 'unconfigured');
+    return {
+      ok: false,
+      status: 'unconfigured',
+      skipped: true,
+      reason: to ? 'no_mail_transport' : 'no_recipient',
+    };
+  } catch (err) {
+    persistAlertEmailStatus(db, runId, 'failed');
+    return {
+      ok: false,
+      status: 'failed',
+      error: String(err?.message || err || '巡检告警邮件发送异常'),
+    };
+  }
+}
+
+function lookupSchedulePolicyRow(db, scheduleId) {
+  if (!db?.db || !scheduleId) return null;
+  try {
+    return (
+      db.db
+        .prepare(
+          'SELECT id, name, goal, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?'
+        )
+        .get(scheduleId) || null
+    );
+  } catch {
+    try {
+      return (
+        db.db
+          .prepare('SELECT id, name, goal FROM agent_chat_schedules WHERE id = ?')
+          .get(scheduleId) || null
+      );
+    } catch {
+      return null;
+    }
+  }
+}
+
+function resolveRunOutcomeAndSilence({ notifyPolicy = 'always', status = 'completed', summary = '', finishedAt = Date.now() } = {}) {
+  const normStatus = String(status || '').trim().toLowerCase();
+  if (notifyPolicy === 'only_on_issue') {
+    if (normStatus !== 'completed') {
+      return {
+        outcome: 'failed',
+        seenAt: null,
+        alertEmailStatus: '',
+        shouldSendAlertEmail: true,
+      };
+    }
+    const detected = detectInspectionOutcome(summary, normStatus);
+    if (detected === 'silent_ok') {
+      return {
+        outcome: 'silent_ok',
+        seenAt: finishedAt,
+        alertEmailStatus: 'skipped_ok',
+        shouldSendAlertEmail: false,
+      };
+    }
+    if (detected === 'issue_found') {
+      return {
+        outcome: 'issue_found',
+        seenAt: null,
+        alertEmailStatus: '',
+        shouldSendAlertEmail: true,
+      };
+    }
+    return {
+      outcome: 'normal',
+      seenAt: null,
+      alertEmailStatus: '',
+      shouldSendAlertEmail: false,
+    };
+  }
+
+  return {
+    outcome: normStatus === 'completed' ? 'normal' : 'failed',
+    seenAt: null,
+    alertEmailStatus: '',
+    shouldSendAlertEmail: false,
+  };
 }
 
 // =============================================================================
@@ -350,6 +842,8 @@ export function ensureScheduleSchema(db) {
       effort TEXT DEFAULT 'medium',
       enabled INTEGER NOT NULL DEFAULT 1,
       finished INTEGER NOT NULL DEFAULT 0,
+      notify_policy TEXT NOT NULL DEFAULT 'always',
+      alert_email TEXT NOT NULL DEFAULT '',
       next_run_at INTEGER,
       last_run_at INTEGER,
       last_status TEXT DEFAULT '',
@@ -373,17 +867,36 @@ export function ensureScheduleSchema(db) {
       model TEXT DEFAULT '',
       summary TEXT DEFAULT '',
       error TEXT DEFAULT '',
-      seen_at INTEGER DEFAULT NULL
+      seen_at INTEGER DEFAULT NULL,
+      outcome TEXT NOT NULL DEFAULT 'normal',
+      alert_email_status TEXT NOT NULL DEFAULT ''
     );
 
     CREATE INDEX IF NOT EXISTS idx_agent_chat_sched_runs_sid
       ON agent_chat_schedule_runs(schedule_id, started_at DESC);
   `);
 
-  // Smooth online migration for existing databases missing seen_at:
+  // Smooth online migration for agent_chat_schedules: notify_policy & alert_email
+  const schedCols = db.db.prepare('PRAGMA table_info(agent_chat_schedules)').all();
+  const hasNotifyPolicyCol = schedCols.some((c) => c && c.name === 'notify_policy');
+  const hasAlertEmailCol = schedCols.some((c) => c && c.name === 'alert_email');
+  if (!hasNotifyPolicyCol) {
+    db.db.exec(
+      "ALTER TABLE agent_chat_schedules ADD COLUMN notify_policy TEXT NOT NULL DEFAULT 'always'"
+    );
+  }
+  if (!hasAlertEmailCol) {
+    db.db.exec(
+      "ALTER TABLE agent_chat_schedules ADD COLUMN alert_email TEXT NOT NULL DEFAULT ''"
+    );
+  }
+
+  // Smooth online migration for agent_chat_schedule_runs: seen_at, outcome, alert_email_status
   // Backfill historical completed/failed runs so old results don't explode the unread badge on upgrade.
   const runCols = db.db.prepare('PRAGMA table_info(agent_chat_schedule_runs)').all();
   const hasSeenAtCol = runCols.some((c) => c && c.name === 'seen_at');
+  const hasOutcomeCol = runCols.some((c) => c && c.name === 'outcome');
+  const hasAlertEmailStatusCol = runCols.some((c) => c && c.name === 'alert_email_status');
   if (!hasSeenAtCol) {
     db.db.exec('ALTER TABLE agent_chat_schedule_runs ADD COLUMN seen_at INTEGER DEFAULT NULL');
     db.db.exec(`
@@ -391,6 +904,57 @@ export function ensureScheduleSchema(db) {
       SET seen_at = COALESCE(finished_at, started_at)
       WHERE status IN ('completed', 'failed') AND seen_at IS NULL
     `);
+  }
+  if (!hasOutcomeCol) {
+    db.db.exec(
+      "ALTER TABLE agent_chat_schedule_runs ADD COLUMN outcome TEXT NOT NULL DEFAULT 'normal'"
+    );
+  }
+  if (!hasAlertEmailStatusCol) {
+    db.db.exec(
+      "ALTER TABLE agent_chat_schedule_runs ADD COLUMN alert_email_status TEXT NOT NULL DEFAULT ''"
+    );
+  }
+
+  // When notify_policy is first added to an existing DB:
+  // 1) Auto-classify existing patrol/inspection schedules as 'only_on_issue'
+  // 2) Silence existing unread all-clear patrol runs so upgrading clears the noise wall immediately
+  if (!hasNotifyPolicyCol) {
+    const existingScheds = db.db
+      .prepare('SELECT id, name, goal FROM agent_chat_schedules')
+      .all();
+    const updatePolicyStmt = db.db.prepare(
+      'UPDATE agent_chat_schedules SET notify_policy = ? WHERE id = ?'
+    );
+    for (const s of existingScheds) {
+      const inferred = inferDefaultNotifyPolicy(s);
+      if (inferred === 'only_on_issue') {
+        updatePolicyStmt.run('only_on_issue', s.id);
+      }
+    }
+
+    const unreadPatrolRuns = db.db
+      .prepare(`
+        SELECT r.id, r.summary, r.finished_at, r.started_at
+        FROM agent_chat_schedule_runs r
+        INNER JOIN agent_chat_schedules s ON s.id = r.schedule_id
+        WHERE s.notify_policy = 'only_on_issue'
+          AND r.status = 'completed'
+          AND r.seen_at IS NULL
+      `)
+      .all();
+    const silenceRunStmt = db.db.prepare(`
+      UPDATE agent_chat_schedule_runs
+      SET outcome = 'silent_ok',
+          alert_email_status = 'skipped_ok',
+          seen_at = COALESCE(finished_at, started_at)
+      WHERE id = ?
+    `);
+    for (const r of unreadPatrolRuns) {
+      if (isNoIssueInspectionResult(r.summary, 'completed')) {
+        silenceRunStmt.run(r.id);
+      }
+    }
   }
 
   db.db.exec(`
@@ -411,7 +975,9 @@ export function countUnreadScheduleResults(db) {
       SELECT COUNT(*) AS cnt
       FROM agent_chat_schedule_runs r
       INNER JOIN agent_chat_schedules s ON s.id = r.schedule_id
-      WHERE r.status IN ('completed', 'failed') AND r.seen_at IS NULL
+      WHERE r.status IN ('completed', 'failed')
+        AND r.seen_at IS NULL
+        AND COALESCE(r.outcome, 'normal') != 'silent_ok'
     `)
     .get();
   return Number(row?.cnt || 0);
@@ -426,7 +992,9 @@ function getUnreadRunCountMap(db) {
       SELECT r.schedule_id, COUNT(*) AS cnt
       FROM agent_chat_schedule_runs r
       INNER JOIN agent_chat_schedules s ON s.id = r.schedule_id
-      WHERE r.status IN ('completed', 'failed') AND r.seen_at IS NULL
+      WHERE r.status IN ('completed', 'failed')
+        AND r.seen_at IS NULL
+        AND COALESCE(r.outcome, 'normal') != 'silent_ok'
       GROUP BY r.schedule_id
     `)
     .all();
@@ -523,7 +1091,9 @@ export function markScheduleRunUnseen(db, runId) {
   }
   if (existing.status === 'completed' || existing.status === 'failed') {
     db.db
-      .prepare('UPDATE agent_chat_schedule_runs SET seen_at = NULL WHERE id = ?')
+      .prepare(
+        "UPDATE agent_chat_schedule_runs SET seen_at = NULL, outcome = CASE WHEN outcome = 'silent_ok' THEN 'normal' ELSE outcome END WHERE id = ?"
+      )
       .run(cleanRunId);
   }
   const unreadResultsCount = countUnreadScheduleResults(db);
@@ -542,7 +1112,7 @@ function escapeSqlLikePattern(raw) {
 
 export function listScheduleResults(
   db,
-  { state = 'pending', status = 'all', search = '', limit = 60, offset = 0 } = {}
+  { state = 'pending', status = 'all', search = '', includeSilent = true, limit = 60, offset = 0 } = {}
 ) {
   if (!db?.db) {
     throw makeHttpError(500, '数据库实例不可用');
@@ -569,6 +1139,7 @@ export function listScheduleResults(
   const normStatus =
     rawStatus === 'completed' || rawStatus === 'failed' ? rawStatus : 'all';
   const cleanSearch = String(search || '').trim();
+  const allowSilent = includeSilent !== false && String(includeSilent).toLowerCase() !== 'false';
   const parsedLimit = Number.parseInt(String(limit ?? 60), 10);
   const safeLimit = Number.isFinite(parsedLimit)
     ? Math.max(1, Math.min(200, parsedLimit))
@@ -579,8 +1150,9 @@ export function listScheduleResults(
   const countsRow = db.db
     .prepare(`
       SELECT
-        SUM(CASE WHEN r.seen_at IS NULL THEN 1 ELSE 0 END) AS pending_count,
-        SUM(CASE WHEN r.seen_at IS NOT NULL THEN 1 ELSE 0 END) AS handled_count
+        SUM(CASE WHEN r.seen_at IS NULL AND COALESCE(r.outcome, 'normal') != 'silent_ok' THEN 1 ELSE 0 END) AS pending_count,
+        SUM(CASE WHEN r.seen_at IS NOT NULL OR COALESCE(r.outcome, 'normal') = 'silent_ok' THEN 1 ELSE 0 END) AS handled_count,
+        SUM(CASE WHEN COALESCE(r.outcome, 'normal') = 'silent_ok' THEN 1 ELSE 0 END) AS silent_count
       FROM agent_chat_schedule_runs r
       LEFT JOIN agent_chat_schedules s ON s.id = r.schedule_id
       WHERE r.status IN ('completed', 'failed')
@@ -588,14 +1160,20 @@ export function listScheduleResults(
     .get();
   const pendingCount = Number(countsRow?.pending_count || 0);
   const handledCount = Number(countsRow?.handled_count || 0);
+  const silentCount = Number(countsRow?.silent_count || 0);
 
   const whereClauses = ["r.status IN ('completed', 'failed')"];
   const params = [];
 
   if (normState === 'pending') {
-    whereClauses.push('r.seen_at IS NULL');
+    whereClauses.push("r.seen_at IS NULL AND COALESCE(r.outcome, 'normal') != 'silent_ok'");
   } else if (normState === 'handled') {
-    whereClauses.push('r.seen_at IS NOT NULL');
+    whereClauses.push("(r.seen_at IS NOT NULL OR COALESCE(r.outcome, 'normal') = 'silent_ok')");
+    if (!allowSilent) {
+      whereClauses.push("COALESCE(r.outcome, 'normal') != 'silent_ok'");
+    }
+  } else if (!allowSilent) {
+    whereClauses.push("COALESCE(r.outcome, 'normal') != 'silent_ok'");
   }
 
   if (normStatus === 'completed' || normStatus === 'failed') {
@@ -639,10 +1217,14 @@ export function listScheduleResults(
         r.summary,
         r.error,
         r.seen_at,
+        r.outcome,
+        r.alert_email_status,
         s.name AS schedule_name,
         s.goal AS schedule_goal,
         s.role_id AS schedule_role_id,
-        s.model AS schedule_model
+        s.model AS schedule_model,
+        s.notify_policy AS schedule_notify_policy,
+        s.alert_email AS schedule_alert_email
       FROM agent_chat_schedule_runs r
       LEFT JOIN agent_chat_schedules s ON s.id = r.schedule_id
       WHERE ${whereSql}
@@ -661,7 +1243,8 @@ export function listScheduleResults(
       r.seen_at !== null && r.seen_at !== undefined && Number(r.seen_at) > 0
         ? Number(r.seen_at)
         : null;
-    const isPending = !seenAt;
+    const outcome = String(r.outcome || 'normal').trim() || 'normal';
+    const isPending = !seenAt && outcome !== 'silent_ok';
     const scheduleName =
       String(r.schedule_name || r.title || '')
         .replace(/^\[定时\]\s*/, '')
@@ -676,10 +1259,14 @@ export function listScheduleResults(
       scheduleId: String(r.schedule_id || ''),
       scheduleName,
       scheduleGoal: String(r.schedule_goal || ''),
+      notifyPolicy: normalizeNotifyPolicy(r.schedule_notify_policy),
+      alertEmail: String(r.schedule_alert_email || '').trim(),
       roleId: String(r.schedule_role_id || 'chief').trim() || 'chief',
       title: String(r.title || ''),
       status: String(r.status || ''),
       runStatus: String(r.status || ''),
+      outcome,
+      alertEmailStatus: String(r.alert_email_status || ''),
       startedAt,
       at: startedAt ? new Date(startedAt).toISOString() : '',
       finishedAt,
@@ -704,6 +1291,7 @@ export function listScheduleResults(
     items,
     pendingCount,
     handledCount,
+    silentCount,
     total,
     unreadResultsCount: countUnreadScheduleResults(db),
   };
@@ -1058,6 +1646,8 @@ function mapLocalScheduleRow(row) {
     effort: row.effort || 'medium',
     enabled: Boolean(row.enabled),
     finished: Boolean(row.finished),
+    notifyPolicy: normalizeNotifyPolicy(row.notify_policy),
+    alertEmail: String(row.alert_email || '').trim(),
     nextRunAt,
     nextRunIso: nextRunAt ? new Date(nextRunAt).toISOString() : '',
     lastRunAt,
@@ -1129,7 +1719,17 @@ function mapLocalRunRow(row, extra = {}) {
   const rawSeenAt = extra.seenAt !== undefined ? extra.seenAt : row.seen_at;
   const seenAt =
     rawSeenAt !== null && rawSeenAt !== undefined && Number(rawSeenAt) > 0 ? Number(rawSeenAt) : null;
-  const isUnread = Boolean((status === 'completed' || status === 'failed') && !seenAt);
+  const outcome =
+    extra.outcome !== undefined
+      ? String(extra.outcome || 'normal')
+      : String(row.outcome || 'normal');
+  const alertEmailStatus =
+    extra.alertEmailStatus !== undefined
+      ? String(extra.alertEmailStatus || '')
+      : String(row.alert_email_status || '');
+  const isUnread = Boolean(
+    (status === 'completed' || status === 'failed') && !seenAt && outcome !== 'silent_ok'
+  );
   return {
     engine: 'local',
     id: row.id,
@@ -1142,6 +1742,8 @@ function mapLocalRunRow(row, extra = {}) {
     durationMs: effectiveFinishedAt && startedAt ? Math.max(0, effectiveFinishedAt - startedAt) : null,
     status,
     runStatus: status,
+    outcome,
+    alertEmailStatus,
     seenAt,
     isUnread,
     roomId,
@@ -1433,6 +2035,15 @@ function reconcileSingleRunRow(
       : null;
   let summary = String(runRow.summary || '');
   let error = String(runRow.error || '');
+  let seenAt =
+    runRow.seen_at !== null && runRow.seen_at !== undefined && Number(runRow.seen_at) > 0
+      ? Number(runRow.seen_at)
+      : null;
+  let outcome = String(runRow.outcome || 'normal').trim() || 'normal';
+  let alertEmailStatus = String(runRow.alert_email_status || '');
+
+  const schedulePolicyRow = lookupSchedulePolicyRow(db, runRow.schedule_id);
+  const notifyPolicy = normalizeNotifyPolicy(schedulePolicyRow?.notify_policy);
 
   const msgRow = runRow.message_id ? lookupLinkedMessageRow(db, runRow.message_id) : null;
   if (msgRow?.room_id && String(msgRow.room_id).trim()) {
@@ -1452,6 +2063,8 @@ function reconcileSingleRunRow(
   const isMsgTerminal = Boolean(msgRow && TERMINAL_MSG_STATUSES.has(msgStatusLower));
 
   if (status === 'running') {
+    let shouldSendAlertEmail = false;
+
     if (interactivePause.isBlocked) {
       const parsedUpdatedMs = msgRow?.updated_at ? Date.parse(msgRow.updated_at) : NaN;
       const startedAt = Number(runRow.started_at || 0);
@@ -1465,11 +2078,22 @@ function reconcileSingleRunRow(
         msgContent || summary,
         interactivePause.approvalSummary
       );
+      const resolution = resolveRunOutcomeAndSilence({
+        notifyPolicy,
+        status,
+        summary,
+        finishedAt,
+      });
+      outcome = resolution.outcome;
+      seenAt = resolution.seenAt;
+      alertEmailStatus = resolution.alertEmailStatus;
+      shouldSendAlertEmail = resolution.shouldSendAlertEmail;
 
       db.db
         .prepare(`
           UPDATE agent_chat_schedule_runs
-          SET status = ?, finished_at = ?, room_id = ?, summary = ?, error = ?
+          SET status = ?, finished_at = ?, room_id = ?, summary = ?, error = ?,
+              seen_at = ?, outcome = ?, alert_email_status = ?
           WHERE id = ?
         `)
         .run(
@@ -1478,6 +2102,9 @@ function reconcileSingleRunRow(
           effectiveRoomId,
           summary.slice(0, MAX_RUN_SUMMARY_CHARS),
           error.slice(0, 2000),
+          seenAt,
+          outcome,
+          alertEmailStatus,
           runRow.id
         );
 
@@ -1506,11 +2133,22 @@ function reconcileSingleRunRow(
 
       status = nextStatus;
       finishedAt = nextFinishedAt;
+      const resolution = resolveRunOutcomeAndSilence({
+        notifyPolicy,
+        status,
+        summary,
+        finishedAt,
+      });
+      outcome = resolution.outcome;
+      seenAt = resolution.seenAt;
+      alertEmailStatus = resolution.alertEmailStatus;
+      shouldSendAlertEmail = resolution.shouldSendAlertEmail;
 
       db.db
         .prepare(`
           UPDATE agent_chat_schedule_runs
-          SET status = ?, finished_at = ?, room_id = ?, summary = ?, error = ?
+          SET status = ?, finished_at = ?, room_id = ?, summary = ?, error = ?,
+              seen_at = ?, outcome = ?, alert_email_status = ?
           WHERE id = ?
         `)
         .run(
@@ -1519,6 +2157,9 @@ function reconcileSingleRunRow(
           effectiveRoomId,
           summary.slice(0, MAX_RUN_SUMMARY_CHARS),
           error.slice(0, 2000),
+          seenAt,
+          outcome,
+          alertEmailStatus,
           runRow.id
         );
 
@@ -1538,13 +2179,34 @@ function reconcileSingleRunRow(
       if (!error) {
         error = '运行超时或已失去关联执行消息（超过 2 小时未完成）';
       }
+      const resolution = resolveRunOutcomeAndSilence({
+        notifyPolicy,
+        status,
+        summary,
+        finishedAt,
+      });
+      outcome = resolution.outcome;
+      seenAt = resolution.seenAt;
+      alertEmailStatus = resolution.alertEmailStatus;
+      shouldSendAlertEmail = resolution.shouldSendAlertEmail;
+
       db.db
         .prepare(`
           UPDATE agent_chat_schedule_runs
-          SET status = ?, finished_at = ?, room_id = ?, error = ?
+          SET status = ?, finished_at = ?, room_id = ?, error = ?,
+              seen_at = ?, outcome = ?, alert_email_status = ?
           WHERE id = ?
         `)
-        .run(status, finishedAt, effectiveRoomId, error.slice(0, 2000), runRow.id);
+        .run(
+          status,
+          finishedAt,
+          effectiveRoomId,
+          error.slice(0, 2000),
+          seenAt,
+          outcome,
+          alertEmailStatus,
+          runRow.id
+        );
 
       if (updateScheduleLastStatus && runRow.schedule_id) {
         db.db
@@ -1557,11 +2219,46 @@ function reconcileSingleRunRow(
         .run(effectiveRoomId, runRow.id);
     }
 
+    if (shouldSendAlertEmail) {
+      void sendInspectionAlertEmail(db, {
+        schedule: schedulePolicyRow
+          ? {
+              id: schedulePolicyRow.id,
+              name: schedulePolicyRow.name,
+              goal: schedulePolicyRow.goal,
+              notifyPolicy,
+              alertEmail: String(schedulePolicyRow.alert_email || '').trim(),
+            }
+          : { id: runRow.schedule_id, name: runRow.title },
+        run: {
+          id: runRow.id,
+          scheduleId: runRow.schedule_id,
+          title: runRow.title,
+          startedAt: runRow.started_at,
+          finishedAt,
+          status,
+        },
+        summary,
+        error,
+      }).catch(() => {});
+      try {
+        const refreshed = db.db
+          .prepare('SELECT alert_email_status FROM agent_chat_schedule_runs WHERE id = ?')
+          .get(runRow.id);
+        if (refreshed?.alert_email_status) {
+          alertEmailStatus = String(refreshed.alert_email_status);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     if (prevStatus === 'running' && (status === 'completed' || status === 'failed')) {
       emitAgentChatEvent('schedules_changed', {
         scheduleId: String(runRow.schedule_id || ''),
         runId: String(runRow.id || ''),
         status,
+        outcome,
         unreadResultsCount: countUnreadScheduleResults(db),
         at: nowIso(finishedAt || nowMs),
       });
@@ -1570,9 +2267,49 @@ function reconcileSingleRunRow(
     const msgContent = String(msgRow?.content || '').trim();
     if (status === 'completed' && msgContent.length > summary.length) {
       summary = msgContent.slice(0, MAX_RUN_SUMMARY_CHARS);
-      db.db
-        .prepare('UPDATE agent_chat_schedule_runs SET summary = ?, room_id = ? WHERE id = ?')
-        .run(summary, effectiveRoomId, runRow.id);
+      if (notifyPolicy === 'only_on_issue' && !seenAt && outcome === 'normal') {
+        const resolution = resolveRunOutcomeAndSilence({
+          notifyPolicy,
+          status,
+          summary,
+          finishedAt: finishedAt || nowMs,
+        });
+        outcome = resolution.outcome;
+        seenAt = resolution.seenAt;
+        alertEmailStatus = resolution.alertEmailStatus || alertEmailStatus;
+        db.db
+          .prepare(
+            'UPDATE agent_chat_schedule_runs SET summary = ?, room_id = ?, seen_at = ?, outcome = ?, alert_email_status = ? WHERE id = ?'
+          )
+          .run(summary, effectiveRoomId, seenAt, outcome, alertEmailStatus, runRow.id);
+        if (resolution.shouldSendAlertEmail && !alertEmailStatus) {
+          void sendInspectionAlertEmail(db, {
+            schedule: schedulePolicyRow
+              ? {
+                  id: schedulePolicyRow.id,
+                  name: schedulePolicyRow.name,
+                  goal: schedulePolicyRow.goal,
+                  notifyPolicy,
+                  alertEmail: String(schedulePolicyRow.alert_email || '').trim(),
+                }
+              : { id: runRow.schedule_id, name: runRow.title },
+            run: {
+              id: runRow.id,
+              scheduleId: runRow.schedule_id,
+              title: runRow.title,
+              startedAt: runRow.started_at,
+              finishedAt: finishedAt || nowMs,
+              status,
+            },
+            summary,
+            error,
+          }).catch(() => {});
+        }
+      } else {
+        db.db
+          .prepare('UPDATE agent_chat_schedule_runs SET summary = ?, room_id = ? WHERE id = ?')
+          .run(summary, effectiveRoomId, runRow.id);
+      }
     } else if (effectiveRoomId && effectiveRoomId !== String(runRow.room_id || '')) {
       db.db
         .prepare('UPDATE agent_chat_schedule_runs SET room_id = ? WHERE id = ?')
@@ -1604,6 +2341,9 @@ function reconcileSingleRunRow(
     finishedAt,
     summary,
     error,
+    seenAt,
+    outcome,
+    alertEmailStatus,
     spawnedRoomId: spawnedRoom?.id || '',
     spawnedRoomName: spawnedRoom?.name || '',
   });
@@ -1664,6 +2404,8 @@ export function reconcileAndAttachScheduleRunState(db, scheduleItems = [], { now
         messageId: run.messageId,
         dshTaskId: run.dshTaskId,
         status: run.status,
+        outcome: run.outcome,
+        alertEmailStatus: run.alertEmailStatus,
         startedAt: run.startedAt,
         finishedAt: run.finishedAt,
         seenAt: run.seenAt,
@@ -1856,11 +2598,19 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
   ensureScheduleSchema(db);
   const runId = generateId('srun');
   const title = `[定时] ${row.name}`;
+  const notifyPolicy = normalizeNotifyPolicy(row.notify_policy);
+  const effectiveDirective =
+    notifyPolicy === 'only_on_issue'
+      ? `${UNATTENDED_SCHEDULE_DIRECTIVE}\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
+      : UNATTENDED_SCHEDULE_DIRECTIVE;
   const initialResolvedRoom =
     row.target_type === 'room_message' ? resolveScheduleExecutionRoom(db, row.room_id) : null;
   const targetRoomId =
     row.target_type === 'room_message' ? String(initialResolvedRoom?.id || '') : String(row.room_id || '');
-  const unattendedPrompt = buildUnattendedSchedulePrompt(row.goal, { scheduleName: row.name });
+  const unattendedPrompt = buildUnattendedSchedulePrompt(row.goal, {
+    scheduleName: row.name,
+    notifyPolicy,
+  });
 
   db.db
     .prepare(`
@@ -1889,7 +2639,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
       hookRes = await dispatchRoomHook({
         schedule: mapLocalScheduleRow(row),
         runId,
-        unattendedDirective: UNATTENDED_SCHEDULE_DIRECTIVE,
+        unattendedDirective: effectiveDirective,
         unattendedPrompt,
       });
       messageId = String(hookRes?.messageId || '');
@@ -1947,7 +2697,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         const spec = isAcpModelId(effModel)
           ? buildAcpTaskSpec({
               role: { id: roleId, name: roleId },
-              promptContext: `[定时任务: ${row.name}]\n\n${UNATTENDED_SCHEDULE_DIRECTIVE}`,
+              promptContext: `[定时任务: ${row.name}]\n\n${effectiveDirective}`,
               userContent: row.goal,
               acpModelId: effModel,
               ttl: 900,
@@ -2049,7 +2799,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
           const acpModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
           usedModel = acpModel;
           spec = buildAcpTaskSpec({
-            promptContext: `[定时任务: ${row.name}]\n\n${UNATTENDED_SCHEDULE_DIRECTIVE}`,
+            promptContext: `[定时任务: ${row.name}]\n\n${effectiveDirective}`,
             userContent: row.goal,
             acpModelId: acpModel,
             ttl: 900,
@@ -2127,10 +2877,18 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         persistedSummary = msgContent;
       }
 
+      const resolution = resolveRunOutcomeAndSilence({
+        notifyPolicy,
+        status: finalStatus,
+        summary: persistedSummary,
+        finishedAt,
+      });
+
       db.db
         .prepare(`
           UPDATE agent_chat_schedule_runs
-          SET finished_at = ?, status = ?, room_id = ?, message_id = ?, dsh_task_id = ?, model = ?, summary = ?
+          SET finished_at = ?, status = ?, room_id = ?, message_id = ?, dsh_task_id = ?,
+              model = ?, summary = ?, seen_at = ?, outcome = ?, alert_email_status = ?
           WHERE id = ?
         `)
         .run(
@@ -2141,6 +2899,9 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
           dshTaskId,
           usedModel,
           persistedSummary.slice(0, MAX_RUN_SUMMARY_CHARS),
+          resolution.seenAt,
+          resolution.outcome,
+          resolution.alertEmailStatus,
           runId
         );
 
@@ -2148,11 +2909,28 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         .prepare('UPDATE agent_chat_schedules SET last_status = ?, updated_at = ? WHERE id = ?')
         .run(finalStatus, nowIso(finishedAt), row.id);
 
+      if (resolution.shouldSendAlertEmail) {
+        void sendInspectionAlertEmail(db, {
+          schedule: mapLocalScheduleRow(row),
+          run: {
+            id: runId,
+            scheduleId: row.id,
+            title,
+            startedAt: triggerNowMs,
+            finishedAt,
+            status: finalStatus,
+          },
+          summary: persistedSummary,
+          error: '',
+        }).catch(() => {});
+      }
+
       if (finalStatus === 'completed' || finalStatus === 'failed') {
         emitAgentChatEvent('schedules_changed', {
           scheduleId: row.id,
           runId,
           status: finalStatus,
+          outcome: resolution.outcome,
           unreadResultsCount: countUnreadScheduleResults(db),
           at: nowIso(finishedAt),
         });
@@ -2170,7 +2948,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
     db.db
       .prepare(`
         UPDATE agent_chat_schedule_runs
-        SET finished_at = ?, status = 'failed', error = ?
+        SET finished_at = ?, status = 'failed', error = ?, outcome = 'failed'
         WHERE id = ?
       `)
       .run(finishedAt, errMsg, runId);
@@ -2179,10 +2957,27 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
       .prepare('UPDATE agent_chat_schedules SET last_status = ?, updated_at = ? WHERE id = ?')
       .run('failed', nowIso(finishedAt), row.id);
 
+    if (notifyPolicy === 'only_on_issue') {
+      void sendInspectionAlertEmail(db, {
+        schedule: mapLocalScheduleRow(row),
+        run: {
+          id: runId,
+          scheduleId: row.id,
+          title,
+          startedAt: triggerNowMs,
+          finishedAt,
+          status: 'failed',
+        },
+        summary: '',
+        error: errMsg,
+      }).catch(() => {});
+    }
+
     emitAgentChatEvent('schedules_changed', {
       scheduleId: row.id,
       runId,
       status: 'failed',
+      outcome: 'failed',
       unreadResultsCount: countUnreadScheduleResults(db),
       at: nowIso(finishedAt),
     });
@@ -2389,6 +3184,28 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
   const enabled =
     payload.enabled !== undefined ? (payload.enabled ? 1 : 0) : existing ? Number(existing.enabled) : 1;
 
+  const rawNotifyPolicy =
+    payload.notifyPolicy !== undefined ? payload.notifyPolicy : payload.notify_policy;
+  let notifyPolicy;
+  if (rawNotifyPolicy !== undefined && rawNotifyPolicy !== null && String(rawNotifyPolicy).trim() !== '') {
+    const cleanPolicy = String(rawNotifyPolicy).trim().toLowerCase();
+    if (!VALID_NOTIFY_POLICIES.has(cleanPolicy)) {
+      throw makeHttpError(400, 'notifyPolicy 仅支持 always 或 only_on_issue');
+    }
+    notifyPolicy = cleanPolicy;
+  } else if (existing) {
+    notifyPolicy = normalizeNotifyPolicy(existing.notify_policy);
+  } else {
+    notifyPolicy = inferDefaultNotifyPolicy({ id, name, goal });
+  }
+
+  const rawAlertEmail =
+    payload.alertEmail !== undefined ? payload.alertEmail : payload.alert_email;
+  const alertEmail =
+    rawAlertEmail !== undefined
+      ? validateAlertEmailInput(rawAlertEmail)
+      : String(existing?.alert_email || '').trim();
+
   const computedNext = computeNextRunMs(
     {
       scheduleType,
@@ -2415,6 +3232,7 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         SET name = ?, goal = ?, schedule_type = ?, cron_expr = ?, interval_minutes = ?,
             time_hm = ?, date_ymd = ?, weekday = ?, target_type = ?, room_id = ?,
             role_id = ?, model = ?, effort = ?, enabled = ?, finished = ?,
+            notify_policy = ?, alert_email = ?,
             next_run_at = ?, updated_at = ?
         WHERE id = ?
       `)
@@ -2434,6 +3252,8 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         effort,
         enabled,
         finished,
+        notifyPolicy,
+        alertEmail,
         nextRunAt,
         ts,
         id
@@ -2444,9 +3264,9 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         INSERT INTO agent_chat_schedules (
           id, name, goal, schedule_type, cron_expr, interval_minutes,
           time_hm, date_ymd, weekday, target_type, room_id, role_id,
-          model, effort, enabled, finished, next_run_at, last_run_at,
-          last_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, '', ?, ?)
+          model, effort, enabled, finished, notify_policy, alert_email,
+          next_run_at, last_run_at, last_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, '', ?, ?)
       `)
       .run(
         id,
@@ -2464,6 +3284,8 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         model,
         effort,
         enabled,
+        notifyPolicy,
+        alertEmail,
         nextRunAt,
         ts,
         ts
@@ -2720,7 +3542,7 @@ export async function getScheduleRunDetail(
   try {
     schedRow = row.schedule_id
       ? db.db
-          .prepare('SELECT name, goal, role_id FROM agent_chat_schedules WHERE id = ?')
+          .prepare('SELECT name, goal, role_id, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?')
           .get(row.schedule_id)
       : null;
   } catch {
@@ -2738,6 +3560,8 @@ export async function getScheduleRunDetail(
       scheduleName: String(schedRow?.name || run.title || '').replace(/^\[定时\]\s*/, ''),
       scheduleGoal: String(schedRow?.goal || ''),
       roleId: String(schedRow?.role_id || ''),
+      notifyPolicy: normalizeNotifyPolicy(schedRow?.notify_policy),
+      alertEmail: String(schedRow?.alert_email || '').trim(),
     },
   };
 }

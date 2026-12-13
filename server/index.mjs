@@ -1,6 +1,7 @@
 import {handleNative,upgradeNative} from './native-proxy.mjs';
 import { handleServiceGateway, upgradeServiceGateway } from './service-gateway.mjs';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,8 @@ import { DshAdapter } from './adapters/dsh.mjs';
 import { VncProxyManager } from './vnc-proxy.mjs';
 import { HubScheduler } from './scheduler.mjs';
 import {
+  HTML_CSP,
+  SECURITY_HEADERS,
   sendError,
   sendText,
   serveStaticFile,
@@ -51,6 +54,7 @@ import { createModelGatewayManager } from './lib/model-gateway/registry.mjs';
 import { handleModelGatewayRoutes } from './routes/model-gateway.mjs';
 import { createPluginHost } from '../core/server/plugin-host.mjs';
 import { handlePluginRoutes } from '../core/server/plugin-routes.mjs';
+import { createAssetVersionCache, rewriteHtmlAssetVersions } from '../core/server/asset-manifest.mjs';
 import { handleCliUpdaterRoutes } from './routes/cli-updater.mjs';
 import { createCliUpdaterController } from './lib/cli-updater.mjs';
 import { startBackupScheduler } from './lib/backup-manager.mjs';
@@ -338,6 +342,7 @@ export function createApp(configOverrides = {}) {
   const backupScheduler = startBackupScheduler(db);
   const cliUpdater = createCliUpdaterController({ db, config });
   const personalLock = createPersonalLockManager(db);
+  const assetVersionCache = createAssetVersionCache(config.publicDir);
   const startedAt = Date.now();
 
   const server = http.createServer(async (req, res) => {
@@ -594,7 +599,43 @@ export function createApp(configOverrides = {}) {
           Pragma: 'no-cache',
           Expires: '0',
         };
-        const serveHtmlNoCache = (relPath) => {
+        const serveHtmlNoCache = (relPath, { rewriteAssets = false } = {}) => {
+          if (rewriteAssets) {
+            const manifest = assetVersionCache.get();
+            if (manifest) {
+              const cleanRel = String(relPath || '').replace(/^\/+/, '');
+              const resolvedRoot = path.resolve(config.publicDir);
+              const target = path.resolve(resolvedRoot, cleanRel);
+              if (
+                (target === resolvedRoot || target.startsWith(resolvedRoot + path.sep)) &&
+                fs.existsSync(target)
+              ) {
+                try {
+                  const realRoot = fs.realpathSync(resolvedRoot);
+                  const realTarget = fs.realpathSync(target);
+                  if (
+                    (realTarget === realRoot || realTarget.startsWith(realRoot + path.sep)) &&
+                    fs.statSync(realTarget).isFile()
+                  ) {
+                    const rawHtml = fs.readFileSync(realTarget, 'utf8');
+                    const rewritten = rewriteHtmlAssetVersions(rawHtml, manifest);
+                    const buf = Buffer.from(rewritten, 'utf8');
+                    res.writeHead(200, {
+                      ...SECURITY_HEADERS,
+                      'Content-Security-Policy': HTML_CSP,
+                      'Content-Type': 'text/html; charset=utf-8',
+                      'Content-Length': buf.length,
+                      ...NO_CACHE_HTML_HEADERS,
+                    });
+                    res.end(req.method === 'HEAD' ? undefined : buf);
+                    return true;
+                  }
+                } catch {
+                  // Fall through to standard static file serving on any unexpected I/O error
+                }
+              }
+            }
+          }
           const origWriteHead = res.writeHead.bind(res);
           res.writeHead = (statusCode, statusMessage, headers) => {
             const hasMsg = typeof statusMessage === 'string';
@@ -615,7 +656,7 @@ export function createApp(configOverrides = {}) {
         };
 
         if (pathname === '/' || pathname === '/index.html') {
-          if (serveHtmlNoCache('index.html')) return;
+          if (serveHtmlNoCache('index.html', { rewriteAssets: true })) return;
           return sendText(
             res,
             200,
@@ -626,7 +667,7 @@ export function createApp(configOverrides = {}) {
         }
 
         if (/^\/share\/[^/]+$/.test(pathname)) {
-          if (serveHtmlNoCache('share.html')) return;
+          if (serveHtmlNoCache('share.html', { rewriteAssets: true })) return;
           return sendText(
             res,
             200,
@@ -651,7 +692,8 @@ export function createApp(configOverrides = {}) {
           return sendError(res, 403, 'Forbidden path');
         }
         if (decodedPath.toLowerCase().endsWith('.html')) {
-          if (serveHtmlNoCache(decodedPath)) return;
+          const isEntryHtml = decodedPath === '/share.html' || decodedPath === '/index.html';
+          if (serveHtmlNoCache(decodedPath, { rewriteAssets: isEntryHtml })) return;
         } else if (serveStaticFile(res, config.publicDir, decodedPath)) {
           return;
         }

@@ -3150,6 +3150,29 @@ textarea:focus {
   outline: none !important;
 }
 
+/* Exempt Assistant Drawer composer textarea from global textarea borders & focus rings */
+.ad-composer-box textarea,
+.ad-composer-box textarea:hover,
+.ad-composer-box textarea:hover:not(:disabled):not(:focus),
+.ad-composer-box textarea:focus,
+.ad-composer-box textarea:focus-visible,
+.ad-textarea,
+.ad-textarea:hover,
+.ad-textarea:hover:not(:disabled):not(:focus),
+.ad-textarea:focus,
+.ad-textarea:focus-visible,
+#adInput,
+#adInput:hover,
+#adInput:hover:not(:disabled):not(:focus),
+#adInput:focus,
+#adInput:focus-visible {
+  border: 0 !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
 .hn-hash-label {
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease, filter 150ms ease;
 }

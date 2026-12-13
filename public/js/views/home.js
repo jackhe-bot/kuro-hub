@@ -176,30 +176,40 @@ function extractVmMetrics(vm) {
   // Balloon-aware memory accounting matching server/adapters/pve-metrics.mjs (vm.memoryUsage)
   const m = vm.memoryUsage || null;
   let memPct = null;
+  let memLabel = '内存';
+  let memIsHostOnly = false;
   let memSub = '未上报';
   let memTitle = '';
   const maxMem = finiteNum(m?.allocatedBytes) ?? finiteNum(vm.maxmem);
   const allocMem = finiteNum(m?.currentBytes) ?? maxMem;
   const rawMem = finiteNum(vm.mem);
+  const hostMem = finiteNum(m?.hostBytes) ?? rawMem;
   if (running) {
     const usedMem = finiteNum(m?.usedBytes);
     const totalMem = finiteNum(m?.totalBytes);
     const directMemPct = finiteNum(vm.memUsagePct) ?? finiteNum(vm.memPct);
+    const denom = allocMem !== null && allocMem > 0 ? allocMem : maxMem;
     if (m && m.status === 'reported' && usedMem !== null) {
-      const denom = allocMem !== null && allocMem > 0 ? allocMem : totalMem;
-      memPct = denom !== null && denom > 0 ? Math.min(100, Math.max(0, (usedMem / denom) * 100)) : finiteNum(m.usedPct);
-      memSub = denom !== null && denom > 0 ? `${fmtShortGiB(usedMem)}/${fmtShortGiB(denom)}` : fmtShortGiB(usedMem);
-      memTitle = `系统已用 ${fmtBytes(usedMem)}${m.availableBytes != null ? ` · 可用 ${fmtBytes(m.availableBytes)}` : ''}${denom ? ` · 当前分配 ${fmtBytes(denom)}` : ''}`;
-    } else if (m && m.status === 'unavailable') {
+      const cap = denom !== null && denom > 0 ? denom : totalMem;
+      memPct = cap !== null && cap > 0 ? Math.min(100, Math.max(0, (usedMem / cap) * 100)) : finiteNum(m.usedPct);
+      memSub = cap !== null && cap > 0 ? `${fmtShortGiB(usedMem)}/${fmtShortGiB(cap)}` : fmtShortGiB(usedMem);
+      memTitle = `系统已用 ${fmtBytes(usedMem)}${m.availableBytes != null ? ` · 可用 ${fmtBytes(m.availableBytes)}` : ''}${cap ? ` · 当前分配 ${fmtBytes(cap)}` : ''}`;
+    } else if (hostMem !== null && hostMem > 0 && denom !== null && denom > 0) {
+      memPct = Math.min(100, Math.max(0, (hostMem / denom) * 100));
+      memLabel = m?.status === 'unavailable' ? '宿主内存' : '内存';
+      memIsHostOnly = m?.status === 'unavailable';
+      memSub = `${fmtShortGiB(hostMem)}/${fmtShortGiB(denom)}`;
+      memTitle = `宿主机视角占用 ${fmtBytes(hostMem)} / 分配 ${fmtBytes(denom)}（含客户机缓存与虚拟机开销；客户机内部内存未上报）`;
+    } else if (directMemPct !== null && directMemPct > 0 && denom !== null && denom > 0) {
+      memPct = Math.min(100, Math.max(0, directMemPct));
+      memLabel = m?.status === 'unavailable' ? '宿主内存' : '内存';
+      memIsHostOnly = m?.status === 'unavailable';
+      memSub = `${fmtShortGiB((memPct / 100) * denom)}/${fmtShortGiB(denom)}`;
+      memTitle = `宿主机视角占比 ${memPct.toFixed(1)}% / 分配 ${fmtBytes(denom)}`;
+    } else if (denom !== null && denom > 0) {
       memPct = null;
-      memSub = '未上报';
-      memTitle = `客户机未上报内部内存；分配 ${fmtBytes(allocMem ?? 0)}，宿主占用 ${fmtBytes(m.hostBytes ?? rawMem ?? 0)}（含缓存与虚拟机开销）`;
-    } else if (directMemPct !== null && maxMem !== null && maxMem > 0) {
-      memPct = directMemPct;
-      memSub = `${fmtShortGiB(rawMem ?? (directMemPct / 100) * maxMem)}/${fmtShortGiB(maxMem)}`;
-    } else if (maxMem !== null && maxMem > 0 && rawMem !== null) {
-      memPct = (rawMem / maxMem) * 100;
-      memSub = `${fmtShortGiB(rawMem)}/${fmtShortGiB(maxMem)}`;
+      memSub = `分配 ${fmtShortGiB(denom)}`;
+      memTitle = `客户机未上报内存用量；虚拟机分配容量 ${fmtBytes(denom)}`;
     }
   } else {
     memSub = maxMem !== null && maxMem > 0 ? `配额 ${fmtShortGiB(maxMem)}` : '已关机';
@@ -229,16 +239,17 @@ function extractVmMetrics(vm) {
     diskLabel = '磁盘映射';
     diskSub = `${fmtShortGiB(mappedDisk)}/${fmtShortGiB(allocatedDisk)}`;
     diskTitle = `宿主存储已映射 ${fmtBytes(mappedDisk)} / 虚拟盘分配 ${fmtBytes(allocatedDisk)}（按存储映射估算，非客户机文件大小）`;
-  } else if (!d && rawDisk !== null && rawDisk > 0 && allocatedDisk !== null && allocatedDisk > 0) {
+  } else if (rawDisk !== null && rawDisk > 0 && allocatedDisk !== null && allocatedDisk > 0) {
     diskPct = Math.min(100, Math.max(0, (rawDisk / allocatedDisk) * 100));
     diskLabel = '磁盘';
     diskSub = `${fmtShortGiB(rawDisk)}/${fmtShortGiB(allocatedDisk)}`;
+    diskTitle = `PVE 上报磁盘已用 ${fmtBytes(rawDisk)} / 分配 ${fmtBytes(allocatedDisk)}`;
   } else if (allocatedDisk !== null && allocatedDisk > 0) {
-    diskSub = running ? '未上报' : `盘 ${fmtShortGiB(allocatedDisk)}`;
-    diskTitle = `实际磁盘用量未上报；虚拟磁盘分配容量 ${fmtBytes(allocatedDisk)}`;
+    diskSub = running ? `分配 ${fmtShortGiB(allocatedDisk)}` : `盘 ${fmtShortGiB(allocatedDisk)}`;
+    diskTitle = `虚拟磁盘分配容量 ${fmtBytes(allocatedDisk)}（实际系统盘用量未上报；开启 QEMU Guest Agent 或宿主机统计通道后自动展示）`;
   }
 
-  return { running, cpuPct, cpuSub, memPct, memSub, memTitle, diskPct, diskLabel, diskSub, diskTitle };
+  return { running, cpuPct, cpuSub, memPct, memLabel, memIsHostOnly, memSub, memTitle, diskPct, diskLabel, diskSub, diskTitle };
 }
 
 function extractHostLabel(href) {
@@ -1541,7 +1552,7 @@ export async function renderView(hostEl, ctx) {
 
                       <div class="vm-rings-3">
                         ${renderMiniRing(m.cpuPct, 'CPU', m.cpuSub)}
-                        ${renderMiniRing(m.memPct, '内存', m.memSub, m.memPct !== null && m.memPct >= 80 ? 'var(--warn)' : 'var(--indigo)', m.memTitle)}
+                        ${renderMiniRing(m.memPct, m.memLabel, m.memSub, !m.memIsHostOnly && m.memPct !== null && m.memPct >= 80 ? 'var(--warn)' : 'var(--indigo)', m.memTitle)}
                         ${renderMiniRing(m.diskPct, m.diskLabel, m.diskSub, m.diskPct !== null && m.diskPct >= 85 ? 'var(--danger)' : 'var(--ok)', m.diskTitle)}
                       </div>
 

@@ -404,6 +404,58 @@ export function selectGatewayCandidates(
   return enabledCandidates;
 }
 
+const AI_CHANNEL_TITLE_REFUSAL_RE = /(?:抱歉|无法|作为\s*ai|作为一个|未提供)/i;
+const AI_CHANNEL_TITLE_EMPTY_TOKEN_RE =
+  /^(?:null|undefined|none|n\/a|频道名称|频道名|名称|标题|协同频道|新建频道|协同任务|任务|对话|会话|未命名)$/i;
+const AI_CHANNEL_TITLE_LABEL_PREFIX_RE =
+  /^(?:频道名称|频道名|协同频道名称|协同频道名|名称|标题|channel\s*title|channel\s*name|title|name)\s*[:：]\s*/i;
+
+export function sanitizeAiChannelTitle(raw = '') {
+  if (raw === null || raw === undefined) return '';
+  let text = String(raw)
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '');
+
+  const lines = text
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^```/.test(line));
+  text = lines[0] || '';
+  if (!text) return '';
+
+  let prev = '';
+  while (text && text !== prev) {
+    prev = text;
+    text = text
+      .trim()
+      .replace(/^[-*•]\s+/, '')
+      .replace(AI_CHANNEL_TITLE_LABEL_PREFIX_RE, '')
+      .replace(/^#+\s*/, '')
+      .replace(/\s*#+$/, '')
+      .replace(/^["'“”‘’「」『』《》`*]+/, '')
+      .replace(/["'“”‘’「」『』《》`*]+$/, '')
+      .replace(/^[，,：:；;、—\-]+/, '')
+      .replace(/[。！？!?，,：:；;、…—\-]+$/, '')
+      .trim();
+  }
+
+  text = text.replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (AI_CHANNEL_TITLE_EMPTY_TOKEN_RE.test(text) || AI_CHANNEL_TITLE_REFUSAL_RE.test(text)) {
+    return '';
+  }
+
+  if (text.length > 20) {
+    text = text
+      .slice(0, 20)
+      .replace(/[\s的与和并及或，,：:；;、—\-]+$/g, '')
+      .trim();
+  }
+
+  if (text.length < 2) return '';
+  return text;
+}
+
 function buildDispatcherMessages({
   cleanText,
   roomKind,
@@ -429,7 +481,7 @@ function buildDispatcherMessages({
     '2.dispatchMode: 单领域"single"；跨>=2专业领域或明确要求拉群协作才给"collab_channel"。',
     '3.reviewer铁律: reviewer仅用于交付后复核(needsPostReview=true)，严禁设为首轮primaryRoleId/supportRoleIds(除非显式@reviewer或仅要求审查)；代码/测试/CI主责为developer。',
     '4.定档(modelTier/minTier): 闲聊改写L0-L1，本机只读查询L1，常规问答L2，代码/排错/CI/工具执行>=L3，架构/复杂排障/安全L4，极限重构L5。',
-    'JSON:{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|hub_query|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0-L5","minTier":"L0-L5","intent":"chat_quick|hub_query|coding_ui|debug_ops|architecture|writing_vision|research|office_doc","reason":"15字内中文"}',
+    'JSON:{"executionTarget":"dsh_agent|direct_chat","confidence":0.9,"taskKind":"chitchat|concept_qa|hub_query|writing|code_fix|debug_ops|repo_ci|architecture|research|office|security","dispatchMode":"single|collab_channel","primaryRoleId":"role_id","supportRoleIds":[],"needsPostReview":false,"modelTier":"L0-L5","minTier":"L0-L5","intent":"chat_quick|hub_query|coding_ui|debug_ops|architecture|writing_vision|research|office_doc","reason":"15字内中文","channelTitle":"4-14字简洁中文频道名(仅collab_channel时填,禁照抄截断与口语前缀)"}',
   ].join('\n');
 
   const metaParts = [`room=${roomKind || 'assistant'}`];
@@ -686,6 +738,9 @@ export function sanitizeSemanticDecision(
         : `语义判定适合直通回复(${taskKind})`;
   }
 
+  const channelTitle =
+    dispatchMode === 'collab_channel' ? sanitizeAiChannelTitle(obj.channelTitle) : '';
+
   return {
     source,
     executionTarget,
@@ -699,6 +754,7 @@ export function sanitizeSemanticDecision(
     minTier,
     intent,
     reason,
+    channelTitle,
     latencyMs: Math.max(0, Date.now() - startedAt),
   };
 }

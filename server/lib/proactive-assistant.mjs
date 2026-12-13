@@ -687,6 +687,8 @@ function ensureMinimalAgentScheduleTable(db) {
       effort TEXT DEFAULT 'medium',
       enabled INTEGER NOT NULL DEFAULT 1,
       finished INTEGER NOT NULL DEFAULT 0,
+      notify_policy TEXT NOT NULL DEFAULT 'always',
+      alert_email TEXT NOT NULL DEFAULT '',
       next_run_at INTEGER,
       last_run_at INTEGER,
       last_status TEXT DEFAULT '',
@@ -741,6 +743,10 @@ export function migratePeriodicConcernsToSchedules(db, { nowMs = Date.now() } = 
     )
     .all();
 
+  const schedCols = db.db.prepare('PRAGMA table_info(agent_chat_schedules)').all();
+  const hasNotifyPolicyCol = schedCols.some((c) => c && c.name === 'notify_policy');
+  const hasAlertEmailCol = schedCols.some((c) => c && c.name === 'alert_email');
+
   const migrated = [];
   let skippedCount = 0;
 
@@ -768,29 +774,79 @@ export function migratePeriodicConcernsToSchedules(db, { nowMs = Date.now() } = 
           : nowMs + intervalMinutes * 60_000
         : null;
 
-      db.db
-        .prepare(
-          `INSERT INTO agent_chat_schedules (
-            id, name, goal, schedule_type, cron_expr, interval_minutes,
-            time_hm, date_ymd, weekday, target_type, room_id, role_id,
-            model, effort, enabled, finished, next_run_at, last_run_at,
-            last_status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, '', ?, ?, '', ?, 'room_message', ?, 'chief', '', 'medium', ?, 0, ?, NULL, '', ?, ?)`
-        )
-        .run(
-          scheduleId,
-          name,
-          goal,
-          scheduleType,
-          intervalMinutes,
-          timeHm,
-          weekday,
-          targetRoomId,
-          enabled,
-          nextRunAt,
-          ts,
-          ts
-        );
+      if (hasNotifyPolicyCol && hasAlertEmailCol) {
+        db.db
+          .prepare(
+            `INSERT INTO agent_chat_schedules (
+              id, name, goal, schedule_type, cron_expr, interval_minutes,
+              time_hm, date_ymd, weekday, target_type, room_id, role_id,
+              model, effort, enabled, finished, notify_policy, alert_email,
+              next_run_at, last_run_at, last_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, '', ?, ?, '', ?, 'room_message', ?, 'chief', '', 'medium', ?, 0, 'only_on_issue', '', ?, NULL, '', ?, ?)`
+          )
+          .run(
+            scheduleId,
+            name,
+            goal,
+            scheduleType,
+            intervalMinutes,
+            timeHm,
+            weekday,
+            targetRoomId,
+            enabled,
+            nextRunAt,
+            ts,
+            ts
+          );
+      } else if (hasNotifyPolicyCol) {
+        db.db
+          .prepare(
+            `INSERT INTO agent_chat_schedules (
+              id, name, goal, schedule_type, cron_expr, interval_minutes,
+              time_hm, date_ymd, weekday, target_type, room_id, role_id,
+              model, effort, enabled, finished, notify_policy,
+              next_run_at, last_run_at, last_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, '', ?, ?, '', ?, 'room_message', ?, 'chief', '', 'medium', ?, 0, 'only_on_issue', ?, NULL, '', ?, ?)`
+          )
+          .run(
+            scheduleId,
+            name,
+            goal,
+            scheduleType,
+            intervalMinutes,
+            timeHm,
+            weekday,
+            targetRoomId,
+            enabled,
+            nextRunAt,
+            ts,
+            ts
+          );
+      } else {
+        db.db
+          .prepare(
+            `INSERT INTO agent_chat_schedules (
+              id, name, goal, schedule_type, cron_expr, interval_minutes,
+              time_hm, date_ymd, weekday, target_type, room_id, role_id,
+              model, effort, enabled, finished, next_run_at, last_run_at,
+              last_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, '', ?, ?, '', ?, 'room_message', ?, 'chief', '', 'medium', ?, 0, ?, NULL, '', ?, ?)`
+          )
+          .run(
+            scheduleId,
+            name,
+            goal,
+            scheduleType,
+            intervalMinutes,
+            timeHm,
+            weekday,
+            targetRoomId,
+            enabled,
+            nextRunAt,
+            ts,
+            ts
+          );
+      }
 
       migrated.push({
         concernId: row.id,
@@ -803,6 +859,7 @@ export function migratePeriodicConcernsToSchedules(db, { nowMs = Date.now() } = 
         roomId: targetRoomId,
         roleId: 'chief',
         enabled: Boolean(enabled),
+        notifyPolicy: 'only_on_issue',
       });
     } else {
       skippedCount += 1;

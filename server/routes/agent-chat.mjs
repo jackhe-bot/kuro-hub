@@ -148,7 +148,39 @@ import {
   buildSemanticHandoffDirectivePrompt,
   detectMissingToolDeadEnd,
   dispatchSemantics,
+  sanitizeAiChannelTitle,
+  selectGatewayCandidates,
 } from '../lib/semantic-dispatcher.mjs';
+import {
+  DEFAULT_MAX_LOOP_ROUNDS,
+  DEFAULT_MAX_STEERING_FOLLOWUPS,
+  createBuiltinLoopRuntime,
+  createDshWorkerRuntime,
+  createLocalAcpRuntime,
+  createRuntimeRegistry,
+  defaultApprovalGate,
+  executeDshDelegateTool,
+  isDshDelegateToolName,
+  runAgentLoop,
+} from '../../core/server/agent-harness/index.mjs';
+import {
+  NON_TIGHT_POLL_DSH_STATUSES_SQL,
+  computeLiveDshSyncDelayMs as computeLiveDshSyncDelayMsPure,
+  getDshEventSeq,
+  mergeDshTaskEvents,
+} from '../lib/agent-chat/dsh-sync-helpers.mjs';
+
+export function getAgentHarnessRuntimeStatus({ dsh = null } = {}) {
+  const registry = createRuntimeRegistry();
+  registry.register(createBuiltinLoopRuntime());
+  registry.register(createLocalAcpRuntime({ acpClient: acpPool }));
+  registry.register(createDshWorkerRuntime({ dsh }));
+  return {
+    primaryRuntime: 'builtin_loop',
+    maxLoopRounds: DEFAULT_MAX_LOOP_ROUNDS,
+    runtimes: registry.list({ modelCall: () => {} }),
+  };
+}
 
 function isRoleAllowedForHubData(db, roleId) {
   if (!db) return true;
@@ -1647,27 +1679,12 @@ const HARD_MAX_WORKFLOW_STEPS = 24;
 const MAX_PARALLEL_WORKFLOW_STEPS = 3;
 const MAX_AGENT_RELAY_HOPS = 3;
 const HEADLESS_LIVE_DSH_SYNC_INTERVAL_MS = 5000;
-const NON_TIGHT_POLL_DSH_STATUSES_SQL =
-  "('completed', 'failed', 'error', 'denied', 'cancelled', 'expired', 'quota_limited', 'approval_required', 'waiting_approval', 'timeout', 'executor_unavailable')";
-
 export function computeLiveDshSyncDelayMs({
   now = Date.now(),
   startedAt = liveDshSyncPumpStartedAt,
   lastDeltaAt = liveDshLastDeltaAt,
 } = {}) {
-  const refAt = Math.max(Number(startedAt) || 0, Number(lastDeltaAt) || 0);
-  const elapsed = refAt > 0 ? Math.max(0, now - refAt) : 0;
-  if (elapsed < 6000) return 250;
-  if (elapsed < 25000) return 450;
-  return 800;
-}
-
-function getDshEventSeq(ev) {
-  if (!ev || typeof ev !== 'object') return null;
-  const raw = ev.seq ?? ev.index ?? ev.id;
-  if (raw === undefined || raw === null || raw === '') return null;
-  const num = Number(raw);
-  return Number.isSafeInteger(num) && num >= 0 ? num : null;
+  return computeLiveDshSyncDelayMsPure({ now, startedAt, lastDeltaAt });
 }
 
 function setLiveTaskEventCache(tid, entry) {
@@ -1694,55 +1711,6 @@ function setLastRoomLiveSync(roomId, entry) {
     if (oldestKey === undefined) break;
     lastRoomLiveSyncAt.delete(oldestKey);
   }
-}
-
-function mergeDshTaskEvents(cached, deltaEvents, queriedAfter = 0) {
-  const prevRaw = Array.isArray(cached?.rawEvents) ? cached.rawEvents : [];
-  let nextLastSeq = Number.isSafeInteger(cached?.lastSeq) && cached.lastSeq >= 0 ? cached.lastSeq : 0;
-  if (!Array.isArray(deltaEvents) || deltaEvents.length === 0) {
-    return { lastSeq: nextLastSeq, rawEvents: prevRaw, hasDelta: false };
-  }
-
-  const deltaHasNumericSeq = deltaEvents.some((ev) => getDshEventSeq(ev) !== null);
-  if (queriedAfter === 0 && !deltaHasNumericSeq) {
-    return { lastSeq: 0, rawEvents: [...deltaEvents], hasDelta: true };
-  }
-
-  const merged = [...prevRaw];
-  const seqToIdx = new Map();
-  const nonSeqKeys = new Set();
-  for (let i = 0; i < merged.length; i++) {
-    const ev = merged[i];
-    const seq = getDshEventSeq(ev);
-    if (seq !== null) {
-      seqToIdx.set(seq, i);
-      if (seq > nextLastSeq) nextLastSeq = seq;
-    } else if (ev && typeof ev === 'object') {
-      nonSeqKeys.add(ev.id ? `id:${ev.id}` : `${ev.at ?? ''}|${ev.status ?? ''}|${ev.detail ?? ''}`);
-    }
-  }
-
-  for (const ev of deltaEvents) {
-    if (!ev || typeof ev !== 'object') continue;
-    const seq = getDshEventSeq(ev);
-    if (seq !== null) {
-      if (seqToIdx.has(seq)) {
-        merged[seqToIdx.get(seq)] = ev;
-      } else {
-        seqToIdx.set(seq, merged.length);
-        merged.push(ev);
-      }
-      if (seq > nextLastSeq) nextLastSeq = seq;
-    } else {
-      const key = ev.id ? `id:${ev.id}` : `${ev.at ?? ''}|${ev.status ?? ''}|${ev.detail ?? ''}`;
-      if (!nonSeqKeys.has(key)) {
-        nonSeqKeys.add(key);
-        merged.push(ev);
-      }
-    }
-  }
-
-  return { lastSeq: nextLastSeq, rawEvents: merged, hasDelta: true };
 }
 
 function stopLiveDshSyncPump() {
@@ -2247,6 +2215,7 @@ export function startArtifactRetentionTimer(db, ctx = null) {
 export function cleanupAgentChatTimers() {
   stopLiveDshSyncPump();
   stopArtifactRetentionTimer();
+  defaultApprovalGate.cancelAll('server_shutdown');
   liveDshSyncContext = null;
   closeAllAgentChatSseClients();
   for (const controller of activeGatewayControllers.values()) {
@@ -7943,6 +7912,148 @@ export function deriveSpawnedChannelName(content = '', pageContext = null) {
   return core.slice(0, 20);
 }
 
+export function sanitizeAiChannelName(raw = '') {
+  return sanitizeAiChannelTitle(raw);
+}
+
+export async function generateAiChannelName({
+  content = '',
+  pageContext = null,
+  specialistNames = [],
+  dsh = null,
+  modelGateway = null,
+  preloadedModels = null,
+  timeoutMs = 4500,
+} = {}) {
+  const cleanContent = String(content || '')
+    .replace(/@[a-zA-Z0-9_\u4e00-\u9fa5-]{1,32}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+  const viewKey =
+    pageContext && pageContext.enabled !== false && pageContext.view
+      ? String(pageContext.view).trim().toLowerCase()
+      : '';
+  const viewLabel =
+    (pageContext && pageContext.enabled !== false && pageContext.label
+      ? String(pageContext.label).trim()
+      : '') || (viewKey ? String(PAGE_VIEW_LABELS[viewKey] || viewKey).trim() : '');
+  if (!cleanContent && !viewLabel) return '';
+
+  const effectiveGw = modelGateway || dsh?.modelGateway || null;
+  const useDynamicGw = Boolean(
+    effectiveGw &&
+      typeof effectiveGw.isReady === 'function' &&
+      effectiveGw.isReady() &&
+      typeof effectiveGw.chatCompletion === 'function'
+  );
+  const useDshGw = Boolean(
+    !useDynamicGw &&
+      typeof dsh?.chatCompletionViaGateway === 'function' &&
+      (typeof dsh?.isModelGatewayChatReady === 'function' ? Boolean(dsh.isModelGatewayChatReady()) : true)
+  );
+  if (!useDynamicGw && !useDshGw) return '';
+
+  const cleanSpecialists = (Array.isArray(specialistNames) ? specialistNames : [])
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .slice(0, 6);
+
+  const systemPrompt = [
+    '你是协同频道命名助手。请提炼任务的核心目标，输出一个简洁、专业的中文频道名称。',
+    '要求：',
+    '1. 长度严格控制在 4~14 字（可包含少量常见英文缩写如 API/CI/WAF/Docker/PVE）。',
+    '2. 提炼核心主题，严禁直接照抄或机械截断原句，严禁出现“再加”“帮我”“请”“我想”“麻烦”“看看”“拉群”“新建频道”等口语前缀。',
+    '3. 只输出频道名称本身，禁止加 #、引号、书名号、序号、解释或末尾标点。',
+  ].join('\n');
+
+  const userLines = [];
+  if (viewLabel) userLines.push(`页面上下文：${viewLabel}`);
+  if (cleanSpecialists.length > 0) userLines.push(`协同角色：${cleanSpecialists.join('、')}`);
+  userLines.push(`任务内容：${cleanContent || viewLabel}`);
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userLines.join('\n') },
+  ];
+
+  const safeTimeoutMs = Math.max(300, Math.min(15000, Number(timeoutMs) || 4500));
+  const controller = new AbortController();
+  let timer = null;
+
+  try {
+    const invokePromise = (async () => {
+      if (useDynamicGw) {
+        const res = await effectiveGw.chatCompletion({
+          slot: 'fast',
+          messages,
+          maxTokens: 48,
+          temperature: 0.2,
+          reasoningEffort: 'none',
+          timeoutMs: safeTimeoutMs,
+          signal: controller.signal,
+        });
+        const rawText = typeof res === 'string' ? res : String(res?.content ?? '');
+        return sanitizeAiChannelName(rawText);
+      }
+
+      let fastModel = '';
+      if (
+        (Array.isArray(preloadedModels) && preloadedModels.length > 0) ||
+        typeof dsh?.listGatewayModels === 'function'
+      ) {
+        try {
+          fastModel = await resolveGatewayChatModel(dsh, '', '', new Set(), {
+            tier: 'fast',
+            avoidPaidApi: true,
+            gatewayModels: preloadedModels,
+            modelGateway: effectiveGw,
+            slot: 'fast',
+          });
+        } catch {
+          fastModel = '';
+        }
+      }
+      if (!fastModel) {
+        const cands = selectGatewayCandidates(dsh, { modelGateway: effectiveGw });
+        fastModel = cands[0]?.model || DEFAULT_ACP_MODEL;
+      }
+
+      const res = await dsh.chatCompletionViaGateway({
+        model: fastModel,
+        messages,
+        maxTokens: 48,
+        temperature: 0.2,
+        reasoningEffort: 'none',
+        timeoutMs: safeTimeoutMs,
+        totalTimeoutMs: safeTimeoutMs,
+        signal: controller.signal,
+      });
+      const rawText = typeof res === 'string' ? res : String(res?.content ?? '');
+      return sanitizeAiChannelName(rawText);
+    })();
+    invokePromise.catch(() => {});
+
+    const timeoutPromise = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        try {
+          controller.abort(new Error('ai_channel_name_timeout'));
+        } catch {
+          // ignore abort error
+        }
+        resolve('');
+      }, safeTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+
+    const result = await Promise.race([invokePromise, timeoutPromise]);
+    return sanitizeAiChannelName(result);
+  } catch {
+    return '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function evaluateAssistantChannelSpawn({
   content = '',
   roles = BUILTIN_DSH_ROLES,
@@ -8237,6 +8348,139 @@ function syncSpawnedChannelInParentMessages(db, { roomId, newName, archived, spa
       emitAgentChatEvent('message_updated', { roomId: row.room_id, messageId: row.id, at: ts });
     }
   }
+}
+
+export function applySpawnedChannelRename(
+  db,
+  {
+    channelId = '',
+    parentRoomId = '',
+    assistantMsgId = '',
+    expectedOldName = '',
+    nextName = '',
+    ts = nowIso(),
+  } = {}
+) {
+  const cleanChannelId = String(channelId || '').trim();
+  const cleanNextName = sanitizeChannelName(nextName);
+  if (!db?.db || !cleanChannelId || !cleanNextName) {
+    return { ok: false, skipped: true, reason: 'invalid_args' };
+  }
+
+  const row = db.db
+    .prepare('SELECT id, name, parent_room_id, spawned_by_msg_id FROM agent_chat_rooms WHERE id = ?')
+    .get(cleanChannelId);
+  if (!row) {
+    return { ok: false, skipped: true, reason: 'room_not_found' };
+  }
+
+  const oldName = String(row.name || '');
+  if (expectedOldName && oldName !== expectedOldName) {
+    return { ok: false, skipped: true, reason: 'manually_renamed', currentName: oldName };
+  }
+  if (oldName === cleanNextName) {
+    return { ok: true, changed: false, name: cleanNextName, oldName };
+  }
+
+  db.db
+    .prepare('UPDATE agent_chat_rooms SET name = ?, updated_at = ? WHERE id = ?')
+    .run(cleanNextName, ts, cleanChannelId);
+
+  const effectiveMsgId = String(assistantMsgId || row.spawned_by_msg_id || '').trim();
+  const effectiveParentRoomId = String(parentRoomId || row.parent_room_id || '').trim();
+
+  const candidates = db.db
+    .prepare(
+      'SELECT id, room_id, content, meta_json, traces_json FROM agent_chat_messages WHERE id = ? OR meta_json LIKE ?'
+    )
+    .all(effectiveMsgId || '', `%${cleanChannelId}%`);
+
+  const updateMsgStmt = db.db.prepare(
+    'UPDATE agent_chat_messages SET content = ?, meta_json = ?, traces_json = ?, updated_at = ? WHERE id = ?'
+  );
+
+  for (const msgRow of candidates) {
+    const meta = parseJsonSafe(msgRow.meta_json, null);
+    const hasMatchingSpawn =
+      Boolean(meta && typeof meta === 'object' && meta.spawnedChannel?.roomId === cleanChannelId);
+    const isDirectParentMsg = Boolean(effectiveMsgId && msgRow.id === effectiveMsgId);
+    if (!hasMatchingSpawn && !isDirectParentMsg) continue;
+
+    const oldNamesToReplace = new Set();
+    if (oldName) oldNamesToReplace.add(oldName);
+    if (meta?.spawnedChannel?.name) oldNamesToReplace.add(String(meta.spawnedChannel.name));
+
+    let nextContent = String(msgRow.content || '');
+    for (const prevName of oldNamesToReplace) {
+      if (!prevName || prevName === cleanNextName) continue;
+      nextContent = nextContent.replaceAll(`**#${prevName}**`, `**#${cleanNextName}**`);
+    }
+
+    let nextMetaJson = msgRow.meta_json;
+    if (hasMatchingSpawn) {
+      const nextMeta = {
+        ...meta,
+        spawnedChannel: {
+          ...meta.spawnedChannel,
+          name: cleanNextName,
+        },
+      };
+      nextMetaJson = JSON.stringify(nextMeta);
+    }
+
+    let nextTracesJson = msgRow.traces_json;
+    const traces = parseJsonSafe(msgRow.traces_json, null);
+    if (Array.isArray(traces)) {
+      let tracesChanged = false;
+      const updatedTraces = traces.map((tr) => {
+        if (!tr || typeof tr !== 'object' || tr.tool !== 'channel_spawn' || typeof tr.output !== 'string') {
+          return tr;
+        }
+        let nextOutput = tr.output;
+        for (const prevName of oldNamesToReplace) {
+          if (!prevName || prevName === cleanNextName) continue;
+          if (nextOutput.includes(`#${prevName} (${cleanChannelId})`)) {
+            nextOutput = nextOutput.replaceAll(`#${prevName} (${cleanChannelId})`, `#${cleanNextName} (${cleanChannelId})`);
+          } else if (nextOutput.includes(`#${prevName}`)) {
+            nextOutput = nextOutput.replaceAll(`#${prevName}`, `#${cleanNextName}`);
+          }
+        }
+        if (nextOutput !== tr.output) {
+          tracesChanged = true;
+          return { ...tr, output: nextOutput };
+        }
+        return tr;
+      });
+      if (tracesChanged) {
+        nextTracesJson = JSON.stringify(updatedTraces);
+      }
+    }
+
+    updateMsgStmt.run(nextContent, nextMetaJson, nextTracesJson, ts, msgRow.id);
+    const targetRoomId = String(msgRow.room_id || effectiveParentRoomId || '').trim();
+    if (targetRoomId) {
+      emitAgentChatEvent('message_updated', {
+        roomId: targetRoomId,
+        messageId: msgRow.id,
+        at: ts,
+      });
+    }
+  }
+
+  emitAgentChatEvent('room_updated', {
+    roomId: cleanChannelId,
+    action: 'renamed',
+    name: cleanNextName,
+    at: ts,
+  });
+  emitAgentChatEvent('rooms_changed', {
+    roomId: cleanChannelId,
+    action: 'renamed',
+    name: cleanNextName,
+    at: ts,
+  });
+
+  return { ok: true, changed: true, name: cleanNextName, oldName };
 }
 
 // =============================================================================
@@ -27181,8 +27425,8 @@ function scheduleModelGatewayExecution(
       const guidedNotes = Array.isArray(currentMeta?.guided_notes) ? currentMeta.guided_notes : [];
       let consumedGuidedCount = guidedNotes.length;
       let steeringFollowupCount = 0;
-      const MAX_STEERING_FOLLOWUPS = 3;
-      const MAX_TOTAL_ROUNDS = 8;
+      const MAX_STEERING_FOLLOWUPS = DEFAULT_MAX_STEERING_FOLLOWUPS;
+      const MAX_TOTAL_ROUNDS = DEFAULT_MAX_LOOP_ROUNDS;
       const multiQuotePrefix = formatMultiQuoteBlock(replyToSnapshots);
       const baseUserText = multiQuotePrefix ? `${multiQuotePrefix}\n\n${userContent}` : userContent;
       const effectiveContent =
@@ -27741,49 +27985,234 @@ function scheduleModelGatewayExecution(
           const reqTotalTimeoutMs = isFastFlashModel ? 90000 : isDeepRun ? 180000 : 120000;
           let receivedTextChunk = false;
           try {
-            const roundMessages = [...llmMessages];
-            let attemptUseTools = gatewayTools.length > 0;
-            let retriedWithoutTools = false;
-            let cumulativeUsage = null;
-            let cumulativeLatencyMs = 0;
-            let roundGwRes = null;
-
-            for (
-              let toolRound = 0;
-              toolRound < Math.min(MAX_TOTAL_ROUNDS, 5 + steeringFollowupCount);
-              toolRound++
-            ) {
-              if (controller.signal.aborted) return;
-              const maxRoundsNow = Math.min(MAX_TOTAL_ROUNDS, 5 + steeringFollowupCount);
-              const passToolsThisRound = attemptUseTools && toolRound < maxRoundsNow - 1;
-              receivedTextChunk = false;
-              const activeSentinels = [];
-              if (canSelfEscalate && toolRound === 0) activeSentinels.push(MODEL_ESCALATE_OPEN_TAG);
-              if (dshHandoffEnabled) activeSentinels.push(SEMANTIC_DSH_HANDOFF_SENTINEL);
-              const prefixFilter =
-                activeSentinels.length > 0
-                  ? createEscalationPrefixFilter({
-                      sentinels: activeSentinels,
-                      onContent: (fullContent) => {
-                        receivedTextChunk = true;
-                        gwDeltaEmitter.push({ content: fullContent });
-                      },
-                      onReasoning: (fullReasoning) => {
-                        gwDeltaEmitter.push({ thinkingText: fullReasoning });
-                      },
-                    })
-                  : null;
-
-              let stepRes;
+            const persistInterimTrace = (traceEntry) => {
+              if (!traceEntry) return;
+              sessionToolTraces.push(traceEntry);
               try {
-                stepRes = await dsh.chatCompletionViaGateway({
+                const curRow = db.db
+                  .prepare('SELECT status, traces_json FROM agent_chat_messages WHERE id = ?')
+                  .get(messageId);
+                if (
+                  curRow &&
+                  !TERMINAL_STATUSES.has(curRow.status) &&
+                  curRow.status !== 'cancelling'
+                ) {
+                  const prevTraces = parseJsonSafe(curRow.traces_json, []);
+                  const traceAt = traceEntry.at || nowIso();
+                  db.db
+                    .prepare(
+                      'UPDATE agent_chat_messages SET traces_json = ?, updated_at = ? WHERE id = ?'
+                    )
+                    .run(
+                      JSON.stringify([...(Array.isArray(prevTraces) ? prevTraces : []), traceEntry]),
+                      traceAt,
+                      messageId
+                    );
+                  emitAgentChatEvent('message_updated', {
+                    roomId,
+                    messageId,
+                    status: curRow.status,
+                    at: traceAt,
+                  });
+                }
+              } catch {
+                // Non-fatal interim trace persistence
+              }
+            };
+
+            const isMsgCancelled = () => {
+              if (controller.signal.aborted) return true;
+              const fresh = db.db
+                .prepare('SELECT status FROM agent_chat_messages WHERE id = ?')
+                .get(messageId);
+              return !fresh || TERMINAL_STATUSES.has(fresh.status) || fresh.status === 'cancelling';
+            };
+
+            const pullDbSteeringNotes = () => {
+              const freshRow = db.db
+                .prepare('SELECT status, meta_json FROM agent_chat_messages WHERE id = ?')
+                .get(messageId);
+              if (
+                !freshRow ||
+                TERMINAL_STATUSES.has(freshRow.status) ||
+                freshRow.status === 'cancelling'
+              ) {
+                return [];
+              }
+              const freshMeta = parseJsonSafe(freshRow.meta_json, {});
+              const latestGuided = Array.isArray(freshMeta?.guided_notes)
+                ? freshMeta.guided_notes
+                : [];
+              if (latestGuided.length <= consumedGuidedCount) return [];
+              const newNotes = latestGuided.slice(consumedGuidedCount);
+              consumedGuidedCount = latestGuided.length;
+              return newNotes;
+            };
+
+            const applySteeringUiUpdate = (newNotes, { phase }) => {
+              const freshRow = db.db
+                .prepare('SELECT meta_json FROM agent_chat_messages WHERE id = ?')
+                .get(messageId);
+              const freshMeta = parseJsonSafe(freshRow?.meta_json, {});
+              const latestGuided = Array.isArray(freshMeta?.guided_notes)
+                ? freshMeta.guided_notes
+                : newNotes;
+              const steerAt = nowIso();
+              const nextSteering = {
+                active: true,
+                applied: false,
+                phase: 'incorporating',
+                count: latestGuided.length,
+                latestText: String(newNotes[newNotes.length - 1]?.text || '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .slice(0, 140),
+                latestUserMsgId: newNotes[newNotes.length - 1]?.userMsgId || '',
+                updatedAt: steerAt,
+              };
+              const updatedMeta = {
+                ...freshMeta,
+                steering: nextSteering,
+                liveStage: '正在吸收你的新引导并调整回答…',
+              };
+              db.db
+                .prepare('UPDATE agent_chat_messages SET meta_json = ?, updated_at = ? WHERE id = ?')
+                .run(JSON.stringify(updatedMeta), steerAt, messageId);
+              if (phase === 'after_response') {
+                gwDeltaEmitter.reset();
+                emitAgentChatEvent('message_delta', {
+                  roomId,
+                  messageId,
+                  content: '',
+                  thinkingText: '',
+                  resetStream: true,
+                  steering: nextSteering,
+                  at: steerAt,
+                });
+              }
+              emitAgentChatEvent('message_updated', {
+                roomId,
+                messageId,
+                status: 'running',
+                steering: nextSteering,
+                at: steerAt,
+              });
+            };
+
+            const loopOut = await runAgentLoop({
+              roomId,
+              messageId,
+              runtimeName: 'builtin_loop',
+              model: cand.model,
+              messages: llmMessages,
+              tools: gatewayTools,
+              signal: controller.signal,
+              maxRounds: MAX_TOTAL_ROUNDS,
+              maxSteeringFollowups: MAX_STEERING_FOLLOWUPS,
+              approvalGate: defaultApprovalGate,
+              checkCancelled: isMsgCancelled,
+              pullSteering: pullDbSteeringNotes,
+              onTrace: persistInterimTrace,
+              onSteeringApplied: applySteeringUiUpdate,
+              onApprovalPending: async (info) => {
+                const tsApr = nowIso();
+                const cur = db.db
+                  .prepare('SELECT meta_json FROM agent_chat_messages WHERE id = ?')
+                  .get(messageId);
+                const prevMeta = parseJsonSafe(cur?.meta_json, {});
+                const approvalPayload = {
+                  state: 'pending',
+                  scope: 'once',
+                  scopes: ['once', 'session', 'all'],
+                  roleId: role?.id || 'chief',
+                  toolName: info.toolName,
+                  summary: info.summary,
+                  desc: info.summary,
+                  risk: info.risk || 'high_risk',
+                  harnessGate: true,
+                };
+                db.db
+                  .prepare(
+                    'UPDATE agent_chat_messages SET status = ?, approval_json = ?, meta_json = ?, updated_at = ? WHERE id = ?'
+                  )
+                  .run(
+                    'approval_required',
+                    JSON.stringify(approvalPayload),
+                    JSON.stringify({ ...prevMeta, approval: approvalPayload }),
+                    tsApr,
+                    messageId
+                  );
+                emitAgentChatEvent('message_updated', {
+                  roomId,
+                  messageId,
+                  status: 'approval_required',
+                  approval: approvalPayload,
+                  at: tsApr,
+                });
+                emitAgentChatEvent('rooms_changed', { roomId, action: 'approval_required', at: tsApr });
+              },
+              onApprovalResolved: async (decisionRes) => {
+                const tsRes = nowIso();
+                const cur = db.db
+                  .prepare('SELECT meta_json, approval_json FROM agent_chat_messages WHERE id = ?')
+                  .get(messageId);
+                const prevMeta = parseJsonSafe(cur?.meta_json, {});
+                const prevApr = parseJsonSafe(cur?.approval_json, {});
+                const nextApr = {
+                  ...prevApr,
+                  state: decisionRes.decision === 'approve' ? 'approved' : 'denied',
+                  scope: decisionRes.scope || 'once',
+                  decidedBy: decisionRes.decidedBy || 'admin',
+                  decidedAt: decisionRes.decidedAt || tsRes,
+                  note: decisionRes.note || '',
+                };
+                db.db
+                  .prepare(
+                    'UPDATE agent_chat_messages SET status = ?, approval_json = ?, meta_json = ?, updated_at = ? WHERE id = ?'
+                  )
+                  .run(
+                    'running',
+                    JSON.stringify(nextApr),
+                    JSON.stringify({ ...prevMeta, approval: nextApr }),
+                    tsRes,
+                    messageId
+                  );
+                emitAgentChatEvent('message_updated', {
+                  roomId,
+                  messageId,
+                  status: 'running',
+                  approval: nextApr,
+                  at: tsRes,
+                });
+              },
+              modelCall: async ({ round, messages: curMsgs, tools: roundTools, passTools, markTextChunk }) => {
+                receivedTextChunk = false;
+                const activeSentinels = [];
+                if (canSelfEscalate && round === 0) activeSentinels.push(MODEL_ESCALATE_OPEN_TAG);
+                if (dshHandoffEnabled) activeSentinels.push(SEMANTIC_DSH_HANDOFF_SENTINEL);
+                const prefixFilter =
+                  activeSentinels.length > 0
+                    ? createEscalationPrefixFilter({
+                        sentinels: activeSentinels,
+                        onContent: (fullContent) => {
+                          receivedTextChunk = true;
+                          markTextChunk();
+                          gwDeltaEmitter.push({ content: fullContent });
+                        },
+                        onReasoning: (fullReasoning) => {
+                          gwDeltaEmitter.push({ thinkingText: fullReasoning });
+                        },
+                      })
+                    : null;
+
+                const stepRes = await dsh.chatCompletionViaGateway({
                   model: cand.model,
-                  messages: roundMessages,
+                  messages: curMsgs,
                   temperature: 0.4,
                   reasoningEffort: cand.effort,
                   maxTokens: tier === 'deep' ? 6144 : 3072,
-                  ...(passToolsThisRound
-                    ? { tools: gatewayTools, toolChoice: 'auto' }
+                  ...(passTools && roundTools.length > 0
+                    ? { tools: roundTools, toolChoice: 'auto' }
                     : {}),
                   firstTokenTimeoutMs: reqFirstTokenTimeoutMs,
                   timeoutMs: reqTimeoutMs,
@@ -27807,6 +28236,7 @@ function scheduleModelGatewayExecution(
                     }
                     if (typeof partialContent === 'string' && partialContent.length > 0) {
                       receivedTextChunk = true;
+                      markTextChunk();
                       if (activeModelHandoff && activeModelHandoff.stage === 'transferring') {
                         activeModelHandoff.stage = 'completed';
                         activeModelHandoff.completedAt = nowIso();
@@ -27818,76 +28248,55 @@ function scheduleModelGatewayExecution(
                     });
                   },
                 });
-              } catch (roundErr) {
-                if (controller.signal.aborted) return;
-                const roundStatus = Number(roundErr?.statusCode || roundErr?.status || 0);
-                if (
-                  passToolsThisRound &&
-                  !retriedWithoutTools &&
-                  !receivedTextChunk &&
-                  roundStatus === 400
-                ) {
-                  attemptUseTools = false;
-                  retriedWithoutTools = true;
-                  toolRound -= 1;
-                  continue;
+                if (prefixFilter) {
+                  prefixFilter.flush();
                 }
-                throw roundErr;
-              }
-
-              if (prefixFilter) {
-                prefixFilter.flush();
-              }
-              cumulativeLatencyMs += Number(stepRes?.latencyMs || 0);
-              cumulativeUsage = mergeGatewayUsageTotals(
-                cumulativeUsage,
-                stepRes?.usage,
-                stepRes?.model || cand.model
-              );
-
-              const toolCalls = Array.isArray(stepRes?.toolCalls)
-                ? stepRes.toolCalls.filter((tc) => tc && (tc.function?.name || tc.name))
-                : [];
-              if (passToolsThisRound && toolCalls.length > 0) {
-                roundMessages.push({
-                  role: 'assistant',
-                  content: typeof stepRes.content === 'string' ? stepRes.content : '',
-                  tool_calls: toolCalls,
-                });
-
-                for (const tc of toolCalls) {
-                  if (controller.signal.aborted) return;
-                  const fnName = String(tc?.function?.name || tc?.name || '').trim();
-                  const rawArgs = tc?.function?.arguments;
-                  let parsedArgs = {};
-                  if (typeof rawArgs === 'string' && rawArgs.trim()) {
-                    try {
-                      const p = JSON.parse(rawArgs);
-                      if (p && typeof p === 'object') parsedArgs = p;
-                    } catch {
-                      parsedArgs = {};
-                    }
-                  } else if (rawArgs && typeof rawArgs === 'object') {
-                    parsedArgs = rawArgs;
-                  }
-
-                  const traceAt = nowIso();
-                  let toolRes;
-                  let traceEntry;
-                  if (isSkillToolName(fnName)) {
-                    const toolStartedAt = Date.now();
-                    toolRes = skillToolsEnabled
-                      ? executeSkillTool(fnName, parsedArgs, {
-                          db,
-                          roleId: role?.id || '',
-                        })
-                      : {
-                          ok: false,
-                          error: `权限不足：当前上下文未启用技能工具 (${fnName})。`,
-                        };
-                    const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
-                    const toolLabel = getSkillToolLabel(fnName);
-                    traceEntry = {
+                return stepRes;
+              },
+              toolExecutor: async ({ toolName: fnName, args: parsedArgs }) => {
+                const traceAt = nowIso();
+                if (isDshDelegateToolName(fnName)) {
+                  const toolStartedAt = Date.now();
+                  const toolRes =
+                    roomPermissionMode === 'sandbox'
+                      ? { ok: false, error: '当前会话处于沙箱只读模式，禁止委派远程宿主机执行器。' }
+                      : await executeDshDelegateTool(parsedArgs, {
+                          dsh,
+                          defaultRole: role?.id || 'developer',
+                          signal: controller.signal,
+                        });
+                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                  return {
+                    result: toolRes,
+                    trace: {
+                      id: generateId('tr'),
+                      tool: fnName,
+                      name: 'DSH 重型委派',
+                      status: toolRes?.ok ? 'ok' : 'error',
+                      elapsedMs,
+                      output: toolRes?.ok
+                        ? `${toolRes.summary || 'DSH 委派完成'}（${elapsedMs}ms）`
+                        : `DSH 委派失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                      at: traceAt,
+                    },
+                  };
+                }
+                if (isSkillToolName(fnName)) {
+                  const toolStartedAt = Date.now();
+                  const toolRes = skillToolsEnabled
+                    ? executeSkillTool(fnName, parsedArgs, {
+                        db,
+                        roleId: role?.id || '',
+                      })
+                    : {
+                        ok: false,
+                        error: `权限不足：当前上下文未启用技能工具 (${fnName})。`,
+                      };
+                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                  const toolLabel = getSkillToolLabel(fnName);
+                  return {
+                    result: toolRes,
+                    trace: {
                       id: generateId('tr'),
                       tool: fnName,
                       name: toolLabel,
@@ -27897,22 +28306,26 @@ function scheduleModelGatewayExecution(
                         ? `${toolLabel}：${String(toolRes.summary || '加载完成')}（${elapsedMs}ms）`
                         : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
                       at: traceAt,
-                    };
-                  } else if (isHubReadToolName(fnName)) {
-                    const toolStartedAt = Date.now();
-                    toolRes = hubReadToolsEnabled
-                      ? await executeHubReadTool(fnName, parsedArgs, {
-                          db,
-                          copilotCtx,
-                          roleId: role?.id || 'chief',
-                        })
-                      : {
-                          ok: false,
-                          error: `权限不足：当前上下文未启用 Kuro Hub 只读工具 (${fnName})。`,
-                        };
-                    const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
-                    const toolLabel = getHubReadToolLabel(fnName);
-                    traceEntry = {
+                    },
+                  };
+                }
+                if (isHubReadToolName(fnName)) {
+                  const toolStartedAt = Date.now();
+                  const toolRes = hubReadToolsEnabled
+                    ? await executeHubReadTool(fnName, parsedArgs, {
+                        db,
+                        copilotCtx,
+                        roleId: role?.id || 'chief',
+                      })
+                    : {
+                        ok: false,
+                        error: `权限不足：当前上下文未启用 Kuro Hub 只读工具 (${fnName})。`,
+                      };
+                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                  const toolLabel = getHubReadToolLabel(fnName);
+                  return {
+                    result: toolRes,
+                    trace: {
                       id: generateId('tr'),
                       tool: fnName,
                       name: toolLabel,
@@ -27922,222 +28335,45 @@ function scheduleModelGatewayExecution(
                         ? `${toolLabel}：${String(toolRes.summary || '查询完成')}（${elapsedMs}ms）`
                         : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
                       at: traceAt,
-                    };
-                  } else {
-                    toolRes =
-                      roomPermissionMode === 'sandbox' && !SANDBOX_READONLY_SESSION_TOOLS.has(fnName)
-                        ? {
-                            ok: false,
-                            error: '当前会话处于沙箱只读模式，仅允许调用 session_list / session_read 只读工具。',
-                          }
-                        : await executeSessionTool({
-                            db,
-                            dsh,
-                            callerRoom: room,
-                            callerRole: role,
-                            toolName: fnName,
-                            args: parsedArgs,
-                            emitEvent: emitAgentChatEvent,
-                            dispatchMessage: (p) =>
-                              dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
-                            stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
-                          });
-                    traceEntry = {
-                      id: generateId('tr'),
-                      tool: fnName || 'session_tool',
-                      name: fnName || 'session_tool',
-                      status: toolRes?.ok ? 'ok' : 'error',
-                      output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
-                      at: traceAt,
-                    };
-                  }
-                  sessionToolTraces.push(traceEntry);
-
-                  try {
-                    const curRow = db.db
-                      .prepare('SELECT status, traces_json FROM agent_chat_messages WHERE id = ?')
-                      .get(messageId);
-                    if (
-                      curRow &&
-                      !TERMINAL_STATUSES.has(curRow.status) &&
-                      curRow.status !== 'cancelling'
-                    ) {
-                      const prevTraces = parseJsonSafe(curRow.traces_json, []);
-                      db.db
-                        .prepare(
-                          'UPDATE agent_chat_messages SET traces_json = ?, updated_at = ? WHERE id = ?'
-                        )
-                        .run(
-                          JSON.stringify([...(Array.isArray(prevTraces) ? prevTraces : []), traceEntry]),
-                          traceAt,
-                          messageId
-                        );
-                      emitAgentChatEvent('message_updated', {
-                        roomId,
-                        messageId,
-                        status: curRow.status,
-                        at: traceAt,
+                    },
+                  };
+                }
+                const toolRes =
+                  roomPermissionMode === 'sandbox' && !SANDBOX_READONLY_SESSION_TOOLS.has(fnName)
+                    ? {
+                        ok: false,
+                        error: '当前会话处于沙箱只读模式，仅允许调用 session_list / session_read 只读工具。',
+                      }
+                    : await executeSessionTool({
+                        db,
+                        dsh,
+                        callerRoom: room,
+                        callerRole: role,
+                        toolName: fnName,
+                        args: parsedArgs,
+                        emitEvent: emitAgentChatEvent,
+                        dispatchMessage: (p) =>
+                          dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
+                        stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
                       });
-                    }
-                  } catch {
-                    // Non-fatal interim trace persistence
-                  }
-
-                  roundMessages.push({
-                    role: 'tool',
-                    tool_call_id: String(tc?.id || generateId('tc')),
-                    name: fnName,
-                    content: JSON.stringify(toolRes),
-                  });
-                }
-
-                // Check for mid-flight steering notes that arrived during tool execution
-                const freshToolRow = db.db
-                  .prepare('SELECT status, meta_json FROM agent_chat_messages WHERE id = ?')
-                  .get(messageId);
-                if (
-                  !freshToolRow ||
-                  TERMINAL_STATUSES.has(freshToolRow.status) ||
-                  freshToolRow.status === 'cancelling'
-                ) {
-                  return;
-                }
-                const freshToolMeta = parseJsonSafe(freshToolRow.meta_json, {});
-                const latestToolGuided = Array.isArray(freshToolMeta?.guided_notes)
-                  ? freshToolMeta.guided_notes
-                  : [];
-                if (latestToolGuided.length > consumedGuidedCount) {
-                  const newNotes = latestToolGuided.slice(consumedGuidedCount);
-                  consumedGuidedCount = latestToolGuided.length;
-                  const steerAt = nowIso();
-                  const nextSteering = {
-                    active: true,
-                    applied: false,
-                    phase: 'incorporating',
-                    count: latestToolGuided.length,
-                    latestText: String(newNotes[newNotes.length - 1]?.text || '')
-                      .replace(/\s+/g, ' ')
-                      .trim()
-                      .slice(0, 140),
-                    latestUserMsgId: newNotes[newNotes.length - 1]?.userMsgId || '',
-                    updatedAt: steerAt,
-                  };
-                  const updatedToolMeta = {
-                    ...freshToolMeta,
-                    steering: nextSteering,
-                    liveStage: '正在吸收你的新引导并调整回答…',
-                  };
-                  db.db
-                    .prepare('UPDATE agent_chat_messages SET meta_json = ?, updated_at = ? WHERE id = ?')
-                    .run(JSON.stringify(updatedToolMeta), steerAt, messageId);
-                  emitAgentChatEvent('message_updated', {
-                    roomId,
-                    messageId,
-                    status: 'running',
-                    steering: nextSteering,
-                    at: steerAt,
-                  });
-                  roundMessages.push({
-                    role: 'user',
-                    content: `[用户在你执行工具期间追加了以下新引导，请结合上述工具结果一并吸收并统一给出完整最终答复（同时覆盖原问题与最新引导，简洁自然，不要机械复述）]\n${newNotes
-                      .map((n, i) => `${i + 1}. ${n.text}`)
-                      .join('\n')}`,
-                  });
-                }
-
-                receivedTextChunk = false;
-                continue;
-              }
-
-              // Check for mid-flight steering notes that arrived during this streaming round
-              const freshRow = db.db
-                .prepare('SELECT status, meta_json FROM agent_chat_messages WHERE id = ?')
-                .get(messageId);
-              if (
-                !freshRow ||
-                TERMINAL_STATUSES.has(freshRow.status) ||
-                freshRow.status === 'cancelling'
-              ) {
-                return;
-              }
-              const freshMeta = parseJsonSafe(freshRow.meta_json, {});
-              const latestGuided = Array.isArray(freshMeta?.guided_notes)
-                ? freshMeta.guided_notes
-                : [];
-              if (
-                latestGuided.length > consumedGuidedCount &&
-                steeringFollowupCount < MAX_STEERING_FOLLOWUPS &&
-                toolRound + 1 < MAX_TOTAL_ROUNDS
-              ) {
-                const newNotes = latestGuided.slice(consumedGuidedCount);
-                consumedGuidedCount = latestGuided.length;
-                steeringFollowupCount += 1;
-                const steerAt = nowIso();
-                const nextSteering = {
-                  active: true,
-                  applied: false,
-                  phase: 'incorporating',
-                  count: latestGuided.length,
-                  latestText: String(newNotes[newNotes.length - 1]?.text || '')
-                    .replace(/\s+/g, ' ')
-                    .trim()
-                    .slice(0, 140),
-                  latestUserMsgId: newNotes[newNotes.length - 1]?.userMsgId || '',
-                  updatedAt: steerAt,
-                };
-                const updatedFreshMeta = {
-                  ...freshMeta,
-                  steering: nextSteering,
-                  liveStage: '正在吸收你的新引导并调整回答…',
-                };
-                db.db
-                  .prepare('UPDATE agent_chat_messages SET meta_json = ?, updated_at = ? WHERE id = ?')
-                  .run(JSON.stringify(updatedFreshMeta), steerAt, messageId);
-                gwDeltaEmitter.reset();
-                emitAgentChatEvent('message_delta', {
-                  roomId,
-                  messageId,
-                  content: '',
-                  thinkingText: '',
-                  resetStream: true,
-                  steering: nextSteering,
-                  at: steerAt,
-                });
-                emitAgentChatEvent('message_updated', {
-                  roomId,
-                  messageId,
-                  status: 'running',
-                  steering: nextSteering,
-                  at: steerAt,
-                });
-                roundMessages.push(
-                  {
-                    role: 'assistant',
-                    content: String(stepRes?.content || '').trim() || '（前序初步思考）',
+                return {
+                  result: toolRes,
+                  trace: {
+                    id: generateId('tr'),
+                    tool: fnName || 'session_tool',
+                    name: fnName || 'session_tool',
+                    status: toolRes?.ok ? 'ok' : 'error',
+                    output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
+                    at: traceAt,
                   },
-                  {
-                    role: 'user',
-                    content: `[用户在你思考/作答期间追加了以下新引导，请直接吸收并统一给出完整最终答复（同时覆盖原问题与最新引导，简洁自然，不要机械复述）]\n${newNotes
-                      .map((n, i) => `${i + 1}. ${n.text}`)
-                      .join('\n')}`,
-                  }
-                );
-                receivedTextChunk = false;
-                continue;
-              }
+                };
+              },
+            });
 
-              roundGwRes = {
-                ...stepRes,
-                latencyMs: cumulativeLatencyMs || Number(stepRes?.latencyMs || 0),
-                usage: cumulativeUsage || stepRes?.usage || null,
-              };
-              break;
+            if (loopOut.aborted) {
+              return;
             }
-
-            if (!roundGwRes) {
-              throw new Error('模型工具调用循环未产出最终回复');
-            }
-            gwRes = roundGwRes;
+            gwRes = loopOut.result;
             defaultCircuitBreaker.recordSuccess(cand.model);
             break;
           } catch (attemptErr) {
@@ -33631,6 +33867,108 @@ export async function handleAgentChatRoutes(ctx) {
     return true;
   }
 
+  // 7a3. POST /api/agent-chat/rooms/:id/ai-rename (AI-generate concise channel/room name)
+  const roomAiRenameMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/ai-rename$/);
+  if (roomAiRenameMatch && method === 'POST') {
+    if (!user) {
+      return sendError(res, 401, 'Authentication required');
+    }
+    if (user.role && String(user.role).toLowerCase() !== 'admin') {
+      return sendError(res, 403, '需要管理员权限');
+    }
+    const roomId = safeDecodeURIComponent(roomAiRenameMatch[1]).trim();
+    const existing = getRoomById(db, roomId);
+    if (!existing) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+
+    const userRows = db.db
+      .prepare(
+        "SELECT content FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'user' AND TRIM(content) != '' ORDER BY created_at ASC, rowid ASC LIMIT 5"
+      )
+      .all(roomId);
+    const parts = [];
+    for (const u of userRows) {
+      const txt = String(u?.content || '').replace(/\s+/g, ' ').trim();
+      if (txt) parts.push(txt);
+    }
+    const cleanDesc = String(existing.description || '')
+      .replace(/^由主助理自动创建的协同频道[:：]\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleanDesc && !parts.some((p) => p.includes(cleanDesc))) {
+      parts.unshift(cleanDesc);
+    }
+    const contextText = (parts.join('\n') || existing.name || '').slice(0, 600).trim();
+
+    let specialistNames = [];
+    try {
+      const allRoles = await dsh.fetchRoles({ includeRemote: false });
+      const roleNameMap = new Map(
+        (Array.isArray(allRoles) ? allRoles : BUILTIN_DSH_ROLES).map((r) => [r.id, r.name || r.id])
+      );
+      specialistNames = (Array.isArray(existing.memberRoleIds) ? existing.memberRoleIds : [])
+        .filter((id) => id && id !== 'chief')
+        .map((id) => roleNameMap.get(id) || id);
+    } catch {
+      specialistNames = [];
+    }
+
+    const effectiveModelGw = modelGateway || dsh?.modelGateway || null;
+    const gatewayAvailable = Boolean(
+      (effectiveModelGw &&
+        typeof effectiveModelGw.isReady === 'function' &&
+        effectiveModelGw.isReady() &&
+        typeof effectiveModelGw.chatCompletion === 'function') ||
+        (typeof dsh?.chatCompletionViaGateway === 'function' &&
+          (typeof dsh?.isModelGatewayChatReady === 'function'
+            ? Boolean(dsh.isModelGatewayChatReady())
+            : true))
+    );
+
+    let nextName = '';
+    let source = 'fallback';
+    if (gatewayAvailable) {
+      const aiName = await generateAiChannelName({
+        content: contextText,
+        specialistNames,
+        dsh,
+        modelGateway: effectiveModelGw,
+        timeoutMs: 6000,
+      });
+      if (aiName) {
+        nextName = aiName;
+        source = 'ai';
+      }
+    }
+    if (!nextName) {
+      nextName = deriveSpawnedChannelName(contextText) || existing.name;
+      source = 'fallback';
+    }
+
+    const ts = nowIso();
+    applySpawnedChannelRename(db, {
+      channelId: roomId,
+      parentRoomId: existing.parentRoomId || '',
+      assistantMsgId: existing.spawnedByMsgId || '',
+      expectedOldName: '',
+      nextName,
+      ts,
+    });
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'ai_rename_room',
+      target: roomId,
+      detail: `Renamed room "${existing.name}" -> "${nextName}" (source=${source})`,
+    });
+
+    const updated = getRoomById(db, roomId);
+    sendJson(res, 200, { ok: true, name: nextName, source, room: updated });
+    return true;
+  }
+
   // 7b. POST /api/agent-chat/rooms/:id/read (mark room read)
   const roomReadMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/read$/);
   if (roomReadMatch && method === 'POST') {
@@ -35118,8 +35456,14 @@ export async function handleAgentChatRoutes(ctx) {
       }
 
       // Step 1b: Unified Lightweight LLM Semantic Dispatch (once per incoming user turn)
+      const effectiveModelGwForSpawn = modelGateway || dsh?.modelGateway || null;
       const liveReadyForSpawn = dsh.isLiveReady();
-      const gatewayAvailableForDispatch = Boolean(dsh.isModelGatewayChatReady?.());
+      const gatewayAvailableForDispatch = Boolean(
+        dsh.isModelGatewayChatReady?.() ||
+          (effectiveModelGwForSpawn &&
+            typeof effectiveModelGwForSpawn.isReady === 'function' &&
+            effectiveModelGwForSpawn.isReady())
+      );
       const gatewayReadyForSpawn = !liveReadyForSpawn && gatewayAvailableForDispatch;
       const demoModeFlag = Boolean(ctx?.config?.demoMode);
       const configuredExecModeForSpawn = getEffectiveExecutionMode(db, dsh);
@@ -35227,6 +35571,7 @@ export async function handleAgentChatRoutes(ctx) {
                 liveReady: liveReadyForSpawn,
                 gatewayAvailable: gatewayAvailableForDispatch,
                 dsh,
+                modelGateway: effectiveModelGwForSpawn,
                 llmCaller: semanticLlmCaller,
                 disabledIds: getDisabledModelIds(db),
                 circuitBreaker: defaultCircuitBreaker,
@@ -35379,7 +35724,55 @@ export async function handleAgentChatRoutes(ctx) {
 
         if (spawnPlan.shouldSpawn) {
           const newChannelId = generateId('room');
-          const channelName = spawnPlan.channelName;
+          const fallbackName = spawnPlan.channelName || deriveSpawnedChannelName(content, pageContext);
+          const specialistNames = spawnPlan.specialistRoles.map((r) => r.name);
+          let channelName = sanitizeAiChannelName(semanticDecision?.channelTitle);
+          let pendingAiNamePromise = null;
+          if (!channelName) {
+            const aiNamingAvailable =
+              !demoModeFlag &&
+              Boolean(
+                (effectiveModelGwForSpawn &&
+                  typeof effectiveModelGwForSpawn.isReady === 'function' &&
+                  effectiveModelGwForSpawn.isReady() &&
+                  typeof effectiveModelGwForSpawn.chatCompletion === 'function') ||
+                  (typeof dsh?.chatCompletionViaGateway === 'function' &&
+                    Boolean(dsh?.isModelGatewayChatReady?.()))
+              );
+            if (aiNamingAvailable) {
+              const aiNamePromise = generateAiChannelName({
+                content,
+                pageContext,
+                specialistNames,
+                dsh,
+                modelGateway: effectiveModelGwForSpawn,
+                preloadedModels,
+                timeoutMs: 4500,
+              });
+              aiNamePromise.catch(() => {});
+              let inlineBudgetTimer = null;
+              const inlineBudgetSentinel = Symbol('ai_channel_name_budget');
+              try {
+                const raced = await Promise.race([
+                  aiNamePromise,
+                  new Promise((resolve) => {
+                    inlineBudgetTimer = setTimeout(() => resolve(inlineBudgetSentinel), 1600);
+                    if (typeof inlineBudgetTimer.unref === 'function') inlineBudgetTimer.unref();
+                  }),
+                ]);
+                if (raced === inlineBudgetSentinel) {
+                  channelName = fallbackName;
+                  pendingAiNamePromise = aiNamePromise;
+                } else {
+                  channelName = sanitizeAiChannelName(raced) || fallbackName;
+                }
+              } finally {
+                if (inlineBudgetTimer) clearTimeout(inlineBudgetTimer);
+              }
+            } else {
+              channelName = fallbackName;
+            }
+          }
           const userMsgId = generateId('msg');
           const assistantMsgId = generateId('msg');
           const userTs = nowIso(nowMs);
@@ -35392,7 +35785,6 @@ export async function handleAgentChatRoutes(ctx) {
             avatar: 'chief',
             defaultModel: DEFAULT_ACP_MODEL,
           };
-          const specialistNames = spawnPlan.specialistRoles.map((r) => r.name);
 
           // 1) Create new #channel row (origin = 'assistant_spawn', parent_room_id = room.id, team_mode = 0)
           db.db
@@ -35710,6 +36102,25 @@ export async function handleAgentChatRoutes(ctx) {
           });
           emitAgentChatEvent('room_updated', { roomId: newChannelId, action: 'created', at: channelInitTs });
           emitAgentChatEvent('rooms_changed', { roomId: newChannelId, action: 'created', at: channelInitTs });
+
+          if (pendingAiNamePromise) {
+            const capturedFallbackName = fallbackName;
+            pendingAiNamePromise
+              .then((aiName) => {
+                const cleanedAiName = sanitizeAiChannelName(aiName);
+                if (cleanedAiName && cleanedAiName !== capturedFallbackName) {
+                  applySpawnedChannelRename(db, {
+                    channelId: newChannelId,
+                    parentRoomId: roomId,
+                    assistantMsgId,
+                    expectedOldName: capturedFallbackName,
+                    nextName: cleanedAiName,
+                    ts: nowIso(),
+                  });
+                }
+              })
+              .catch(() => {});
+          }
 
           sendJson(res, 201, {
             ok: true,
@@ -37072,7 +37483,21 @@ export async function handleAgentChatRoutes(ctx) {
       note,
     };
 
-    if (msg.dshTaskId && dsh.isLiveReady()) {
+    if (defaultApprovalGate.hasPending(msgId)) {
+      defaultApprovalGate.resolve(msgId, {
+        decision,
+        scope,
+        note,
+        decidedBy: actor,
+      });
+      nextStatus = 'running';
+      nextTraces.push({
+        id: generateId('tr'),
+        tool: 'approval_decision',
+        output: `已提交内置 Agent Harness 单工具审批决策：${decision === 'approve' ? '通过' : '拒绝'}（scope=${scope}）`,
+        at: ts,
+      });
+    } else if (msg.dshTaskId && dsh.isLiveReady()) {
       const digest = String(body.digest || msg.approval?.digest || '');
       const resp = await dsh.decideTask(msg.dshTaskId, { decision, digest, scope });
       nextStatus = String(resp?.status || nextStatus);
@@ -37243,6 +37668,14 @@ export async function handleAgentChatRoutes(ctx) {
     cancelDemoTimer(msgId);
     if (msg.meta?.acpRunId) {
       await acpPool.cancelRun(msg.meta.acpRunId, 1500).catch(() => {});
+    }
+    if (defaultApprovalGate.hasPending(msgId)) {
+      defaultApprovalGate.resolve(msgId, {
+        decision: 'deny',
+        scope: 'once',
+        note: '任务已由用户取消',
+        decidedBy: actor,
+      });
     }
     if (msg.dshTaskId && dsh.isLiveReady()) {
       const resp = await dsh.cancelTask(msg.dshTaskId);

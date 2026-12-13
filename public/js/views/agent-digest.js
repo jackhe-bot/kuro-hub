@@ -1594,9 +1594,11 @@ export function renderStructuredDigestCardHtml(rawText, opts = {}) {
       }</button>`
     : '';
 
+  const chevronDownHtml = '<span class="ac-chevron-icon" aria-hidden="true"></span>';
+
   const footHtml = `<div class="ac-digest-foot"><button type="button" class="ac-digest-btn" data-toggle-digest-raw="${escFn(msgId)}" aria-expanded="${
     isRawExpanded ? 'true' : 'false'
-  }">查看完整原文（${escFn(charLabel)}）⌄</button>${inspectBtnHtml}</div>`;
+  }"><span>查看完整原文（${escFn(charLabel)}）</span>${chevronDownHtml}</button>${inspectBtnHtml}</div>`;
 
   return `<div class="ac-digest-card" data-digest-msg-id="${escFn(msgId)}">${heroHtml}${chipsHtml}${sectionsHtml}${actionHtml}${footHtml}</div>`;
 }

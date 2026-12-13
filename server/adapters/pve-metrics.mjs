@@ -3,6 +3,45 @@ import { normalizeGuestFilesystem } from './pve-filesystem-normalize.mjs';
 const finiteBytes = (value) => value !== null && value !== undefined && value !== '' && Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
 const pct = (used, total) => total > 0 ? Math.round(Math.min(100, Math.max(0, used / total * 100)) * 10) / 10 : null;
 
+function normalizePveApiQgaFilesystem(sample, now = Date.now()) {
+  if (!sample || sample.sourceType !== 'pve-qga-fsinfo') return null;
+  const age = now - Date.parse(sample.checkedAt);
+  if (!Number.isFinite(age) || Math.abs(age) > 120000 || !Array.isArray(sample.filesystems) || sample.filesystems.length === 0 || sample.filesystems.length > 64) {
+    return null;
+  }
+  const clean = [];
+  for (const row of sample.filesystems) {
+    if (!row || !['totalBytes', 'usedBytes', 'freeBytes', 'availableBytes'].every((key) => typeof row[key] === 'number' && Number.isSafeInteger(row[key]) && row[key] >= 0)) {
+      return null;
+    }
+    if (row.totalBytes <= 0 || row.usedBytes + row.freeBytes !== row.totalBytes || row.availableBytes > row.freeBytes) {
+      return null;
+    }
+    if (!['source', 'mountpoint', 'fsType', 'device'].every((key) => typeof row[key] === 'string' && row[key].length <= 512)) {
+      return null;
+    }
+    clean.push({
+      source: row.source,
+      mountpoint: row.mountpoint,
+      fsType: row.fsType,
+      device: row.device,
+      totalBytes: row.totalBytes,
+      usedBytes: row.usedBytes,
+      freeBytes: row.freeBytes,
+      availableBytes: row.availableBytes,
+    });
+  }
+  const root = clean.find((row) => row.mountpoint === '/' && row.device === sample.rootFilesystem?.device);
+  if (!root) return null;
+  return {
+    ...root,
+    sourceType: 'qga-fsinfo',
+    checkedAt: sample.checkedAt,
+    reservedBytes: root.freeBytes - root.availableBytes,
+    filesystems: clean,
+  };
+}
+
 export function applyGuestTelemetry(vm, sample = null, now = Date.now()) {
   const running = vm.status === 'running';
   const fresh = sample && Number.isFinite(Date.parse(sample.checkedAt)) && Math.abs(now - Date.parse(sample.checkedAt)) <= 120000;
@@ -20,7 +59,8 @@ export function applyGuestTelemetry(vm, sample = null, now = Date.now()) {
   const mapped = finiteBytes(d?.mappedBytes);
   const allocated = finiteBytes(d?.allocatedBytes) || finiteBytes(vm.maxdisk) || 0;
   const lxcDisk = vm.type === 'lxc' && running && finiteBytes(vm.disk) !== null && vm.maxdisk > 0;
-  const guestFilesystem = running ? normalizeGuestFilesystem(fresh ? sample.filesystem : null, now) : null;
+  const rawFs = fresh ? sample.filesystem : null;
+  const guestFilesystem = running ? (normalizeGuestFilesystem(rawFs, now) || normalizePveApiQgaFilesystem(rawFs, now)) : null;
   const allocation = fresh ? sample.allocation : null;
   const maximum = Number(vm.maxmem || 0);
   const current = finiteBytes(allocation?.currentBytes);

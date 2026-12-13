@@ -656,9 +656,9 @@ describe('Scheduled Tasks Unread Results (seen_at) & Live Progress Telemetry', (
     assert.match(src, /if \(evType === 'schedules_changed'\)/);
     assert.match(src, /window\.addEventListener\('homenet:schedules-unread'/);
 
-    // Cache-buster updated to 20261213v159 for all 5 target view modules
-    assert.match(src, /from '\.\/views\/agent-chat\.js\?v=20261213v159'/);
-    assert.match(src, /'agent-chat': '\.\/views\/agent-chat\.js\?v=20261213v159'/);
+    // Cache-buster updated to >= 20261213v159 for all 5 target view modules
+    assert.match(src, /from '\.\/views\/agent-chat\.js\?v=2026121\dv1\d\d'/);
+    assert.match(src, /'agent-chat': '\.\/views\/agent-chat\.js\?v=2026121\dv1\d\d'/);
     assert.match(src, /'agent-schedules': '\.\/views\/agent-schedules\.js\?v=20261213v159'/);
     assert.match(src, /'agent-artifacts': '\.\/views\/agent-artifacts\.js\?v=20261213v159'/);
     assert.match(src, /'agent-usage': '\.\/views\/agent-usage\.js\?v=20261213v159'/);

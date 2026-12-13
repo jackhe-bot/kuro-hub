@@ -49,7 +49,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261213v159';
+} from './views/agent-chat.js?v=20261214v161';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261212v135';
 
 AI_SPACE_VIEWS.add('agent-vault');
@@ -471,8 +471,8 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_MODULE_SPECS = {
-  home: './views/home.js?v=20261208v106',
-  'agent-chat': './views/agent-chat.js?v=20261213v159',
+  home: './views/home.js?v=20261214v161',
+  'agent-chat': './views/agent-chat.js?v=20261214v161',
   'agent-inbox': './views/inbox.js?v=20261208v106',
   'agent-schedules': './views/agent-schedules.js?v=20261213v159',
   'agent-artifacts': './views/agent-artifacts.js?v=20261213v159',
@@ -3944,6 +3944,7 @@ function bindAssistantChipEvents(chipsBar) {
         adInputText = promptText;
         if (inputEl) {
           inputEl.value = promptText;
+          syncAdInputHeight(inputEl);
           inputEl.focus();
           inputEl.setSelectionRange(promptText.length, promptText.length);
         }
@@ -3963,6 +3964,15 @@ function bindAssistantChipEvents(chipsBar) {
   });
 }
 
+function syncAdInputHeight(el = document.getElementById('adInput')) {
+  if (!el || el.tagName !== 'TEXTAREA') return;
+  el.style.height = 'auto';
+  const minH = 36;
+  const maxH = 112;
+  const nextH = Math.min(Math.max(el.scrollHeight || minH, minH), maxH);
+  el.style.height = `${nextH}px`;
+}
+
 async function sendAssistantMessage({ overrideText = '' } = {}) {
   const inputEl = document.getElementById('adInput');
   const rawText = String(overrideText || (inputEl ? inputEl.value : adInputText)).trim();
@@ -3978,7 +3988,10 @@ async function sendAssistantMessage({ overrideText = '' } = {}) {
   adSending = true;
   if (!overrideText) {
     adInputText = '';
-    if (inputEl) inputEl.value = '';
+    if (inputEl) {
+      inputEl.value = '';
+      syncAdInputHeight(inputEl);
+    }
     adPendingAttachments = [];
     renderDrawerAttachBar();
   }
@@ -4045,7 +4058,10 @@ async function sendAssistantMessage({ overrideText = '' } = {}) {
     adMessages = adMessages.filter((m) => m !== tempUserMsg && m !== tempAgentMsg);
     if (!overrideText) {
       adInputText = rawText;
-      if (inputEl) inputEl.value = rawText;
+      if (inputEl) {
+        inputEl.value = rawText;
+        syncAdInputHeight(inputEl);
+      }
       if (attachmentsToSend.length) {
         adPendingAttachments = [...attachmentsToSend];
         renderDrawerAttachBar();
@@ -4059,7 +4075,7 @@ async function sendAssistantMessage({ overrideText = '' } = {}) {
     const nextBtn = document.getElementById('adBtnSend');
     if (nextBtn) {
       nextBtn.disabled = false;
-      nextBtn.textContent = '发送';
+      nextBtn.innerHTML = `<span>发送</span>${SEND_ICO_SVG}`;
     }
     syncAssistantTriggerButton();
   }
@@ -4067,6 +4083,7 @@ async function sendAssistantMessage({ overrideText = '' } = {}) {
 
 function closeAssistantDrawer() {
   adOpen = false;
+  adImeComposing = false;
   adEditingSpawnCardKey = '';
   stopAssistantPolling();
   if (adRefreshDebounceTimer) {
@@ -4099,6 +4116,7 @@ function openAssistantDrawer() {
   }
 
   adOpen = true;
+  adImeComposing = false;
   store.set({ copilotOpen: true });
   applyOptimisticRoomsPatch(
     (list) =>
@@ -4118,7 +4136,11 @@ function openAssistantDrawer() {
     if (adOpen) scheduleAssistantPoll();
   });
   requestAnimationFrame(() => {
-    document.getElementById('adInput')?.focus();
+    const inputEl = document.getElementById('adInput');
+    if (inputEl) {
+      syncAdInputHeight(inputEl);
+      inputEl.focus();
+    }
   });
 }
 
@@ -5005,7 +5027,8 @@ function buildShellHtml(state) {
               <textarea
                 id="adInput"
                 class="qa-input ad-input ad-textarea"
-                rows="2"
+                rows="1"
+                data-no-feishu-md
                 placeholder="问小黑，可粘贴截图或拖拽文件…"
               >${esc(adInputText)}</textarea>
               <button type="button" class="ac-btn primary sm ac-send-btn" id="adBtnSend"><span>发送</span>${SEND_ICO_SVG}</button>
@@ -5609,6 +5632,14 @@ function mountShell(state) {
   const chipsBar = document.getElementById('adChipsBar');
   if (chipsBar) bindAssistantChipEvents(chipsBar);
 
+  const initialAdInput = document.getElementById('adInput');
+  if (initialAdInput?._feishuEditor?.destroy) {
+    initialAdInput._feishuEditor.destroy();
+  }
+  if (initialAdInput) {
+    syncAdInputHeight(initialAdInput);
+  }
+
   if (adDrawer) {
     adDrawer.addEventListener('compositionstart', () => {
       adImeComposing = true;
@@ -5616,35 +5647,60 @@ function mountShell(state) {
     adDrawer.addEventListener('compositionend', () => {
       adImeComposing = false;
     });
+    adDrawer.addEventListener('compositioncancel', () => {
+      adImeComposing = false;
+    });
+    adDrawer.addEventListener('focusout', (e) => {
+      if (e.target?.id === 'adInput') {
+        adImeComposing = false;
+      }
+    });
+    adDrawer.addEventListener('input', (e) => {
+      if (e.target?.id !== 'adInput') return;
+      adInputText = e.target.value;
+      syncAdInputHeight(e.target);
+    });
+    adDrawer.addEventListener('paste', (e) => {
+      if (e.target?.id !== 'adInput') return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgFiles = items
+        .filter((it) => it.kind === 'file' && String(it.type || '').startsWith('image/'))
+        .map((it) => it.getAsFile())
+        .filter(Boolean);
+      if (imgFiles.length) {
+        e.preventDefault();
+        uploadDrawerFiles(imgFiles);
+      }
+    });
+    adDrawer.addEventListener('keydown', (e) => {
+      if (e.target?.id !== 'adInput') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAssistantDrawer();
+        return;
+      }
+      const isEnterKey = e.key === 'Enter' || e.code === 'NumpadEnter' || (e.keyCode === 13 && !e.isComposing);
+      if (!isEnterKey) return;
+      if (e.ctrlKey || e.metaKey) {
+        // Ctrl/Cmd+Enter force-sends even if an IME left adImeComposing stale
+        adImeComposing = false;
+        e.preventDefault();
+        sendAssistantMessage();
+        return;
+      }
+      if (!e.shiftKey && !e.altKey) {
+        if (e.isComposing || e.keyCode === 229 || adImeComposing) return;
+        e.preventDefault();
+        sendAssistantMessage();
+      }
+    });
+    adDrawer.addEventListener('click', (e) => {
+      const sendBtn = e.target?.closest?.('#adBtnSend');
+      if (sendBtn && !sendBtn.disabled) {
+        sendAssistantMessage();
+      }
+    });
   }
-
-  const adInput = document.getElementById('adInput');
-  adInput?.addEventListener('input', (e) => {
-    adInputText = e.target.value;
-  });
-  adInput?.addEventListener('paste', (e) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgFiles = items
-      .filter((it) => it.kind === 'file' && String(it.type || '').startsWith('image/'))
-      .map((it) => it.getAsFile())
-      .filter(Boolean);
-    if (imgFiles.length) {
-      e.preventDefault();
-      uploadDrawerFiles(imgFiles);
-    }
-  });
-  adInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeAssistantDrawer();
-    } else if (e.key === 'Enter' && !e.shiftKey) {
-      if (e.isComposing || e.keyCode === 229 || adImeComposing) return;
-      e.preventDefault();
-      sendAssistantMessage();
-    }
-  });
-
-  document.getElementById('adBtnSend')?.addEventListener('click', () => sendAssistantMessage());
 
   document.getElementById('btnTopbarTheme')?.addEventListener('click', () => {
     const next = toggleTheme();

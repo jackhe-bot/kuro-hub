@@ -1,6 +1,7 @@
 import { probeNodeTcp } from './adapters/vps-providers.mjs';
 import { isIgnorableAccessLogAnomaly } from './access-log-classification.mjs';
 import { ensureScheduleSchema, tickLocalSchedules } from './agent-schedules.mjs';
+import { createUnifiedScheduler } from '../core/server/unified-scheduler.mjs';
 
 const CERT_AUTO_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
 const ANOMALY_INGEST_INTERVAL_MS = 5 * 60 * 1000;
@@ -16,7 +17,7 @@ export class HubScheduler {
     this.pve = deps.pve || null;
     this.dsh = deps.dsh || null;
     this.dispatchRoomHook = typeof deps.dispatchRoomHook === 'function' ? deps.dispatchRoomHook : null;
-    this._timers = [];
+    this._scheduler = deps.scheduler || createUnifiedScheduler();
     this._lastIngestAt = 0;
     this._inflightIngest = null;
   }
@@ -28,6 +29,9 @@ export class HubScheduler {
   start() {
     if (!this.config.enableScheduler) return;
 
+    // Ensure repeated start() calls cleanly reset previous interval registrations
+    this._scheduler.stopAll();
+
     // Startup housekeeping: prune expired standard logs & initial anomaly ingest
     try {
       this.db.pruneExpiredLogs();
@@ -37,41 +41,45 @@ export class HubScheduler {
     this.ingestExternalAnomalies({ hours: 720 }).catch(() => {});
 
     // 1. Every 60s: enforce subscription expiration, quota circuit break, monthly VPS traffic reset, session & log pruning
-    const maintenanceTimer = setInterval(() => {
-      try {
-        this.runMaintenanceTick();
-      } catch {
-        // never crash background loop
-      }
-    }, 60 * 1000);
-    maintenanceTimer.unref();
-    this._timers.push(maintenanceTimer);
+    this._scheduler.register({
+      id: 'hub:maintenance',
+      group: 'hub-scheduler',
+      intervalMs: 60 * 1000,
+      handler: () => this.runMaintenanceTick(),
+      unref: true,
+    });
 
     // 2. Periodic TCP probe for enabled VPS nodes (if probeIntervalMin > 0)
     const intervalMin = Number(this.db.getSettings().probeIntervalMin ?? this.config.probeIntervalMin);
     if (intervalMin > 0 && !this.config.demoMode) {
-      const probeTimer = setInterval(() => {
-        this.runProbeTick().catch(() => {});
-      }, intervalMin * 60 * 1000);
-      probeTimer.unref();
-      this._timers.push(probeTimer);
+      this._scheduler.register({
+        id: 'hub:vps-probe',
+        group: 'hub-scheduler',
+        intervalMs: intervalMin * 60 * 1000,
+        handler: () => this.runProbeTick(),
+        unref: true,
+      });
     }
 
     // 3. Every 6h: SSL certificate auto-renew guard patrol (active only when certAutoRenewEnabled === true)
     if (this.openlucky) {
-      const certRenewTimer = setInterval(() => {
-        this.runCertAutoRenewTick().catch(() => {});
-      }, CERT_AUTO_RENEW_INTERVAL_MS);
-      certRenewTimer.unref();
-      this._timers.push(certRenewTimer);
+      this._scheduler.register({
+        id: 'hub:cert-auto-renew',
+        group: 'hub-scheduler',
+        intervalMs: CERT_AUTO_RENEW_INTERVAL_MS,
+        handler: () => this.runCertAutoRenewTick(),
+        unref: true,
+      });
     }
 
     // 4. Every 5m: ingest WAF & OpenLucky external anomalies into security_events
-    const ingestTimer = setInterval(() => {
-      this.ingestExternalAnomalies({ hours: 24 }).catch(() => {});
-    }, ANOMALY_INGEST_INTERVAL_MS);
-    ingestTimer.unref();
-    this._timers.push(ingestTimer);
+    this._scheduler.register({
+      id: 'hub:anomaly-ingest',
+      group: 'hub-scheduler',
+      intervalMs: ANOMALY_INGEST_INTERVAL_MS,
+      handler: () => this.ingestExternalAnomalies({ hours: 24 }),
+      unref: true,
+    });
 
     // 5. Every 15s: tick local Agent Chatroom / DSH schedules
     try {
@@ -79,11 +87,13 @@ export class HubScheduler {
     } catch {
       // ignore startup schema check
     }
-    const agentScheduleTimer = setInterval(() => {
-      this.runAgentSchedulesTick().catch(() => {});
-    }, AGENT_SCHEDULE_TICK_INTERVAL_MS);
-    agentScheduleTimer.unref();
-    this._timers.push(agentScheduleTimer);
+    this._scheduler.register({
+      id: 'hub:agent-schedules',
+      group: 'hub-scheduler',
+      intervalMs: AGENT_SCHEDULE_TICK_INTERVAL_MS,
+      handler: () => this.runAgentSchedulesTick(),
+      unref: true,
+    });
   }
 
   async runAgentSchedulesTick(nowMs = Date.now()) {
@@ -96,10 +106,11 @@ export class HubScheduler {
   }
 
   stop() {
-    for (const timer of this._timers) {
-      clearInterval(timer);
-    }
-    this._timers = [];
+    this._scheduler.stopAll();
+  }
+
+  getSchedulerSnapshot() {
+    return this._scheduler.getSnapshot();
   }
 
   async ingestExternalAnomalies({ hours = 24, force = false } = {}) {

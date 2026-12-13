@@ -4391,8 +4391,8 @@ select.ac-input option {
 .ad-composer-box {
   display: flex;
   align-items: flex-end;
-  gap: 7px;
-  padding: 6px 8px 6px 10px;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
   border-radius: 14px;
   border: 1px solid var(--ios-outline-variant);
   background: var(--bg-input);
@@ -4405,38 +4405,97 @@ select.ac-input option {
   box-shadow: 0 0 0 3px var(--accent-dim);
 }
 
+[data-theme="dark"] .ad-composer-box {
+  background: var(--bg-input);
+  border-color: var(--ios-outline-variant);
+}
+
+[data-theme="dark"] .ad-composer-box:focus-within {
+  background: var(--bg-input-focus);
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--ios-outline-variant));
+}
+
 .qa-input,
 .ad-input,
 .ad-textarea,
-#adInput {
-  flex: 1;
+#adInput,
+.ad-composer-box textarea {
+  flex: 1 1 auto;
   min-width: 0;
+  width: 100%;
   min-height: 36px;
-  max-height: 98px;
-  padding: 3px 2px;
-  border-radius: 0;
+  max-height: 112px;
+  margin: 0;
+  padding: 4px 2px;
+  border-radius: 0 !important;
   border: 0 !important;
+  border-color: transparent !important;
   background: transparent !important;
+  background-color: transparent !important;
   color: var(--text-primary);
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.48;
   resize: none;
+  overflow-y: auto;
+  appearance: none;
+  -webkit-appearance: none;
   outline: none !important;
   box-shadow: none !important;
 }
 
+.qa-input::placeholder,
+.ad-input::placeholder,
+.ad-textarea::placeholder,
+#adInput::placeholder {
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.qa-input:hover,
+.qa-input:hover:not(:disabled):not(:focus),
 .qa-input:focus,
 .qa-input:focus-visible,
+.ad-input:hover,
+.ad-input:hover:not(:disabled):not(:focus),
 .ad-input:focus,
 .ad-input:focus-visible,
+.ad-textarea:hover,
+.ad-textarea:hover:not(:disabled):not(:focus),
 .ad-textarea:focus,
 .ad-textarea:focus-visible,
+#adInput:hover,
+#adInput:hover:not(:disabled):not(:focus),
 #adInput:focus,
-#adInput:focus-visible {
+#adInput:focus-visible,
+.ad-composer-box textarea:hover,
+.ad-composer-box textarea:hover:not(:disabled):not(:focus),
+.ad-composer-box textarea:focus,
+.ad-composer-box textarea:focus-visible,
+[data-theme="dark"] .ad-composer-box textarea,
+[data-theme="dark"] .ad-composer-box textarea:hover,
+[data-theme="dark"] .ad-composer-box textarea:focus,
+[data-theme="dark"] .ad-composer-box textarea:focus-visible,
+[data-theme="dark"] #adInput,
+[data-theme="dark"] #adInput:hover,
+[data-theme="dark"] #adInput:focus,
+[data-theme="dark"] #adInput:focus-visible {
   border: 0 !important;
+  border-color: transparent !important;
+  border-radius: 0 !important;
   outline: none !important;
   box-shadow: none !important;
   background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Defensive: never allow any nested wrapper border inside .ad-composer-box */
+.ad-composer-box .fmd-wrap,
+.ad-composer-box .fmd-wrap:hover,
+.ad-composer-box .fmd-wrap:focus-within {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
 }
 
 /* Inline @Mention & /Skill Labels inside Message Bubbles */
@@ -39364,7 +39423,8 @@ a.ac-digest-qbtn.is-primary:hover {
 .ac-digest-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 5px;
   height: 27px;
   padding: 0 11px;
   border-radius: 999px;
@@ -39377,6 +39437,22 @@ a.ac-digest-qbtn.is-primary:hover {
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.ac-chevron-icon {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 1px;
+  border-right: 1.65px solid currentColor;
+  border-bottom: 1.65px solid currentColor;
+  transform: translateY(-1.5px) rotate(45deg);
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+}
+
+.ac-chevron-icon.is-up {
+  transform: translateY(1.5px) rotate(-135deg);
 }
 
 .ac-digest-btn:hover {
