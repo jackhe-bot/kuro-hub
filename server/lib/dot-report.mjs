@@ -495,7 +495,7 @@ export function extractInfraGroupInfo(rawText = '', { hostHint = '', entityId = 
   }
 
   let cleanTitleBase = cleanDotTitle(stripped || withoutTagPrefix || rawSummary) || '基础设施异常';
-  // Never leave bare "openlucky · kuro.jackhe.cn" as a title
+  // Never leave bare "openlucky · kuro.lab.example.com" as a title
   if (/^[a-z0-9_-]+\s*[·•]\s*[a-z0-9.-]+$/i.test(cleanTitleBase)) {
     const detailTag = extractInfraDetailTag(`${rawSummary} ${errorType}`);
     cleanTitleBase = host ? `${host} ${detailTag}` : `基础设施${detailTag}`;

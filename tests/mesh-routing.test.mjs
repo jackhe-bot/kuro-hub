@@ -21,10 +21,10 @@ test('canonical IPv4/IPv6, boundary matching, invalid and default routes', () =>
   assert.throws(() => normalizeRules([{ cidr: '::/0', enabled: true, domains: [] }]));
 });
 test('rules validate domains and duplicates after network normalization', () => {
-  const rule = { cidr: '10.0.0.0/8', enabled: true, domains: ['*.Sailyond.com.'], label: '公司' };
-  assert.deepEqual(normalizeRules([rule])[0].domains, ['sailyond.com']);
+  const rule = { cidr: '10.0.0.0/8', enabled: true, domains: ['*.Corp.Example.Net.'], label: '公司' };
+  assert.deepEqual(normalizeRules([rule])[0].domains, ['corp.example.net']);
   assert.throws(() => normalizeRules([rule, { ...rule, cidr: '10.8.0.0/8' }]));
-  for (const domain of ['https://gitlab.sailyond.com', 'a.com/path', 'bad;curl.com', '1.1.1.1', '-bad.com']) assert.throws(() => normalizeRules([{ ...rule, domains: [domain] }]));
+  for (const domain of ['https://gitlab.corp.example.net', 'a.com/path', 'bad;curl.com', '1.1.1.1', '-bad.com']) assert.throws(() => normalizeRules([{ ...rule, domains: [domain] }]));
 });
 test('control-plane status distinguishes missing advertisement, approval and offline', () => {
   assert.equal(buildRuleState(node).rules[0].status, 'distributed');
@@ -37,26 +37,26 @@ test('prediction: company, public, longest-prefix, duplicate gateways, peer and 
   assert.equal(predictAddress('10.0.3.222', [node]).kind, 'mesh');
   assert.equal(predictAddress('1.1.1.1', [node]).kind, 'default');
   assert.equal(predictAddress('100.64.0.7', [node]).kind, 'peer');
-  const narrow = { ...node, id: '8', availableRoutes: ['10.8.0.0/16'], approvedRoutes: ['10.8.0.0/16'] };
-  assert.equal(predictAddress('10.8.0.52', [node, narrow]).matches[0].nodeId, '8');
-  assert.equal(predictAddress('10.8.0.52', [narrow, { ...narrow, id: '9' }]).matches.length, 2);
-  const pending = predictAddress('10.8.0.52', [{ ...node, availableRoutes: [] }]);
+  const narrow = { ...node, id: '8', availableRoutes: ['10.200.0.0/16'], approvedRoutes: ['10.200.0.0/16'] };
+  assert.equal(predictAddress('10.200.0.52', [node, narrow]).matches[0].nodeId, '8');
+  assert.equal(predictAddress('10.200.0.52', [narrow, { ...narrow, id: '9' }]).matches.length, 2);
+  const pending = predictAddress('10.200.0.52', [{ ...node, availableRoutes: [] }]);
   assert.equal(pending.kind, 'default'); assert.equal(pending.pending.length, 1);
 });
 test('DNS mixed A/AAAA answers are matched independently; failures are actionable', async () => {
-  const result = await previewTarget('gitlab.sailyond.com', [node], { resolve4: async () => ['10.8.0.52', '203.0.113.10'], resolve6: async () => ['2001:4860::8888'] });
+  const result = await previewTarget('gitlab.corp.example.net', [node], { resolve4: async () => ['10.200.0.52', '203.0.113.10'], resolve6: async () => ['2001:4860::8888'] });
   assert.deepEqual(result.answers.map((r) => r.kind), ['mesh', 'default', 'default']);
   await assert.rejects(previewTarget('invalid.example', [], { resolve4: async () => { throw Error(); }, resolve6: async () => { throw Error(); } }), /未返回/);
 });
 test('domain policies compile approved private subnets, reject conflicts/public routes and match suffix boundaries', () => {
-  const rule = { cidr: '10.0.0.0/8', domains: ['sailyond.com'], enabled: true };
-  assert.deepEqual(compileDomainPolicies([node], [{ nodeId: '7', rules: [rule] }]), { 'sailyond.com': ['1.1.1.1', '1.0.0.1'] });
+  const rule = { cidr: '10.0.0.0/8', domains: ['corp.example.net'], enabled: true };
+  assert.deepEqual(compileDomainPolicies([node], [{ nodeId: '7', rules: [rule] }]), { 'corp.example.net': ['1.1.1.1', '1.0.0.1'] });
   assert.deepEqual(compileDomainPolicies([{ ...node, approvedRoutes: [] }], [{ nodeId: '7', rules: [rule] }]), {});
   assert.throws(() => normalizeRules([{ ...rule, cidr: '8.8.8.8/32' }]), /私有网段/);
   assert.throws(() => normalizeRules([{ ...rule, nameservers: ['127.0.0.1'] }]), /DNS/);
   assert.throws(() => compileDomainPolicies([node, { ...node, id: '8' }], [{ nodeId: '7', rules: [rule] }, { nodeId: '8', rules: [{ ...rule, nameservers: ['10.8.0.53'] }] }]), /冲突/);
-  assert.equal(matchingDomain('gitlab.sailyond.com', { 'sailyond.com': [], 'gitlab.sailyond.com': [] }), 'gitlab.sailyond.com');
-  assert.equal(matchingDomain('evil-sailyond.com', { 'sailyond.com': [] }), null);
+  assert.equal(matchingDomain('gitlab.corp.example.net', { 'corp.example.net': [], 'gitlab.corp.example.net': [] }), 'gitlab.corp.example.net');
+  assert.equal(matchingDomain('evil-corp.example.net', { 'corp.example.net': [] }), null);
 });
 test('authenticated saves preserve exits, persist annotations, reject stale revisions and failed upstream writes', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-rules-'));
@@ -75,12 +75,12 @@ test('authenticated saves preserve exits, persist annotations, reject stale revi
     assert.equal((await fetch(base + endpoint)).status, 401);
     assert.equal((await fetch(base + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
     const before = await get();
-    const body = { revision: before.revision, dnsRevision: before.dns.revision, rules: before.rules.map((r) => ({ ...r, label: '公司', domains: ['sailyond.com'] })) };
+    const body = { revision: before.revision, dnsRevision: before.dns.revision, rules: before.rules.map((r) => ({ ...r, label: '公司', domains: ['corp.example.net'] })) };
     assert.equal((await save(body, { Origin: 'https://evil.example' })).status, 403);
     assert.equal((await save({ ...body, rules: [...body.rules, { cidr: '10.8.1.1/16', enabled: true, domains: [] }] })).status, 200);
     assert.deepEqual(app.headscale._demoNodes[0].approvedRoutes, ['0.0.0.0/0', '::/0', '10.0.0.0/8', '10.8.0.0/16']);
-    assert.equal((await get()).rules[0].domains[0], 'sailyond.com');
-    assert.deepEqual((await app.headscaleDns.status()).effective, { 'sailyond.com': ['1.1.1.1', '1.0.0.1'] });
+    assert.equal((await get()).rules[0].domains[0], 'corp.example.net');
+    assert.deepEqual((await app.headscaleDns.status()).effective, { 'corp.example.net': ['1.1.1.1', '1.0.0.1'] });
     assert.equal((await get()).rules[0].domainStatus, 'applied');
     assert.equal((await get()).rules.find((r) => r.cidr === '10.8.0.0/16').status, 'unadvertised');
     assert.equal((await save(body)).status, 409);
@@ -88,7 +88,7 @@ test('authenticated saves preserve exits, persist annotations, reject stale revi
     assert.equal((await legacy(['0.0.0.0/0', '::/0'])).status, 200);
     assert.deepEqual((await app.headscaleDns.status()).effective, {});
     assert.equal((await legacy(['0.0.0.0/0', '::/0', '10.0.0.0/8', '10.8.0.0/16'])).status, 200);
-    assert.deepEqual((await app.headscaleDns.status()).effective, { 'sailyond.com': ['1.1.1.1', '1.0.0.1'] });
+    assert.deepEqual((await app.headscaleDns.status()).effective, { 'corp.example.net': ['1.1.1.1', '1.0.0.1'] });
     const latest = await get();
     assert.equal((await save({ revision: latest.revision, dnsRevision: latest.dns.revision, rules: [{ cidr: '10.0.0.0/8', domains: [], enabled: false }] })).status, 200);
     assert.deepEqual(app.headscale._demoNodes[0].approvedRoutes, ['0.0.0.0/0', '::/0']);

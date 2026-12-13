@@ -4,13 +4,22 @@
  * Right Column: Compact Services Card (iOS segmented group filter) + Larger 6-card 3x2 PVE Live Grid
  */
 
-import { apiGet, apiPost } from '../api.js';
+import { apiDelete, apiGet, apiPost, apiPut } from '../api.js';
 import { esc, safeUrl, fmtBytes, fmtRelative, toast } from '../components.js';
 import { auditPresentation } from '../audit-format.js';
 import { createPollingLoop } from '../pve-refresh-loop.mjs';
 import { normalizeDomainHost } from '../hub-linkage.js';
 import { uploadPersonalImage } from '../personal-utils.js';
-import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261205v14';
+import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
+import {
+  ensureHomeBentoStyles,
+  HOME_BENTO_SLOTS,
+  SIZE_META,
+  renderTemplateCardHtml,
+  renderCardEditOverlayHtml,
+  openHomeLayoutEditor,
+  openPluginCardPicker,
+} from '../components/home-bento-widgets.js';
 
 const HOME_SVC_PAGE_SIZE = 6;
 const HOME_PVE_PAGE_SIZE = 6;
@@ -241,6 +250,8 @@ function extractHostLabel(href) {
 }
 
 export async function renderView(hostEl, ctx) {
+  ensureHomeBentoStyles();
+
   let destroyed = false;
   let overview = ctx.store.get().overview || null;
   let portal = null;
@@ -249,6 +260,354 @@ export async function renderView(hostEl, ctx) {
   let serviceStatuses = {};
   let statusLoaded = false;
   let notesTotal = 0;
+
+  // Plugin bootstrap & 4-slot Home Bento state
+  let pluginsBootstrap = ctx.getPluginsBootstrap?.() || ctx.store.get().pluginsBootstrap || null;
+  if (!pluginsBootstrap) {
+    pluginsBootstrap = await apiGet('/api/plugins/bootstrap').catch(() => null);
+  }
+  if (destroyed) return;
+
+  let homeLayout = normalizeLocalHomeLayout(pluginsBootstrap?.homeLayout || {});
+  let homeEditMode = false;
+  let layoutSaving = false;
+  let draggedWidgetId = '';
+  const dynamicWidgetData = new Map();
+  const dynamicWidgetErrors = new Map();
+  const nativeWidgetCleanups = new Map(); // widgetId -> cleanupFn
+
+  const VALID_SLOTS = new Set(HOME_BENTO_SLOTS.map((s) => s.id));
+  const BUILTIN_NATIVE_WIDGET_IDS = new Set([
+    'core-mascot-clock',
+    'core-health-kpi',
+    'core-alerts-activity',
+    'portal-quick-links',
+    'quick-notes',
+    'pve-live-grid',
+  ]);
+  const CORE_DUPLICATE_MANIFEST_WIDGET_IDS = new Set([
+    'portal-quick-links',
+    'quick-notes',
+    'pve-live-grid',
+  ]);
+
+  function normalizeLocalHomeLayout(raw = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const rawSlots = src.slots && typeof src.slots === 'object' ? src.slots : {};
+    return {
+      slots: {
+        'hero-kpi': Array.isArray(rawSlots['hero-kpi']) ? [...rawSlots['hero-kpi']] : [],
+        'main-left': Array.isArray(rawSlots['main-left']) ? [...rawSlots['main-left']] : [],
+        'main-right': Array.isArray(rawSlots['main-right']) ? [...rawSlots['main-right']] : [],
+        'full-bottom': Array.isArray(rawSlots['full-bottom']) ? [...rawSlots['full-bottom']] : [],
+      },
+      hiddenWidgets: Array.isArray(src.hiddenWidgets) ? [...src.hiddenWidgets] : [],
+      widgetSizes: src.widgetSizes && typeof src.widgetSizes === 'object' ? { ...src.widgetSizes } : {},
+      widgetProps: src.widgetProps && typeof src.widgetProps === 'object' ? { ...src.widgetProps } : {},
+    };
+  }
+
+  function isPluginEnabled(pluginId) {
+    if (!pluginsBootstrap || !Array.isArray(pluginsBootstrap.enabledPluginIds)) return true;
+    return pluginsBootstrap.enabledPluginIds.includes(pluginId);
+  }
+
+  function isWidgetHidden(widgetId) {
+    return homeLayout.hiddenWidgets.includes(widgetId);
+  }
+
+  function getWidgetSize(widgetId, fallback = 'md') {
+    const sz = homeLayout.widgetSizes?.[widgetId];
+    return ['sm', 'md', 'lg', 'full'].includes(sz) ? sz : fallback;
+  }
+
+  function getWidgetRowSpan(widgetId) {
+    const rs = Number(homeLayout.widgetProps?.[widgetId]?.rowSpan || 1);
+    return rs >= 2 ? 2 : 1;
+  }
+
+  function getCatalogWidgets() {
+    const list = [
+      {
+        id: 'core-mascot-clock',
+        title: '时钟与全网状态',
+        pluginId: 'core',
+        pluginName: '核心基础卡片',
+        isCore: true,
+        slot: 'main-left',
+        size: 'md',
+        allowedSizes: ['sm', 'md', 'lg'],
+        renderMode: 'native-core',
+        template: 'native-widget',
+      },
+      {
+        id: 'core-health-kpi',
+        title: '网络与安全健康',
+        pluginId: 'core',
+        pluginName: '核心基础卡片',
+        isCore: true,
+        slot: 'main-left',
+        size: 'md',
+        allowedSizes: ['sm', 'md', 'lg'],
+        renderMode: 'native-core',
+        template: 'native-widget',
+      },
+      {
+        id: 'core-alerts-activity',
+        title: '待处理与动态',
+        pluginId: 'core',
+        pluginName: '核心基础卡片',
+        isCore: true,
+        slot: 'main-left',
+        size: 'md',
+        allowedSizes: ['sm', 'md', 'lg'],
+        renderMode: 'native-core',
+        template: 'native-widget',
+      },
+    ];
+    if (isPluginEnabled('portal')) {
+      list.push({
+        id: 'portal-quick-links',
+        title: '常用服务入口',
+        pluginId: 'portal',
+        pluginName: '门户导航 Portal',
+        slot: 'main-right',
+        size: 'lg',
+        allowedSizes: ['md', 'lg', 'full'],
+        renderMode: 'native-core',
+        template: 'quick-links',
+      });
+    }
+    if (isPluginEnabled('personal-notes')) {
+      list.push({
+        id: 'quick-notes',
+        title: '快速随手记',
+        pluginId: 'personal-notes',
+        pluginName: '随手记',
+        slot: 'main-right',
+        size: 'md',
+        allowedSizes: ['sm', 'md', 'lg'],
+        renderMode: 'native-core',
+        template: 'native-widget',
+      });
+    }
+    if (isPluginEnabled('pve')) {
+      list.push({
+        id: 'pve-live-grid',
+        title: 'PVE 虚拟机与容器',
+        pluginId: 'pve',
+        pluginName: '虚拟机 PVE',
+        slot: 'full-bottom',
+        size: 'full',
+        allowedSizes: ['lg', 'full'],
+        renderMode: 'native-core',
+        template: 'native-widget',
+      });
+    }
+
+    const seen = new Set(list.map((w) => w.id));
+    const bootWidgets = Array.isArray(pluginsBootstrap?.homeWidgets) ? pluginsBootstrap.homeWidgets : [];
+    for (const w of bootWidgets) {
+      if (!w || !w.id || seen.has(w.id)) continue;
+      if (w.pluginId && !isPluginEnabled(w.pluginId)) continue;
+      seen.add(w.id);
+      list.push({
+        ...w,
+        pluginName: w.pluginName || w.pluginId || '扩展插件',
+        size: getWidgetSize(w.id, w.size || 'md'),
+      });
+    }
+    return list;
+  }
+
+  function getDynamicSlotWidgets() {
+    const bootWidgets = Array.isArray(pluginsBootstrap?.homeWidgets) ? pluginsBootstrap.homeWidgets : [];
+    const explicitlyPlaced = new Set(
+      Object.values(homeLayout.slots || {}).flatMap((arr) => (Array.isArray(arr) ? arr : []))
+    );
+    return bootWidgets.filter((w) => {
+      if (!w || !w.id) return false;
+      if (CORE_DUPLICATE_MANIFEST_WIDGET_IDS.has(w.id)) return false;
+      if (w.pluginId && !isPluginEnabled(w.pluginId)) return false;
+      if (isWidgetHidden(w.id)) return false;
+
+      // Custom native-widget with explicit JS entry (zero-core-edit guarantee!)
+      const customEntry = String(w.entry || w.render?.entry || w.module || '').trim();
+      if (w.renderMode === 'native-widget' && customEntry) {
+        return true;
+      }
+
+      // Declarative template-card widgets: render if dataSource / defaultProps exist or explicitly placed in layout
+      if (w.renderMode === 'template-card') {
+        const hasDataSource = Boolean(w.dataSource && Object.keys(w.dataSource).length > 0);
+        const hasDefaultProps = Boolean(w.defaultProps && Object.keys(w.defaultProps).length > 0);
+        return hasDataSource || hasDefaultProps || explicitlyPlaced.has(w.id);
+      }
+
+      return false;
+    });
+  }
+
+  function resolveWidgetSlot(widget) {
+    for (const slotMeta of HOME_BENTO_SLOTS) {
+      const ids = homeLayout.slots?.[slotMeta.id] || [];
+      if (ids.includes(widget.id)) return slotMeta.id;
+    }
+    return VALID_SLOTS.has(widget.slot) ? widget.slot : 'main-right';
+  }
+
+  function sortBySlotOrder(widgets, slotId) {
+    const orderIds = Array.isArray(homeLayout.slots?.[slotId]) ? homeLayout.slots[slotId] : [];
+    const rank = new Map(orderIds.map((id, idx) => [id, idx]));
+    return [...widgets].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id) : 10000 + Number(a.order || 100);
+      const rb = rank.has(b.id) ? rank.get(b.id) : 10000 + Number(b.order || 100);
+      return ra - rb;
+    });
+  }
+
+  function injectWidgetStyles(styles) {
+    if (!Array.isArray(styles) || typeof document === 'undefined') return;
+    for (const rawHref of styles) {
+      const href = safeUrl(String(rawHref || '').trim(), { allowRelative: true });
+      if (!href) continue;
+      const exists = Array.from(document.querySelectorAll('link[rel="stylesheet"][data-plugin-style]')).some(
+        (lnk) => lnk.getAttribute('data-plugin-style') === href || lnk.getAttribute('href') === href
+      );
+      if (exists) continue;
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = href;
+      link.setAttribute('data-plugin-style', href);
+      document.head.appendChild(link);
+    }
+  }
+
+  async function persistHomeLayout(nextLayout, { silent = false } = {}) {
+    layoutSaving = true;
+    try {
+      const res = await apiPut('/api/home-layout', { layout: nextLayout });
+      if (destroyed) return;
+      homeLayout = normalizeLocalHomeLayout(res?.layout || nextLayout);
+      if (pluginsBootstrap) {
+        pluginsBootstrap = { ...pluginsBootstrap, homeLayout };
+      }
+      if (!silent) toast('首页布局已保存', 'ok');
+    } catch (err) {
+      toast(err?.message || '保存首页布局失败', 'danger');
+      throw err;
+    } finally {
+      layoutSaving = false;
+    }
+  }
+
+  async function resetHomeLayoutAll() {
+    layoutSaving = true;
+    try {
+      const res = await apiDelete('/api/home-layout');
+      if (destroyed) return;
+      homeLayout = normalizeLocalHomeLayout(res?.layout || {});
+      if (pluginsBootstrap) {
+        pluginsBootstrap = { ...pluginsBootstrap, homeLayout };
+      }
+      toast('已恢复默认首页布局', 'ok');
+      render();
+    } catch (err) {
+      toast(err?.message || '恢复默认布局失败', 'danger');
+      throw err;
+    } finally {
+      layoutSaving = false;
+    }
+  }
+
+  function syncDraftLayoutSlotsWithAllWidgets() {
+    const allWidgets = getCatalogWidgets();
+    const placed = new Set();
+    const nextSlots = {
+      'hero-kpi': [],
+      'main-left': [],
+      'main-right': [],
+      'full-bottom': [],
+    };
+    for (const s of HOME_BENTO_SLOTS) {
+      for (const wid of homeLayout.slots[s.id] || []) {
+        if (allWidgets.some((w) => w.id === wid) && !placed.has(wid)) {
+          nextSlots[s.id].push(wid);
+          placed.add(wid);
+        }
+      }
+    }
+    for (const w of allWidgets) {
+      if (!placed.has(w.id)) {
+        const targetSlot = VALID_SLOTS.has(w.slot) ? w.slot : 'main-right';
+        nextSlots[targetSlot].push(w.id);
+        placed.add(w.id);
+      }
+    }
+    homeLayout.slots = nextSlots;
+  }
+
+  async function moveWidgetToSlot(wid, targetSlot, beforeWidgetId = '') {
+    if (!wid || !VALID_SLOTS.has(targetSlot)) return;
+    syncDraftLayoutSlotsWithAllWidgets();
+    for (const s of HOME_BENTO_SLOTS) {
+      homeLayout.slots[s.id] = homeLayout.slots[s.id].filter((id) => id !== wid);
+    }
+    const targetArr = homeLayout.slots[targetSlot];
+    if (beforeWidgetId && beforeWidgetId !== wid) {
+      const idx = targetArr.indexOf(beforeWidgetId);
+      if (idx >= 0) targetArr.splice(idx, 0, wid);
+      else targetArr.push(wid);
+    } else {
+      targetArr.push(wid);
+    }
+    render();
+    await persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+  }
+
+  async function updateWidgetSizeAndSpan(wid, { size, rowSpan } = {}) {
+    if (!wid) return;
+    if (size && ['sm', 'md', 'lg', 'full'].includes(size)) {
+      homeLayout.widgetSizes[wid] = size;
+      homeLayout.widgetProps[wid] = {
+        ...(homeLayout.widgetProps[wid] || {}),
+        colSpan: SIZE_META[size]?.colSpan || 4,
+      };
+    }
+    if (rowSpan !== undefined) {
+      homeLayout.widgetProps[wid] = {
+        ...(homeLayout.widgetProps[wid] || {}),
+        rowSpan: Number(rowSpan) >= 2 ? 2 : 1,
+      };
+    }
+    render();
+    await persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+  }
+
+  async function hideSingleWidget(wid) {
+    if (!wid) return;
+    if (!homeLayout.hiddenWidgets.includes(wid)) {
+      homeLayout.hiddenWidgets = [...homeLayout.hiddenWidgets, wid];
+    }
+    render();
+    await persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+    toast('已从首页隐藏该卡片（可在「选择展示卡片」随时恢复）', 'info');
+  }
+
+  async function fetchDynamicWidgetData(widget) {
+    if (!widget || !widget.pluginId || !widget.id) return;
+    try {
+      const res = await apiGet(
+        `/api/plugins/${encodeURIComponent(widget.pluginId)}/widget/${encodeURIComponent(widget.id)}/data`
+      );
+      if (destroyed) return;
+      dynamicWidgetData.set(widget.id, res?.data ?? {});
+      dynamicWidgetErrors.delete(widget.id);
+    } catch (err) {
+      if (destroyed) return;
+      dynamicWidgetErrors.set(widget.id, err?.message || '数据加载失败');
+    }
+  }
 
   let activeGroupId = 'all';
   let svcPage = 1;
@@ -437,7 +796,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   async function loadHomePortalStatuses() {
-    if (destroyed) return;
+    if (destroyed || !isPluginEnabled('portal')) return;
     try {
       const res = await apiGet('/api/portal/status');
       if (destroyed) return;
@@ -452,37 +811,52 @@ export async function renderView(hostEl, ctx) {
   }
 
   async function loadAll() {
+    const portalOn = isPluginEnabled('portal');
+    const pveOn = isPluginEnabled('pve');
+    const notesOn = isPluginEnabled('personal-notes');
+    const gwOn = isPluginEnabled('gateway') || portalOn;
+
     const [ovRes, portalRes, pveRes, gwRes, notesRes] = await Promise.allSettled([
       ctx.refreshOverview(),
-      apiGet('/api/portal'),
-      apiGet('/api/pve/overview'),
-      apiGet('/api/gateway/routes'),
-      apiGet('/api/personal/notes?status=active&limit=1'),
+      portalOn ? apiGet('/api/portal') : Promise.resolve(null),
+      pveOn ? apiGet('/api/pve/overview') : Promise.resolve(null),
+      gwOn ? apiGet('/api/gateway/routes') : Promise.resolve(null),
+      notesOn ? apiGet('/api/personal/notes?status=active&limit=1') : Promise.resolve(null),
     ]);
     if (destroyed) return;
     if (ovRes.status === 'fulfilled' && ovRes.value) overview = ovRes.value;
-    if (portalRes.status === 'fulfilled' && portalRes.value) {
+    if (portalOn && portalRes.status === 'fulfilled' && portalRes.value) {
       portal = portalRes.value;
       ctx.store.set({ portalSummary: { total: portal.services?.length || 0 } });
     }
-    if (pveRes.status === 'fulfilled' && pveRes.value) {
+    if (pveOn && pveRes.status === 'fulfilled' && pveRes.value) {
       pveData = pveRes.value;
       const summary = pveData.summary || null;
       if (summary) ctx.store.set({ pveSummary: summary });
     }
     gwByDomain = new Map();
-    if (gwRes.status === 'fulfilled' && Array.isArray(gwRes.value?.routes)) {
+    if (gwOn && gwRes.status === 'fulfilled' && Array.isArray(gwRes.value?.routes)) {
       for (const rt of gwRes.value.routes) {
         const host = normalizeDomainHost(rt?.domain);
         if (host) gwByDomain.set(host, rt);
       }
     }
-    if (notesRes.status === 'fulfilled' && notesRes.value) {
+    if (notesOn && notesRes.status === 'fulfilled' && notesRes.value) {
       notesTotal = Number(notesRes.value.total || 0);
       ctx.store.set({ personalNotesSummary: { total: notesTotal } });
     }
+
+    // Fetch data for enabled declarative template-card widgets in parallel (per-card error isolated)
+    const dynWidgets = getDynamicSlotWidgets().filter((w) => w.renderMode === 'template-card');
+    if (dynWidgets.length) {
+      await Promise.allSettled(dynWidgets.map((w) => fetchDynamicWidgetData(w)));
+      if (destroyed) return;
+    }
+
     render();
-    loadHomePortalStatuses();
+    if (portalOn) {
+      loadHomePortalStatuses();
+    }
   }
 
   function getAllVms() {
@@ -521,76 +895,185 @@ export async function renderView(hostEl, ctx) {
   function ensureShell() {
     if (shellMounted || destroyed) return;
     hostEl.innerHTML = `
-      <div class="home-page-stack">
-      <div class="home-bento">
-        <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards -->
-        <div class="home-col-left" id="homeColLeft"></div>
+      <div class="home-page-stack" id="homePageStack">
+        <div class="home-header-bar" id="homeHeaderBar">
+          <div class="home-header-meta" id="homeHeaderMeta"></div>
+          <div class="home-header-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btnHomeOpenPlugins" title="前往插件配置中心">插件中心</button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnHomeToggleEdit">编辑首页</button>
+          </div>
+        </div>
 
-        <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + Larger 6-Card PVE Monitor -->
-        <div class="home-col-right">
-          <div class="home-top-row">
-            <!-- Top Card Left: Pinned Services Grid (Fixed Height + Clean Pagination) -->
-            <section class="bento-card home-svc-card" id="homeSvcCard"></section>
+        <div class="home-edit-banner" id="homeEditBanner" style="display:none;">
+          <div class="home-edit-banner-info">
+            <span>✦ 首页布局编辑模式：拖动卡片调整槽位与顺序，拖动右下角手柄或点选尺寸芯片缩放大小</span>
+          </div>
+          <div class="home-edit-banner-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btnHomeCardPicker">选择展示卡片</button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnHomeModalLayout">槽位清单编排</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnHomeResetLayout">恢复默认</button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnHomeExitEdit">完成编辑</button>
+          </div>
+        </div>
 
-            <!-- Top Card Right: 快速随手记（默认全幅罗小黑隐私封面，Hover / 聚焦 / 有草稿丝滑切换录入层） -->
-            <section
-              id="homeNotesCard"
-              class="bento-card home-notes-card is-cover-mode${isQuickDraftActive() ? ' is-draft-active' : ''}"
-              aria-label="快速随手记"
-            >
-              <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
-              <div class="home-notes-cover">
-                <img
-                  src="/assets/bg-xiaohei-notes.jpg?v=20261205v9"
-                  alt="快速随手记"
-                  class="home-notes-cover-img"
-                  loading="eager"
-                />
-                <div class="home-notes-cover-bar">
-                  <div class="home-notes-cover-left">
-                    <span class="pulse-dot ok"></span>
-                    <span class="home-notes-cover-title">快速随手记</span>
-                    <span class="home-notes-cover-cnt mono" id="homeNotesCoverCnt">${notesTotal}</span>
-                  </div>
-                  <div class="home-notes-cover-right">
-                    <span class="home-notes-cover-hint">悬停记录</span>
-                    <button type="button" class="home-notes-cover-all" data-home-nav="notes">全部 ↗</button>
-                  </div>
-                </div>
-              </div>
+        <!-- Slot 1: hero-kpi -->
+        <div class="home-bento-slot home-slot-hero-kpi" id="homeSlotHeroKpi" data-home-slot="hero-kpi" data-slot-empty-label="顶部 KPI 栏 (hero-kpi) · 拖入卡片至此"></div>
 
-              <!-- Composer Layer: Smoothly revealed on hover / focus-within / draft-active -->
-              <div class="home-notes-composer-layer">
-                <div class="home-notes-comp-head">
-                  <div class="home-notes-head-left">
-                    <span class="pulse-dot ok"></span>
-                    <h2 class="home-card-title">随手记一笔</h2>
-                  </div>
-                  <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
-                </div>
-
-                <form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
-                  <div class="home-note-rich-host" id="homeNoteRichHost"></div>
-                  <div class="home-notes-compact-foot">
-                    <button type="button" class="btn btn-tonal btn-sm" id="btnHomeQuickPickImg">
-                      ${HOME_SVG_IMAGE}<span>图片</span>
-                    </button>
-                    <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote">
-                      发布
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </section>
+        <div class="home-bento" id="homeMainBento">
+          <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards + main-left plugin slot -->
+          <div class="home-col-left">
+            <div id="homeColLeft" style="display:flex;flex-direction:column;gap:12px;"></div>
+            <!-- Slot 2: main-left -->
+            <div class="home-bento-slot home-slot-main-left" id="homeSlotMainLeft" data-home-slot="main-left" data-slot-empty-label="主栏左侧 (main-left) · 拖入卡片至此"></div>
           </div>
 
-          <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
-          <section class="bento-card home-pve-card" id="homePveCard"></section>
+          <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + main-right plugin slot + Larger 6-Card PVE Monitor -->
+          <div class="home-col-right" id="homeColRight">
+            <div class="home-top-row" id="homeTopRow">
+              <!-- Top Card Left: Pinned Services Grid (Fixed Height + Clean Pagination) -->
+              <section class="bento-card home-svc-card home-canvas-card" id="homeSvcCard" data-canvas-wid="portal-quick-links"></section>
+
+              <!-- Top Card Right: 快速随手记（默认全幅罗小黑隐私封面，Hover / 聚焦 / 有草稿丝滑切换录入层） -->
+              <section
+                id="homeNotesCard"
+                class="bento-card home-notes-card home-canvas-card is-cover-mode${isQuickDraftActive() ? ' is-draft-active' : ''}"
+                data-canvas-wid="quick-notes"
+                aria-label="快速随手记"
+              >
+                <div class="home-notes-edit-slot" id="homeNotesEditSlot"></div>
+                <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
+                <div class="home-notes-cover">
+                  <img
+                    src="/assets/bg-xiaohei-notes.jpg?v=20261205v9"
+                    alt="快速随手记"
+                    class="home-notes-cover-img"
+                    loading="eager"
+                  />
+                  <div class="home-notes-cover-bar">
+                    <div class="home-notes-cover-left">
+                      <span class="pulse-dot ok"></span>
+                      <span class="home-notes-cover-title">快速随手记</span>
+                      <span class="home-notes-cover-cnt mono" id="homeNotesCoverCnt">${notesTotal}</span>
+                    </div>
+                    <div class="home-notes-cover-right">
+                      <span class="home-notes-cover-hint">悬停记录</span>
+                      <button type="button" class="home-notes-cover-all" data-home-nav="notes">全部 ↗</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Composer Layer: Smoothly revealed on hover / focus-within / draft-active -->
+                <div class="home-notes-composer-layer">
+                  <div class="home-notes-comp-head">
+                    <div class="home-notes-head-left">
+                      <span class="pulse-dot ok"></span>
+                      <h2 class="home-card-title">随手记一笔</h2>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
+                  </div>
+
+                  <form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
+                    <div class="home-note-rich-host" id="homeNoteRichHost"></div>
+                    <div class="home-notes-compact-foot">
+                      <button type="button" class="btn btn-tonal btn-sm" id="btnHomeQuickPickImg">
+                        ${HOME_SVG_IMAGE}<span>图片</span>
+                      </button>
+                      <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote">
+                        发布
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </section>
+            </div>
+
+            <!-- Slot 3: main-right -->
+            <div class="home-bento-slot home-slot-main-right" id="homeSlotMainRight" data-home-slot="main-right" data-slot-empty-label="主栏右侧 (main-right) · 拖入卡片至此"></div>
+
+            <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
+            <section class="bento-card home-pve-card home-canvas-card" id="homePveCard" data-canvas-wid="pve-live-grid"></section>
+          </div>
         </div>
-      </div>
+
+        <!-- Slot 4: full-bottom -->
+        <div class="home-bento-slot home-slot-full-bottom" id="homeSlotFullBottom" data-home-slot="full-bottom" data-slot-empty-label="底部全宽区 (full-bottom) · 拖入卡片至此"></div>
       </div>
     `;
     shellMounted = true;
+
+    // Bind header & edit mode toolbar controls
+    hostEl.querySelector('#btnHomeOpenPlugins')?.addEventListener('click', () => {
+      ctx.openSettings?.({ tab: 'plugins' });
+    });
+    hostEl.querySelector('#btnHomeToggleEdit')?.addEventListener('click', () => {
+      homeEditMode = !homeEditMode;
+      render();
+    });
+    hostEl.querySelector('#btnHomeExitEdit')?.addEventListener('click', () => {
+      homeEditMode = false;
+      render();
+    });
+    hostEl.querySelector('#btnHomeCardPicker')?.addEventListener('click', () => {
+      openPluginCardPicker({
+        widgets: getCatalogWidgets(),
+        hiddenWidgets: homeLayout.hiddenWidgets,
+        toast,
+        onToggleWidget: async (_wid, _visible, nextHidden) => {
+          homeLayout.hiddenWidgets = nextHidden;
+          render();
+          await persistHomeLayout(homeLayout, { silent: true });
+        },
+        onBatchApply: async (nextHidden) => {
+          homeLayout.hiddenWidgets = nextHidden;
+          render();
+          await persistHomeLayout(homeLayout, { silent: true });
+        },
+      });
+    });
+    hostEl.querySelector('#btnHomeModalLayout')?.addEventListener('click', () => {
+      openHomeLayoutEditor({
+        widgets: getCatalogWidgets(),
+        layout: homeLayout,
+        toast,
+        onSave: async (nextLayout) => {
+          await persistHomeLayout(nextLayout, { silent: true });
+          render();
+        },
+        onReset: async () => {
+          await resetHomeLayoutAll();
+        },
+      });
+    });
+    hostEl.querySelector('#btnHomeResetLayout')?.addEventListener('click', () => {
+      resetHomeLayoutAll();
+    });
+
+    // Bind drag-and-drop drop targets on the 4 slot containers
+    hostEl.querySelectorAll('[data-home-slot]').forEach((slotEl) => {
+      slotEl.addEventListener('dragover', (e) => {
+        if (!homeEditMode || !draggedWidgetId) return;
+        e.preventDefault();
+        slotEl.classList.add('is-drag-over');
+      });
+      slotEl.addEventListener('dragleave', (e) => {
+        if (!slotEl.contains(e.relatedTarget)) {
+          slotEl.classList.remove('is-drag-over');
+        }
+      });
+      slotEl.addEventListener('drop', (e) => {
+        if (!homeEditMode || !draggedWidgetId) return;
+        e.preventDefault();
+        slotEl.classList.remove('is-drag-over');
+        const targetSlot = slotEl.getAttribute('data-home-slot');
+        const targetCard = e.target instanceof Element ? e.target.closest('[data-canvas-wid]') : null;
+        const beforeWid = targetCard?.getAttribute('data-canvas-wid') || '';
+        const wid = draggedWidgetId;
+        draggedWidgetId = '';
+        if (targetSlot) {
+          moveWidgetToSlot(wid, targetSlot, beforeWid);
+        }
+      });
+    });
 
     const notesCard = hostEl.querySelector('#homeNotesCard');
     const quickForm = hostEl.querySelector('#homeNotesQuickForm');
@@ -698,9 +1181,22 @@ export async function renderView(hostEl, ctx) {
         ? { label: vpsOfflineCount > 0 ? `离线 ${vpsOfflineCount} 节点` : '部分异常', dot: 'danger' }
         : { label: '全网在线', dot: 'ok ping' };
 
+    const showClockCard = !isWidgetHidden('core-mascot-clock');
+    const showHealthCard = !isWidgetHidden('core-health-kpi');
+    const showAlertsCard = !isWidgetHidden('core-alerts-activity');
+
+    const clockStatusBits = [];
+    if (isPluginEnabled('pve')) clockStatusBits.push(`PVE ${runningCount}/${allVms.length}`);
+    if (isPluginEnabled('portal')) clockStatusBits.push(`服务 ${allPinned.length}`);
+    const clockSubLine = clockStatusBits.join(' · ') || 'Kuro Hub 运行中';
+
     colLeft.innerHTML = `
+      ${
+        showClockCard
+          ? `
       <!-- Card 1: Mascot Artwork + Frosted Clock Bar -->
-      <section class="home-art-card" aria-label="欢迎与时钟">
+      <section class="home-art-card home-canvas-card" data-canvas-wid="core-mascot-clock" aria-label="欢迎与时钟">
+        ${homeEditMode ? renderCardEditOverlayHtml({ widgetId: 'core-mascot-clock', title: '时钟与全网状态', size: getWidgetSize('core-mascot-clock', 'md'), rowSpan: getWidgetRowSpan('core-mascot-clock'), allowedSizes: ['sm', 'md', 'lg'] }) : ''}
         <img src="/portal-icons/mascot.webp" alt="Kuro Hub" />
         <div class="home-art-bar">
           <div>
@@ -713,33 +1209,51 @@ export async function renderView(hostEl, ctx) {
               <span>${esc(overallStatus.label)}</span>
             </div>
             <div class="mono" style="opacity:0.84;font-size:10.5px;">
-              PVE ${runningCount}/${allVms.length} · 服务 ${allPinned.length}
+              ${esc(clockSubLine)}
             </div>
           </div>
         </div>
-      </section>
+      </section>`
+          : ''
+      }
 
+      ${
+        showHealthCard
+          ? `
       <!-- Card 2: Network & Security Health (2x2 Pastel KPIs + 24h Sparkline) -->
-      <section class="bento-card home-health-card">
+      <section class="bento-card home-health-card home-canvas-card" data-canvas-wid="core-health-kpi">
+        ${homeEditMode ? renderCardEditOverlayHtml({ widgetId: 'core-health-kpi', title: '网络与安全健康', size: getWidgetSize('core-health-kpi', 'md'), rowSpan: getWidgetRowSpan('core-health-kpi'), allowedSizes: ['sm', 'md', 'lg'] }) : ''}
         <div class="home-card-head">
           <h2 class="home-card-title">网络与安全健康</h2>
-          <button type="button" class="btn btn-ghost btn-sm" data-home-nav="overview">总览 ›</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-home-nav="logs">日志 ›</button>
         </div>
         <div class="hw-grid">
-          <button type="button" class="hw-cell blue" data-home-nav="vps-sub">
-            <div class="hw-k">VPS 代理节点</div>
-            <div class="hw-v mono">${s.vpsOnline ?? '—'}/${s.vpsTotal ?? '—'}</div>
-          </button>
-          <button type="button" class="hw-cell purple" data-home-nav="mesh">
-            <div class="hw-k">私有组网 Mesh</div>
-            <div class="hw-v mono">${s.meshOnline ?? '—'}/${s.meshTotal ?? '—'}</div>
-            <div class="hw-s">${Number(s.meshPendingRoutes ?? s.pendingRoutes ?? 0) > 0 ? `${s.meshPendingRoutes ?? s.pendingRoutes} 条待审批` : '路由已同步'}</div>
-          </button>
-          <button type="button" class="hw-cell green" data-home-nav="openlucky">
-            <div class="hw-k">反代与证书</div>
-            <div class="hw-v mono">${s.proxyTotal ?? '—'}</div>
-            <div class="hw-s">TLS ${s.certTotal ?? s.certsTotal ?? 0} 张</div>
-          </button>
+          ${
+            isPluginEnabled('vps-sub')
+              ? `<button type="button" class="hw-cell blue" data-home-nav="vps-sub">
+                  <div class="hw-k">VPS 代理节点</div>
+                  <div class="hw-v mono">${s.vpsOnline ?? '—'}/${s.vpsTotal ?? '—'}</div>
+                </button>`
+              : ''
+          }
+          ${
+            isPluginEnabled('mesh')
+              ? `<button type="button" class="hw-cell purple" data-home-nav="mesh">
+                  <div class="hw-k">私有组网 Mesh</div>
+                  <div class="hw-v mono">${s.meshOnline ?? '—'}/${s.meshTotal ?? '—'}</div>
+                  <div class="hw-s">${Number(s.meshPendingRoutes ?? s.pendingRoutes ?? 0) > 0 ? `${s.meshPendingRoutes ?? s.pendingRoutes} 条待审批` : '路由已同步'}</div>
+                </button>`
+              : ''
+          }
+          ${
+            isPluginEnabled('openlucky')
+              ? `<button type="button" class="hw-cell green" data-home-nav="openlucky">
+                  <div class="hw-k">反代与证书</div>
+                  <div class="hw-v mono">${s.proxyTotal ?? '—'}</div>
+                  <div class="hw-s">TLS ${s.certTotal ?? s.certsTotal ?? 0} 张</div>
+                </button>`
+              : ''
+          }
           <button type="button" class="hw-cell amber" data-home-nav="logs">
             <div class="hw-k">24h 安全与异常</div>
             <div class="hw-v mono">${anomalyHits}</div>
@@ -757,14 +1271,25 @@ export async function renderView(hostEl, ctx) {
           </div>
           ${renderDualSparkline(traffic24h)}
         </div>
-      </section>
+      </section>`
+          : ''
+      }
 
+      ${
+        showAlertsCard
+          ? `
       <!-- Card 3: Pending Alerts & Recent Activity -->
-      <section class="bento-card home-alerts-card">
+      <section class="bento-card home-alerts-card home-canvas-card" data-canvas-wid="core-alerts-activity">
+        ${homeEditMode ? renderCardEditOverlayHtml({ widgetId: 'core-alerts-activity', title: '待处理与动态', size: getWidgetSize('core-alerts-activity', 'md'), rowSpan: getWidgetRowSpan('core-alerts-activity'), allowedSizes: ['sm', 'md', 'lg'] }) : ''}
         <div class="home-card-head">
           <h2 class="home-card-title">待处理与动态</h2>
           <button type="button" class="btn btn-ghost btn-sm" data-home-nav="logs">全部 ›</button>
-        </div>
+        </div>`
+          : ''
+      }
+        ${
+          showAlertsCard
+            ? `
         ${
           alerts.length
             ? alerts
@@ -818,7 +1343,9 @@ export async function renderView(hostEl, ctx) {
               </div>`
             : ''
         }
-      </section>
+      </section>`
+            : ''
+        }
     `;
 
     bindNavButtons(colLeft);
@@ -829,6 +1356,10 @@ export async function renderView(hostEl, ctx) {
     const svcCard = hostEl.querySelector('#homeSvcCard');
     if (!svcCard) return;
 
+    const showSvc = isPluginEnabled('portal') && !isWidgetHidden('portal-quick-links');
+    svcCard.style.display = showSvc ? '' : 'none';
+    if (!showSvc) return;
+
     // Portal services (pinned only on Homepage — fixed-height paged grid, no category tabs)
     const allPinned = (Array.isArray(portal?.services) ? portal.services : []).filter((item) => item.pinned !== false);
     const filteredSvcs = allPinned;
@@ -837,6 +1368,7 @@ export async function renderView(hostEl, ctx) {
     const pageSvcs = filteredSvcs.slice((svcPage - 1) * HOME_SVC_PAGE_SIZE, svcPage * HOME_SVC_PAGE_SIZE);
 
     svcCard.innerHTML = `
+      ${homeEditMode ? renderCardEditOverlayHtml({ widgetId: 'portal-quick-links', title: '常用服务入口', size: getWidgetSize('portal-quick-links', 'lg'), rowSpan: getWidgetRowSpan('portal-quick-links'), allowedSizes: ['md', 'lg', 'full'] }) : ''}
       <div class="home-svc-head-row">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
           <h2 class="home-card-title">常用服务</h2>
@@ -937,6 +1469,10 @@ export async function renderView(hostEl, ctx) {
     const pveCard = hostEl.querySelector('#homePveCard');
     if (!pveCard) return;
 
+    const showPve = isPluginEnabled('pve') && !isWidgetHidden('pve-live-grid');
+    pveCard.style.display = showPve ? '' : 'none';
+    if (!showPve) return;
+
     const allVms = getAllVms();
     const runningCount = allVms.filter((v) => v.status === 'running').length;
     const filteredVms =
@@ -950,6 +1486,7 @@ export async function renderView(hostEl, ctx) {
     const pageVms = filteredVms.slice((pvePage - 1) * HOME_PVE_PAGE_SIZE, pvePage * HOME_PVE_PAGE_SIZE);
 
     pveCard.innerHTML = `
+      ${homeEditMode ? renderCardEditOverlayHtml({ widgetId: 'pve-live-grid', title: 'PVE 虚拟机与容器', size: getWidgetSize('pve-live-grid', 'full'), rowSpan: getWidgetRowSpan('pve-live-grid'), allowedSizes: ['lg', 'full'] }) : ''}
       <div class="home-card-head">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h2 class="home-card-title">PVE 虚拟机与容器</h2>
@@ -1063,20 +1600,362 @@ export async function renderView(hostEl, ctx) {
     });
   }
 
+  function syncNotesAndTopRowVisibility() {
+    const svcVisible = isPluginEnabled('portal') && !isWidgetHidden('portal-quick-links');
+    const notesVisible = isPluginEnabled('personal-notes') && !isWidgetHidden('quick-notes');
+    const notesCard = hostEl.querySelector('#homeNotesCard');
+    const notesEditSlot = hostEl.querySelector('#homeNotesEditSlot');
+    const topRow = hostEl.querySelector('#homeTopRow');
+
+    if (notesCard) {
+      notesCard.style.display = notesVisible ? '' : 'none';
+    }
+    if (notesEditSlot) {
+      notesEditSlot.innerHTML =
+        notesVisible && homeEditMode
+          ? renderCardEditOverlayHtml({
+              widgetId: 'quick-notes',
+              title: '快速随手记',
+              size: getWidgetSize('quick-notes', 'md'),
+              rowSpan: getWidgetRowSpan('quick-notes'),
+              allowedSizes: ['sm', 'md', 'lg'],
+            })
+          : '';
+    }
+    if (topRow) {
+      topRow.classList.toggle('is-hidden', !svcVisible && !notesVisible);
+      topRow.classList.toggle('is-single-col', svcVisible !== notesVisible);
+    }
+  }
+
+  function cleanupNativeWidgets() {
+    for (const fn of nativeWidgetCleanups.values()) {
+      if (typeof fn === 'function') {
+        try {
+          fn();
+        } catch {
+          // ignore widget cleanup error
+        }
+      }
+    }
+    nativeWidgetCleanups.clear();
+  }
+
+  function renderDynamicSlots() {
+    if (destroyed) return;
+    cleanupNativeWidgets();
+
+    const dynWidgets = getDynamicSlotWidgets();
+    const slotMap = {
+      'hero-kpi': hostEl.querySelector('#homeSlotHeroKpi'),
+      'main-left': hostEl.querySelector('#homeSlotMainLeft'),
+      'main-right': hostEl.querySelector('#homeSlotMainRight'),
+      'full-bottom': hostEl.querySelector('#homeSlotFullBottom'),
+    };
+
+    const bySlot = {
+      'hero-kpi': [],
+      'main-left': [],
+      'main-right': [],
+      'full-bottom': [],
+    };
+    for (const w of dynWidgets) {
+      bySlot[resolveWidgetSlot(w)].push(w);
+    }
+
+    for (const slotMeta of HOME_BENTO_SLOTS) {
+      const slotEl = slotMap[slotMeta.id];
+      if (!slotEl) continue;
+      const list = sortBySlotOrder(bySlot[slotMeta.id], slotMeta.id);
+
+      if (!list.length) {
+        slotEl.innerHTML = '';
+        continue;
+      }
+
+      slotEl.innerHTML = list
+        .map((w) => {
+          const effSize = getWidgetSize(w.id, w.size || 'md');
+          const rowSpan = getWidgetRowSpan(w.id);
+          const customEntry = String(w.entry || w.render?.entry || w.module || '').trim();
+          const overlayHtml = homeEditMode
+            ? renderCardEditOverlayHtml({
+                widgetId: w.id,
+                title: w.title || w.id,
+                size: effSize,
+                rowSpan,
+                allowedSizes: w.allowedSizes || ['sm', 'md', 'lg', 'full'],
+              })
+            : '';
+
+          // Zero-core-edit native-widget container
+          if (w.renderMode === 'native-widget' && customEntry) {
+            return `
+              <section
+                class="hbw-card home-canvas-card size-${esc(effSize)} ${rowSpan >= 2 ? 'row-span-2' : ''}"
+                data-canvas-wid="${esc(w.id)}"
+                data-native-widget-id="${esc(w.id)}"
+              >
+                ${overlayHtml}
+                <div class="hbw-native-host" data-native-widget-host="${esc(w.id)}">
+                  <div class="muted" style="font-size:12px;padding:8px 0;">正在加载插件卡片「${esc(w.title || w.id)}」…</div>
+                </div>
+              </section>
+            `;
+          }
+
+          // Zero-code declarative template-card
+          const widgetWithSize = { ...w, size: effSize };
+          const cardHtml = renderTemplateCardHtml(widgetWithSize, dynamicWidgetData.get(w.id), {
+            esc,
+            error: dynamicWidgetErrors.get(w.id) || '',
+            loading: !dynamicWidgetData.has(w.id) && !dynamicWidgetErrors.has(w.id),
+          });
+          // Wrap with canvas-card class, row-span, and edit overlay cleanly
+          return `
+            <div class="home-canvas-card size-${esc(effSize)} ${rowSpan >= 2 ? 'row-span-2' : ''}" data-canvas-wid="${esc(w.id)}">
+              ${overlayHtml}
+              ${cardHtml}
+            </div>
+          `;
+        })
+        .join('');
+
+      // Bind template-card navigation, retry & action-panel MCP calls
+      slotEl.querySelectorAll('[data-hbw-nav]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const v = el.getAttribute('data-hbw-nav');
+          if (v) ctx.navigate(v);
+        });
+      });
+      slotEl.querySelectorAll('[data-hbw-retry]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const wid = btn.getAttribute('data-hbw-retry');
+          const target = list.find((x) => x.id === wid);
+          if (!target) return;
+          await fetchDynamicWidgetData(target);
+          renderDynamicSlots();
+          bindCanvasEditInteractions();
+        });
+      });
+      slotEl.querySelectorAll('[data-hbw-tool]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const toolName = btn.getAttribute('data-hbw-tool');
+          const pluginId = btn.getAttribute('data-hbw-plugin');
+          if (!toolName || !pluginId) return;
+          btn.disabled = true;
+          try {
+            await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/mcp/test`, { toolName, args: {} });
+            toast(`已执行操作：${toolName}`, 'ok');
+          } catch (err) {
+            toast(err?.message || `执行 ${toolName} 失败`, 'danger');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+
+      // Dynamically import & mount custom native-widget entries (zero-core-edit guarantee)
+      for (const w of list) {
+        const customEntry = String(w.entry || w.render?.entry || w.module || '').trim();
+        if (w.renderMode !== 'native-widget' || !customEntry) continue;
+        const hostNode = slotEl.querySelector(`[data-native-widget-host="${CSS.escape(w.id)}"]`);
+        if (!hostNode) continue;
+        const safeEntry = safeUrl(customEntry, { allowRelative: true });
+        if (!safeEntry) {
+          hostNode.innerHTML = `<div class="hbw-error-box"><span>插件卡片入口路径不安全：${esc(customEntry)}</span></div>`;
+          continue;
+        }
+        injectWidgetStyles(w.styles || w.render?.styles);
+        import(safeEntry)
+          .then(async (mod) => {
+            if (destroyed || !hostNode.isConnected) return;
+            const fn = typeof mod.renderWidget === 'function' ? mod.renderWidget : typeof mod.default === 'function' ? mod.default : null;
+            if (!fn) {
+              hostNode.innerHTML = `<div class="hbw-error-box"><span>模块 ${esc(safeEntry)} 未导出 renderWidget</span></div>`;
+              return;
+            }
+            const cleanup = await fn(hostNode, { ...ctx, widget: w });
+            if (destroyed || !hostNode.isConnected) {
+              if (typeof cleanup === 'function') cleanup();
+              return;
+            }
+            if (typeof cleanup === 'function') {
+              nativeWidgetCleanups.set(w.id, cleanup);
+            }
+          })
+          .catch((err) => {
+            if (destroyed || !hostNode.isConnected) return;
+            hostNode.innerHTML = `<div class="hbw-error-box"><span>加载卡片失败：${esc(err?.message || '模块加载错误')}</span></div>`;
+          });
+      }
+    }
+  }
+
+  function bindCanvasEditInteractions() {
+    const stack = hostEl.querySelector('#homePageStack');
+    const banner = hostEl.querySelector('#homeEditBanner');
+    const editBtn = hostEl.querySelector('#btnHomeToggleEdit');
+    if (stack) stack.classList.toggle('is-home-edit-mode', homeEditMode);
+    if (banner) banner.style.display = homeEditMode ? 'flex' : 'none';
+    if (editBtn) {
+      editBtn.textContent = homeEditMode ? '完成编辑' : '编辑首页';
+      editBtn.classList.toggle('btn-primary', homeEditMode);
+      editBtn.classList.toggle('btn-tonal', !homeEditMode);
+    }
+
+    // Apply draggable & drag/resize bindings on every visible canvas card
+    hostEl.querySelectorAll('[data-canvas-wid]').forEach((cardEl) => {
+      const wid = cardEl.getAttribute('data-canvas-wid');
+      if (!wid) return;
+      cardEl.setAttribute('draggable', homeEditMode ? 'true' : 'false');
+
+      if (!homeEditMode) return;
+
+      cardEl.ondragstart = (e) => {
+        if (!homeEditMode) return;
+        draggedWidgetId = wid;
+        cardEl.classList.add('is-dragging');
+        try {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', wid);
+        } catch {}
+      };
+      cardEl.ondragend = () => {
+        cardEl.classList.remove('is-dragging');
+        hostEl.querySelectorAll('.is-drag-over').forEach((el) => el.classList.remove('is-drag-over'));
+        draggedWidgetId = '';
+      };
+      cardEl.ondragover = (e) => {
+        if (!homeEditMode || !draggedWidgetId || draggedWidgetId === wid) return;
+        e.preventDefault();
+        cardEl.classList.add('is-drag-over');
+      };
+      cardEl.ondragleave = () => {
+        cardEl.classList.remove('is-drag-over');
+      };
+      cardEl.ondrop = (e) => {
+        if (!homeEditMode || !draggedWidgetId || draggedWidgetId === wid) return;
+        e.preventDefault();
+        e.stopPropagation();
+        cardEl.classList.remove('is-drag-over');
+        const parentSlot = cardEl.closest('[data-home-slot]')?.getAttribute('data-home-slot');
+        const catalogTarget = getCatalogWidgets().find((x) => x.id === wid);
+        const targetSlot = parentSlot || (catalogTarget ? resolveWidgetSlot(catalogTarget) : 'main-right');
+        const movingId = draggedWidgetId;
+        draggedWidgetId = '';
+        moveWidgetToSlot(movingId, targetSlot, wid);
+      };
+    });
+
+    if (!homeEditMode) return;
+
+    // Quick size chips
+    hostEl.querySelectorAll('[data-home-quick-size]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sz = btn.getAttribute('data-home-quick-size');
+        const wid = btn.getAttribute('data-home-size-wid');
+        if (wid && sz) updateWidgetSizeAndSpan(wid, { size: sz });
+      });
+    });
+
+    // RowSpan 1x/2x toggle
+    hostEl.querySelectorAll('[data-home-rowspan-toggle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wid = btn.getAttribute('data-home-rowspan-toggle');
+        if (!wid) return;
+        const nextRow = getWidgetRowSpan(wid) >= 2 ? 1 : 2;
+        updateWidgetSizeAndSpan(wid, { rowSpan: nextRow });
+      });
+    });
+
+    // Subtle × hide card button
+    hostEl.querySelectorAll('[data-home-hide-card]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wid = btn.getAttribute('data-home-hide-card');
+        if (wid) hideSingleWidget(wid);
+      });
+    });
+
+    // Bottom-right corner pointer resize handle (snaps smoothly between sm / md / lg / full + rowSpan 1~2)
+    hostEl.querySelectorAll('[data-home-resize-handle]').forEach((handleEl) => {
+      handleEl.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const wid = handleEl.getAttribute('data-home-resize-handle');
+        const cardEl = handleEl.closest('[data-canvas-wid]');
+        if (!wid || !cardEl) return;
+
+        const rect = cardEl.getBoundingClientRect();
+        const parentW = Math.max(320, cardEl.parentElement?.getBoundingClientRect().width || 900);
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let previewSize = getWidgetSize(wid, 'md');
+        let previewRow = getWidgetRowSpan(wid);
+
+        const pill = document.createElement('div');
+        pill.className = 'home-resize-preview-pill';
+        document.body.appendChild(pill);
+
+        const updatePill = (cx, cy) => {
+          const meta = SIZE_META[previewSize] || SIZE_META.md;
+          pill.textContent = `${meta.label} (${meta.colSpan}列) · ${previewRow}行`;
+          pill.style.left = `${Math.min(window.innerWidth - 150, cx + 12)}px`;
+          pill.style.top = `${Math.max(12, cy - 34)}px`;
+        };
+        updatePill(e.clientX, e.clientY);
+
+        const onMove = (ev) => {
+          const nextW = Math.max(160, rect.width + (ev.clientX - startX));
+          const nextH = Math.max(110, rect.height + (ev.clientY - startY));
+          const ratio = nextW / parentW;
+          if (ratio < 0.32) previewSize = 'sm';
+          else if (ratio < 0.52) previewSize = 'md';
+          else if (ratio < 0.78) previewSize = 'lg';
+          else previewSize = 'full';
+          previewRow = nextH >= 320 ? 2 : 1;
+
+          cardEl.classList.remove('size-sm', 'size-md', 'size-lg', 'size-full');
+          cardEl.classList.add(`size-${previewSize}`);
+          cardEl.classList.toggle('row-span-2', previewRow === 2);
+          updatePill(ev.clientX, ev.clientY);
+        };
+
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          pill.remove();
+          updateWidgetSizeAndSpan(wid, { size: previewSize, rowSpan: previewRow });
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    });
+  }
+
   function render() {
     if (destroyed) return;
     ensureShell();
     renderLeftCol();
     renderSvcCard();
+    syncNotesAndTopRowVisibility();
     renderPveCard();
+    renderDynamicSlots();
     syncNotesCountUi();
+    bindCanvasEditInteractions();
   }
 
   await loadAll();
 
   // Live clock tick (15s)
   const clockTimer = setInterval(() => {
-    if (destroyed) return;
+    if (destroyed || document.hidden) return;
     const clk = formatClock();
     const cEl = document.getElementById('homeLiveClock');
     const dEl = document.getElementById('homeLiveDate');
@@ -1084,24 +1963,30 @@ export async function renderView(hostEl, ctx) {
     if (dEl) dEl.textContent = clk.date;
   }, 15000);
 
-  // Foreground 8s / background 30s PVE telemetry polling (never touches #homeNotesCard / rich editor)
-  const poller = createPollingLoop({
-    foregroundMs: 8000,
-    backgroundMs: 30000,
-    request: async () => {
-      const next = await apiGet('/api/pve/overview');
-      if (destroyed || !next) return;
-      pveData = next;
-      if (next.summary) ctx.store.set({ pveSummary: next.summary });
-      ensureShell();
-      renderLeftCol();
-      renderPveCard();
-    },
-    onError: () => {
-      // silent background refresh error
-    },
-  });
-  poller.start({ immediate: false });
+  // Zero-404 protected PVE telemetry polling: ONLY started when `pve` plugin is enabled,
+  // and paused automatically while `document.hidden` is true!
+  let poller = null;
+  if (isPluginEnabled('pve')) {
+    poller = createPollingLoop({
+      foregroundMs: 8000,
+      backgroundMs: 30000,
+      request: async () => {
+        if (destroyed || document.hidden || !isPluginEnabled('pve')) return;
+        const next = await apiGet('/api/pve/overview');
+        if (destroyed || !next) return;
+        pveData = next;
+        if (next.summary) ctx.store.set({ pveSummary: next.summary });
+        ensureShell();
+        renderLeftCol();
+        renderPveCard();
+        bindCanvasEditInteractions();
+      },
+      onError: () => {
+        // silent background refresh error
+      },
+    });
+    poller.start({ immediate: false });
+  }
 
   // Zero-click hover paste: when hovering over the revealed notes card without focusing another input,
   // pressing Ctrl+V directly pastes text and/or clipboard screenshots into the rich quick note editor.
@@ -1154,7 +2039,8 @@ export async function renderView(hostEl, ctx) {
     destroyed = true;
     document.removeEventListener('paste', onDocHoverPaste);
     clearInterval(clockTimer);
-    poller.stop();
+    poller?.stop?.();
+    cleanupNativeWidgets();
     if (quickEditor) {
       try {
         quickEditor.destroy?.();

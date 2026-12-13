@@ -4,9 +4,10 @@ import http from 'node:http';
 import https from 'node:https';
 import { maskSecret } from '../db.mjs';
 import { isValidHttpUrl } from '../http-utils.mjs';
+import { normalizeBaseUrl } from '../lib/model-gateway/protocols.mjs';
 
-const DEFAULT_DSH_URL = 'https://192.168.31.12:4414';
-const DEFAULT_MODEL_GATEWAY_URL = 'https://192.168.31.12:4400';
+const DEFAULT_DSH_URL = '';
+const DEFAULT_MODEL_GATEWAY_URL = '';
 export const DEFAULT_ACP_MODEL = 'antigravity/gemini-4-neon';
 const DEFAULT_DSH_TIMEOUT_MS = 15000;
 const DEFAULT_GATEWAY_PROBE_TIMEOUT_MS = 4000;
@@ -38,6 +39,107 @@ const SAFE_TASK_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 const ACP_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
 const SAFE_GATEWAY_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
 const ROLE_TONES = ['indigo', 'blue', 'teal', 'green', 'amber', 'rose'];
+
+const BLOCKED_METADATA_HOSTS = Object.freeze(
+  new Set([
+    '169.254.169.254',
+    '169.254.170.2',
+    '100.100.100.200',
+    'metadata.google.internal',
+    'metadata.goog',
+    'metadata.azure.internal',
+    'fd00:ec2::254',
+    '0.0.0.0',
+    '::',
+    '0:0:0:0:0:0:0:0',
+  ])
+);
+
+function extractSafeOrigin(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function parseMappedIpv4FromIpv6(host = '') {
+  const hexMatch = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1], 16);
+    const lo = parseInt(hexMatch[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  const dottedMatch = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(host);
+  if (dottedMatch) {
+    return dottedMatch[1];
+  }
+  return '';
+}
+
+function isPrivateOrLoopbackHost(host = '') {
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(host)) return true;
+  return false;
+}
+
+export function assertSafeOutboundTargetUrl(rawUrl, { allowPrivateLan = true } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    const err = new Error('目标 URL 格式无效，需要以 http:// 或 https:// 开头');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    const err = new Error('目标 URL 格式无效，需要以 http:// 或 https:// 开头');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const host = String(parsed.hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!host) {
+    const err = new Error('目标 URL 格式无效，缺少有效主机名');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const mappedIpv4 = parseMappedIpv4FromIpv6(host);
+  const candidates = mappedIpv4 ? [host, mappedIpv4] : [host];
+  for (const h of candidates) {
+    if (
+      BLOCKED_METADATA_HOSTS.has(h) ||
+      /^169\.254\.\d{1,3}\.\d{1,3}$/.test(h) ||
+      /^fe[89ab][0-9a-f]:/i.test(h)
+    ) {
+      const err = new Error('目标地址属于受限元数据/不安全网段，已拒绝探测');
+      err.statusCode = 400;
+      err.code = 'SSRF_BLOCKED';
+      throw err;
+    }
+    if (!allowPrivateLan && isPrivateOrLoopbackHost(h)) {
+      const err = new Error('目标地址属于受限元数据/不安全网段，已拒绝探测');
+      err.statusCode = 400;
+      err.code = 'SSRF_BLOCKED';
+      throw err;
+    }
+  }
+  return parsed;
+}
 
 export const DEMO_ACP_MODELS = Object.freeze([
   Object.freeze({
@@ -1089,11 +1191,13 @@ export function buildAcpTaskSpec({
   acpModelId = '',
   ttl = 900,
   effort = null,
+  permissionMode = 'full_access',
 } = {}) {
   const model = String(acpModelId || '').trim();
   if (!model || !ACP_MODEL_ID_RE.test(model)) {
     throw createHttpError(400, '无效的 ACP 模型 ID');
   }
+  const mode = permissionMode === 'sandbox' ? 'sandbox' : 'full_access';
   const rawRoleId =
     typeof role === 'string'
       ? role.trim()
@@ -1106,6 +1210,15 @@ export function buildAcpTaskSpec({
   const MIN_USER_RESERVE_CHARS = 6500;
   const CONTEXT_ELLIPSIS = '\n\n...[历史上下文已压缩，中间部分省略]...\n\n';
 
+  const sandboxPrefix =
+    mode === 'sandbox'
+      ? '[[KURO_SANDBOX_MODE]]\n[权限模式：沙箱受限] 用户已手动开启沙箱模式，仅允许只读分析，不要执行修改系统、写入或高危命令。\n\n'
+      : '';
+  const fullAccessHeader =
+    mode === 'full_access'
+      ? '[权限模式：full_access 完全权限] 当前会话以完全权限运行，可直接调用 homenet MCP（WAF 日志、反向代理、PVE、VPS、Mesh 等）、github/gitlab/gmail/fnos MCP、docker 及 shell 命令进行真实核验与执行。'
+      : '';
+
   let roleBlock = '';
   if (role && typeof role === 'object') {
     const roleLines = [`[角色设定] 你当前扮演「${role.name || role.id}」${role.title ? `（${role.title}）` : ''}。`];
@@ -1115,14 +1228,14 @@ export function buildAcpTaskSpec({
   }
   const rawContext = promptContext ? String(promptContext).trim() : '';
   const formatBlock = rawContext.includes('[回复排版规范]') ? '' : REPLY_MARKDOWN_FORMAT_PROMPT;
-  const headerBlock = [roleBlock, formatBlock].filter(Boolean).join('\n\n');
+  const headerBlock = [roleBlock, fullAccessHeader, formatBlock].filter(Boolean).join('\n\n');
   const userBlock = `[用户指令]\n${String(userContent || '').trim()}`;
 
-  // Guarantee headerBlock + [用户指令] tail are never blindly sliced off by a large promptContext;
+  // Guarantee sandboxPrefix + headerBlock + [用户指令] tail are never blindly sliced off by a large promptContext;
   // trim ONLY the middle promptContext with head+tail preservation when over budget.
   const maxUserAllowed = Math.max(
     MIN_USER_RESERVE_CHARS,
-    MAX_PROMPT_CHARS - headerBlock.length - (headerBlock ? 2 : 0)
+    MAX_PROMPT_CHARS - sandboxPrefix.length - headerBlock.length - (headerBlock ? 2 : 0)
   );
   let finalUserBlock = userBlock;
   if (finalUserBlock.length > maxUserAllowed) {
@@ -1139,7 +1252,8 @@ export function buildAcpTaskSpec({
   let finalContext = rawContext;
   if (finalContext) {
     const separatorsLen = (headerBlock ? 2 : 0) + 2;
-    const contextBudget = MAX_PROMPT_CHARS - headerBlock.length - finalUserBlock.length - separatorsLen;
+    const contextBudget =
+      MAX_PROMPT_CHARS - sandboxPrefix.length - headerBlock.length - finalUserBlock.length - separatorsLen;
     if (contextBudget <= 0) {
       finalContext = '';
     } else if (finalContext.length > contextBudget) {
@@ -1158,7 +1272,7 @@ export function buildAcpTaskSpec({
   if (headerBlock) sections.push(headerBlock);
   if (finalContext) sections.push(finalContext);
   sections.push(finalUserBlock);
-  const finalPrompt = sections.join('\n\n');
+  const finalPrompt = `${sandboxPrefix}${sections.join('\n\n')}`;
   const safeTtl = parseIntClamped(ttl, 900, 1, 86400);
 
   // DSH schedule_model.validate_spec accepts { prompt, role, scheduled_model, ttl }
@@ -1474,10 +1588,26 @@ function isStaleKeepAliveError(err) {
   return msg.includes('socket hang up');
 }
 
+function splitGatewayBaseUrls(rawUrl = '') {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return { base: '', rootBase: '', v1Base: '' };
+  let normalized = trimmed;
+  try {
+    normalized = normalizeBaseUrl(trimmed, 'openai-chat');
+  } catch {
+    normalized = trimmed.replace(/(\/v1){2,}$/i, '/v1');
+  }
+  const rootBase = normalized.replace(/\/v1$/i, '');
+  const v1Base = /\/v\d+(?:beta\d*)?$/i.test(normalized) ? normalized : `${normalized}/v1`;
+  return { base: normalized, rootBase, v1Base };
+}
+
 export class DshAdapter {
-  constructor(config, db = null) {
+  constructor(config, db = null, opts = {}) {
     this.config = config || {};
     this.db = db;
+    this.vault = opts?.vault || null;
+    this.modelGateway = opts?.modelGateway || null;
     // Dedicated HTTP/HTTPS Keep-Alive agents for DSH & Model Gateway — never mutate process.env.NODE_TLS_REJECT_UNAUTHORIZED
     this._secureAgent = new https.Agent({
       rejectUnauthorized: true,
@@ -1592,6 +1722,7 @@ export class DshAdapter {
         enabled: row.enabled !== 0,
         roleIds: parseJsonSafe(row.role_ids_json, []),
         source: row.source || 'custom',
+        sourceUrl: String(row.source_url || '').trim(),
         createdAt: row.created_at || '',
         updatedAt: row.updated_at || '',
       }));
@@ -1648,48 +1779,96 @@ export class DshAdapter {
     return map;
   }
 
+  _resolveSecretRef(rawVal = '') {
+    const clean = String(rawVal ?? '').trim();
+    if (!clean) return '';
+    if (clean.startsWith('vault://')) {
+      if (typeof this.vault?.resolveSecretRef === 'function') {
+        try {
+          const resolved = this.vault.resolveSecretRef(clean);
+          return typeof resolved === 'string' ? resolved.trim() : '';
+        } catch {
+          return '';
+        }
+      }
+      return '';
+    }
+    return clean;
+  }
+
   getEffectiveConfig(override = null) {
     const dbMap = this._readDbConfigMap();
     const envDsh = this.config?.dsh || {};
 
-    const baseUrl = (
+    const persistedDshUrl = (
       (dbMap.dsh_url && dbMap.dsh_url.trim()) ||
       (envDsh.url && String(envDsh.url).trim()) ||
-      DEFAULT_DSH_URL
+      ''
     ).replace(/\/+$/, '');
+    const baseUrl = persistedDshUrl || DEFAULT_DSH_URL;
 
-    const savedToken =
+    const rawSavedToken =
       dbMap.dsh_api_token !== undefined && dbMap.dsh_api_token !== ''
         ? dbMap.dsh_api_token.trim()
         : String(envDsh.apiToken || '').trim();
+    const savedToken = this._resolveSecretRef(rawSavedToken);
 
     const savedTlsInsecure =
       dbMap.dsh_tls_insecure !== undefined && dbMap.dsh_tls_insecure !== ''
-        ? parseBoolStrict(dbMap.dsh_tls_insecure, true)
-        : parseBoolStrict(envDsh.tlsInsecure, true);
+        ? parseBoolStrict(dbMap.dsh_tls_insecure, false)
+        : parseBoolStrict(envDsh.tlsInsecure, false);
 
     const savedTimeoutMs =
       dbMap.dsh_timeout_ms !== undefined && dbMap.dsh_timeout_ms !== ''
         ? parseIntClamped(dbMap.dsh_timeout_ms, DEFAULT_DSH_TIMEOUT_MS, 1000, 120000)
         : parseIntClamped(envDsh.timeoutMs, DEFAULT_DSH_TIMEOUT_MS, 1000, 120000);
 
-    const idleSplitMinutes = parseIntClamped(dbMap.idle_split_minutes, 30, 1, 1440);
+    const idleSplitMinutes = parseIntClamped(dbMap.idle_split_minutes, 0, 0, 10080);
     const continuousWindowSec = parseIntClamped(dbMap.continuous_window_sec, 180, 10, 3600);
     const contextBudgetTokens = parseIntClamped(dbMap.context_budget_tokens, 12000, 1000, 128000);
     const autoEgmReview = parseBoolStrict(dbMap.auto_egm_review, true);
     const rawExecMode = String(dbMap.execution_mode || DEFAULT_EXECUTION_MODE).trim();
     const executionMode = VALID_EXECUTION_MODES.has(rawExecMode) ? rawExecMode : DEFAULT_EXECUTION_MODE;
     const defaultAcpModel = String(dbMap.default_acp_model || '').trim() || DEFAULT_ACP_MODEL;
-    const modelGatewayUrl = (
+    const persistedGatewayUrl = (
       (dbMap.model_gateway_url && dbMap.model_gateway_url.trim()) ||
       (envDsh.modelGatewayUrl && String(envDsh.modelGatewayUrl).trim()) ||
-      DEFAULT_MODEL_GATEWAY_URL
+      ''
     ).replace(/\/+$/, '');
-    const modelGatewayKey =
+    const legacyModelGatewayUrl = persistedGatewayUrl || DEFAULT_MODEL_GATEWAY_URL;
+    const rawGatewayKey =
       dbMap.model_gateway_key !== undefined
         ? dbMap.model_gateway_key.trim()
         : String(envDsh.modelGatewayKey || '').trim();
+    const modelGatewayKey = this._resolveSecretRef(rawGatewayKey);
     const deepseekApiKey = String(envDsh.deepseekApiKey || '').trim();
+
+    const dynamicGatewayReady = Boolean(
+      typeof this.modelGateway?.isReady === 'function' && this.modelGateway.isReady()
+    );
+    let modelGatewayUrl = legacyModelGatewayUrl;
+    let primaryProviderId = '';
+    let primaryProviderName = '';
+    if (!modelGatewayUrl && dynamicGatewayReady) {
+      try {
+        const resolved = this.modelGateway.resolveTarget?.({ slot: 'balanced' });
+        let primaryProvider = resolved?.candidates?.[0]?.provider || null;
+        if (!primaryProvider) {
+          const enabledProviders =
+            this.modelGateway.listProviders?.({ includeDisabled: false, includeModels: false }) || [];
+          primaryProvider = enabledProviders[0] || null;
+        }
+        if (primaryProvider) {
+          primaryProviderId = String(primaryProvider.id || '');
+          primaryProviderName = String(primaryProvider.name || '');
+          if (primaryProvider.baseUrl) {
+            modelGatewayUrl = String(primaryProvider.baseUrl).trim().replace(/\/+$/, '');
+          }
+        }
+      } catch {
+        // non-blocking dynamic provider lookup
+      }
+    }
 
     if (!override || typeof override !== 'object') {
       return {
@@ -1704,21 +1883,33 @@ export class DshAdapter {
         executionMode,
         defaultAcpModel,
         modelGatewayUrl,
+        legacyModelGatewayUrl,
         modelGatewayKey,
         deepseekApiKey,
+        dynamicGatewayReady,
+        primaryProviderId,
+        primaryProviderName,
       };
     }
 
-    const overrideUrl =
-      typeof override.url === 'string' && override.url.trim()
-        ? override.url.trim().replace(/\/+$/, '')
-        : baseUrl;
-    const overrideToken =
-      typeof override.apiToken === 'string' && override.apiToken.trim()
-        ? override.apiToken.trim()
-        : override.useSavedToken === false
-          ? ''
-          : savedToken;
+    const hasOverrideUrl = typeof override.url === 'string' && override.url.trim().length > 0;
+    const overrideUrl = hasOverrideUrl ? override.url.trim().replace(/\/+$/, '') : baseUrl;
+    const hasExplicitOverrideToken =
+      typeof override.apiToken === 'string' && override.apiToken.trim().length > 0;
+    let allowSavedTokenFallback = override.useSavedToken !== false;
+    if (hasOverrideUrl) {
+      const savedOrigin = extractSafeOrigin(persistedDshUrl);
+      const targetOrigin = extractSafeOrigin(overrideUrl);
+      if (!savedOrigin || !targetOrigin || savedOrigin !== targetOrigin) {
+        allowSavedTokenFallback = false;
+      }
+    }
+    const overrideToken = hasExplicitOverrideToken
+      ? this._resolveSecretRef(override.apiToken.trim())
+      : allowSavedTokenFallback
+        ? savedToken
+        : '';
+
     const overrideTlsInsecure =
       override.tlsInsecure !== undefined
         ? parseBoolStrict(override.tlsInsecure, savedTlsInsecure)
@@ -1727,14 +1918,27 @@ export class DshAdapter {
       override.timeoutMs !== undefined
         ? parseIntClamped(override.timeoutMs, savedTimeoutMs, 1000, 120000)
         : savedTimeoutMs;
-    const overrideModelGatewayUrl =
-      typeof override.modelGatewayUrl === 'string' && override.modelGatewayUrl.trim()
-        ? override.modelGatewayUrl.trim().replace(/\/+$/, '')
-        : modelGatewayUrl;
-    const overrideModelGatewayKey =
-      typeof override.modelGatewayKey === 'string' && override.modelGatewayKey.trim()
-        ? override.modelGatewayKey.trim()
-        : modelGatewayKey;
+
+    const hasOverrideGatewayUrl =
+      typeof override.modelGatewayUrl === 'string' && override.modelGatewayUrl.trim().length > 0;
+    const overrideModelGatewayUrl = hasOverrideGatewayUrl
+      ? override.modelGatewayUrl.trim().replace(/\/+$/, '')
+      : modelGatewayUrl;
+    const hasExplicitOverrideGatewayKey =
+      typeof override.modelGatewayKey === 'string' && override.modelGatewayKey.trim().length > 0;
+    let allowSavedGatewayKeyFallback = override.useSavedGatewayKey !== false;
+    if (hasOverrideGatewayUrl) {
+      const savedGwOrigin = extractSafeOrigin(persistedGatewayUrl);
+      const targetGwOrigin = extractSafeOrigin(overrideModelGatewayUrl);
+      if (!savedGwOrigin || !targetGwOrigin || savedGwOrigin !== targetGwOrigin) {
+        allowSavedGatewayKeyFallback = false;
+      }
+    }
+    const overrideModelGatewayKey = hasExplicitOverrideGatewayKey
+      ? this._resolveSecretRef(override.modelGatewayKey.trim())
+      : allowSavedGatewayKeyFallback
+        ? modelGatewayKey
+        : '';
 
     return {
       url: overrideUrl,
@@ -1748,8 +1952,12 @@ export class DshAdapter {
       executionMode,
       defaultAcpModel,
       modelGatewayUrl: overrideModelGatewayUrl,
+      legacyModelGatewayUrl: hasOverrideGatewayUrl ? overrideModelGatewayUrl : legacyModelGatewayUrl,
       modelGatewayKey: overrideModelGatewayKey,
       deepseekApiKey,
+      dynamicGatewayReady,
+      primaryProviderId,
+      primaryProviderName,
     };
   }
 
@@ -1764,12 +1972,16 @@ export class DshAdapter {
 
   isModelGatewayChatReady(override = null) {
     const cfg = this.getEffectiveConfig(override);
-    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+    const gwUrl = String(cfg.legacyModelGatewayUrl ?? cfg.modelGatewayUrl ?? '').trim().replace(/\/+$/, '');
     const apiKey = String(cfg.modelGatewayKey || '').trim();
     if (override && (override.modelGatewayUrl || override.modelGatewayKey)) {
-      return Boolean(gwUrl && isValidHttpUrl(gwUrl, { allowEmpty: false }) && apiKey);
+      const ovUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+      return Boolean(ovUrl && isValidHttpUrl(ovUrl, { allowEmpty: false }) && apiKey);
     }
     if (this.config?.demoMode) return false;
+    if (typeof this.modelGateway?.isReady === 'function' && this.modelGateway.isReady()) {
+      return true;
+    }
     return Boolean(gwUrl && isValidHttpUrl(gwUrl, { allowEmpty: false }) && apiKey);
   }
 
@@ -1781,6 +1993,7 @@ export class DshAdapter {
       modelGatewayUrl: cfg.modelGatewayUrl,
       hasModelGatewayKey: Boolean(cfg.modelGatewayKey),
       modelGatewayKeyMask: maskSecret(cfg.modelGatewayKey),
+      dynamicGatewayReady: Boolean(cfg.dynamicGatewayReady),
       tlsInsecure: cfg.tlsInsecure,
       timeoutMs: cfg.timeoutMs,
       hasToken: Boolean(cfg.apiToken),
@@ -1825,17 +2038,40 @@ export class DshAdapter {
     }
     if (patch.clearModelGatewayKey === true) {
       upsert.run('model_gateway_key', '', ts);
+      if (typeof this.vault?.deleteSystemSecret === 'function') {
+        try {
+          this.vault.deleteSystemSecret('model_gateway_key');
+        } catch {
+          // ignore if not stored in vault
+        }
+      }
       this.invalidateGatewayModelsCache();
     } else if (typeof patch.modelGatewayKey === 'string' && patch.modelGatewayKey.trim()) {
       const cleanKey = patch.modelGatewayKey.trim();
       if (cleanKey.length > 512 || /[\x00-\x1f\x7f\s]/.test(cleanKey)) {
         throw createHttpError(400, '模型网关管理密钥格式无效');
       }
-      upsert.run('model_gateway_key', cleanKey, ts);
+      let storedKey = cleanKey;
+      if (!cleanKey.startsWith('vault://') && typeof this.vault?.storeSystemSecret === 'function') {
+        storedKey = this.vault.storeSystemSecret('model_gateway_key', cleanKey, {
+          label: '模型网关管理密钥 (Model Gateway API Key)',
+          category: 'api_key',
+          description: 'Legacy Model Gateway / LiteLLM API Key',
+          source: 'system_config',
+        });
+      }
+      upsert.run('model_gateway_key', storedKey, ts);
       this.invalidateGatewayModelsCache();
     }
     if (patch.clearToken === true) {
       upsert.run('dsh_api_token', '', ts);
+      if (typeof this.vault?.deleteSystemSecret === 'function') {
+        try {
+          this.vault.deleteSystemSecret('dsh_api_token');
+        } catch {
+          // ignore if not stored in vault
+        }
+      }
       this.invalidateProfilesCache();
       this.invalidatePlanModelsCache();
     } else if (typeof patch.apiToken === 'string' && patch.apiToken.trim()) {
@@ -1843,18 +2079,27 @@ export class DshAdapter {
       if (cleanTok.length > 512 || /[\x00-\x1f\x7f\s]/.test(cleanTok)) {
         throw createHttpError(400, 'DSH API Token 格式无效');
       }
-      upsert.run('dsh_api_token', cleanTok, ts);
+      let storedTok = cleanTok;
+      if (!cleanTok.startsWith('vault://') && typeof this.vault?.storeSystemSecret === 'function') {
+        storedTok = this.vault.storeSystemSecret('dsh_api_token', cleanTok, {
+          label: 'DSH API Token',
+          category: 'token',
+          description: 'DSH 执行引擎认证令牌',
+          source: 'system_config',
+        });
+      }
+      upsert.run('dsh_api_token', storedTok, ts);
       this.invalidateProfilesCache();
       this.invalidatePlanModelsCache();
     }
     if (patch.tlsInsecure !== undefined) {
-      upsert.run('dsh_tls_insecure', parseBoolStrict(patch.tlsInsecure, true) ? 'true' : 'false', ts);
+      upsert.run('dsh_tls_insecure', parseBoolStrict(patch.tlsInsecure, false) ? 'true' : 'false', ts);
     }
     if (patch.timeoutMs !== undefined) {
       upsert.run('dsh_timeout_ms', String(parseIntClamped(patch.timeoutMs, DEFAULT_DSH_TIMEOUT_MS, 1000, 120000)), ts);
     }
     if (patch.idleSplitMinutes !== undefined) {
-      upsert.run('idle_split_minutes', String(parseIntClamped(patch.idleSplitMinutes, 30, 1, 1440)), ts);
+      upsert.run('idle_split_minutes', String(parseIntClamped(patch.idleSplitMinutes, 0, 0, 10080)), ts);
     }
     if (patch.continuousWindowSec !== undefined) {
       upsert.run('continuous_window_sec', String(parseIntClamped(patch.continuousWindowSec, 180, 10, 3600)), ts);
@@ -1897,6 +2142,7 @@ export class DshAdapter {
 
     const upperMethod = String(method || 'GET').toUpperCase();
     const targetUrl = new URL(apiPath.startsWith('/') ? apiPath : `/${apiPath}`, `${cfg.url}/`);
+    assertSafeOutboundTargetUrl(targetUrl.toString());
     const isHttps = targetUrl.protocol === 'https:';
     const transport = isHttps ? https : http;
 
@@ -2192,7 +2438,7 @@ export class DshAdapter {
     }
     const start = Date.now();
     const upperMethod = String(method || 'GET').toUpperCase();
-    const targetUrl = new URL(targetUrlStr);
+    const targetUrl = assertSafeOutboundTargetUrl(targetUrlStr);
     const isHttps = targetUrl.protocol === 'https:';
     const transport = isHttps ? https : http;
     const headers = {
@@ -2784,6 +3030,9 @@ export class DshAdapter {
 
   async chatCompletionViaGateway({
     model = '',
+    providerId = '',
+    slot = '',
+    requireVision = false,
     messages = [],
     tools = null,
     toolChoice = undefined,
@@ -2801,14 +3050,14 @@ export class DshAdapter {
       throw createAbortError(signal.reason);
     }
     const cfg = this.getEffectiveConfig(override);
-    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
-    if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
-      throw createHttpError(400, '模型网关地址无效，需要以 http:// 或 https:// 开头');
-    }
-    const apiKey = String(cfg.modelGatewayKey || '').trim();
-    if (!apiKey) {
-      throw createHttpError(401, '未配置模型网关 API Key，无法发起模型网关对话');
-    }
+    const hasExplicitLegacyOverride = Boolean(
+      override && typeof override === 'object' && (override.modelGatewayUrl || override.modelGatewayKey)
+    );
+    const legacyGwUrl = String(cfg.legacyModelGatewayUrl ?? cfg.modelGatewayUrl ?? '').trim().replace(/\/+$/, '');
+    const legacyApiKey = String(cfg.modelGatewayKey || '').trim();
+    const hasLegacyReady = Boolean(
+      legacyGwUrl && isValidHttpUrl(legacyGwUrl, { allowEmpty: false }) && legacyApiKey
+    );
 
     const normalizedMessages = (Array.isArray(messages) ? messages : [])
       .filter((m) => m && typeof m === 'object' && typeof m.role === 'string')
@@ -2880,20 +3129,10 @@ export class DshAdapter {
       throw createHttpError(400, '模型网关对话消息列表不能为空');
     }
 
-    const requestedModel = String(model || cfg.defaultAcpModel || DEFAULT_ACP_MODEL).trim();
-    const endpoint = /\/v1$/i.test(gwUrl)
-      ? `${gwUrl}/chat/completions`
-      : `${gwUrl}/v1/chat/completions`;
-    const isReasoningModel =
-      /^codex\//i.test(requestedModel) ||
-      /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(requestedModel);
-    const isAntigravityModel = /^antigravity\//i.test(requestedModel);
-    const isDeepSeekModel = /(?:^|\/)deepseek/i.test(requestedModel);
-    const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
-    const mappedEffort =
-      cleanEffort === 'minimal' ? (isReasoningModel || isDeepSeekModel ? 'none' : 'low') : cleanEffort;
-    const validEffort = ['none', 'low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
-    const agyValidEffort = ['low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
+    const cleanProviderId = String(providerId || '').trim();
+    const cleanSlot = String(slot || '').trim();
+    const cleanModel = String(model || '').trim();
+    const wantStream = typeof onDelta === 'function';
     const safeTemp = Number.isFinite(Number(temperature))
       ? Math.min(2, Math.max(0, Number(temperature)))
       : 0.4;
@@ -2909,7 +3148,158 @@ export class DshAdapter {
       200,
       600000
     );
-    const wantStream = typeof onDelta === 'function';
+
+    const dynamicReady =
+      !hasExplicitLegacyOverride &&
+      typeof this.modelGateway?.isReady === 'function' &&
+      this.modelGateway.isReady();
+    if (dynamicReady) {
+      let modelMatchesDynamic = false;
+      if (cleanModel && !cleanProviderId && !cleanSlot && hasLegacyReady) {
+        try {
+          const enabledProviders =
+            this.modelGateway.listProviders?.({ includeDisabled: false, includeModels: true }) || [];
+          modelMatchesDynamic = enabledProviders.some((p) =>
+            (p.models || []).some((m) => m.enabled && m.modelId === cleanModel)
+          );
+        } catch {
+          modelMatchesDynamic = false;
+        }
+      }
+
+      if (cleanProviderId || cleanSlot || modelMatchesDynamic || !hasLegacyReady) {
+        let targetModelId = cleanModel;
+        // Avoid forwarding private antigravity default model ID if not in any dynamic provider catalog
+        if (targetModelId && !cleanProviderId && !modelMatchesDynamic) {
+          try {
+            const enabledProviders =
+              this.modelGateway.listProviders?.({ includeDisabled: false, includeModels: true }) || [];
+            const inCatalog = enabledProviders.some((p) =>
+              (p.models || []).some((m) => m.enabled && m.modelId === targetModelId)
+            );
+            if (!inCatalog && /^antigravity\//i.test(targetModelId)) {
+              targetModelId = '';
+            }
+          } catch {
+            // keep targetModelId
+          }
+        }
+
+        const dynReq = {
+          slot: cleanSlot || 'balanced',
+          ...(cleanProviderId ? { providerId: cleanProviderId } : {}),
+          ...(targetModelId ? { model: targetModelId, modelId: targetModelId } : {}),
+          requireVision: Boolean(requireVision),
+          messages: normalizedMessages,
+          ...(Array.isArray(tools) && tools.length > 0
+            ? { tools, toolChoice: toolChoice || 'auto' }
+            : {}),
+          temperature: safeTemp,
+          reasoningEffort: String(reasoningEffort || '').trim(),
+          maxTokens: safeMaxTokens,
+          timeoutMs: reqTimeout,
+          firstTokenTimeoutMs: reqFirstTokenTimeout,
+          totalTimeoutMs: reqTotalTimeout,
+          signal,
+        };
+
+        let dynRes;
+        if (wantStream) {
+          let contentAcc = '';
+          let reasoningAcc = '';
+          dynRes = await this.modelGateway.streamCompletion(dynReq, (chunk) => {
+            if (!chunk || typeof chunk !== 'object') return;
+            if (chunk.type === 'content' && typeof chunk.delta === 'string' && chunk.delta) {
+              contentAcc += chunk.delta;
+              onDelta({
+                delta: chunk.delta,
+                reasoningDelta: '',
+                content: contentAcc,
+                reasoning: reasoningAcc,
+              });
+            } else if (chunk.type === 'reasoning' && typeof chunk.delta === 'string' && chunk.delta) {
+              reasoningAcc += chunk.delta;
+              onDelta({
+                delta: '',
+                reasoningDelta: chunk.delta,
+                content: contentAcc,
+                reasoning: reasoningAcc,
+              });
+            }
+          });
+        } else {
+          dynRes = await this.modelGateway.chatCompletion(dynReq);
+        }
+
+        const content = String(dynRes?.content || '').trim();
+        const reasoning = String(dynRes?.reasoning || '').trim();
+        const toolCalls = this._normalizeGatewayToolCalls(dynRes?.toolCalls);
+        if (!content && toolCalls.length === 0) {
+          throw createHttpError(502, '模型网关返回了空的回复内容，请检查上游模型配置');
+        }
+        const actualModel = String(dynRes?.model || targetModelId || '').trim();
+        const rawUsage = dynRes?.usage && typeof dynRes.usage === 'object' ? dynRes.usage : null;
+        const promptTokens = Number(rawUsage?.promptTokens ?? rawUsage?.prompt_tokens ?? rawUsage?.inputTokens ?? 0) || 0;
+        const completionTokens =
+          Number(rawUsage?.completionTokens ?? rawUsage?.completion_tokens ?? rawUsage?.outputTokens ?? 0) || 0;
+        const totalTokens =
+          Number(rawUsage?.totalTokens ?? rawUsage?.total_tokens ?? promptTokens + completionTokens) ||
+          promptTokens + completionTokens;
+        const cachedTokens = Number(rawUsage?.cachedTokens ?? rawUsage?.cached_tokens ?? 0) || 0;
+        return {
+          ok: true,
+          content,
+          reasoning,
+          toolCalls,
+          model: actualModel,
+          providerId: String(dynRes?.providerId || ''),
+          providerName: String(dynRes?.providerName || ''),
+          protocol: String(dynRes?.protocol || ''),
+          slot: String(dynRes?.slot || cleanSlot || 'balanced'),
+          finishReason: String(dynRes?.finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop')),
+          latencyMs: Number(dynRes?.latencyMs || 0),
+          usage: rawUsage
+            ? {
+                prompt_tokens: promptTokens,
+                completion_tokens: completionTokens,
+                total_tokens: totalTokens,
+                cached_tokens: cachedTokens,
+                inputTokens: promptTokens,
+                outputTokens: completionTokens,
+                totalTokens,
+                cachedTokens,
+                model: actualModel,
+                providerId: String(dynRes?.providerId || ''),
+              }
+            : null,
+        };
+      }
+    }
+
+    const gwUrl = hasExplicitLegacyOverride
+      ? String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '')
+      : legacyGwUrl;
+    if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
+      throw createHttpError(400, '模型网关地址无效，需要以 http:// 或 https:// 开头');
+    }
+    const apiKey = legacyApiKey;
+    if (!apiKey) {
+      throw createHttpError(401, '未配置模型网关 API Key，无法发起模型网关对话');
+    }
+
+    const requestedModel = String(model || cfg.defaultAcpModel || DEFAULT_ACP_MODEL).trim();
+    const { v1Base } = splitGatewayBaseUrls(gwUrl);
+    const endpoint = `${v1Base}/chat/completions`;
+    const isReasoningModel =
+      /^codex\//i.test(requestedModel) ||
+      /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(requestedModel);
+    const isAntigravityModel = /^antigravity\//i.test(requestedModel);
+    const isDeepSeekModel = /(?:^|\/)deepseek/i.test(requestedModel);
+    const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
+    const mappedEffort =
+      cleanEffort === 'minimal' ? (isReasoningModel || isDeepSeekModel ? 'none' : 'low') : cleanEffort;
+    const validEffort = ['none', 'low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
+    const agyValidEffort = ['low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
 
     const buildBody = (streamFlag) => {
       const payload = {
@@ -3282,20 +3672,37 @@ export class DshAdapter {
 
     const executeFetch = async () => {
       try {
-        let res = await this._rawHttpRequest('GET', `${gwUrl}/model/info`, reqOpts);
+        const { rootBase, v1Base } = splitGatewayBaseUrls(gwUrl);
+        let res = await this._rawHttpRequest('GET', `${rootBase}/model/info`, reqOpts);
         if (res.statusCode === 404) {
-          res = await this._rawHttpRequest('GET', `${gwUrl}/v1/model/info`, reqOpts);
+          res = await this._rawHttpRequest('GET', `${v1Base}/model/info`, reqOpts);
+        }
+        if (res.statusCode === 404) {
+          res = await this._rawHttpRequest('GET', `${v1Base}/models`, reqOpts);
         }
 
         const fetchedAtMs = Date.now();
         if (res.statusCode >= 200 && res.statusCode < 300) {
           const rawList = Array.isArray(res.json?.data)
             ? res.json.data
-            : Array.isArray(res.json)
-              ? res.json
-              : [];
+            : Array.isArray(res.json?.models)
+              ? res.json.models
+              : Array.isArray(res.json)
+                ? res.json
+                : [];
           const models = rawList
-            .map((item) => this._normalizeGatewayModelEntry(item))
+            .map((item) => {
+              if (typeof item === 'string') {
+                return this._normalizeGatewayModelEntry({ id: item, model_name: item });
+              }
+              if (item && typeof item === 'object' && !item.litellm_params && item.owned_by) {
+                return this._normalizeGatewayModelEntry({
+                  ...item,
+                  litellm_params: { custom_llm_provider: String(item.owned_by) },
+                });
+              }
+              return this._normalizeGatewayModelEntry(item);
+            })
             .filter(Boolean);
           const activeIds = [];
           for (const m of models) {
@@ -3544,6 +3951,19 @@ export class DshAdapter {
         error: '模型网关 URL 格式无效，需要以 http:// 或 https:// 开头',
       };
     }
+    try {
+      assertSafeOutboundTargetUrl(gwUrl);
+    } catch (ssrfErr) {
+      return {
+        ok: false,
+        reachable: false,
+        url: gwUrl,
+        latencyMs: 0,
+        statusCode: 0,
+        modelCount: 0,
+        error: ssrfErr?.message || '目标地址属于受限元数据/不安全网段，已拒绝探测',
+      };
+    }
 
     const probeOpts = {
       tlsInsecure: cfg.tlsInsecure,
@@ -3551,10 +3971,11 @@ export class DshAdapter {
       timeoutMs: parseIntClamped(override?.timeoutMs, DEFAULT_GATEWAY_PROBE_TIMEOUT_MS, 500, 15000),
     };
 
+    const { rootBase, v1Base } = splitGatewayBaseUrls(gwUrl);
     let healthRes = null;
     let lastErr = null;
     try {
-      healthRes = await this._rawHttpGet(`${gwUrl}/health/liveliness`, probeOpts);
+      healthRes = await this._rawHttpGet(`${rootBase}/health/liveliness`, probeOpts);
     } catch (err) {
       lastErr = err;
     }
@@ -3577,7 +3998,7 @@ export class DshAdapter {
     if (healthRes && healthRes.statusCode >= 200 && healthRes.statusCode < 300) {
       let modelIds = null;
       try {
-        const modelsRes = await this._rawHttpGet(`${gwUrl}/v1/models`, {
+        const modelsRes = await this._rawHttpGet(`${v1Base}/models`, {
           ...probeOpts,
           timeoutMs: Math.min(probeOpts.timeoutMs, 2500),
         });
@@ -3602,9 +4023,9 @@ export class DshAdapter {
       };
     }
 
-    // Fallback to /v1/models
+    // Fallback to ${v1Base}/models
     try {
-      const modelsRes = await this._rawHttpGet(`${gwUrl}/v1/models`, probeOpts);
+      const modelsRes = await this._rawHttpGet(`${v1Base}/models`, probeOpts);
       if (modelsRes.statusCode >= 200 && modelsRes.statusCode < 300) {
         const modelIds = extractModelIds(modelsRes.json) || [];
         this._gatewayModelsCache = { at: Date.now(), ids: modelIds, url: gwUrl };
@@ -3636,19 +4057,23 @@ export class DshAdapter {
       };
     } catch (err) {
       const finalErr = err || lastErr;
-      return {
-        ok: false,
-        reachable: false,
-        url: gwUrl,
-        latencyMs: Date.now() - start,
-        statusCode: healthRes?.statusCode || 0,
-        modelCount: 0,
-        models: [],
-        error: String(finalErr?.message || '').startsWith('无法连接模型网关')
-          ? finalErr.message
-          : `无法连接模型网关：${finalErr?.message || 'network error'}`,
-      };
+    return {
+      ok: false,
+      reachable: false,
+      url: gwUrl,
+      latencyMs: Date.now() - start,
+      statusCode: healthRes?.statusCode || 0,
+      modelCount: 0,
+      models: [],
+      error: String(finalErr?.message || '').startsWith('无法连接模型网关')
+        ? finalErr.message
+        : `无法连接模型网关：${finalErr?.message || 'network error'}`,
+    };
     }
+  }
+
+  async testModelGatewayConnection(override = {}) {
+    return this.probeModelGateway(override);
   }
 
   async fetchHost12QuotaSummary({ force = false, nowMs = Date.now(), override = null } = {}) {
@@ -4504,6 +4929,18 @@ export class DshAdapter {
         latencyMs: 0,
         url: cfg.url,
         error: 'DSH URL 格式无效，需要以 http:// 或 https:// 开头',
+      };
+    }
+    try {
+      assertSafeOutboundTargetUrl(cfg.url);
+    } catch (ssrfErr) {
+      return {
+        ok: false,
+        reachable: false,
+        connected: false,
+        latencyMs: 0,
+        url: cfg.url,
+        error: ssrfErr?.message || '目标地址属于受限元数据/不安全网段，已拒绝探测',
       };
     }
     if (!cfg.apiToken) {

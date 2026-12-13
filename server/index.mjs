@@ -1,11 +1,12 @@
 import {handleNative,upgradeNative} from './native-proxy.mjs';
 import { handleServiceGateway, upgradeServiceGateway } from './service-gateway.mjs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from './config.mjs';
-import { HubDatabase } from './db.mjs';
+import { HubDatabase, generateId } from './db.mjs';
 import { AuthManager } from './auth.mjs';
 import { HeadscaleAdapter } from './adapters/headscale.mjs';
 import { HeadscaleDnsAdapter } from './adapters/headscale-dns.mjs';
@@ -33,16 +34,30 @@ import { handlePortalRoutes } from './routes/portal.mjs';
 import { handleIconHubEmbed, handleIconHubPublic, handleIconHubRoutes } from './routes/iconhub.mjs';
 import { handleGatewayRoutes } from './routes/gateway.mjs';
 import { createPersonalLockManager, handlePersonalRoutes } from './routes/personal.mjs';
-import { cleanupAgentChatTimers, handleAgentChatRoutes } from './routes/agent-chat.mjs';
+import {
+  cleanupAgentChatTimers,
+  ensureAgentChatSchema,
+  handleAgentChatRoutes,
+  scheduleLiveDshSyncPump,
+} from './routes/agent-chat.mjs';
 import { handleMcpAdminRoutes, handleMcpProtocolRoutes } from './routes/mcp.mjs';
 import { handleProactiveRoutes } from './routes/proactive.mjs';
-import { clearProactiveTimers, startProactiveEngine } from './lib/proactive-assistant.mjs';
+import { ASSISTANT_ROOM_ID, clearProactiveTimers, startProactiveEngine } from './lib/proactive-assistant.mjs';
 import { handleBackupRoutes } from './routes/backup.mjs';
 import { handleClientActionRoutes } from './routes/client-actions.mjs';
+import { handleVaultRoutes } from './routes/vault.mjs';
+import { createVaultManager } from './lib/vault.mjs';
+import { createModelGatewayManager } from './lib/model-gateway/registry.mjs';
+import { handleModelGatewayRoutes } from './routes/model-gateway.mjs';
+import { createPluginHost } from '../core/server/plugin-host.mjs';
+import { handlePluginRoutes } from '../core/server/plugin-routes.mjs';
+import { handleCliUpdaterRoutes } from './routes/cli-updater.mjs';
+import { createCliUpdaterController } from './lib/cli-updater.mjs';
 import { startBackupScheduler } from './lib/backup-manager.mjs';
 import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
 
 const PUBLIC_API_PREFIXES = [
+  '/livez',
   '/healthz',
   '/api/health',
   '/api/auth/',
@@ -52,12 +67,17 @@ const PUBLIC_API_PREFIXES = [
   '/api/webhook/usage',
 ];
 
-function isPublicPath(pathname) {
+const PLUGIN_WEBHOOK_PATH_RE = /^\/api\/plugins\/[^/]+\/webhook$/i;
+
+function isPublicPath(pathname, method = '') {
   const lower = pathname.toLowerCase();
   for (const prefix of PUBLIC_API_PREFIXES) {
     if (lower === prefix || lower.startsWith(prefix)) {
       return true;
     }
+  }
+  if (PLUGIN_WEBHOOK_PATH_RE.test(lower) && (!method || String(method).toUpperCase() === 'POST')) {
+    return true;
   }
   return false;
 }
@@ -81,16 +101,227 @@ function hasForbiddenRawPath(rawUrlPath) {
 export function createApp(configOverrides = {}) {
   const config = loadConfig(configOverrides);
   const db = new HubDatabase(config);
+  const vault = createVaultManager({ config, db });
+  vault.syncRedactor();
+  const modelGateway = createModelGatewayManager({ config, db, vault });
+  const pluginHostConfig = {
+    ...config,
+    ...(configOverrides?.pluginsDir || configOverrides?.PLUGINS_DIR || process.env.PLUGINS_DIR
+      ? { pluginsDir: configOverrides?.pluginsDir || configOverrides?.PLUGINS_DIR || process.env.PLUGINS_DIR }
+      : {}),
+    ...(configOverrides?.extensionsDir || configOverrides?.EXTENSIONS_DIR || process.env.EXTENSIONS_DIR
+      ? { extensionsDir: configOverrides?.extensionsDir || configOverrides?.EXTENSIONS_DIR || process.env.EXTENSIONS_DIR }
+      : {}),
+    ...(configOverrides?.pluginDbStorageMode || configOverrides?.PLUGIN_DB_STORAGE_MODE || process.env.PLUGIN_DB_STORAGE_MODE
+      ? {
+          pluginDbStorageMode:
+            configOverrides?.pluginDbStorageMode ||
+            configOverrides?.PLUGIN_DB_STORAGE_MODE ||
+            process.env.PLUGIN_DB_STORAGE_MODE,
+        }
+      : {}),
+    ...(configOverrides?.enabledPlugins || configOverrides?.KURO_ENABLED_PLUGINS
+      ? { enabledPlugins: configOverrides?.enabledPlugins || configOverrides?.KURO_ENABLED_PLUGINS }
+      : {}),
+  };
+  const pluginHost = createPluginHost({ config: pluginHostConfig, db, vault, rootDir: config.rootDir });
+  pluginHost.capabilityBus.register('secret-store', vault, { pluginId: 'vault', priority: 100 });
+  pluginHost.capabilityBus.register('secret-lease', vault, { pluginId: 'vault', priority: 100 });
+  pluginHost.capabilityBus.register('secret-broker', vault, { pluginId: 'vault', priority: 100 });
+  pluginHost.capabilityBus.register('llm-gateway', modelGateway, { pluginId: 'model-gateway', priority: 100 });
+  pluginHost.capabilityBus.register('quota-hub', modelGateway, { pluginId: 'model-gateway', priority: 100 });
+  const pluginHostReady = pluginHost.loadAllPlugins().catch((err) => {
+    console.error('[Kuro Hub] PluginHost boot failed:', err?.message || err);
+    return { loaded: [], errors: [{ error: err?.message || String(err) }] };
+  });
   const auth = new AuthManager(config, db);
   const headscale = new HeadscaleAdapter(config);
   const headscaleDns = new HeadscaleDnsAdapter(config);
   const openlucky = new OpenLuckyAdapter(config);
   const waf = new WafAdapter(config);
   const pve = new PveAdapter(config, db);
-  const dsh = new DshAdapter(config, db);
+  const dsh = new DshAdapter(config, db, { vault, modelGateway });
   const vncProxy = new VncProxyManager(config);
   const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh });
+  const autonomousExecutor = async ({ db: execDb, concern, event, directivePrompt, nowDate = new Date() }) => {
+    if (!dsh?.isLiveReady?.()) {
+      throw new Error('DSH 执行引擎未就绪，无法自动派发处理');
+    }
+    const targetDb = execDb || db;
+    ensureAgentChatSchema(targetDb);
+
+    const ts = (nowDate instanceof Date ? nowDate : new Date()).toISOString();
+    const concernTitle = String(concern?.title || '自主规则').trim();
+    const fullAutonomy = Boolean(concern?.fullAutonomy);
+    const roomTitle = `自动处理 · ${concernTitle.slice(0, 24)}`;
+    const combinedText = `${concernTitle} ${concern?.criteria || ''} ${event?.source || ''} ${event?.summary || ''}`;
+    const targetRole = /\b(?:ci|cd|github|gitlab|actions|pipeline|workflow|repo|commit|branch|pr|mr|test|tests|lint|build|deploy|code|fix)\b|代码|仓库|构建|单测|流水线|修复分支|修复推送|自动排查与修复/i.test(
+      combinedText
+    )
+      ? 'developer'
+      : /\b(?:infra|502|503|504|403|waf|pve|vps|nginx|caddy|docker|container|mesh|headscale|openlucky|nas|disk|smart)\b|基础设施|反代|容器|宿主机|节点|网关|防火墙|磁盘/i.test(
+            combinedText
+          )
+        ? 'operator'
+        : 'chief';
+
+    const taskRes = await dsh.createTask({
+      role: targetRole,
+      prompt: directivePrompt,
+      ttl: 900,
+    });
+    const dshTaskId = String(
+      taskRes?.id || taskRes?.task_id || taskRes?.task?.id || taskRes?.data?.id || taskRes?.data?.task_id || ''
+    ).trim();
+
+    const roomId = `room-chief-s-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const roleNameMap = {
+      developer: '研发专家',
+      operator: '运维专家',
+      chief: '小黑',
+    };
+    const memberRoles = targetRole === 'chief' ? ['chief'] : ['chief', targetRole];
+
+    targetDb.db
+      .prepare(
+        `INSERT INTO agent_chat_rooms (
+          id, name, description, default_role_id, member_role_ids_json,
+          auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+          idle_split_minutes, last_active_role_id, last_user_msg_at, dsh_conversation_id,
+          pinned, kind, origin, parent_room_id, spawned_by_msg_id, session_group_id,
+          archived, last_read_at, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          1, 0, 12000, 180,
+          30, ?, ?, ?,
+          0, 'assistant', 'inbox_task', ?, '', ?,
+          0, '', ?, ?
+        )`
+      )
+      .run(
+        roomId,
+        roomTitle,
+        `由自主规则「${concernTitle}」${fullAutonomy ? '（最高自主权限）' : ''}自动派发的处理追踪会话`,
+        targetRole,
+        JSON.stringify(memberRoles),
+        targetRole,
+        ts,
+        `conv-${roomId}`,
+        ASSISTANT_ROOM_ID,
+        ASSISTANT_ROOM_ID,
+        ts,
+        ts
+      );
+
+    const userMsgId = generateId('msg');
+    const agentMsgId = generateId('msg');
+    const agentTs = new Date(Date.parse(ts) + 1).toISOString();
+
+    targetDb.db
+      .prepare(
+        `INSERT INTO agent_chat_messages (
+          id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+          content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+          dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+          usage_json, meta_json, created_at, updated_at
+        ) VALUES (
+          ?, ?, 'user', 'kuro-auto', '自主调度', '', 1,
+          ?, 'completed', '', 'null', 'auto_execute', ?,
+          '', 0, '', '[]', 'null', 'null',
+          'null', ?, ?, ?
+        )`
+      )
+      .run(
+        userMsgId,
+        roomId,
+        directivePrompt,
+        `命中自主规则「${concernTitle}」`,
+        JSON.stringify({
+          autoExecuted: true,
+          fullAutonomy,
+          riskLevel: fullAutonomy ? 'full_autonomy_granted' : 'safe_reversible',
+          concernId: concern?.id || '',
+          eventId: event?.id || '',
+          targetRole,
+        }),
+        ts,
+        ts
+      );
+
+    targetDb.db
+      .prepare(
+        `INSERT INTO agent_chat_messages (
+          id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+          content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+          dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+          usage_json, meta_json, created_at, updated_at
+        ) VALUES (
+          ?, ?, 'agent', ?, ?, ?, 1,
+          ?, 'queued', ?, 'null', 'auto_execute', ?,
+          ?, 0, '', '[]', 'null', 'null',
+          'null', ?, ?, ?
+        )`
+      )
+      .run(
+        agentMsgId,
+        roomId,
+        targetRole,
+        roleNameMap[targetRole] || targetRole,
+        targetRole,
+        `已按自主规则「${concernTitle}」${fullAutonomy ? '（最高自主权限）' : ''}派发给 ${targetRole} 执行处理中…`,
+        userMsgId,
+        `自主规则自动派发（${targetRole}${fullAutonomy ? ' · 最高自主权限' : ''}）`,
+        dshTaskId,
+        JSON.stringify({
+          autoExecuted: true,
+          fullAutonomy,
+          riskLevel: fullAutonomy ? 'full_autonomy_granted' : 'safe_reversible',
+          concernId: concern?.id || '',
+          eventId: event?.id || '',
+          dshTaskId,
+          targetRole,
+        }),
+        agentTs,
+        agentTs
+      );
+
+    try {
+      emitAgentChatEvent('rooms_changed', {
+        roomId,
+        action: 'auto_execute_room_created',
+        at: agentTs,
+      });
+      emitAgentChatEvent('message_created', {
+        roomId,
+        messageId: agentMsgId,
+        at: agentTs,
+      });
+    } catch {
+      // ignore SSE emit errors
+    }
+
+    if (dshTaskId) {
+      scheduleLiveDshSyncPump(targetDb, dsh, { immediate: true });
+    }
+
+    return {
+      actionTaken: 'dispatched_dsh_task',
+      summary: fullAutonomy
+        ? `已按最高自主权限自动派发 ${targetRole} 执行处理`
+        : `已自动派发 ${targetRole} 执行处理`,
+      targetRole,
+      fullAutonomy,
+      roomId,
+      messageId: agentMsgId,
+      dshTaskId,
+    };
+  };
+
   const proactiveEngine = startProactiveEngine(db, {
+    modelGateway,
+    vault,
+    pluginHost,
+    autonomousExecutor,
     onProactiveMessage: (msg) => {
       try {
         emitAgentChatEvent('message_created', { roomId: msg.roomId, messageId: msg.id });
@@ -105,6 +336,7 @@ export function createApp(configOverrides = {}) {
     },
   });
   const backupScheduler = startBackupScheduler(db);
+  const cliUpdater = createCliUpdaterController({ db, config });
   const personalLock = createPersonalLockManager(db);
   const startedAt = Date.now();
 
@@ -143,8 +375,13 @@ export function createApp(configOverrides = {}) {
       const pathname = url.pathname.replace(/\/{2,}/g, '/');
       const lowerPath = pathname.toLowerCase();
 
-      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhook & token-authed MCP)
-      if (lowerPath !== '/api/webhook/usage' && !(lowerPath === '/api/mcp' && !req.headers.cookie)) {
+      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhooks & token-authed MCP)
+      const isPluginWebhookPath = PLUGIN_WEBHOOK_PATH_RE.test(lowerPath);
+      if (
+        lowerPath !== '/api/webhook/usage' &&
+        !(isPluginWebhookPath && !req.headers.cookie) &&
+        !(lowerPath === '/api/mcp' && !req.headers.cookie)
+      ) {
         const csrfCheck = verifyCsrfOrigin(req, config, db.getSettings());
         if (!csrfCheck.ok) {
           return sendError(res, 403, csrfCheck.reason || 'Cross-origin request forbidden');
@@ -171,6 +408,11 @@ export function createApp(configOverrides = {}) {
         vncProxy,
         scheduler,
         personalLock,
+        vault,
+        modelGateway,
+        pluginHost,
+        pluginHostReady,
+        cliUpdater,
         user,
         startedAt,
       };
@@ -187,12 +429,17 @@ export function createApp(configOverrides = {}) {
         if (handled !== false) return;
       }
 
+      if (pathname.startsWith('/plugin-assets/')) {
+        const handled = await handlePluginRoutes(ctx);
+        if (handled !== false) return;
+      }
+
       if (pathname === '/iconhub-embed' || pathname.startsWith('/iconhub-embed/')) {
         const handled = await handleIconHubEmbed(ctx);
         if (handled !== false) return;
       }
 
-      if (pathname === '/healthz' || pathname === '/api/health') {
+      if (pathname === '/livez' || pathname === '/healthz' || pathname === '/api/health') {
         const handled = await handleOverviewRoutes(ctx);
         if (handled !== false) return;
         return sendError(res, 405, 'Method not allowed');
@@ -214,14 +461,24 @@ export function createApp(configOverrides = {}) {
 
       // 3. Protected API gate (case-insensitive /api/ guard prevents /API/* bypasses)
       if (lowerPath === '/api' || lowerPath.startsWith('/api/')) {
-        if (!user && !isPublicPath(pathname)) {
+        if (!user && !isPublicPath(pathname, req.method)) {
           return sendError(res, 401, 'Authentication required', {
             setupRequired: auth.isSetupRequired(),
           });
         }
 
         if (
+          pathname === '/api/plugins' ||
+          pathname.startsWith('/api/plugins/') ||
+          pathname === '/api/home-layout'
+        ) {
+          const handled = await handlePluginRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (
           pathname === '/api/overview' ||
+          pathname === '/api/health/plugins' ||
           pathname === '/api/settings' ||
           pathname === '/api/audit-logs' ||
           pathname === '/api/export-config'
@@ -275,6 +532,16 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
+        if (pathname === '/api/vault' || pathname.startsWith('/api/vault/')) {
+          const handled = await handleVaultRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/model-gateway' || pathname.startsWith('/api/model-gateway/')) {
+          const handled = await handleModelGatewayRoutes(ctx);
+          if (handled !== false) return;
+        }
+
         if (pathname === '/api/agent-chat' || pathname.startsWith('/api/agent-chat/')) {
           const handled = await handleAgentChatRoutes(ctx);
           if (handled !== false) return;
@@ -307,28 +574,65 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
+        if (pathname === '/api/cli-updater' || pathname.startsWith('/api/cli-updater/')) {
+          const handled = await handleCliUpdaterRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        await pluginHostReady;
+        if (await pluginHost.dispatchPluginRoute(ctx)) {
+          return;
+        }
+
         return sendError(res, 404, `API endpoint not found: ${req.method} ${pathname}`);
       }
 
       // 4. Static UI pages & assets (GET/HEAD only)
       if (req.method === 'GET' || req.method === 'HEAD') {
+        const NO_CACHE_HTML_HEADERS = {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+          Expires: '0',
+        };
+        const serveHtmlNoCache = (relPath) => {
+          const origWriteHead = res.writeHead.bind(res);
+          res.writeHead = (statusCode, statusMessage, headers) => {
+            const hasMsg = typeof statusMessage === 'string';
+            const rawHeaders = hasMsg ? headers : statusMessage;
+            const merged =
+              rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)
+                ? { ...rawHeaders, ...NO_CACHE_HTML_HEADERS }
+                : NO_CACHE_HTML_HEADERS;
+            return hasMsg
+              ? origWriteHead(statusCode, statusMessage, merged)
+              : origWriteHead(statusCode, merged);
+          };
+          try {
+            return serveStaticFile(res, config.publicDir, relPath);
+          } finally {
+            res.writeHead = origWriteHead;
+          }
+        };
+
         if (pathname === '/' || pathname === '/index.html') {
-          if (serveStaticFile(res, config.publicDir, 'index.html')) return;
+          if (serveHtmlNoCache('index.html')) return;
           return sendText(
             res,
             200,
             '<!doctype html><html><head><meta charset="utf-8"><title>Kuro Hub</title></head><body><h1>Kuro Hub API is running</h1></body></html>',
-            'text/html; charset=utf-8'
+            'text/html; charset=utf-8',
+            NO_CACHE_HTML_HEADERS
           );
         }
 
         if (/^\/share\/[^/]+$/.test(pathname)) {
-          if (serveStaticFile(res, config.publicDir, 'share.html')) return;
+          if (serveHtmlNoCache('share.html')) return;
           return sendText(
             res,
             200,
             '<!doctype html><html><head><meta charset="utf-8"><title>Kuro Hub Share</title></head><body><h1>Subscription Share</h1></body></html>',
-            'text/html; charset=utf-8'
+            'text/html; charset=utf-8',
+            NO_CACHE_HTML_HEADERS
           );
         }
 
@@ -346,7 +650,11 @@ export function createApp(configOverrides = {}) {
         ) {
           return sendError(res, 403, 'Forbidden path');
         }
-        if (serveStaticFile(res, config.publicDir, decodedPath)) return;
+        if (decodedPath.toLowerCase().endsWith('.html')) {
+          if (serveHtmlNoCache(decodedPath)) return;
+        } else if (serveStaticFile(res, config.publicDir, decodedPath)) {
+          return;
+        }
       }
 
       return sendError(res, 404, 'Not found');
@@ -374,6 +682,18 @@ export function createApp(configOverrides = {}) {
   server.on('upgrade', (req, socket, head) => {
     if (upgradeServiceGateway(req, socket, head, { config, auth, db })) return;
     if(upgradeNative(req,socket,head,{config,auth,db}))return;
+    if (
+      pluginHost.dispatchPluginUpgrade(req, socket, head, {
+        config,
+        auth,
+        db,
+        vault,
+        modelGateway,
+        pluginHost,
+      })
+    ) {
+      return;
+    }
     vncProxy.handleUpgrade(req, socket, head, { auth, pve, config, db });
   });
 
@@ -392,8 +712,19 @@ export function createApp(configOverrides = {}) {
     scheduler,
     backupScheduler,
     personalLock,
-    start() {
+    vault,
+    modelGateway,
+    pluginHost,
+    pluginHostReady,
+    cliUpdater,
+    async start() {
+      await pluginHostReady;
+      ensureAgentChatSchema(db);
+      scheduleLiveDshSyncPump(db, dsh, { immediate: true });
       scheduler.start();
+      if (config.enableScheduler) {
+        cliUpdater.startScheduler();
+      }
       return new Promise((resolve) => {
         server.listen(config.port, config.host, () => {
           const addr = server.address();
@@ -406,13 +737,21 @@ export function createApp(configOverrides = {}) {
     },
     stop() {
       scheduler.stop();
+      cliUpdater.stopScheduler();
       backupScheduler.stop();
       proactiveEngine.stop();
       clearProactiveTimers();
       vncProxy.stop();
       cleanupAgentChatTimers();
+      vault.cleanupExpiredLeases();
       return new Promise((resolve) => {
-        server.close(() => {
+        server.close(async () => {
+          try {
+            await pluginHostReady;
+          } catch {
+            // ignore boot errors on shutdown
+          }
+          pluginHost.shutdown();
           db.close();
           resolve();
         });

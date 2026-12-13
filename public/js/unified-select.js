@@ -1,12 +1,81 @@
 /**
  * Shared iOS Frosted Glass Searchable Grouped Select.
  * Preserves original native <select> as the authoritative form source (FormData/change/invalid/reset).
- * Supports <optgroup>, instant keyword search (>= 8 options or data-searchable="true"), and keyboard nav.
+ * Supports <optgroup>, instant keyword search (>= 8 options or data-searchable="true"),
+ * role avatars (data-avatar / data-avatar-text / data-avatar-bg / data-sublabel), and keyboard nav.
  */
 let installed = false;
 let sequence = 0;
 let current = null;
 const controls = new WeakMap();
+
+function isSafeAvatarUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url || /[\x00-\x1f\x7f]/.test(url)) return false;
+  return (
+    url.startsWith('/') ||
+    url.startsWith('./') ||
+    url.startsWith('../') ||
+    /^https?:\/\//i.test(url) ||
+    /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml|avif);/i.test(url) ||
+    /^blob:/i.test(url)
+  );
+}
+
+function extractOptionMeta(opt) {
+  if (!opt) {
+    return { avatar: '', avatarText: '', avatarBg: '', sublabel: '' };
+  }
+  return {
+    avatar: String(opt.dataset?.avatar || '').trim(),
+    avatarText: String(opt.dataset?.avatarText || '').trim(),
+    avatarBg: String(opt.dataset?.avatarBg || '').trim(),
+    sublabel: String(opt.dataset?.sublabel || '').trim(),
+  };
+}
+
+function createAvatarNode({ avatar = '', avatarText = '', avatarBg = '', label = '' } = {}) {
+  const hasAvatar = Boolean(avatar);
+  const hasText = Boolean(avatarText);
+  if (!hasAvatar && !hasText) return null;
+
+  const wrap = document.createElement('span');
+  wrap.className = 'unified-select-avatar';
+  wrap.setAttribute('aria-hidden', 'true');
+  if (avatarBg) {
+    wrap.style.setProperty('--us-avatar-bg', avatarBg);
+  }
+
+  const fallbackText = (avatarText || String(label || '').trim().slice(0, 1) || '•').slice(0, 2);
+
+  const applyFallback = () => {
+    wrap.replaceChildren();
+    wrap.classList.add('is-fallback');
+    if (avatarBg) {
+      wrap.classList.add('has-bg');
+      wrap.style.background = avatarBg;
+    }
+    wrap.textContent = fallbackText;
+  };
+
+  if (hasAvatar && isSafeAvatarUrl(avatar)) {
+    const img = document.createElement('img');
+    img.className = 'unified-select-avatar-img';
+    img.src = avatar;
+    img.alt = '';
+    img.width = 18;
+    img.height = 18;
+    img.setAttribute('width', '18');
+    img.setAttribute('height', '18');
+    img.decoding = 'async';
+    img.addEventListener('error', applyFallback, { once: true });
+    wrap.append(img);
+  } else {
+    applyFallback();
+  }
+
+  return wrap;
+}
 
 export function installUnifiedSelects() {
   if (installed) return;
@@ -27,7 +96,12 @@ export function installUnifiedSelects() {
       return;
     }
     const r = trigger.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) {
+      close();
+      return;
+    }
     const width = Math.min(window.innerWidth - 16, Math.max(r.width, 210));
+    menu.style.zIndex = '10080';
     menu.style.width = `${width}px`;
     menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
 
@@ -37,8 +111,12 @@ export function installUnifiedSelects() {
     const maxH = Math.max(120, Math.min(340, openUp ? above : below));
     menu.style.maxHeight = `${maxH}px`;
 
-    const actualH = Math.min(menu.scrollHeight || maxH, maxH);
-    menu.style.top = `${openUp ? Math.max(8, r.top - actualH - 6) : r.bottom + 6}px`;
+    const measuredH = menu.getBoundingClientRect().height || menu.scrollHeight || maxH;
+    const actualH = Math.min(measuredH, maxH);
+    const top = openUp
+      ? Math.max(8, r.top - actualH - 6)
+      : Math.max(8, Math.min(window.innerHeight - actualH - 8, r.bottom + 6));
+    menu.style.top = `${top}px`;
   }
 
   function collectItems(select) {
@@ -59,6 +137,7 @@ export function installUnifiedSelects() {
             value: opt.value || '',
             disabled: Boolean(opt.disabled || groupDisabled),
             group: groupLabel,
+            ...extractOptionMeta(opt),
           });
         }
         if (groupOpts.length) {
@@ -72,6 +151,7 @@ export function installUnifiedSelects() {
           value: child.value || '',
           disabled: Boolean(child.disabled),
           group: '',
+          ...extractOptionMeta(child),
         });
       }
     }
@@ -88,6 +168,7 @@ export function installUnifiedSelects() {
 
     const menu = document.createElement('div');
     menu.className = 'unified-select-menu';
+    menu.style.zIndex = '10080';
     menu.id = trigger.getAttribute('aria-controls');
     menu.setAttribute('role', 'listbox');
     menu.setAttribute('aria-label', trigger.getAttribute('aria-label') || '选择选项');
@@ -117,6 +198,12 @@ export function installUnifiedSelects() {
 
     const allItems = collectItems(select);
 
+    const matchesQuery = (opt, q, groupLabel = '') =>
+      opt.label.toLowerCase().includes(q) ||
+      opt.value.toLowerCase().includes(q) ||
+      (opt.sublabel && opt.sublabel.toLowerCase().includes(q)) ||
+      (groupLabel && groupLabel.toLowerCase().includes(q));
+
     const renderOptions = (query = '') => {
       const q = String(query || '').trim().toLowerCase();
       listEl.innerHTML = '';
@@ -131,9 +218,29 @@ export function installUnifiedSelects() {
         b.disabled = opt.disabled;
         b.dataset.optionIndex = String(opt.index);
 
+        const main = document.createElement('span');
+        main.className = 'unified-select-option-main';
+
+        const avatarNode = createAvatarNode(opt);
+        if (avatarNode) main.append(avatarNode);
+
+        const copy = document.createElement('span');
+        copy.className = 'unified-select-option-text';
+
         const lbl = document.createElement('span');
+        lbl.className = 'unified-select-option-label';
         lbl.textContent = opt.label;
-        b.append(lbl);
+        copy.append(lbl);
+
+        if (opt.sublabel) {
+          const sub = document.createElement('span');
+          sub.className = 'unified-select-option-sublabel';
+          sub.textContent = opt.sublabel;
+          copy.append(sub);
+        }
+
+        main.append(copy);
+        b.append(main);
 
         const check = document.createElement('span');
         check.className = 'unified-select-check';
@@ -156,12 +263,7 @@ export function installUnifiedSelects() {
       for (const entry of allItems) {
         if (entry.kind === 'group') {
           const matched = q
-            ? entry.options.filter(
-                (o) =>
-                  o.label.toLowerCase().includes(q) ||
-                  o.value.toLowerCase().includes(q) ||
-                  entry.label.toLowerCase().includes(q)
-              )
+            ? entry.options.filter((o) => matchesQuery(o, q, entry.label))
             : entry.options;
           if (!matched.length) continue;
           const gl = document.createElement('div');
@@ -170,7 +272,7 @@ export function installUnifiedSelects() {
           listEl.append(gl);
           matched.forEach(appendOptButton);
         } else {
-          if (q && !entry.label.toLowerCase().includes(q) && !entry.value.toLowerCase().includes(q)) {
+          if (q && !matchesQuery(entry, q)) {
             continue;
           }
           appendOptButton(entry);
@@ -202,8 +304,9 @@ export function installUnifiedSelects() {
           listEl.querySelector('button:not(:disabled)')?.focus();
         } else if (e.key === 'Escape') {
           e.preventDefault();
+          e.stopPropagation();
           close();
-          trigger.focus();
+          if (trigger.isConnected) trigger.focus();
         } else if (e.key === 'Enter') {
           const first = listEl.querySelector('button:not(:disabled)');
           if (first) {
@@ -226,8 +329,9 @@ export function installUnifiedSelects() {
       const i = options.indexOf(document.activeElement);
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         close();
-        trigger.focus();
+        if (trigger.isConnected) trigger.focus();
       } else if (e.key === 'Tab') {
         close();
       } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -241,7 +345,11 @@ export function installUnifiedSelects() {
               : (i + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
         options[nextIdx]?.focus();
       } else if (e.key.length === 1 && !searchable) {
-        const found = options.find((b) => b.textContent.toLowerCase().startsWith(e.key.toLowerCase()));
+        const found = options.find((b) =>
+          (b.querySelector('.unified-select-option-label')?.textContent || b.textContent)
+            .toLowerCase()
+            .startsWith(e.key.toLowerCase())
+        );
         found?.focus();
       }
     });
@@ -257,7 +365,16 @@ export function installUnifiedSelects() {
 
     const wrap = document.createElement('span');
     wrap.className = 'unified-select';
-    if (select.closest('.field,.field-inline')) wrap.classList.add('unified-select-field');
+    const isCompact =
+      select.classList.contains('ac-compact-select') || select.classList.contains('ac-fe-sort-select');
+    if (isCompact) {
+      wrap.classList.add('unified-select-compact');
+    } else if (
+      select.closest('.field,.field-inline,.ac-sched-modal-form,.ac-sched-modal-dialog,.ac-vault-field') ||
+      select.classList.contains('ac-input')
+    ) {
+      wrap.classList.add('unified-select-field');
+    }
     select.before(wrap);
     wrap.append(select);
     select.classList.add('unified-select-native');
@@ -272,9 +389,13 @@ export function installUnifiedSelects() {
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', `unified-select-options-${++sequence}`);
 
+    const triggerInner = document.createElement('span');
+    triggerInner.className = 'unified-select-trigger-inner';
+
     const text = document.createElement('span');
     text.className = 'unified-select-text';
-    trigger.append(text);
+    triggerInner.append(text);
+    trigger.append(triggerInner);
 
     const arrow = document.createElement('span');
     arrow.className = 'unified-select-arrow';
@@ -287,14 +408,27 @@ export function installUnifiedSelects() {
     const label =
       select.getAttribute('aria-label') ||
       select.labels?.[0]?.textContent?.trim() ||
-      select.closest('.field')?.querySelector('label')?.textContent?.trim() ||
+      select.closest('.field,.ac-vault-field')?.querySelector('label')?.textContent?.trim() ||
       select.name ||
       '选择选项';
     trigger.setAttribute('aria-label', label);
 
+    let lastRenderSig = '';
     const sync = () => {
-      const value = select.selectedOptions[0]?.textContent || '请选择';
-      if (text.textContent !== value) text.textContent = value;
+      const selectedOpt = select.selectedOptions?.[0] || select.options?.[select.selectedIndex] || null;
+      const value = selectedOpt?.textContent || '请选择';
+      const meta = extractOptionMeta(selectedOpt);
+      const sig = `${value}\u0000${meta.avatar}\u0000${meta.avatarText}\u0000${meta.avatarBg}`;
+      if (sig !== lastRenderSig) {
+        lastRenderSig = sig;
+        text.textContent = value;
+        const prevAvatar = triggerInner.querySelector('.unified-select-avatar');
+        if (prevAvatar) prevAvatar.remove();
+        const nextAvatar = createAvatarNode({ ...meta, label: value });
+        if (nextAvatar) {
+          triggerInner.insertBefore(nextAvatar, text);
+        }
+      }
       trigger.disabled = select.disabled;
     };
     controls.set(select, { trigger, sync });
@@ -307,6 +441,7 @@ export function installUnifiedSelects() {
         open(select, trigger);
       }
     });
+    select.addEventListener('input', sync);
     select.addEventListener('change', sync);
     select.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -353,7 +488,14 @@ export function installUnifiedSelects() {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['disabled', 'selected'],
+    attributeFilter: [
+      'disabled',
+      'selected',
+      'data-avatar',
+      'data-avatar-text',
+      'data-avatar-bg',
+      'data-sublabel',
+    ],
   });
 
   document.addEventListener('click', (e) => {
@@ -371,14 +513,20 @@ export function installUnifiedSelects() {
     }
     if (current && !current.menu.contains(e.target) && !current.trigger.contains(e.target)) close();
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && current) {
-      e.preventDefault();
-      const trigger = current.trigger;
-      close();
-      trigger.focus();
-    }
-  });
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape' && current) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+        const trigger = current.trigger;
+        close();
+        if (trigger?.isConnected) trigger.focus();
+      }
+    },
+    true
+  );
   document.addEventListener(
     'scroll',
     (e) => {

@@ -6,11 +6,12 @@
  */
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
-import { closeModal, esc, openModal, toast } from '../components.js?v=20261205v9';
+import { closeModal, esc, openModal, renderViewLoadingStageHtml, toast } from '../components.js';
+import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js?v=20261212v153';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
-} from './agent-chat.js?v=20261206v69';
+} from './agent-chat.js?v=20261213v159';
 
 const ART_ICONS = Object.freeze({
   package: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`,
@@ -1283,11 +1284,13 @@ export async function renderView(hostEl, ctx) {
       return;
     }
     if (isHtmlOrSvgArtifact(art)) {
+      // HTML / SVG open in a new tab so scripts stay sandboxed from the hub origin.
       const inlineUrl = `${contentUrl}${contentUrl.includes('?') ? '&' : '?'}inline=1`;
       window.open(inlineUrl, '_blank', 'noopener,noreferrer');
       return;
     }
-    triggerDirectDownload(downloadUrl, art.filename || resolveDisplayFilename(art));
+    // Everything else (Markdown, text, code, config, CSV, PDF, video, audio, Office) previews in-place.
+    openUniversalArtifactPreviewModal(art);
   }
 
   function openLightbox(url, title = '图片预览', downloadUrl = '') {
@@ -2442,12 +2445,13 @@ export async function renderView(hostEl, ctx) {
 
     let bodyContentHtml = '';
     if (loading && !allArtifacts.length) {
-      bodyContentHtml = `
-        <div class="ac-art-empty-state">
-          <div class="ac-art-empty-ico">${ART_ICONS.package}</div>
-          <div>正在加载文件列表…</div>
-        </div>
-      `;
+      bodyContentHtml = renderViewLoadingStageHtml({
+        title: '正在加载产物文件',
+        subtitle: '扫描归档目录与预览元数据…',
+        layout: 'cards',
+        tone: 'indigo',
+        compact: true,
+      });
     } else if (!view.files.length && !view.subfolders.length) {
       const hasActiveFilters = Boolean(filterQ.trim() || filterCategory !== 'all' || nav.kind !== 'all');
       bodyContentHtml = `
@@ -2526,7 +2530,7 @@ export async function renderView(hostEl, ctx) {
                 <button type="button" class="ac-seg-btn ${viewMode === 'grid' ? 'active' : ''}" data-fe-view="grid" title="网格缩略图视图">${ART_ICONS.grid}<span>网格</span></button>
               </div>
 
-              <select class="ac-input ac-compact-select ac-fe-sort-select" data-native-select="true" id="acArtSortFilter" aria-label="排序方式">
+              <select class="ac-input ac-compact-select ac-fe-sort-select" id="acArtSortFilter" aria-label="排序方式">
                 <option value="newest" ${filterSort === 'newest' ? 'selected' : ''}>最新</option>
                 <option value="name" ${filterSort === 'name' ? 'selected' : ''}>文件名</option>
                 <option value="largest" ${filterSort === 'largest' ? 'selected' : ''}>大小</option>

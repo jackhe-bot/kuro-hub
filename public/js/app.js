@@ -5,7 +5,8 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261205v9';
+import { installUnifiedSelects } from './unified-select.js?v=20261213v158';
+import { initGlobalFeishuMdAutoEnhance } from './feishu-md-editor.js?v=20261212v153';
 import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v9';
 import {
   store,
@@ -21,18 +22,19 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261206v69';
+} from './state.js?v=20261209v107';
 import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v12';
 import {
   esc,
+  safeUrl,
   fmtRelative,
   toast,
   openModal,
   closeDrawer,
   closeModal,
   hideRichTooltip,
-  skeletonCardsHtml,
-} from './components.js?v=20261205v9';
+  renderViewLoadingStageHtml,
+} from './components.js';
 import { renderAuthView } from './views/auth.js?v=20261205v9';
 import {
   renderRoleAvatar,
@@ -47,8 +49,205 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261207v95';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261206v93';
+} from './views/agent-chat.js?v=20261213v159';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261212v135';
+
+AI_SPACE_VIEWS.add('agent-vault');
+
+/* ============================================================================
+ * Microkernel Plugin Bootstrap State & Zero-Core-Edit Dynamic View Resolution
+ * ============================================================================ */
+let pluginsBootstrap = null;
+
+const BUILTIN_VIEW_PLUGIN_MAP = Object.freeze({
+  homepage: 'portal',
+  iconhub: 'iconhub',
+  notes: 'personal-notes',
+  ledger: 'personal-ledger',
+  pve: 'pve',
+  'vps-sub': 'vps-sub',
+  mesh: 'mesh',
+  openlucky: 'openlucky',
+  'agent-vault': 'vault',
+});
+
+const ALWAYS_SAFE_CORE_VIEWS = new Set([
+  'home',
+  'logs',
+  'settings',
+  'agent-chat',
+  'agent-inbox',
+  'agent-schedules',
+  'agent-artifacts',
+  'agent-usage',
+  'agent-settings',
+]);
+
+const DYNAMIC_GROUP_META = Object.freeze({
+  workspace: { id: 'portal-assets', title: '导航与图标', tone: 'teal' },
+  'portal-assets': { id: 'portal-assets', title: '导航与图标', tone: 'teal' },
+  personal: { id: 'personal-space', title: '个人空间', tone: 'indigo' },
+  'personal-space': { id: 'personal-space', title: '个人空间', tone: 'indigo' },
+  infra: { id: 'net-compute', title: '网络与计算', tone: 'purple' },
+  'net-compute': { id: 'net-compute', title: '网络与计算', tone: 'purple' },
+  'gateway-sec': { id: 'gateway-sec', title: '网关与安全', tone: 'green' },
+  tools: { id: 'tools', title: '效率工具', tone: 'teal' },
+  custom: { id: 'custom', title: '自定义与扩展', tone: 'blue' },
+});
+
+const GENERIC_PLUGIN_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/></svg>`;
+
+function getBootstrapViewKey(v) {
+  return String(v?.view || v?.viewId || v?.id || '').trim().toLowerCase();
+}
+
+function findBootstrapView(rawKey) {
+  const key = String(rawKey || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+  if (!key || !pluginsBootstrap) return null;
+  const aliasMapped = pluginsBootstrap.viewAliases?.[key] || key;
+  const views = Array.isArray(pluginsBootstrap.views) ? pluginsBootstrap.views : [];
+  return views.find((v) => getBootstrapViewKey(v) === aliasMapped || String(v?.id || '').toLowerCase() === aliasMapped) || null;
+}
+
+function isBootstrapPluginEnabled(pluginId) {
+  if (!pluginId) return true;
+  if (!pluginsBootstrap || !Array.isArray(pluginsBootstrap.enabledPluginIds)) return true;
+  return pluginsBootstrap.enabledPluginIds.includes(pluginId);
+}
+
+function getDisabledPluginInfoForView(viewKey) {
+  if (!viewKey || ALWAYS_SAFE_CORE_VIEWS.has(viewKey)) return null;
+  if (!pluginsBootstrap || !Array.isArray(pluginsBootstrap.enabledPluginIds)) return null;
+  const pluginId = BUILTIN_VIEW_PLUGIN_MAP[viewKey];
+  if (!pluginId) return null;
+  if (pluginsBootstrap.enabledPluginIds.includes(pluginId)) return null;
+  const staticItem = ALL_NAV_ITEMS.find((it) => it.id === viewKey);
+  return {
+    pluginId,
+    viewKey,
+    label: staticItem?.label || pluginId,
+    desc: staticItem?.desc || '',
+  };
+}
+
+function injectPluginStyles(stylesList) {
+  if (!Array.isArray(stylesList) || typeof document === 'undefined') return;
+  for (const rawHref of stylesList) {
+    const href = safeUrl(String(rawHref || '').trim(), { allowRelative: true });
+    if (!href) continue;
+    const exists = Array.from(document.querySelectorAll('link[rel="stylesheet"][data-plugin-style]')).some(
+      (lnk) => lnk.getAttribute('data-plugin-style') === href || lnk.getAttribute('href') === href
+    );
+    if (exists) continue;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    link.setAttribute('data-plugin-style', href);
+    document.head.appendChild(link);
+  }
+}
+
+function renderDynamicPluginIconHtml(iconSpec, fallbackSvg = GENERIC_PLUGIN_ICON_SVG) {
+  if (!iconSpec || typeof iconSpec !== 'object') return fallbackSvg;
+  const t = String(iconSpec.type || '').toLowerCase();
+  const val = String(iconSpec.value || '').trim();
+  if (t === 'emoji' && val) {
+    return `<span class="nav-plugin-emoji" style="display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;font-size:14px;line-height:1;">${esc(val)}</span>`;
+  }
+  if (t === 'url' && val) {
+    const safe = safeUrl(val, { allowRelative: true });
+    if (safe) {
+      return `<img src="${esc(safe)}" alt="" style="width:16px;height:16px;object-fit:contain;border-radius:4px;" loading="lazy" />`;
+    }
+  }
+  if (t === 'iconhub' && val) {
+    const slug = val.replace(/^\/?i\//, '').replace(/[^a-zA-Z0-9._-]/g, '');
+    if (slug) {
+      return `<img src="${esc(`/i/${slug}`)}" alt="" style="width:16px;height:16px;object-fit:contain;border-radius:4px;" loading="lazy" />`;
+    }
+  }
+  return fallbackSvg;
+}
+
+function normalizeAppViewName(raw) {
+  const key = String(raw || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+  if (key === 'agent-vault' || key === 'secret-vault' || key === 'secrets') {
+    return 'agent-vault';
+  }
+  const dyn = findBootstrapView(key);
+  if (dyn) {
+    return getBootstrapViewKey(dyn);
+  }
+  return normalizeViewName(raw);
+}
+
+function isKnownAppView(viewKey) {
+  if (!viewKey) return false;
+  return Boolean(VIEW_LOADERS[viewKey] || findBootstrapView(viewKey));
+}
+
+if (typeof store.navigate === 'function' && !store.__vaultNavigatePatched) {
+  const origNavigate = store.navigate.bind(store);
+  store.navigate = (view, params = null) => {
+    const key = String(view || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+    if (key === 'agent-vault' || key === 'secret-vault' || key === 'secrets') {
+      const target = 'agent-vault';
+      const spacePatch = buildSpaceStateForView(target, store.get());
+      const nextHash = `#/${target}`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+      store.set({
+        ...spacePatch,
+        currentView: target,
+        routeParams: params || null,
+      });
+      return;
+    }
+    const dynView = findBootstrapView(key);
+    if (dynView && !VIEW_LOADERS[getBootstrapViewKey(dynView)]) {
+      const target = getBootstrapViewKey(dynView);
+      const isChatZone = dynView.zone === 'chat-sidebar';
+      const prev = store.get();
+      const spacePatch = isChatZone
+        ? {
+            navSpace: 'ai',
+            appMode: 'chat',
+            lastAiView: target,
+            lastInfraView: prev.lastInfraView || 'home',
+            lastBusinessView: prev.lastInfraView || prev.lastBusinessView || 'home',
+            copilotOpen: false,
+          }
+        : {
+            navSpace: 'infra',
+            appMode: 'work',
+            lastInfraView: target,
+            lastAiView: prev.lastAiView || 'agent-chat',
+            lastBusinessView: target,
+          };
+      const nextHash = `#/${target}`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+      store.set({
+        ...spacePatch,
+        currentView: target,
+        routeParams: params || null,
+      });
+      return;
+    }
+    return origNavigate(view, params);
+  };
+  store.__vaultNavigatePatched = true;
+}
+
+{
+  const initTarget = normalizeAppViewName(window.location.hash || '');
+  if (initTarget === 'agent-vault' && store.get().currentView !== 'agent-vault') {
+    const spacePatch = buildSpaceStateForView('agent-vault', store.get());
+    store.set({ ...spacePatch, currentView: 'agent-vault' });
+  }
+}
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -87,6 +286,7 @@ const MODE_WORK_SVG = `<svg class="mode-btn-ico" width="15" height="15" viewBox=
 const FOOT_ARTIFACTS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`;
 const FOOT_USAGE_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>`;
 const FOOT_SETTINGS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>`;
+const FOOT_VAULT_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/></svg>`;
 const PLUS_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>`;
 const PENCIL_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`;
 const TRASH_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
@@ -110,6 +310,14 @@ const HOME_NAV_ITEM = {
   label: '首页',
   desc: '常用服务快捷入口、PVE 虚拟机实时监控与全网健康摘要',
   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
+};
+
+const LOGS_NAV_ITEM = {
+  id: 'logs',
+  groupTitle: 'Panel · 日志中心',
+  label: '日志中心',
+  desc: '统一日志管理中心：安全与反代报错、模块任务执行、工具与密钥调用及门户操作审计',
+  icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.3-2.6 2 5.2 1.3-2.6h2.2"/></svg>`,
 };
 
 /* Work (Infra) Control Plane Navigation Groups */
@@ -192,12 +400,6 @@ const NAV_GROUPS = [
         desc: 'OpenLucky 公网/内网配对规则、WAF 零中断联动、SSL 与快照',
         icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`,
       },
-      {
-        id: 'logs',
-        label: '异常与日志',
-        desc: 'WAF 攻击永久存档、反代 4xx/5xx 异常、主机洞察与操作审计',
-        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.3-2.6 2 5.2 1.3-2.6h2.2"/></svg>`,
-      },
     ],
   },
 ];
@@ -239,11 +441,19 @@ const AI_NAV_ITEMS = [
     label: '角色与技能',
     desc: '角色池、Skill 中心、引擎与 MCP',
   },
+  {
+    id: 'agent-vault',
+    groupTitle: 'Chat',
+    tone: 'green',
+    label: '密钥库',
+    desc: '安全守卫托管密钥、加密凭据与访问审计日志',
+  },
 ];
 
 const ALL_NAV_ITEMS = [
   HOME_NAV_ITEM,
   ...NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, groupId: g.id, groupTitle: g.title }))),
+  LOGS_NAV_ITEM,
   ...AI_NAV_ITEMS,
 ];
 
@@ -261,24 +471,230 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_MODULE_SPECS = {
-  home: './views/home.js?v=20261206v39',
-  'agent-chat': './views/agent-chat.js?v=20261207v95',
-  'agent-inbox': './views/inbox.js?v=20261207v95',
-  'agent-schedules': './views/agent-schedules.js?v=20261206v69',
-  'agent-artifacts': './views/agent-artifacts.js?v=20261206v69',
-  'agent-usage': './views/agent-usage.js?v=20261206v69',
-  'agent-settings': './views/agent-settings.js?v=20261207v95',
+  home: './views/home.js?v=20261208v106',
+  'agent-chat': './views/agent-chat.js?v=20261213v159',
+  'agent-inbox': './views/inbox.js?v=20261208v106',
+  'agent-schedules': './views/agent-schedules.js?v=20261213v159',
+  'agent-artifacts': './views/agent-artifacts.js?v=20261213v159',
+  'agent-vault': './views/agent-vault.js?v=20261212v153',
+  'agent-usage': './views/agent-usage.js?v=20261213v159',
+  'agent-settings': './views/agent-settings.js?v=20261213v159',
   homepage: './views/homepage.js?v=20261205v9',
   iconhub: './views/iconhub.js?v=20261205v9',
-  notes: './views/notes.js?v=20261205v15',
-  ledger: './views/ledger.js?v=20261205v9',
+  notes: './views/notes.js?v=20261212v153',
+  ledger: './views/ledger.js?v=20261212v153',
   pve: './views/pve.js?v=20261206v73',
-  'vps-sub': './views/vps-sub.js?v=20261205v12',
-  mesh: './views/mesh.js?v=20261205v9',
-  openlucky: './views/openlucky.js?v=20261205v12',
-  logs: './views/logs.js?v=20261205v9',
+  'vps-sub': './views/vps-sub.js?v=20261209v107',
+  mesh: './views/mesh.js?v=20261209v107',
+  openlucky: './views/openlucky.js?v=20261212v153',
+  logs: './views/logs.js?v=20261213v156',
   settings: './views/settings.js?v=20261206v67',
 };
+
+const VIEW_LOADING_SPECS = {
+  'agent-chat': { layout: 'chat', tone: 'blue' },
+  'agent-schedules': { layout: 'workspace', tone: 'teal' },
+  'agent-artifacts': { layout: 'workspace', tone: 'indigo' },
+  'agent-usage': { layout: 'workspace', tone: 'purple' },
+  'agent-settings': { layout: 'workspace', tone: 'amber' },
+  'agent-vault': { layout: 'workspace', tone: 'green' },
+  'agent-inbox': {
+    label: '收件箱',
+    desc: '集中处理异步消息、任务审批与系统提醒',
+    layout: 'workspace',
+    tone: 'blue',
+  },
+  home: { layout: 'cards', tone: 'blue' },
+  pve: { layout: 'cards', tone: 'purple' },
+  mesh: { layout: 'cards', tone: 'purple' },
+  openlucky: { layout: 'cards', tone: 'green' },
+  'vps-sub': { layout: 'cards', tone: 'purple' },
+  notes: { layout: 'table', tone: 'indigo' },
+  ledger: { layout: 'table', tone: 'indigo' },
+  logs: { layout: 'table', tone: 'green' },
+  homepage: { layout: 'cards', tone: 'teal' },
+  iconhub: { layout: 'cards', tone: 'teal' },
+};
+
+function getEffectiveWorkNav(state = store.get()) {
+  if (!pluginsBootstrap || !Array.isArray(pluginsBootstrap.enabledPluginIds)) {
+    return {
+      topItems: [],
+      groups: NAV_GROUPS,
+      bottomItems: [],
+    };
+  }
+
+  const enabledSet = new Set(pluginsBootstrap.enabledPluginIds);
+  const bootstrapViews = Array.isArray(pluginsBootstrap.views) ? pluginsBootstrap.views : [];
+
+  // Map viewKey -> bootstrap view override/def
+  const bootViewByKey = new Map();
+  for (const bv of bootstrapViews) {
+    const vk = getBootstrapViewKey(bv);
+    if (vk) bootViewByKey.set(vk, bv);
+  }
+
+  // Clone base static groups cleanly
+  const groupMap = new Map();
+  const groupOrder = [];
+  NAV_GROUPS.forEach((g, idx) => {
+    groupMap.set(g.id, {
+      id: g.id,
+      title: g.title,
+      tone: g.tone,
+      icon: g.icon,
+      order: (idx + 1) * 10,
+      items: [],
+    });
+    groupOrder.push(g.id);
+  });
+
+  const topItems = [];
+  const bottomItems = [];
+  const placedViewKeys = new Set();
+
+  const ensureGroup = (rawGroupId, fallbackLabel = '') => {
+    const raw = String(rawGroupId || 'custom').trim().toLowerCase();
+    const mapped = DYNAMIC_GROUP_META[raw];
+    const targetId = mapped ? mapped.id : raw || 'custom';
+    if (!groupMap.has(targetId)) {
+      groupMap.set(targetId, {
+        id: targetId,
+        title: fallbackLabel || mapped?.title || raw || '扩展模块',
+        tone: mapped?.tone || 'blue',
+        icon: GENERIC_PLUGIN_ICON_SVG,
+        order: 90,
+        items: [],
+      });
+      groupOrder.push(targetId);
+    }
+    return groupMap.get(targetId);
+  };
+
+  // 1. Place enabled built-in Work items with any UI overrides applied
+  for (const baseGroup of NAV_GROUPS) {
+    for (let idx = 0; idx < baseGroup.items.length; idx += 1) {
+      const item = baseGroup.items[idx];
+      const pid = BUILTIN_VIEW_PLUGIN_MAP[item.id];
+      if (pid && !enabledSet.has(pid)) {
+        continue;
+      }
+      const bv = bootViewByKey.get(item.id);
+      if (bv && bv.hiddenInNav) {
+        placedViewKeys.add(item.id);
+        continue;
+      }
+      const effectiveZone = bv?.zone || 'panel-group';
+      const label = bv?.label || item.label;
+      const iconHtml =
+        bv?.icon && (bv.icon.type === 'emoji' || bv.icon.type === 'url' || bv.icon.type === 'iconhub')
+          ? renderDynamicPluginIconHtml(bv.icon, item.icon)
+          : item.icon;
+      const order = Number.isFinite(Number(bv?.order)) ? Number(bv.order) : (idx + 1) * 10;
+      const mergedItem = {
+        ...item,
+        label,
+        icon: iconHtml,
+        tone: bv?.icon?.tone || baseGroup.tone || 'blue',
+        order,
+        pluginId: pid || bv?.pluginId || '',
+      };
+      placedViewKeys.add(item.id);
+
+      if (effectiveZone === 'panel-top') {
+        topItems.push(mergedItem);
+      } else if (effectiveZone === 'panel-bottom') {
+        bottomItems.push(mergedItem);
+      } else if (effectiveZone === 'panel-group') {
+        // Respect custom group override only if it maps cleanly, otherwise keep original static group
+        const overrideGroupRaw = bv?.groupId || '';
+        const targetGrp =
+          overrideGroupRaw &&
+          overrideGroupRaw !== 'workspace' &&
+          overrideGroupRaw !== 'infra' &&
+          overrideGroupRaw !== 'personal' &&
+          groupMap.has(overrideGroupRaw)
+            ? groupMap.get(overrideGroupRaw)
+            : overrideGroupRaw && DYNAMIC_GROUP_META[overrideGroupRaw] && DYNAMIC_GROUP_META[overrideGroupRaw].id !== baseGroup.id && bv?.groupId && (bv.groupId === 'tools' || bv.groupId === 'custom')
+              ? ensureGroup(overrideGroupRaw)
+              : groupMap.get(baseGroup.id);
+        targetGrp.items.push(mergedItem);
+      }
+    }
+  }
+
+  // 2. Append any additional enabled plugin views from bootstrap (custom, extension, native-esm, iframe-embed, declarative-card, http-service)
+  for (const bv of bootstrapViews) {
+    const vk = getBootstrapViewKey(bv);
+    if (!vk || placedViewKeys.has(vk) || ALWAYS_SAFE_CORE_VIEWS.has(vk)) continue;
+    if (bv.hiddenInNav) continue;
+    if (bv.zone === 'hidden' || bv.zone === 'chat-sidebar' || bv.zone === 'settings-tab') continue;
+
+    const dynItem = {
+      id: vk,
+      label: bv.label || bv.shortLabel || vk,
+      desc: bv.description || `${bv.protocol || 'plugin'} · ${bv.pluginId || ''}`,
+      icon: renderDynamicPluginIconHtml(bv.icon, GENERIC_PLUGIN_ICON_SVG),
+      tone: bv.icon?.tone || 'blue',
+      order: Number.isFinite(Number(bv.order)) ? Number(bv.order) : 100,
+      pluginId: bv.pluginId || '',
+      isDynamicPlugin: true,
+    };
+    placedViewKeys.add(vk);
+
+    if (bv.zone === 'panel-top') {
+      topItems.push(dynItem);
+    } else if (bv.zone === 'panel-bottom') {
+      bottomItems.push(dynItem);
+    } else {
+      const grpMeta = (pluginsBootstrap.navGroups || []).find((g) => g.id === bv.groupId);
+      const grp = ensureGroup(bv.groupId || 'custom', grpMeta?.label || '');
+      grp.items.push(dynItem);
+    }
+  }
+
+  topItems.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  bottomItems.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+
+  const groups = groupOrder
+    .map((id) => groupMap.get(id))
+    .filter((g) => g && g.items.length > 0)
+    .map((g) => ({
+      ...g,
+      items: [...g.items].sort((a, b) => (a.order ?? 100) - (b.order ?? 100)),
+    }));
+
+  return { topItems, groups, bottomItems };
+}
+
+function getEffectiveAllNavItems() {
+  const { topItems, groups, bottomItems } = getEffectiveWorkNav();
+  const dynamicFlat = [
+    ...topItems.map((it) => ({ ...it, groupTitle: 'Panel' })),
+    ...groups.flatMap((g) => g.items.map((it) => ({ ...it, groupId: g.id, groupTitle: g.title }))),
+    ...bottomItems.map((it) => ({ ...it, groupTitle: 'Panel' })),
+  ];
+  const aiItems = AI_NAV_ITEMS.filter((it) => {
+    const pid = BUILTIN_VIEW_PLUGIN_MAP[it.id];
+    return !pid || isBootstrapPluginEnabled(pid);
+  });
+  return [HOME_NAV_ITEM, ...dynamicFlat, LOGS_NAV_ITEM, ...aiItems];
+}
+
+function getViewLoadingMeta(viewKey) {
+  const navItem = getEffectiveAllNavItems().find((it) => it.id === viewKey) || ALL_NAV_ITEMS.find((it) => it.id === viewKey);
+  const bv = findBootstrapView(viewKey);
+  const spec = VIEW_LOADING_SPECS[viewKey] || {};
+  const label = navItem?.label || bv?.label || spec.label || viewKey || '页面';
+  const subtitle = navItem?.desc || spec.desc || '';
+  return {
+    title: `正在切换到「${label}」`,
+    subtitle,
+    layout: spec.layout || 'workspace',
+    tone: spec.tone || navItem?.tone || bv?.icon?.tone || 'blue',
+  };
+}
 
 const VIEW_LOADERS = Object.fromEntries(
   Object.entries(VIEW_MODULE_SPECS).map(([key, spec]) => [
@@ -340,6 +756,7 @@ let pendingOpenSettings = isSettingsHash(window.location.hash);
  * ============================================================================ */
 let sidebarChannelQuery = '';
 let sidebarArchivedExpanded = false;
+let sidebarRolesExpanded = false;
 let sidebarRenamingRoomId = '';
 let sidebarRenamingDraft = '';
 let sidebarRenamingBusy = false;
@@ -405,6 +822,37 @@ export async function refreshCurrentView() {
   await mountCurrentView(true);
 }
 
+async function loadPluginsBootstrap() {
+  try {
+    const res = await apiGet('/api/plugins/bootstrap');
+    if (res && typeof res === 'object' && Array.isArray(res.enabledPluginIds)) {
+      pluginsBootstrap = res;
+      store.set({ pluginsBootstrap: res });
+      return res;
+    }
+  } catch {
+    // Gracefully degrade to static NAV_GROUPS if plugin bootstrap is unavailable
+  }
+  return pluginsBootstrap;
+}
+
+function getPluginsBootstrap() {
+  return pluginsBootstrap;
+}
+
+async function refreshPluginsBootstrap() {
+  await loadPluginsBootstrap();
+  if (shellMounted) {
+    refreshWorkSidebarNav();
+    updateShellChrome(store.get());
+    const curView = store.get().currentView;
+    if (curView === 'home' || getDisabledPluginInfoForView(curView) || findBootstrapView(curView)) {
+      await mountCurrentView(true);
+    }
+  }
+  return pluginsBootstrap;
+}
+
 function buildViewCtx() {
   return {
     store,
@@ -413,6 +861,8 @@ function buildViewCtx() {
     refreshAuth,
     refreshOverview,
     refreshCurrentView,
+    refreshPluginsBootstrap,
+    getPluginsBootstrap,
     openCommandPalette,
     openSettings,
     getTheme,
@@ -428,6 +878,7 @@ function getEffectiveChannelsList(state = store.get()) {
 
 async function refreshAiSummaryQuietly() {
   if (!store.get().authenticated) return;
+  const reqEpoch = unreadRoomsSyncEpoch;
   try {
     const [bootRes, schedRes] = await Promise.all([
       apiGet('/api/agent-chat/bootstrap').catch(() => null),
@@ -437,31 +888,54 @@ async function refreshAiSummaryQuietly() {
 
     const curState = store.get();
     const cur = curState.aiSummary || {};
-    let rooms = Array.isArray(curState.channelsList) ? curState.channelsList : [];
+    const prevRooms = getEffectiveChannelsList(curState);
+    let rooms = prevRooms;
+    const isFreshEpoch = reqEpoch === unreadRoomsSyncEpoch;
 
     if (bootRes) {
       adBootstrapped = true;
       if (Array.isArray(bootRes.roles) && bootRes.roles.length) {
         adRoles = bootRes.roles;
       }
-      if (Array.isArray(bootRes.rooms)) {
-        rooms = normalizeRoomsList(bootRes.rooms).filter((r) => !isSubagentRoom(r));
+      if (isFreshEpoch && Array.isArray(bootRes.rooms)) {
+        const isVisible = document.visibilityState === 'visible';
+        const isChatVisible = curState.currentView === 'agent-chat' && isVisible;
+        const isDrawerVisible = adOpen && isVisible;
+        const activeId = curState.activeChannelId || ASSISTANT_ROOM_ID;
+        rooms = normalizeRoomsList(
+          bootRes.rooms
+            .filter((r) => r && !isSubagentRoom(r))
+            .map((rm) => {
+              const rawUnread = Math.max(0, Number(rm.unreadCount || 0));
+              const isReadNow =
+                (isChatVisible && rm.id === activeId) ||
+                (isDrawerVisible && rm.id === ASSISTANT_ROOM_ID);
+              return {
+                ...rm,
+                unreadCount: isReadNow ? 0 : rawUnread,
+              };
+            })
+        ).filter((r) => !isSubagentRoom(r));
+        const activeArchived = prevRooms.find(
+          (r) => r && r.archived && r.id === activeId && !rooms.some((nr) => nr.id === r.id)
+        );
+        if (activeArchived) {
+          rooms.push(activeArchived);
+        }
       }
     }
 
-    const runningCount = bootRes
-      ? rooms.reduce((acc, r) => acc + Number(r.runningCount || 0), 0)
-      : cur.runningCount ?? 0;
+    const runningCount = bootRes ? computeRoomsRunningTotal(rooms) : cur.runningCount ?? 0;
     const models = Array.isArray(bootRes?.models) ? bootRes.models : [];
     const availModels = models.filter((m) => m.available !== false).length;
     const modelsLabel = models.length > 0 ? String(availModels) : cur.modelsLabel || '';
 
-    let schedulesLabel = cur.schedulesLabel || '';
-    if (schedRes?.summary) {
-      const st = Number(schedRes.summary.total || 0);
-      const se = Number(schedRes.summary.enabledCount || 0);
-      schedulesLabel = st > 0 ? `${se}/${st}` : '';
-    }
+    const nextUnreadSchedules = Number.isFinite(Number(schedRes?.unreadResultsCount))
+      ? Math.max(0, Number(schedRes.unreadResultsCount))
+      : Number.isFinite(Number(bootRes?.unreadScheduleResultsCount))
+        ? Math.max(0, Number(bootRes.unreadScheduleResultsCount))
+        : Math.max(0, Number(cur.unreadScheduleResultsCount ?? unreadScheduleResultsCount ?? 0));
+    unreadScheduleResultsCount = nextUnreadSchedules;
 
     const nextActiveChannelId =
       curState.activeChannelId && rooms.some((r) => r.id === curState.activeChannelId)
@@ -469,13 +943,13 @@ async function refreshAiSummaryQuietly() {
         : bootRes?.assistantRoomId || ASSISTANT_ROOM_ID;
 
     store.set({
-      channelsList: rooms,
+      ...(isFreshEpoch ? { channelsList: rooms } : {}),
       rolesList: adRoles.length ? adRoles : curState.rolesList || [],
       activeChannelId: nextActiveChannelId,
       ...(bootRes?.aiEngineStatus ? { aiEngineStatus: bootRes.aiEngineStatus } : {}),
       aiSummary: {
         runningCount,
-        schedulesLabel,
+        unreadScheduleResultsCount: nextUnreadSchedules,
         modelsLabel,
         toolsCount: cur.toolsCount || 42,
       },
@@ -492,8 +966,8 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
   const isChatView = state.currentView === 'agent-chat';
   const isActive = isChatView && state.activeChannelId === room.id;
   const isRenaming = sidebarRenamingRoomId === room.id;
-  const runningCount = Number(room.runningCount || 0);
-  const pendingCount = Number(room.pendingApprovalCount || 0);
+  const runningCount = Number(room.runningCount || 0) + Number(room.runningChildSubagentCount || 0);
+  const pendingCount = Number(room.pendingApprovalCount || 0) + Number(room.pendingInteractionCount || 0);
 
   if (isRenaming) {
     return `
@@ -536,11 +1010,11 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
         <span class="ch-name" data-sidebar-ch-dbl="${esc(room.id)}" data-cur-name="${esc(room.name || '')}">${esc(room.name || '未命名频道')}</span>
         ${
           runningCount > 0
-            ? `${renderSidebarRunningPillHtml(runningCount, `${runningCount} 个角色运行中`)}${unreadBadgeHtml}`
+            ? `${renderSidebarRunningPillHtml(runningCount, `${runningCount} 个角色工作中`)}${unreadBadgeHtml}`
             : unreadBadgeHtml
               ? unreadBadgeHtml
               : pendingCount > 0
-                ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                ? `<span class="ch-warn-pill" title="有 ${pendingCount} 项待你交互/确认">待交互</span>`
                 : ''
         }
       </button>
@@ -638,18 +1112,32 @@ function isInboxRoom(room) {
   return Boolean(room && (room.id === CHIEF_INBOX_ROOM_ID || room.isInbox || room.origin === 'inbox'));
 }
 
+function isInboxBoundTaskRoom(room) {
+  if (!room) return false;
+  return Boolean(
+    room.origin === 'inbox_task' ||
+    room.isInboxBound ||
+    String(room.sessionGroupId || '').trim() === CHIEF_INBOX_ROOM_ID
+  );
+}
+
 function isInboxCurrentlyActive(state = store.get()) {
   if (state.currentView === 'agent-inbox') return true;
   if (state.currentView !== 'agent-chat') return false;
   if (state.activeChannelId === CHIEF_INBOX_ROOM_ID) return true;
   const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
-  return isInboxRoom(activeRm);
+  return isInboxRoom(activeRm) || isInboxBoundTaskRoom(activeRm);
 }
 
 function getActiveAssistantSessions(state = store.get()) {
   return sortSidebarSessions(
     getEffectiveChannelsList(state).filter(
-      (r) => isAssistantRoom(r) && !isInboxRoom(r) && !isSubagentRoom(r) && !r.archived
+      (r) =>
+        isAssistantRoom(r) &&
+        !isInboxRoom(r) &&
+        !isInboxBoundTaskRoom(r) &&
+        !isSubagentRoom(r) &&
+        !r.archived
     )
   );
 }
@@ -670,11 +1158,13 @@ function isAssistantCurrentlyActive(state = store.get()) {
   if (state.currentView !== 'agent-chat') return false;
   if (isInboxCurrentlyActive(state)) return false;
   const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
+  if (isInboxBoundTaskRoom(activeRm)) return false;
   return (
     state.activeChannelId === ASSISTANT_ROOM_ID ||
     !state.activeChannelId ||
-    String(state.activeChannelId || '').startsWith('room-chief-s-') ||
-    (isAssistantRoom(activeRm) && !isInboxRoom(activeRm))
+    (activeRm
+      ? isAssistantRoom(activeRm) && !isInboxRoom(activeRm) && !isInboxBoundTaskRoom(activeRm)
+      : String(state.activeChannelId || '').startsWith('room-chief-s-'))
   );
 }
 
@@ -882,7 +1372,14 @@ async function handleArchiveSidebarSession(sessionId) {
     if (wasActive && (isAsst || isDm)) {
       const remaining = isAsst
         ? sortSidebarSessions(
-            nextRooms.filter((r) => isAssistantRoom(r) && !isInboxRoom(r) && !r.archived && r.id !== cleanId)
+            nextRooms.filter(
+              (r) =>
+                isAssistantRoom(r) &&
+                !isInboxRoom(r) &&
+                !isInboxBoundTaskRoom(r) &&
+                !r.archived &&
+                r.id !== cleanId
+            )
           )
         : sortSidebarSessions(
             nextRooms.filter(
@@ -922,14 +1419,53 @@ function formatUnreadBadge(count) {
   return n > 99 ? '99+' : String(n);
 }
 
+function isRoomExcludedFromUnread(room) {
+  return Boolean(!room || room.archived || isSubagentRoom(room) || isInboxRoom(room) || isInboxBoundTaskRoom(room));
+}
+
+function computeRoomsRunningTotal(rooms = []) {
+  let total = 0;
+  for (const r of Array.isArray(rooms) ? rooms : []) {
+    if (isRoomExcludedFromUnread(r)) continue;
+    total += Number(r.runningCount || 0) + Number(r.runningChildSubagentCount || 0);
+  }
+  return total;
+}
+
+function hasChannelsSummaryChanged(prevList = [], nextList = []) {
+  if (prevList.length !== nextList.length) return true;
+  for (let i = 0; i < nextList.length; i += 1) {
+    const a = prevList[i];
+    const b = nextList[i];
+    if (!a || !b) return true;
+    if (
+      a.id !== b.id ||
+      Number(a.unreadCount || 0) !== Number(b.unreadCount || 0) ||
+      Number(a.runningCount || 0) !== Number(b.runningCount || 0) ||
+      Number(a.runningChildSubagentCount || 0) !== Number(b.runningChildSubagentCount || 0) ||
+      Number(a.pendingApprovalCount || 0) !== Number(b.pendingApprovalCount || 0) ||
+      Number(a.pendingInteractionCount || 0) !== Number(b.pendingInteractionCount || 0) ||
+      Boolean(a.archived) !== Boolean(b.archived) ||
+      Boolean(a.settled) !== Boolean(b.settled) ||
+      Boolean(a.pinned) !== Boolean(b.pinned) ||
+      String(a.name || '') !== String(b.name || '')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function computeTotalUnreadCount(rooms = [], state = store.get()) {
-  const isChatVisible =
-    state.currentView === 'agent-chat' && document.visibilityState === 'visible';
+  const isVisible = document.visibilityState === 'visible';
+  const isChatVisible = state.currentView === 'agent-chat' && isVisible;
+  const isDrawerVisible = adOpen && isVisible;
   const activeId = state.activeChannelId || ASSISTANT_ROOM_ID;
   let total = 0;
   for (const r of Array.isArray(rooms) ? rooms : []) {
-    if (!r || r.archived || isSubagentRoom(r)) continue;
+    if (isRoomExcludedFromUnread(r)) continue;
     if (isChatVisible && r.id === activeId) continue;
+    if (isDrawerVisible && r.id === ASSISTANT_ROOM_ID) continue;
     total += Math.max(0, Number(r.unreadCount || 0));
   }
   return total;
@@ -938,8 +1474,8 @@ function computeTotalUnreadCount(rooms = [], state = store.get()) {
 function renderSidebarDmRowHtml(room, state) {
   const isChatView = state.currentView === 'agent-chat';
   const isActive = isChatView && state.activeChannelId === room.id;
-  const runningCount = Number(room.runningCount || 0);
-  const pendingCount = Number(room.pendingApprovalCount || 0);
+  const runningCount = Number(room.runningCount || 0) + Number(room.runningChildSubagentCount || 0);
+  const pendingCount = Number(room.pendingApprovalCount || 0) + Number(room.pendingInteractionCount || 0);
   const unreadCount = isActive ? 0 : Math.max(0, Number(room.unreadCount || 0));
   const dmRole = resolveDmRoleForRoom(room, state);
   const dispName = dmRole?.name || room.name || '私聊角色';
@@ -963,7 +1499,7 @@ function renderSidebarDmRowHtml(room, state) {
             : runningCount > 0
               ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
               : pendingCount > 0
-                ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                ? `<span class="ch-warn-pill" title="有 ${pendingCount} 项待你交互/确认">待交互</span>`
                 : ''
         }
       </button>
@@ -1037,8 +1573,8 @@ async function handleSidebarOpenRoleDm(roleId) {
 
 function renderSidebarRunningPillHtml(count = 1, titleText = '') {
   const n = Math.max(1, Number(count || 1));
-  const tip = titleText || (n > 1 ? `${n} 个会话正在开发 / 运行中` : '正在开发 / 运行中');
-  return `<span class="sidebar-running-pill" title="${esc(tip)}"><svg class="sidebar-running-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"></circle><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg><span class="sidebar-running-pill-txt">${n > 1 ? `运行中 ${n}` : '运行中'}</span></span>`;
+  const tip = titleText || (n > 1 ? `${n} 个角色工作中` : '正在工作中');
+  return `<span class="sidebar-running-pill" title="${esc(tip)}"><svg class="sidebar-running-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"></circle><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg><span class="sidebar-running-pill-txt">${n > 1 ? `工作中 ${n}` : '工作中'}</span></span>`;
 }
 
 function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
@@ -1084,7 +1620,7 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
         type="button"
         class="sidebar-channel-main"
         data-sidebar-dm-role="${esc(role.id)}"
-        title="${esc(`${dispName}${runningCount > 0 ? ' · 运行中' : ''}${subText ? ' · ' + subText : ''}`)}"
+        title="${esc(`${dispName}${runningCount > 0 ? ' · 工作中' : ''}${subText ? ' · ' + subText : ''}`)}"
       >
         <span class="sidebar-dm-role-av">
           ${renderRoleAvatar(role, 'xs')}
@@ -1105,9 +1641,16 @@ function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
   `;
 }
 
+function countVisibleSidebarChannels(state = store.get()) {
+  const allRooms = getEffectiveChannelsList(state);
+  return allRooms.filter(
+    (r) => !isAssistantRoom(r) && !isSubagentRoom(r) && !isInboxBoundTaskRoom(r) && !r.archived && !isDmRoom(r)
+  ).length;
+}
+
 function renderSidebarChannelsInnerHtml(state = store.get()) {
   const allRooms = getEffectiveChannelsList(state);
-  const nonAssistant = allRooms.filter((r) => !isAssistantRoom(r) && !isSubagentRoom(r));
+  const nonAssistant = allRooms.filter((r) => !isAssistantRoom(r) && !isSubagentRoom(r) && !isInboxBoundTaskRoom(r));
   const q = sidebarChannelQuery.trim().toLowerCase();
   const knownRoles =
     Array.isArray(state?.rolesList) && state.rolesList.length
@@ -1182,7 +1725,9 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     nonAssistant.filter((r) => Boolean(r.archived) && !isDmRoom(r) && matchesQuery(r))
   );
 
-  const showFilter = activeRegular.length + activeSpawned.length >= 5 || Boolean(sidebarChannelQuery);
+  const totalVisibleChannels = nonAssistant.filter((r) => !r.archived && !isDmRoom(r)).length;
+  const hasManyChannels = totalVisibleChannels >= 8 || Boolean(sidebarChannelQuery);
+  const showFilter = hasManyChannels;
 
   let groupsHtml = '';
   if (!directRoles.length && !activeDms.length && !activeRegular.length && !activeSpawned.length && !archivedList.length) {
@@ -1205,13 +1750,22 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
       `;
     }
     if (directRoles.length || extraDms.length) {
+      const rolesExpanded = sidebarRolesExpanded || Boolean(q);
       groupsHtml += `
-        <div class="sidebar-ch-group is-dm-group">
-          <div class="sidebar-ch-subhead is-dm">
-            <span>专长角色</span>
+        <div class="sidebar-ch-group is-dm-group${rolesExpanded ? '' : ' is-collapsed'}">
+          <button
+            type="button"
+            class="sidebar-ch-subhead is-dm sidebar-archived-toggle sidebar-roles-toggle${rolesExpanded ? ' is-expanded' : ''}"
+            data-toggle-sidebar-roles="1"
+            aria-expanded="${rolesExpanded ? 'true' : 'false'}"
+          >
+            <span class="sidebar-roles-toggle-l">
+              <span class="sidebar-roles-chev" aria-hidden="true">${rolesExpanded ? '▾' : '▸'}</span>
+              <span>专长角色</span>
+            </span>
             <span class="sidebar-dm-count mono">${directRoles.length + extraDms.length}</span>
-          </div>
-          <div class="sidebar-dm-role-list">
+          </button>
+          <div class="sidebar-dm-role-list${rolesExpanded ? '' : ' is-collapsed'}"${rolesExpanded ? '' : ' hidden'}>
             ${directRoles
               .map((role) =>
                 renderSidebarRoleDmRowHtml(
@@ -1253,7 +1807,7 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     ${
       showFilter
         ? `
-      <div class="sidebar-channel-filter-wrap">
+      <div class="sidebar-channel-filter-wrap${hasManyChannels ? ' has-many-channels' : ''}">
         <input
           type="text"
           id="sidebarChannelFilter"
@@ -1342,7 +1896,9 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
           await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
           const curState = store.get();
           const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== roomId);
-          const fallbackId = nextRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r))?.id || ASSISTANT_ROOM_ID;
+          const fallbackId =
+            nextRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r) && !isInboxBoundTaskRoom(r))?.id ||
+            ASSISTANT_ROOM_ID;
           store.set({
             channelsList: nextRooms,
             activeChannelId: fallbackId,
@@ -1391,6 +1947,9 @@ function handleSelectChannelFromShell(
     targetRoom && Number(targetRoom.unreadCount || 0) > 0
       ? existingRooms.map((r) => (r.id === roomId ? { ...r, unreadCount: 0 } : r))
       : null;
+  if (clearedRooms) {
+    markUnreadRoomsLocalMutation();
+  }
 
   if (cur.currentView === 'agent-chat') {
     store.set({
@@ -1618,14 +2177,9 @@ function syncSidebarInboxBadge(state = store.get()) {
   if (!inboxNavBtn && !inboxBadgeEl) return;
 
   const isInboxActive = isInboxCurrentlyActive(state);
-  const pendingNotifs = Math.max(0, Number(notifItems.length || 0));
   const unreadNotifs = Math.max(0, Number(notifUnreadCount || 0));
-  const pendingCount = Math.max(pendingNotifs, unreadNotifs, Math.max(0, Number(notifBadgeCount || 0)));
-  const urgentCount = Math.max(
-    0,
-    Number(notifUnreadActionRequiredCount || 0),
-    Number(notifActionRequiredCount || 0)
-  );
+  const pendingCount = Math.max(unreadNotifs, Math.max(0, Number(notifBadgeCount || 0)));
+  const urgentCount = Math.max(0, Number(notifUnreadActionRequiredCount || 0));
 
   if (inboxNavBtn) {
     inboxNavBtn.classList.toggle('active', isInboxActive);
@@ -1646,6 +2200,60 @@ function syncSidebarInboxBadge(state = store.get()) {
       inboxBadgeEl.textContent = '';
       inboxBadgeEl.classList.remove('is-urgent');
       inboxBadgeEl.style.display = 'none';
+    }
+  }
+}
+
+let unreadScheduleResultsCount = 0;
+
+function setUnreadScheduleResultsCount(rawCount, { syncStore = true } = {}) {
+  const next = Math.max(0, Number.isFinite(Number(rawCount)) ? Math.floor(Number(rawCount)) : 0);
+  unreadScheduleResultsCount = next;
+  if (syncStore) {
+    const curState = store.get();
+    const curAi = curState.aiSummary || {};
+    if (Number(curAi.unreadScheduleResultsCount ?? -1) !== next) {
+      store.set({
+        aiSummary: {
+          ...curAi,
+          unreadScheduleResultsCount: next,
+        },
+      });
+      return;
+    }
+  }
+  if (shellMounted) {
+    syncSidebarSchedulesBadge(store.get());
+  }
+}
+
+function syncSidebarSchedulesBadge(state = store.get()) {
+  const schedNavBtn = document.getElementById('navChatSchedules');
+  const schedBadgeEl =
+    document.getElementById('sidebarSchedulesBadge') ||
+    document.querySelector('[data-nav-badge="agent-schedules"]');
+  if (!schedNavBtn && !schedBadgeEl) return;
+
+  const storeCount = state?.aiSummary?.unreadScheduleResultsCount;
+  const unread = Math.max(
+    0,
+    Number.isFinite(Number(storeCount)) ? Number(storeCount) : Number(unreadScheduleResultsCount || 0)
+  );
+
+  if (schedNavBtn) {
+    schedNavBtn.classList.toggle('has-unread', unread > 0);
+    schedNavBtn.classList.toggle('has-urgent', unread > 0);
+    schedNavBtn.title = unread > 0 ? `定时任务 · ${unread} 条未读执行结果` : '定时任务';
+  }
+  if (schedBadgeEl) {
+    if (unread > 0) {
+      schedBadgeEl.textContent = formatUnreadBadge(unread);
+      schedBadgeEl.title = `${unread} 条未读定时任务结果`;
+      schedBadgeEl.classList.add('is-urgent');
+      schedBadgeEl.style.display = 'inline-flex';
+    } else {
+      schedBadgeEl.textContent = '';
+      schedBadgeEl.style.display = 'none';
     }
   }
 }
@@ -2258,6 +2866,11 @@ function bindSidebarChannelsEvents(host) {
     refreshSidebarChannelsDom();
   });
 
+  host.querySelector('[data-toggle-sidebar-roles]')?.addEventListener('click', () => {
+    sidebarRolesExpanded = !sidebarRolesExpanded;
+    refreshSidebarChannelsDom();
+  });
+
   host.querySelectorAll('[data-select-sidebar-channel]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const roomId = btn.getAttribute('data-select-sidebar-channel') || '';
@@ -2323,7 +2936,9 @@ function bindSidebarChannelsEvents(host) {
         const curState = store.get();
         const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== dmRoomId);
         const needSwitch = curState.activeChannelId === dmRoomId;
-        const fallbackId = nextRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r))?.id || ASSISTANT_ROOM_ID;
+        const fallbackId =
+          nextRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r) && !isInboxBoundTaskRoom(r))?.id ||
+          ASSISTANT_ROOM_ID;
         store.set({
           channelsList: nextRooms,
           ...(needSwitch ? { activeChannelId: fallbackId } : {}),
@@ -2449,8 +3064,14 @@ function bindSidebarChannelsEvents(host) {
 function refreshSidebarChannelsDom({ focusFilterPos = null, focusRenameInput = false } = {}) {
   const host = document.getElementById('sidebarChannelsDynamic');
   if (!host) return;
+  const curState = store.get();
+  const hasManyChannels = countVisibleSidebarChannels(curState) >= 8 || Boolean(sidebarChannelQuery);
+  const secEl = document.getElementById('sidebarChannelsSec');
+  if (secEl) secEl.classList.toggle('has-many-channels', hasManyChannels);
   const prevScroll = host.querySelector('#sidebarChannelsScroll')?.scrollTop ?? null;
-  host.innerHTML = renderSidebarChannelsInnerHtml(store.get());
+  host.innerHTML = renderSidebarChannelsInnerHtml(curState);
+  const filterWrap = host.querySelector('.sidebar-channel-filter-wrap');
+  if (filterWrap) filterWrap.classList.toggle('has-many-channels', hasManyChannels);
   bindSidebarChannelsEvents(host);
   const nextScroll = host.querySelector('#sidebarChannelsScroll');
   if (nextScroll && prevScroll !== null) {
@@ -2612,6 +3233,14 @@ async function ensureAssistantBootstrap() {
   if (data?.aiEngineStatus) {
     patch.aiEngineStatus = data.aiEngineStatus;
   }
+  if (Number.isFinite(Number(data?.unreadScheduleResultsCount))) {
+    const nextUnread = Math.max(0, Number(data.unreadScheduleResultsCount));
+    unreadScheduleResultsCount = nextUnread;
+    patch.aiSummary = {
+      ...(store.get().aiSummary || {}),
+      unreadScheduleResultsCount: nextUnread,
+    };
+  }
   if (Object.keys(patch).length) {
     store.set(patch);
   }
@@ -2633,11 +3262,19 @@ async function fetchAssistantHistory({ silent = false, scrollBottom = false } = 
   }
   try {
     await ensureAssistantBootstrap();
-    const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(ASSISTANT_ROOM_ID)}/messages`);
+    const shouldMarkDrawerRead = adOpen && document.visibilityState === 'visible';
+    const qs = shouldMarkDrawerRead ? '?markRead=1' : '';
+    const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(ASSISTANT_ROOM_ID)}/messages${qs}`);
     const nextMsgs = Array.isArray(data?.messages) ? data.messages : [];
     const prevCount = adMessages.length;
     adLoadingHistory = false;
     adMessages = nextMsgs;
+    if (shouldMarkDrawerRead) {
+      applyOptimisticRoomsPatch(
+        (list) => list.map((r) => (r && r.id === ASSISTANT_ROOM_ID && Number(r.unreadCount || 0) > 0 ? { ...r, unreadCount: 0 } : r)),
+        { syncExternal: true }
+      );
+    }
 
     for (const m of nextMsgs) {
       if (m.senderType === 'agent' && (m.status === 'completed' || m.status === 'approval_required')) {
@@ -3407,8 +4044,12 @@ async function sendAssistantMessage({ overrideText = '' } = {}) {
   } catch (err) {
     adMessages = adMessages.filter((m) => m !== tempUserMsg && m !== tempAgentMsg);
     if (!overrideText) {
-      adInputText = text;
-      if (inputEl) inputEl.value = text;
+      adInputText = rawText;
+      if (inputEl) inputEl.value = rawText;
+      if (attachmentsToSend.length) {
+        adPendingAttachments = [...attachmentsToSend];
+        renderDrawerAttachBar();
+      }
     }
     renderAssistantDrawerStream();
     syncAssistantDrawerChrome(store.get());
@@ -3459,6 +4100,13 @@ function openAssistantDrawer() {
 
   adOpen = true;
   store.set({ copilotOpen: true });
+  applyOptimisticRoomsPatch(
+    (list) =>
+      list.map((r) =>
+        r && r.id === ASSISTANT_ROOM_ID && Number(r.unreadCount || 0) > 0 ? { ...r, unreadCount: 0 } : r
+      ),
+    { syncExternal: true }
+  );
   const drawer = document.getElementById('aiAssistantDrawer');
   if (drawer) {
     syncAssistantDrawerChrome(store.get());
@@ -3552,7 +4200,7 @@ function openCommandPalette() {
 
   const isDark = getTheme() === 'dark';
   const channelActions = getEffectiveChannelsList(state)
-    .filter((r) => !isAssistantRoom(r) && !isSubagentRoom(r) && !r.archived)
+    .filter((r) => !isAssistantRoom(r) && !isSubagentRoom(r) && !isInboxBoundTaskRoom(r) && !r.archived)
     .map((r) => ({
       id: `ch:${r.id}`,
       title: `进入频道 #${r.name}`,
@@ -3598,7 +4246,7 @@ function openCommandPalette() {
       run: () => switchTopbarMode('work'),
     },
     ...channelActions,
-    ...ALL_NAV_ITEMS.map((item) => ({
+    ...getEffectiveAllNavItems().map((item) => ({
       id: `nav:${item.id}`,
       title: `前往 ${item.label}`,
       sub: item.desc,
@@ -3814,8 +4462,10 @@ async function handleLogout() {
   }
   stopAgentChatSse();
   stopUnreadRoomsPoll();
+  stopOverviewPoll();
   stopAssistantPolling();
   resetAssistantNotifState();
+  unreadScheduleResultsCount = 0;
   closeAssistantDrawer();
   adMessages = [];
   sidebarDmTreeExpanded.clear();
@@ -3827,9 +4477,23 @@ async function handleLogout() {
   hideRichTooltip();
   shellMounted = false;
   renderedViewKey = null;
+  document.body.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
+  document.getElementById('appShell')?.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
   runCleanup(currentCleanup);
   currentCleanup = null;
-  store.set({ authenticated: false, user: null, overview: null, aiSummary: null, aiEngineStatus: null, agentChatSummary: null });
+  store.set({
+    authenticated: false,
+    user: null,
+    overview: null,
+    overviewUpdatedAt: 0,
+    meshSummary: null,
+    vpsSummary: null,
+    openluckySummary: null,
+    pveSummary: null,
+    aiSummary: null,
+    aiEngineStatus: null,
+    agentChatSummary: null,
+  });
   installUnifiedSelects();
   bootstrap();
 }
@@ -3849,11 +4513,11 @@ function resolveTopbarMeta(state) {
   if (state.currentView === 'agent-chat') {
     const rooms = getEffectiveChannelsList(state);
     const activeRoom = rooms.find((r) => r.id === state.activeChannelId);
-    if (state.activeChannelId === CHIEF_INBOX_ROOM_ID || isInboxRoom(activeRoom)) {
+    if (state.activeChannelId === CHIEF_INBOX_ROOM_ID || isInboxRoom(activeRoom) || isInboxBoundTaskRoom(activeRoom)) {
       return {
         groupTitle: 'Chat',
-        label: '收件箱',
-        desc: '动态与告警流',
+        label: isInboxBoundTaskRoom(activeRoom) ? activeRoom.name || '收件箱追踪' : '收件箱',
+        desc: isInboxBoundTaskRoom(activeRoom) ? '收件箱追踪会话' : '动态与告警流',
       };
     }
     if (!activeRoom || isAssistantRoom(activeRoom)) {
@@ -3869,12 +4533,154 @@ function resolveTopbarMeta(state) {
       desc: activeRoom.description || activeRoom.topic || '',
     };
   }
-  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  const activeItem =
+    getEffectiveAllNavItems().find((i) => i.id === state.currentView) ||
+    ALL_NAV_ITEMS.find((i) => i.id === state.currentView) ||
+    HOME_NAV_ITEM;
   return {
     groupTitle: activeItem.groupTitle || (isAiSpace ? 'Chat' : 'Panel'),
     label: activeItem.label,
     desc: activeItem.desc || '',
   };
+}
+
+function renderWorkSidebarPaneHtml(state) {
+  const { topItems, groups, bottomItems } = getEffectiveWorkNav(state);
+  return `
+    <button
+      type="button"
+      class="nav-home-solo ${state.currentView === 'home' ? 'active' : ''}"
+      data-nav-view="home"
+      title="首页"
+    >
+      <span class="nav-group-icon-box tone-blue">${HOME_NAV_ITEM.icon}</span>
+      <span class="nav-label">首页</span>
+      <span class="nav-badge" data-nav-badge="home" style="display:none;"></span>
+    </button>
+
+    ${topItems
+      .map(
+        (item) => `
+      <button
+        type="button"
+        class="nav-home-solo ${item.id === state.currentView ? 'active' : ''}"
+        data-nav-view="${esc(item.id)}"
+        title="${esc(item.label)}"
+      >
+        <span class="nav-group-icon-box tone-${esc(item.tone || 'blue')}">${item.icon}</span>
+        <span class="nav-label">${esc(item.label)}</span>
+        <span class="nav-badge" data-nav-badge="${esc(item.id)}" style="display:none;"></span>
+      </button>
+    `
+      )
+      .join('')}
+
+    ${groups
+      .map((group) => {
+        const hasActive = group.items.some((i) => i.id === state.currentView);
+        const isCollapsed = Boolean(collapsedGroups[group.id]) && !hasActive;
+        return `
+          <div class="nav-group ${hasActive ? 'has-active' : ''} ${isCollapsed ? 'collapsed' : ''}" data-nav-group="${esc(group.id)}">
+            <button type="button" class="nav-group-trigger" data-toggle-group="${esc(group.id)}" aria-expanded="${String(!isCollapsed)}">
+              <span class="nav-group-icon-box tone-${esc(group.tone || 'blue')}">${group.icon}</span>
+              <span class="nav-group-title">${esc(group.title)}</span>
+              ${CHEVRON_SVG}
+            </button>
+            <div class="nav-sublist" style="max-height:${group.items.length * 42 + 12}px;">
+              ${group.items
+                .map(
+                  (item) => `
+                <button
+                  type="button"
+                  class="nav-item ${item.id === state.currentView ? 'active' : ''}"
+                  data-nav-view="${esc(item.id)}"
+                  title="${esc(item.label)}"
+                >
+                  ${item.icon}
+                  <span class="nav-label">${esc(item.label)}</span>
+                  <span class="nav-badge" data-nav-badge="${esc(item.id)}" style="display:none;"></span>
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      })
+      .join('')}
+
+    ${bottomItems
+      .map(
+        (item) => `
+      <button
+        type="button"
+        class="nav-home-solo ${item.id === state.currentView ? 'active' : ''}"
+        data-nav-view="${esc(item.id)}"
+        title="${esc(item.label)}"
+      >
+        <span class="nav-group-icon-box tone-${esc(item.tone || 'teal')}">${item.icon}</span>
+        <span class="nav-label">${esc(item.label)}</span>
+        <span class="nav-badge" data-nav-badge="${esc(item.id)}" style="display:none;"></span>
+      </button>
+    `
+      )
+      .join('')}
+
+    <button
+      type="button"
+      class="nav-home-solo nav-logs-solo ${state.currentView === 'logs' ? 'active' : ''}"
+      data-nav-view="logs"
+      title="统一日志管理中心"
+    >
+      <span class="nav-group-icon-box tone-amber">${LOGS_NAV_ITEM.icon}</span>
+      <span class="nav-label">${esc(LOGS_NAV_ITEM.label)}</span>
+      <span class="nav-badge" data-nav-badge="logs" style="display:none;"></span>
+    </button>
+  `;
+}
+
+function bindWorkSidebarPaneEvents(paneEl) {
+  if (!paneEl) return;
+  paneEl.querySelectorAll('[data-toggle-group]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const gid = btn.getAttribute('data-toggle-group');
+      const groupEl = paneEl.querySelector(`[data-nav-group="${gid}"]`);
+      if (!groupEl) return;
+      const nextCollapsed = !groupEl.classList.contains('collapsed');
+      groupEl.classList.toggle('collapsed', nextCollapsed);
+      btn.setAttribute('aria-expanded', String(!nextCollapsed));
+      collapsedGroups[gid] = nextCollapsed;
+      saveCollapsedGroups(collapsedGroups);
+    });
+  });
+
+  paneEl.querySelectorAll('[data-nav-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-nav-view');
+      if (target !== 'settings') closeSettings(true);
+      hideNavFloatTip();
+      hideRichTooltip();
+      closeMobileNav();
+      store.navigate(target);
+    });
+    if (btn.getAttribute('data-nav-view') === 'logs') {
+      btn.addEventListener('mouseenter', () => showNavFloatTip(btn));
+      btn.addEventListener('mouseleave', hideNavFloatTip);
+      btn.addEventListener('focus', () => showNavFloatTip(btn));
+      btn.addEventListener('blur', hideNavFloatTip);
+    }
+  });
+}
+
+function refreshWorkSidebarNav() {
+  const pane = document.getElementById('sidebarInfraPane');
+  if (!pane) return;
+  pane.innerHTML = renderWorkSidebarPaneHtml(store.get());
+  bindWorkSidebarPaneEvents(pane);
+  const vaultFoot = document.getElementById('navFootVault');
+  if (vaultFoot) {
+    vaultFoot.style.display = isBootstrapPluginEnabled('vault') ? '' : 'none';
+  }
 }
 
 function buildShellHtml(state) {
@@ -3886,9 +4692,12 @@ function buildShellHtml(state) {
   const ctxEnabled = Boolean(state.copilotContextAware);
   const isInboxActive = isInboxCurrentlyActive(state);
   const isAssistantActive = isAssistantCurrentlyActive(state);
+  const isChatView = state.currentView === 'agent-chat';
+  const isAiSpaceShell = AI_SPACE_VIEWS.has(state.currentView);
+  const hasManyChannels = countVisibleSidebarChannels(state) >= 8 || Boolean(sidebarChannelQuery);
 
   return `
-    <div class="app-shell ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''}" id="appShell">
+    <div class="app-shell ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''} ${isAiSpaceShell ? 'is-ai-space-shell' : ''} ${isChatView ? 'is-agent-chat-view' : ''}" id="appShell">
       <div class="sidebar-scrim" id="sidebarScrim"></div>
 
       <aside class="sidebar ${isAiSpace ? 'is-chat-mode' : 'is-work-mode'}" aria-label="主导航">
@@ -3909,49 +4718,8 @@ function buildShellHtml(state) {
 
         <nav class="sidebar-nav" aria-label="模块导航">
           <!-- Mode 1: Work (Infra Control Plane) -->
-          <div class="sidebar-space-pane ${isAiSpace ? 'is-hidden' : ''}" data-space-pane="infra">
-            <button
-              type="button"
-              class="nav-home-solo ${state.currentView === 'home' ? 'active' : ''}"
-              data-nav-view="home"
-              title="首页"
-            >
-              <span class="nav-group-icon-box tone-blue">${HOME_NAV_ITEM.icon}</span>
-              <span class="nav-label">首页</span>
-              <span class="nav-badge" data-nav-badge="home" style="display:none;"></span>
-            </button>
-
-            ${NAV_GROUPS.map((group) => {
-              const hasActive = group.items.some((i) => i.id === state.currentView);
-              const isCollapsed = Boolean(collapsedGroups[group.id]) && !hasActive;
-              return `
-                <div class="nav-group ${hasActive ? 'has-active' : ''} ${isCollapsed ? 'collapsed' : ''}" data-nav-group="${group.id}">
-                  <button type="button" class="nav-group-trigger" data-toggle-group="${group.id}" aria-expanded="${String(!isCollapsed)}">
-                    <span class="nav-group-icon-box tone-${group.tone}">${group.icon}</span>
-                    <span class="nav-group-title">${esc(group.title)}</span>
-                    ${CHEVRON_SVG}
-                  </button>
-                  <div class="nav-sublist" style="max-height:${group.items.length * 42 + 12}px;">
-                    ${group.items
-                      .map(
-                        (item) => `
-                      <button
-                        type="button"
-                        class="nav-item ${item.id === state.currentView ? 'active' : ''}"
-                        data-nav-view="${item.id}"
-                        title="${esc(item.label)}"
-                      >
-                        ${item.icon}
-                        <span class="nav-label">${esc(item.label)}</span>
-                        <span class="nav-badge" data-nav-badge="${item.id}" style="display:none;"></span>
-                      </button>
-                    `
-                      )
-                      .join('')}
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="sidebar-space-pane ${isAiSpace ? 'is-hidden' : ''}" data-space-pane="infra" id="sidebarInfraPane">
+            ${renderWorkSidebarPaneHtml(state)}
           </div>
 
           <!-- Mode 2: Single-Layer 💬 Chat Navigation (No Nested Room Column!) -->
@@ -3996,12 +4764,12 @@ function buildShellHtml(state) {
                 >
                   <span class="chat-sb-nav-ic" aria-hidden="true">${SCHED_ICON_SVG}</span>
                   <span class="chat-sb-nav-label">定时任务</span>
-                  <span class="nav-badge" data-nav-badge="agent-schedules" style="display:none;"></span>
+                  <span class="chat-sb-inbox-badge is-urgent mono" id="sidebarSchedulesBadge" data-nav-badge="agent-schedules" style="display:none;"></span>
                 </button>
               </div>
             </div>
 
-            <div class="sidebar-channels-sec" id="sidebarChannelsSec">
+            <div class="sidebar-channels-sec ${hasManyChannels ? 'has-many-channels' : ''}" id="sidebarChannelsSec">
               <div class="sidebar-channels-head">
                 <span class="sidebar-channels-label">频道</span>
                 <button
@@ -4035,6 +4803,17 @@ function buildShellHtml(state) {
             >
               <span class="foot-svg-ic" aria-hidden="true">${FOOT_ARTIFACTS_SVG}</span>
               <span class="native-link-text">产物管理</span>
+            </button>
+            <button
+              type="button"
+              class="chat-sb-dock-item ${state.currentView === 'agent-vault' ? 'active' : ''}"
+              id="navFootVault"
+              data-nav-view="agent-vault"
+              data-view="agent-vault"
+              title="密钥库 · 安全守卫托管"
+            >
+              <span class="foot-svg-ic" aria-hidden="true">${FOOT_VAULT_SVG}</span>
+              <span class="native-link-text">密钥库</span>
             </button>
             <button
               type="button"
@@ -4243,8 +5022,14 @@ function buildShellHtml(state) {
 let lastRenderedNavSpace = '';
 
 function updateShellChrome(state) {
-  const shell = document.getElementById('appShell');
+  const isAiSpaceShell = AI_SPACE_VIEWS.has(state.currentView);
+  const isChatView = state.currentView === 'agent-chat';
+  document.body.classList.toggle('is-ai-space-shell', isAiSpaceShell);
+  document.body.classList.toggle('is-agent-chat-view', isChatView);
+  const shell = document.getElementById('appShell') || document.querySelector('.app-shell');
   if (!shell) return;
+  shell.classList.toggle('is-ai-space-shell', isAiSpaceShell);
+  shell.classList.toggle('is-agent-chat-view', isChatView);
 
   shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
 
@@ -4329,6 +5114,7 @@ function updateShellChrome(state) {
     asstNavBtn.classList.toggle('active', isAsstActive);
   }
   syncSidebarInboxBadge(state);
+  syncSidebarSchedulesBadge(state);
 
   const asstBadge = document.getElementById('sidebarAssistantBadge');
   const asstUnreadEl = document.getElementById('sidebarAssistantUnread');
@@ -4361,8 +5147,8 @@ function updateShellChrome(state) {
   if (asstBadge) {
     if (arRun > 0) {
       asstBadge.className = 'sidebar-running-pill sidebar-asst-running-pill';
-      asstBadge.innerHTML = `<svg class="sidebar-running-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"></circle><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg><span class="sidebar-running-pill-txt">${arRun > 1 ? `运行中 ${arRun}` : '运行中'}</span>`;
-      asstBadge.title = `${arRun} 个小黑会话运行中`;
+      asstBadge.innerHTML = `<svg class="sidebar-running-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"></circle><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg><span class="sidebar-running-pill-txt">${arRun > 1 ? `工作中 ${arRun}` : '工作中'}</span>`;
+      asstBadge.title = `${arRun} 个小黑会话工作中`;
       asstBadge.style.display = 'inline-flex';
     } else if (asstUnread > 0) {
       asstBadge.style.display = 'none';
@@ -4386,9 +5172,10 @@ function updateShellChrome(state) {
   }
 
   // Ensure active item's parent group in Work space is highlighted & expanded
+  const effGroups = getEffectiveWorkNav(state).groups;
   shell.querySelectorAll('[data-nav-group]').forEach((groupEl) => {
     const gid = groupEl.getAttribute('data-nav-group');
-    const grp = NAV_GROUPS.find((g) => g.id === gid);
+    const grp = effGroups.find((g) => g.id === gid);
     const hasActive = Boolean(grp?.items.some((i) => i.id === state.currentView));
     groupEl.classList.toggle('has-active', hasActive);
     if (hasActive) {
@@ -4396,6 +5183,10 @@ function updateShellChrome(state) {
       groupEl.querySelector('[data-toggle-group]')?.setAttribute('aria-expanded', 'true');
     }
   });
+  const vaultFoot = document.getElementById('navFootVault');
+  if (vaultFoot) {
+    vaultFoot.style.display = isBootstrapPluginEnabled('vault') ? '' : 'none';
+  }
 
   const setBadge = (key, value) => {
     const b = shell.querySelector(`[data-nav-badge="${key}"]`);
@@ -4423,11 +5214,11 @@ function updateShellChrome(state) {
   const topbarUnreadBadge = document.getElementById('topbarChatUnreadBadge');
   const topbarLiveBadge = document.getElementById('topbarChatLiveBadge');
   const totalUnread = computeTotalUnreadCount(rooms, state);
-  const roomsRunningTotal = rooms.reduce((acc, r) => acc + Number(r.runningCount || 0), 0);
-  const runningCount = Math.max(
-    roomsRunningTotal,
-    Number(ais?.runningCount ?? state.agentChatSummary?.runningCount ?? 0)
-  );
+  const roomsRunningTotal = computeRoomsRunningTotal(rooms);
+  const runningCount =
+    rooms.length > 0
+      ? roomsRunningTotal
+      : Number(ais?.runningCount ?? state.agentChatSummary?.runningCount ?? 0);
   const showTopbarUnread = !isAiSpace && totalUnread > 0;
   if (topbarUnreadBadge) {
     if (showTopbarUnread) {
@@ -4447,36 +5238,61 @@ function updateShellChrome(state) {
       topbarLiveBadge.style.display = 'none';
     }
   }
-  if (ais?.schedulesLabel !== undefined) {
-    setBadge('agent-schedules', ais.schedulesLabel);
-  }
+  syncSidebarSchedulesBadge(state);
   syncAssistantTriggerButton();
   syncTopbarNotifBadge();
 
   const ov = state.overview;
+  const s = ov?.summary || {};
+  const vpsLive = state.vpsSummary;
+  const meshLive = state.meshSummary;
+  const olLive = state.openluckySummary;
+  const pveLive = state.pveSummary;
+
+  const vpsTotal = vpsLive?.total !== undefined ? Number(vpsLive.total) : s.vpsTotal;
+  const vpsOnline = vpsLive?.online !== undefined ? Number(vpsLive.online) : s.vpsOnline;
+  if (vpsTotal !== undefined) {
+    setBadge('vps-sub', `${vpsOnline || 0}/${vpsTotal}`);
+  } else if (ov) {
+    setBadge('vps-sub', '');
+  }
+
+  const meshTotal = meshLive?.total !== undefined ? Number(meshLive.total) : s.meshTotal;
+  const meshOnline = meshLive?.online !== undefined ? Number(meshLive.online) : s.meshOnline;
+  if (meshTotal !== undefined) {
+    setBadge('mesh', `${meshOnline || 0}/${meshTotal}`);
+  } else if (ov) {
+    setBadge('mesh', '');
+  }
+
+  const proxyTotal = olLive?.domainsTotal !== undefined ? Number(olLive.domainsTotal) : s.proxyTotal;
+  if (proxyTotal !== undefined) {
+    setBadge('openlucky', `${proxyTotal}`);
+  } else if (ov) {
+    setBadge('openlucky', '');
+  }
+
+  const pveRunning = pveLive
+    ? Number(pveLive.vmsRunning || 0) + Number(pveLive.lxcRunning || 0)
+    : s.pveRunning !== undefined
+      ? Number(s.pveRunning)
+      : s.pveVmsRunning !== undefined
+        ? Number(s.pveVmsRunning) + Number(s.pveLxcRunning || 0)
+        : null;
+  const pveTotal = pveLive
+    ? Number(pveLive.vmsTotal || 0) + Number(pveLive.lxcTotal || 0)
+    : s.pveTotal !== undefined
+      ? Number(s.pveTotal)
+      : s.pveVmsTotal !== undefined
+        ? Number(s.pveVmsTotal) + Number(s.pveLxcTotal || 0)
+        : null;
+  if (pveRunning !== null && pveTotal !== null) {
+    setBadge('pve', pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '');
+  } else if (ov) {
+    setBadge('pve', '');
+  }
+
   if (ov) {
-    const s = ov.summary || {};
-    const pveLive = state.pveSummary;
-    const pveRunning = pveLive
-      ? Number(pveLive.vmsRunning || 0) + Number(pveLive.lxcRunning || 0)
-      : s.pveRunning !== undefined
-        ? Number(s.pveRunning)
-        : s.pveVmsRunning !== undefined
-          ? Number(s.pveVmsRunning) + Number(s.pveLxcRunning || 0)
-          : null;
-    const pveTotal = pveLive
-      ? Number(pveLive.vmsTotal || 0) + Number(pveLive.lxcTotal || 0)
-      : s.pveTotal !== undefined
-        ? Number(s.pveTotal)
-        : s.pveVmsTotal !== undefined
-          ? Number(s.pveVmsTotal) + Number(s.pveLxcTotal || 0)
-          : null;
-
-    setBadge('vps-sub', s.vpsTotal !== undefined ? `${s.vpsOnline || 0}/${s.vpsTotal}` : '');
-    setBadge('mesh', s.meshTotal !== undefined ? `${s.meshOnline || 0}/${s.meshTotal}` : '');
-    setBadge('openlucky', s.proxyTotal !== undefined ? `${s.proxyTotal}` : '');
-    setBadge('pve', pveRunning !== null && pveTotal !== null && pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '');
-
     const logsBtn = shell.querySelector('[data-nav-view="logs"]');
     const logsBadge = shell.querySelector('[data-nav-badge="logs"]');
     if (logsBtn && logsBadge && s.anomalyHits24h !== undefined) {
@@ -4499,10 +5315,6 @@ function updateShellChrome(state) {
         permTotal > 0 ? `已永久归档攻击事件 ${permTotal} 条 · 点击查看日志` : '点击查看异常与审计日志';
       logsBtn.dataset.navTipTone = attackHits > 0 ? 'danger' : totalHits > 0 ? 'warn' : 'muted';
     }
-  } else if (state.pveSummary) {
-    const pveRunning = Number(state.pveSummary.vmsRunning || 0) + Number(state.pveSummary.lxcRunning || 0);
-    const pveTotal = Number(state.pveSummary.vmsTotal || 0) + Number(state.pveSummary.lxcTotal || 0);
-    setBadge('pve', pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '');
   }
 }
 
@@ -4566,22 +5378,13 @@ function mountShell(state) {
     });
   });
 
-  // Work group collapse toggles
-  shell?.querySelectorAll('[data-toggle-group]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const gid = btn.getAttribute('data-toggle-group');
-      const groupEl = shell.querySelector(`[data-nav-group="${gid}"]`);
-      if (!groupEl) return;
-      const nextCollapsed = !groupEl.classList.contains('collapsed');
-      groupEl.classList.toggle('collapsed', nextCollapsed);
-      btn.setAttribute('aria-expanded', String(!nextCollapsed));
-      collapsedGroups[gid] = nextCollapsed;
-      saveCollapsedGroups(collapsedGroups);
-    });
-  });
+  // Work sidebar pane (dynamic groups + nav buttons)
+  const infraPane = document.getElementById('sidebarInfraPane');
+  bindWorkSidebarPaneEvents(infraPane);
 
-  // Standard view navigation buttons (Work views + Chat schedules / usage / settings)
+  // Chat sidebar / footer navigation buttons outside #sidebarInfraPane
   shell?.querySelectorAll('[data-nav-view]').forEach((btn) => {
+    if (infraPane && infraPane.contains(btn)) return;
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-nav-view');
       if (target !== 'settings') closeSettings(true);
@@ -4590,12 +5393,6 @@ function mountShell(state) {
       closeMobileNav();
       store.navigate(target);
     });
-    if (btn.getAttribute('data-nav-view') === 'logs') {
-      btn.addEventListener('mouseenter', () => showNavFloatTip(btn));
-      btn.addEventListener('mouseleave', hideNavFloatTip);
-      btn.addEventListener('focus', () => showNavFloatTip(btn));
-      btn.addEventListener('blur', hideNavFloatTip);
-    }
   });
 
   // Chat sidebar: pinned `✦ 主助理 · 小黑` + `+ 新建` channel button + dynamic channels list
@@ -4905,11 +5702,184 @@ function mountShell(state) {
   updateShellChrome(state);
 }
 
+async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
+  const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
+  ensureHomeBentoStyles();
+  const rawUrl = viewDef?.iframe?.url || viewDef?.render?.url || '';
+  const safeHref = safeUrl(rawUrl, { allowRelative: true });
+  if (!safeHref) {
+    viewHost.innerHTML = `
+      <div class="pm-disabled-view-card">
+        <div class="pm-disabled-view-title">无效的嵌入地址</div>
+        <div class="pm-disabled-view-desc">插件「${esc(viewDef?.label || viewDef?.pluginId || '')}」未配置安全的 HTTP(S) 或相对路径嵌入地址。</div>
+        <div class="pm-disabled-view-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnFixIframePlugin">前往插件配置中心 →</button>
+        </div>
+      </div>
+    `;
+    viewHost.querySelector('#btnFixIframePlugin')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+    return null;
+  }
+
+  const sandbox = viewDef?.iframe?.sandbox || 'allow-same-origin allow-scripts allow-forms allow-popups';
+  const buildThemeUrl = () => {
+    try {
+      const u = new URL(safeHref, window.location.origin);
+      u.searchParams.set('kuroTheme', getTheme());
+      return u.href;
+    } catch {
+      return safeHref;
+    }
+  };
+
+  viewHost.innerHTML = `
+    <div class="pm-iframe-shell">
+      <div class="pm-iframe-bar">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <strong style="font-size:13.5px;">${esc(viewDef?.label || viewDef?.pluginId)}</strong>
+          <span class="pm-pill is-protocol mono">iframe-embed</span>
+          <span class="muted mono truncate" style="font-size:11.5px;max-width:340px;" title="${esc(safeHref)}">${esc(safeHref)}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnReloadPluginIframe">刷新</button>
+          <a class="btn btn-tonal btn-sm" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">新窗口打开 ↗</a>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnCfgPluginIframe">插件配置</button>
+        </div>
+      </div>
+      <iframe
+        id="pmEmbeddedIframe"
+        class="pm-iframe-frame"
+        src="${esc(buildThemeUrl())}"
+        sandbox="${esc(sandbox)}"
+        ${viewDef?.iframe?.allow ? `allow="${esc(viewDef.iframe.allow)}"` : ''}
+        loading="lazy"
+        referrerpolicy="no-referrer"
+      ></iframe>
+    </div>
+  `;
+
+  const iframeEl = viewHost.querySelector('#pmEmbeddedIframe');
+  const syncTheme = (e) => {
+    const theme = e?.detail?.theme || getTheme();
+    try {
+      iframeEl?.contentWindow?.postMessage({ type: 'kuro:theme-change', theme }, '*');
+    } catch {
+      // ignore cross-origin postMessage restrictions
+    }
+  };
+  window.addEventListener('homenet:theme-change', syncTheme);
+  viewHost.querySelector('#btnReloadPluginIframe')?.addEventListener('click', () => {
+    if (iframeEl) iframeEl.src = buildThemeUrl();
+  });
+  viewHost.querySelector('#btnCfgPluginIframe')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+  return () => {
+    window.removeEventListener('homenet:theme-change', syncTheme);
+  };
+}
+
+async function renderDeclarativePluginView(viewHost, viewDef, ctx) {
+  const { ensureHomeBentoStyles, renderTemplateCardHtml } = await import('./components/home-bento-widgets.js');
+  ensureHomeBentoStyles();
+  let destroyed = false;
+  const pluginId = viewDef?.pluginId || '';
+  const widgets = (Array.isArray(pluginsBootstrap?.homeWidgets) ? pluginsBootstrap.homeWidgets : []).filter(
+    (w) => w && w.pluginId === pluginId
+  );
+
+  const dataMap = new Map();
+  const errMap = new Map();
+
+  async function fetchWidget(w) {
+    try {
+      const res = await apiGet(
+        `/api/plugins/${encodeURIComponent(w.pluginId)}/widget/${encodeURIComponent(w.id)}/data`
+      );
+      if (destroyed) return;
+      dataMap.set(w.id, res?.data ?? {});
+      errMap.delete(w.id);
+    } catch (err) {
+      if (destroyed) return;
+      errMap.set(w.id, err?.message || '卡片数据加载失败');
+    }
+  }
+
+  function renderPage(loading = false) {
+    if (destroyed) return;
+    viewHost.innerHTML = `
+      <div class="pm-declarative-page">
+        <div class="bento-card" style="padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <h2 style="margin:0;font-size:16px;font-weight:700;">${esc(viewDef?.label || pluginId)}</h2>
+            <span class="pm-pill is-protocol mono">${esc(viewDef?.protocol || 'declarative-card')}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="btn btn-tonal btn-sm" id="btnRefreshDeclPage">全部刷新</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnCfgDeclPage">插件配置</button>
+          </div>
+        </div>
+        ${
+          widgets.length
+            ? `<div class="pm-declarative-grid">
+                ${widgets
+                  .map((w) =>
+                    renderTemplateCardHtml(w, dataMap.get(w.id), {
+                      esc,
+                      loading: loading && !dataMap.has(w.id) && !errMap.has(w.id),
+                      error: errMap.get(w.id) || '',
+                    })
+                  )
+                  .join('')}
+              </div>`
+            : `<div class="bento-card"><div class="empty-state"><div class="empty-state-title">该插件暂未声明展示卡片</div><div class="empty-state-desc">可在「插件配置中心」中为其配置数据卡片或切换嵌入地址</div></div></div>`
+        }
+      </div>
+    `;
+    viewHost.querySelector('#btnRefreshDeclPage')?.addEventListener('click', async () => {
+      await Promise.all(widgets.map((w) => fetchWidget(w)));
+      renderPage(false);
+    });
+    viewHost.querySelector('#btnCfgDeclPage')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+    viewHost.querySelectorAll('[data-hbw-nav]').forEach((el) => {
+      el.addEventListener('click', () => store.navigate(el.getAttribute('data-hbw-nav')));
+    });
+    viewHost.querySelectorAll('[data-hbw-retry]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const wid = btn.getAttribute('data-hbw-retry');
+        const target = widgets.find((x) => x.id === wid);
+        if (target) {
+          await fetchWidget(target);
+          renderPage(false);
+        }
+      });
+    });
+  }
+
+  renderPage(true);
+  await Promise.all(widgets.map((w) => fetchWidget(w)));
+  renderPage(false);
+  return () => {
+    destroyed = true;
+  };
+}
+
 async function mountCurrentView(force = false, opts = {}) {
   const state = store.get();
   if (!state.authenticated || !shellMounted) return;
 
-  const viewKey = VIEW_LOADERS[state.currentView] ? state.currentView : 'home';
+  const requestedView = state.currentView || 'home';
+  const dynBootstrapView = findBootstrapView(requestedView);
+  const disabledInfo = getDisabledPluginInfoForView(requestedView);
+  const viewKey =
+    VIEW_LOADERS[requestedView] || dynBootstrapView || disabledInfo ? requestedView : 'home';
+  const isAiSpaceShell = AI_SPACE_VIEWS.has(viewKey) || dynBootstrapView?.zone === 'chat-sidebar';
+  const isChatView = viewKey === 'agent-chat';
+  document.body.classList.toggle('is-ai-space-shell', isAiSpaceShell);
+  document.body.classList.toggle('is-agent-chat-view', isChatView);
+  const appShellEl = document.getElementById('appShell') || document.querySelector('.app-shell');
+  if (appShellEl) {
+    appShellEl.classList.toggle('is-ai-space-shell', isAiSpaceShell);
+    appShellEl.classList.toggle('is-agent-chat-view', isChatView);
+  }
   if (!force && renderedViewKey === viewKey) return;
 
   const viewHost = document.getElementById('viewHost');
@@ -4926,40 +5896,94 @@ async function mountCurrentView(force = false, opts = {}) {
   runCleanup(currentCleanup);
   currentCleanup = null;
 
-  const isSameChatSpaceSwitch =
-    AI_SPACE_VIEWS.has(prevViewKey) && AI_SPACE_VIEWS.has(viewKey);
-  let skeletonTimer = null;
-  if (!isSameChatSpaceSwitch) {
-    skeletonTimer = setTimeout(() => {
-      if (seq === renderSeq && !currentCleanup) {
-        viewHost.innerHTML = skeletonCardsHtml(4, 'kpi');
-      }
-    }, 160);
+  // 1. Explicitly disabled plugin guard (Zero 404 + clean empty card)
+  if (disabledInfo) {
+    try {
+      const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
+      ensureHomeBentoStyles();
+    } catch {}
+    if (seq !== renderSeq) return;
+    viewHost.innerHTML = `
+      <div class="pm-disabled-view-card">
+        <div class="pm-disabled-view-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        </div>
+        <div class="pm-disabled-view-title">插件「${esc(disabledInfo.label)}」当前未启用</div>
+        <div class="pm-disabled-view-desc">
+          该功能由插件 <code class="mono">${esc(disabledInfo.pluginId)}</code> 提供。启用后其侧边栏入口、首页卡片、API 与 AI/MCP 工具将即时恢复。
+        </div>
+        <div class="pm-disabled-view-actions">
+          <button type="button" class="btn btn-tonal btn-sm" id="btnDisabledBackHome">返回首页</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnDisabledOpenPlugins">前往插件中心开启 →</button>
+        </div>
+      </div>
+    `;
+    viewHost.querySelector('#btnDisabledBackHome')?.addEventListener('click', () => store.navigate('home'));
+    viewHost.querySelector('#btnDisabledOpenPlugins')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+    return;
+  }
+
+  // Inject any plugin-declared CSS styles (zero-core-edit guarantee)
+  if (dynBootstrapView) {
+    injectPluginStyles(dynBootstrapView.render?.styles || dynBootstrapView.styles);
+  }
+
+  const isCrossViewSwitch = prevViewKey !== viewKey;
+  if (isCrossViewSwitch || force) {
+    viewHost.classList.remove('hn-view-enter');
+    viewHost.innerHTML = renderViewLoadingStageHtml(getViewLoadingMeta(viewKey));
   }
 
   try {
-    const mod = await loadViewModuleWithRetry(viewKey, { bustCache: Boolean(opts?.bustCache) });
-    if (skeletonTimer) {
-      clearTimeout(skeletonTimer);
-      skeletonTimer = null;
-    }
-    if (seq !== renderSeq) {
-      return;
-    }
-
-    if (typeof mod.renderView !== 'function') {
-      throw new Error(`视图模块 ${viewKey}.js 未导出 renderView`);
-    }
-
     const ctx = buildViewCtx();
+    let cleanup = null;
 
-    const cleanup = await mod.renderView(viewHost, ctx);
+    // 2. Dynamic bootstrap view NOT in static VIEW_LOADERS (zero-core-edit native-esm, iframe-embed, declarative-card, http-service)
+    if (!VIEW_LOADERS[viewKey] && dynBootstrapView) {
+      const renderSpec = dynBootstrapView.render && typeof dynBootstrapView.render === 'object' ? dynBootstrapView.render : {};
+      const entryRaw = String(renderSpec.entry || renderSpec.module || '').trim();
+      const isNativeEsm =
+        renderSpec.mode === 'native-esm' ||
+        renderSpec.type === 'native-view' ||
+        Boolean(entryRaw);
+
+      if (isNativeEsm && entryRaw) {
+        const safeEntry = safeUrl(entryRaw, { allowRelative: true });
+        if (!safeEntry) throw new Error(`插件视图入口路径不安全: ${entryRaw}`);
+        const importUrl = opts?.bustCache
+          ? `${safeEntry}${safeEntry.includes('?') ? '&' : '?'}retry=${Date.now()}`
+          : safeEntry;
+        const mod = await import(importUrl);
+        if (seq !== renderSeq) return;
+        if (typeof mod.renderView !== 'function') {
+          throw new Error(`插件视图模块 ${safeEntry} 未导出 renderView`);
+        }
+        cleanup = await mod.renderView(viewHost, ctx);
+      } else if (dynBootstrapView.protocol === 'iframe-embed' || dynBootstrapView.iframe?.url) {
+        cleanup = await renderDynamicIframePluginView(viewHost, dynBootstrapView, ctx);
+      } else {
+        cleanup = await renderDeclarativePluginView(viewHost, dynBootstrapView, ctx);
+      }
+    } else {
+      // 3. Built-in static view module
+      const mod = await loadViewModuleWithRetry(viewKey, { bustCache: Boolean(opts?.bustCache) });
+      if (seq !== renderSeq) {
+        return;
+      }
+
+      if (typeof mod.renderView !== 'function') {
+        throw new Error(`视图模块 ${viewKey}.js 未导出 renderView`);
+      }
+
+      cleanup = await mod.renderView(viewHost, ctx);
+    }
+
     if (seq !== renderSeq) {
       runCleanup(cleanup);
       return;
     }
     currentCleanup = typeof cleanup === 'function' ? cleanup : null;
-    if (!isSameChatSpaceSwitch) {
+    if (isCrossViewSwitch) {
       viewHost.classList.remove('hn-view-enter');
       void viewHost.offsetWidth;
       viewHost.classList.add('hn-view-enter');
@@ -4970,7 +5994,6 @@ async function mountCurrentView(force = false, opts = {}) {
       viewHost.classList.remove('hn-view-enter');
     }
   } catch (err) {
-    if (skeletonTimer) clearTimeout(skeletonTimer);
     if (seq !== renderSeq) return;
     console.error(`[app] failed to render view "${viewKey}":`, err);
     viewHost.innerHTML = `
@@ -5011,8 +6034,11 @@ async function bootstrap() {
 
   const state = store.get();
   if (!state.authenticated || state.setupRequired) {
+    document.body.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
+  document.getElementById('appShell')?.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
     stopAgentChatSse();
     stopUnreadRoomsPoll();
+    stopOverviewPoll();
     stopAssistantNotifPoll();
     shellMounted = false;
     renderedViewKey = null;
@@ -5060,7 +6086,25 @@ async function bootstrap() {
     }
   }
 
-  mountShell(state);
+  await loadPluginsBootstrap();
+
+  // If the initial URL hash points to a dynamic bootstrap plugin view, honor it cleanly
+  if (window.location.hash && !isSettingsHash(window.location.hash)) {
+    const dynInitTarget = normalizeAppViewName(window.location.hash);
+    if (dynInitTarget && dynInitTarget !== store.get().currentView && isKnownAppView(dynInitTarget)) {
+      const dynBv = findBootstrapView(dynInitTarget);
+      const isChatZone = AI_SPACE_VIEWS.has(dynInitTarget) || dynBv?.zone === 'chat-sidebar';
+      const curSt = store.get();
+      store.set({
+        ...(isChatZone
+          ? { navSpace: 'ai', appMode: 'chat', lastAiView: dynInitTarget }
+          : { navSpace: 'infra', appMode: 'work', lastInfraView: dynInitTarget, lastBusinessView: dynInitTarget }),
+        currentView: dynInitTarget,
+      });
+    }
+  }
+
+  mountShell(store.get());
   await mountCurrentView(true);
 
   if (pendingOpenSettings) {
@@ -5076,6 +6120,7 @@ async function bootstrap() {
   }
   refreshAiSummaryQuietly();
   startUnreadRoomsPoll();
+  startOverviewPoll();
   startAssistantNotifPoll();
   startAgentChatSse();
 }
@@ -5102,6 +6147,9 @@ const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
   'proposal_created',
   'proposal_updated',
   'briefing_updated',
+  'vault_request_created',
+  'vault_request_resolved',
+  'schedules_changed',
 ];
 
 let agentChatSse = null;
@@ -5110,7 +6158,59 @@ let agentChatSseReconnectTimer = null;
 let agentChatSseRetryAttempt = 0;
 let unreadRoomsPollTimer = null;
 let unreadRoomsDebounceTimer = null;
+let unreadRoomsPendingUrgent = false;
 let unreadRoomsFetching = false;
+let unreadRoomsRefetchQueued = false;
+let unreadRoomsSyncEpoch = 0;
+let overviewPollTimer = null;
+const sseCountedUnreadMsgIds = new Set();
+
+function rememberSseCountedUnreadMsgId(msgId) {
+  const key = String(msgId || '').trim();
+  if (!key) return false;
+  if (sseCountedUnreadMsgIds.has(key)) return true;
+  sseCountedUnreadMsgIds.add(key);
+  if (sseCountedUnreadMsgIds.size > 200) {
+    const oldest = sseCountedUnreadMsgIds.values().next().value;
+    if (oldest !== undefined) sseCountedUnreadMsgIds.delete(oldest);
+  }
+  return false;
+}
+
+function markUnreadRoomsLocalMutation() {
+  unreadRoomsSyncEpoch += 1;
+  if (unreadRoomsFetching) {
+    unreadRoomsRefetchQueued = true;
+  }
+}
+
+function applyOptimisticRoomsPatch(mutator, { syncExternal = false } = {}) {
+  const curState = store.get();
+  const prevList = getEffectiveChannelsList(curState);
+  const nextList = mutator(prevList);
+  if (!Array.isArray(nextList) || !hasChannelsSummaryChanged(prevList, nextList)) {
+    return false;
+  }
+  markUnreadRoomsLocalMutation();
+  const roomsRunningTotal = computeRoomsRunningTotal(nextList);
+  store.set({
+    channelsList: nextList,
+    ...(curState.aiSummary
+      ? { aiSummary: { ...curState.aiSummary, runningCount: roomsRunningTotal } }
+      : {}),
+    ...(curState.agentChatSummary
+      ? { agentChatSummary: { ...curState.agentChatSummary, runningCount: roomsRunningTotal } }
+      : {}),
+  });
+  if (syncExternal) {
+    window.dispatchEvent(
+      new CustomEvent('homenet:channels-sync', {
+        detail: { rooms: nextList, source: 'shell', unreadSync: true },
+      })
+    );
+  }
+  return true;
+}
 
 window.__kuroAgentChatSseConnected = false;
 
@@ -5136,17 +6236,26 @@ function setAgentChatSseConnected(next) {
   }
 }
 
-function scheduleDebouncedUnreadRefresh() {
+function scheduleDebouncedUnreadRefresh({ urgent = false } = {}) {
   if (!store.get().authenticated) return;
+  const delay = urgent ? 80 : 250;
   if (unreadRoomsDebounceTimer) {
-    clearTimeout(unreadRoomsDebounceTimer);
+    // Never push back an already-scheduled refresh of equal or higher urgency (prevents starvation during streaming)
+    if (urgent && !unreadRoomsPendingUrgent) {
+      clearTimeout(unreadRoomsDebounceTimer);
+      unreadRoomsDebounceTimer = null;
+    } else {
+      return;
+    }
   }
+  unreadRoomsPendingUrgent = Boolean(urgent);
   unreadRoomsDebounceTimer = setTimeout(() => {
     unreadRoomsDebounceTimer = null;
-    if (store.get().authenticated && document.visibilityState === 'visible') {
-      refreshUnreadRoomsSummary();
+    unreadRoomsPendingUrgent = false;
+    if (store.get().authenticated) {
+      refreshUnreadRoomsSummary({ allowHidden: true });
     }
-  }, 300);
+  }, delay);
 }
 
 function scheduleDebouncedAssistantHistoryRefresh() {
@@ -5165,16 +6274,115 @@ function scheduleDebouncedAssistantHistoryRefresh() {
 function handleAppSseEvent(payload) {
   if (!payload || typeof payload !== 'object') return;
   const evType = payload.type || '';
+  const evRoomId = String(payload.roomId || '').trim();
+  const evMsgId = String(payload.messageId || payload.message?.id || '').trim();
+  const msgStatus = String(payload.status || payload.message?.status || '').toLowerCase();
+  const senderType = String(payload.senderType || payload.message?.senderType || '').toLowerCase();
+  const isTerminalMsgStatus =
+    msgStatus === 'completed' ||
+    msgStatus === 'failed' ||
+    msgStatus === 'error' ||
+    msgStatus === 'cancelled' ||
+    msgStatus === 'expired';
+  const isUnreadGeneratingStatus = msgStatus === 'completed' || msgStatus === 'failed';
 
-  // 1. Sidebar unread counts (skip message_delta to avoid spamming /rooms during token streaming)
-  if (
-    evType === 'rooms_changed' ||
-    evType === 'room_updated' ||
-    evType === 'room_deleted' ||
-    evType === 'message_created' ||
-    evType === 'message_updated'
+  // 0. Instant sidebar / topbar live running-channel sync on first token / live message event
+  const isLiveRunningEvent =
+    Boolean(evRoomId) &&
+    (evType === 'message_delta' ||
+      (evType === 'message_created' &&
+        senderType !== 'user' &&
+        msgStatus !== 'done' &&
+        !isTerminalMsgStatus) ||
+      (evType === 'message_updated' && (msgStatus === 'running' || msgStatus === 'queued')));
+
+  if (isLiveRunningEvent) {
+    applyOptimisticRoomsPatch((curRooms) =>
+      curRooms.map((r) =>
+        r && r.id === evRoomId && Number(r.runningCount || 0) === 0 ? { ...r, runningCount: 1 } : r
+      )
+    );
+  }
+
+  // 1. Real-time optimistic unread / room-lifecycle patches + non-starving authoritative refresh
+  if (evType === 'room_deleted' || (evType === 'room_updated' && payload.action === 'deleted')) {
+    if (evRoomId) {
+      applyOptimisticRoomsPatch((curRooms) => curRooms.filter((r) => r && r.id !== evRoomId), {
+        syncExternal: true,
+      });
+    }
+    scheduleDebouncedUnreadRefresh({ urgent: true });
+  } else if (evType === 'room_updated' && evRoomId) {
+    const hasExplicitUnread = typeof payload.unreadCount === 'number' && Number.isFinite(payload.unreadCount);
+    const hasArchivedFlag =
+      typeof payload.archived === 'boolean' || typeof payload.room?.archived === 'boolean';
+    const nextArchived =
+      typeof payload.room?.archived === 'boolean' ? Boolean(payload.room.archived) : Boolean(payload.archived);
+    if (payload.action === 'read' || hasExplicitUnread || hasArchivedFlag) {
+      const nextUnreadVal = hasExplicitUnread ? Math.max(0, Number(payload.unreadCount)) : 0;
+      applyOptimisticRoomsPatch(
+        (curRooms) =>
+          curRooms.map((r) => {
+            if (!r || r.id !== evRoomId) return r;
+            return {
+              ...r,
+              ...(payload.action === 'read' || hasExplicitUnread ? { unreadCount: nextUnreadVal } : {}),
+              ...(hasArchivedFlag ? { archived: nextArchived } : {}),
+            };
+          }),
+        { syncExternal: true }
+      );
+    }
+    scheduleDebouncedUnreadRefresh({ urgent: true });
+  } else if (
+    (evType === 'message_updated' && isTerminalMsgStatus) ||
+    (evType === 'message_created' && senderType === 'agent' && isTerminalMsgStatus)
   ) {
-    scheduleDebouncedUnreadRefresh();
+    if (evRoomId) {
+      const curState = store.get();
+      const isVisible = document.visibilityState === 'visible';
+      const isChatVisible = curState.currentView === 'agent-chat' && isVisible;
+      const isDrawerVisible = adOpen && isVisible;
+      const activeId = curState.activeChannelId || ASSISTANT_ROOM_ID;
+      const isReadNow =
+        (isChatVisible && evRoomId === activeId) ||
+        (isDrawerVisible && evRoomId === ASSISTANT_ROOM_ID);
+      const alreadyCounted = evMsgId ? rememberSseCountedUnreadMsgId(evMsgId) : false;
+      const shouldIncrementUnread =
+        senderType !== 'user' && isUnreadGeneratingStatus && !isReadNow && !alreadyCounted;
+
+      applyOptimisticRoomsPatch((curRooms) =>
+        curRooms.map((r) => {
+          if (!r || r.id !== evRoomId) return r;
+          const nextRunning =
+            evType === 'message_updated'
+              ? Math.max(0, Number(r.runningCount || 0) - 1)
+              : Number(r.runningCount || 0);
+          let nextUnread = Math.max(0, Number(r.unreadCount || 0));
+          if (isReadNow) {
+            nextUnread = 0;
+          } else if (shouldIncrementUnread && !isRoomExcludedFromUnread(r)) {
+            nextUnread += 1;
+          }
+          if (nextRunning === Number(r.runningCount || 0) && nextUnread === Number(r.unreadCount || 0)) {
+            return r;
+          }
+          return {
+            ...r,
+            runningCount: nextRunning,
+            unreadCount: nextUnread,
+          };
+        })
+      );
+    }
+    scheduleDebouncedUnreadRefresh({ urgent: true });
+  } else if (evType === 'rooms_changed' || evType === 'message_deleted') {
+    scheduleDebouncedUnreadRefresh({ urgent: true });
+  } else if (evType === 'message_created' && senderType !== 'user') {
+    const hasRoom = Boolean(evRoomId && getEffectiveChannelsList(store.get()).some((r) => r.id === evRoomId));
+    if (!hasRoom) {
+      scheduleDebouncedUnreadRefresh({ urgent: false });
+    }
   }
 
   // 1b. Assistant Notification Center refresh on room changes or proactive events
@@ -5189,6 +6397,15 @@ function handleAppSseEvent(payload) {
     evType === 'briefing_updated'
   ) {
     scheduleDebouncedNotifRefresh();
+  }
+
+  // 1c. Scheduled tasks unread results real-time red badge sync
+  if (evType === 'schedules_changed') {
+    if (Number.isFinite(Number(payload.unreadResultsCount))) {
+      setUnreadScheduleResultsCount(Number(payload.unreadResultsCount));
+    } else {
+      refreshAiSummaryQuietly();
+    }
   }
 
   // 2. Floating Assistant Drawer (`#aiAssistantDrawer` for ASSISTANT_ROOM_ID)
@@ -5249,7 +6466,9 @@ function stopAgentChatSse() {
   if (unreadRoomsDebounceTimer) {
     clearTimeout(unreadRoomsDebounceTimer);
     unreadRoomsDebounceTimer = null;
+    unreadRoomsPendingUrgent = false;
   }
+  sseCountedUnreadMsgIds.clear();
   if (adRefreshDebounceTimer) {
     clearTimeout(adRefreshDebounceTimer);
     adRefreshDebounceTimer = null;
@@ -5337,6 +6556,10 @@ function startAgentChatSse({ force = false } = {}) {
     }
     if (store.get().authenticated) {
       refreshUnreadRoomsSummary();
+      fetchAssistantNotifications({ silent: true });
+      if (adOpen) {
+        fetchAssistantHistory({ silent: true, scrollBottom: false });
+      }
     }
     window.dispatchEvent(new CustomEvent('homenet:sse-event', { detail: payload }));
   });
@@ -5358,17 +6581,28 @@ function startAgentChatSse({ force = false } = {}) {
   }
 }
 
-async function refreshUnreadRoomsSummary() {
+async function refreshUnreadRoomsSummary({ allowHidden = false } = {}) {
   const cur = store.get();
-  if (!cur.authenticated || document.visibilityState !== 'visible' || unreadRoomsFetching) return;
+  if (!cur.authenticated || (!allowHidden && document.visibilityState !== 'visible')) return;
+  if (unreadRoomsFetching) {
+    unreadRoomsRefetchQueued = true;
+    return;
+  }
   unreadRoomsFetching = true;
+  const reqEpoch = unreadRoomsSyncEpoch;
   try {
     const res = await apiGet('/api/agent-chat/rooms');
     const rawList = Array.isArray(res?.rooms) ? res.rooms : Array.isArray(res) ? res : null;
     if (!rawList || !store.get().authenticated) return;
+    if (reqEpoch !== unreadRoomsSyncEpoch) {
+      // A newer optimistic read/SSE mutation happened while this request was in flight; re-fetch cleanly.
+      unreadRoomsRefetchQueued = true;
+      return;
+    }
     const latestState = store.get();
-    const isChatVisible =
-      latestState.currentView === 'agent-chat' && document.visibilityState === 'visible';
+    const isVisible = document.visibilityState === 'visible';
+    const isChatVisible = latestState.currentView === 'agent-chat' && isVisible;
+    const isDrawerVisible = adOpen && isVisible;
     const activeId = latestState.activeChannelId || ASSISTANT_ROOM_ID;
     const prevList = getEffectiveChannelsList(latestState);
     const prevById = new Map(prevList.map((r) => [r.id, r]));
@@ -5378,18 +6612,63 @@ async function refreshUnreadRoomsSummary() {
         .map((rm) => {
           const prev = prevById.get(rm.id) || {};
           const rawUnread = Math.max(0, Number(rm.unreadCount || 0));
+          const isReadNow =
+            (isChatVisible && rm.id === activeId) ||
+            (isDrawerVisible && rm.id === ASSISTANT_ROOM_ID);
           return {
             ...prev,
             ...rm,
-            unreadCount: isChatVisible && rm.id === activeId ? 0 : rawUnread,
+            unreadCount: isReadNow ? 0 : rawUnread,
           };
         })
     ).filter((r) => !isSubagentRoom(r));
-    store.set({ channelsList: nextList });
+    const activeArchived = prevList.find(
+      (r) => r && r.archived && r.id === activeId && !nextList.some((nr) => nr.id === r.id)
+    );
+    if (activeArchived) {
+      nextList.push(activeArchived);
+    }
+    const roomsRunningTotal = computeRoomsRunningTotal(nextList);
+    const hasUnreadSchedules = Number.isFinite(Number(res?.unreadScheduleResultsCount));
+    const nextUnreadSchedules = hasUnreadSchedules
+      ? Math.max(0, Number(res.unreadScheduleResultsCount))
+      : unreadScheduleResultsCount;
+    if (hasUnreadSchedules) {
+      unreadScheduleResultsCount = nextUnreadSchedules;
+    }
+    const changed = hasChannelsSummaryChanged(prevList, nextList);
+    store.set({
+      channelsList: nextList,
+      ...(latestState.aiSummary || hasUnreadSchedules
+        ? {
+            aiSummary: {
+              ...(latestState.aiSummary || {}),
+              runningCount: roomsRunningTotal,
+              ...(hasUnreadSchedules ? { unreadScheduleResultsCount: nextUnreadSchedules } : {}),
+            },
+          }
+        : {}),
+      ...(latestState.agentChatSummary
+        ? { agentChatSummary: { ...latestState.agentChatSummary, runningCount: roomsRunningTotal } }
+        : {}),
+    });
+    if (changed) {
+      window.dispatchEvent(
+        new CustomEvent('homenet:channels-sync', {
+          detail: { rooms: nextList, source: 'shell', unreadSync: true },
+        })
+      );
+    }
   } catch {
     // ignore background poll errors
   } finally {
     unreadRoomsFetching = false;
+    if (unreadRoomsRefetchQueued) {
+      unreadRoomsRefetchQueued = false;
+      if (store.get().authenticated && (allowHidden || document.visibilityState === 'visible')) {
+        refreshUnreadRoomsSummary({ allowHidden });
+      }
+    }
   }
 }
 
@@ -5401,6 +6680,7 @@ function stopUnreadRoomsPoll() {
   if (unreadRoomsDebounceTimer) {
     clearTimeout(unreadRoomsDebounceTimer);
     unreadRoomsDebounceTimer = null;
+    unreadRoomsPendingUrgent = false;
   }
 }
 
@@ -5427,6 +6707,31 @@ function startUnreadRoomsPoll() {
   scheduleUnreadRoomsPoll();
 }
 
+function stopOverviewPoll() {
+  if (overviewPollTimer) {
+    clearTimeout(overviewPollTimer);
+    overviewPollTimer = null;
+  }
+}
+
+function scheduleOverviewPoll() {
+  stopOverviewPoll();
+  if (!store.get().authenticated) return;
+  overviewPollTimer = setTimeout(async () => {
+    overviewPollTimer = null;
+    const st = store.get();
+    if (!st.authenticated) return;
+    if (document.visibilityState === 'visible' && Date.now() - Number(st.overviewUpdatedAt || 0) >= 45000) {
+      await refreshOverview().catch(() => {});
+    }
+    scheduleOverviewPoll();
+  }, 60000);
+}
+
+function startOverviewPoll() {
+  scheduleOverviewPoll();
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && store.get().authenticated) {
     if (!isAgentChatSseConnected()) {
@@ -5435,6 +6740,9 @@ document.addEventListener('visibilitychange', () => {
     }
     refreshUnreadRoomsSummary();
     fetchAssistantNotifications({ silent: true });
+    if (Date.now() - Number(store.get().overviewUpdatedAt || 0) >= 15000) {
+      refreshOverview().catch(() => {});
+    }
   }
 });
 
@@ -5443,8 +6751,19 @@ window.addEventListener('homenet:theme-change', syncThemeToggleButton);
 window.addEventListener('homenet:channels-sync', (e) => {
   const detail = e?.detail || {};
   if (detail.source === 'shell') return;
-  if (shellMounted) {
-    updateShellChrome(store.get());
+  markUnreadRoomsLocalMutation();
+  const curState = store.get();
+  if (Array.isArray(detail.rooms) && detail.rooms !== curState.channelsList) {
+    const syncedRooms = normalizeRoomsList(detail.rooms).filter((r) => !isSubagentRoom(r));
+    const roomsRunningTotal = computeRoomsRunningTotal(syncedRooms);
+    store.set({
+      channelsList: syncedRooms,
+      ...(curState.aiSummary
+        ? { aiSummary: { ...curState.aiSummary, runningCount: roomsRunningTotal } }
+        : {}),
+    });
+  } else if (shellMounted) {
+    updateShellChrome(curState);
   }
   if (adOpen && Array.isArray(detail.rooms)) {
     const map = new Map(detail.rooms.map((r) => [r.id, r]));
@@ -5475,7 +6794,26 @@ window.addEventListener('homenet:assistant-messages-updated', (e) => {
 
 window.addEventListener('homenet:proactive-updated', (e) => {
   if (e?.detail?.source === 'topbar-notif') return;
+  if (e?.detail?.source === 'inbox') {
+    fetchAssistantNotifications({ silent: true }).catch(() => {});
+    return;
+  }
   scheduleDebouncedNotifRefresh();
+});
+
+window.addEventListener('homenet:schedules-unread', (e) => {
+  const detail = e?.detail || {};
+  const rawCount =
+    detail.unreadResultsCount !== undefined
+      ? detail.unreadResultsCount
+      : detail.unreadCount !== undefined
+        ? detail.unreadCount
+        : detail.count;
+  if (Number.isFinite(Number(rawCount))) {
+    setUnreadScheduleResultsCount(Number(rawCount));
+  } else {
+    refreshAiSummaryQuietly();
+  }
 });
 
 store.subscribe((nextState) => {
@@ -5499,10 +6837,16 @@ window.addEventListener('hashchange', () => {
     return;
   }
   closeSettings(true);
-  const target = normalizeViewName(window.location.hash || '');
+  const target = normalizeAppViewName(window.location.hash || '');
   const cur = store.get();
-  if (VIEW_LOADERS[target] && cur.currentView !== target) {
-    const spacePatch = buildSpaceStateForView(target, cur);
+  if (isKnownAppView(target) && cur.currentView !== target) {
+    const dynBv = findBootstrapView(target);
+    const spacePatch =
+      dynBv && !VIEW_LOADERS[target]
+        ? dynBv.zone === 'chat-sidebar'
+          ? { navSpace: 'ai', appMode: 'chat', lastAiView: target, copilotOpen: false }
+          : { navSpace: 'infra', appMode: 'work', lastInfraView: target, lastBusinessView: target }
+        : buildSpaceStateForView(target, cur);
     store.set({ ...spacePatch, currentView: target });
   }
 });
@@ -5558,8 +6902,10 @@ window.addEventListener('homenet:unauthorized', (e) => {
   toast('登录会话已失效，请重新验证身份', 'warn');
   stopAgentChatSse();
   stopUnreadRoomsPoll();
+  stopOverviewPoll();
   stopAssistantPolling();
   resetAssistantNotifState();
+  unreadScheduleResultsCount = 0;
   closeAssistantDrawer();
   closeDrawer(true);
   closeModal(true);
@@ -5568,6 +6914,8 @@ window.addEventListener('homenet:unauthorized', (e) => {
   hideRichTooltip();
   shellMounted = false;
   renderedViewKey = null;
+  document.body.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
+  document.getElementById('appShell')?.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
   runCleanup(currentCleanup);
   currentCleanup = null;
   store.set({ authenticated: false, user: null });
@@ -5577,4 +6925,5 @@ window.addEventListener('homenet:unauthorized', (e) => {
 });
 
 installUnifiedSelects();
+initGlobalFeishuMdAutoEnhance();
 bootstrap();

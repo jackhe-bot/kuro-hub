@@ -1281,8 +1281,12 @@ export function forkNotificationSession(db, payload = {}, actor = 'admin') {
     payload?.notificationKey || payload?.key || matchedSubItem?.notificationKey || sourceMeta?.notificationKey || ''
   ).trim();
   const roomOrigin = String(payload?.origin || 'notification').trim() || 'notification';
-  const roomDesc =
-    roomOrigin === 'inbox_task'
+  const isInboxBoundTask = roomOrigin === 'inbox_task' && !payload?.promoteToAssistant;
+  const parentRoomId = isInboxBoundTask ? ASSISTANT_INBOX_ROOM_ID : ASSISTANT_ROOM_ID;
+  const sessionGroupId = isInboxBoundTask ? ASSISTANT_INBOX_ROOM_ID : ASSISTANT_ROOM_ID;
+  const roomDesc = isInboxBoundTask
+    ? '绑定在收件箱条目内的专属追踪会话'
+    : roomOrigin === 'inbox_task'
       ? '由收件箱转入的独立任务追踪会话'
       : '由动态与告警流手动拆出的独立跟进会话';
 
@@ -1308,9 +1312,9 @@ export function forkNotificationSession(db, payload = {}, actor = 'admin') {
       roomDesc,
       `conv-${roomId}`,
       roomOrigin,
-      ASSISTANT_ROOM_ID,
+      parentRoomId,
       sourceMessageId,
-      ASSISTANT_ROOM_ID,
+      sessionGroupId,
       ts,
       ts,
       ts

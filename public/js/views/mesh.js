@@ -269,6 +269,18 @@ export async function renderView(containerEl, ctx = {}) {
         summary: { total: 0, online: 0, offline: 0, approvedRoutes: 0, pendingRoutes: 0, activeKeys: 0 },
       };
       state.loading = false;
+      if (state.data?.status !== 'error') {
+        const liveSum = getSummary();
+        store.set({
+          meshSummary: {
+            total: liveSum.total,
+            online: liveSum.online,
+            offline: liveSum.offline,
+            approvedRoutes: liveSum.approvedRoutes,
+            pendingRoutes: liveSum.pendingRoutes,
+          },
+        });
+      }
       renderAll();
       if (silent && typeof ctx?.refreshOverview === 'function') {
         ctx.refreshOverview().catch(() => {});

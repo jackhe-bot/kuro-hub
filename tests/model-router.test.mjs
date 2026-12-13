@@ -16,6 +16,7 @@ import {
   createCircuitBreaker,
   defaultCircuitBreaker,
   evaluatePoolStates,
+  isAcpFullToolModel,
   parseInlineRoutingDirective,
   routeModelRequest,
   scorePromptComplexity,
@@ -946,4 +947,211 @@ test('20. E2E Backend Integration: autoRoutingPreset config, routingStatus in bo
     await new Promise((r) => mockDsh.close(r));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('21. DSH Agent tool-execution routing prioritizes full-tool antigravity/* ACP models ahead of stripped codex/* and falls back only when all antigravity/* pools are unavailable', () => {
+  // Capability flags & helper
+  assert.equal(isAcpFullToolModel('antigravity/claude-opus-5-5'), true);
+  assert.equal(isAcpFullToolModel('antigravity/claude-sonnet-5-5'), true);
+  assert.equal(isAcpFullToolModel('antigravity/gemini-4-neon'), true);
+  assert.equal(isAcpFullToolModel('antigravity/gemini-4-carbon'), true);
+  assert.equal(isAcpFullToolModel('opencode/deepseek-v4.1-flash-free'), true);
+  assert.equal(isAcpFullToolModel('codex/gpt-6-luna'), false);
+  assert.equal(isAcpFullToolModel('codex/gpt-5.6-luna'), false);
+  assert.equal(isAcpFullToolModel('deepseek-v4-pro'), false);
+  assert.equal(isAcpFullToolModel('deepseek-flash'), false);
+
+  const cb = createCircuitBreaker();
+  const host12DshCatalog = [
+    ...FULL_DSH_MODELS,
+    'codex/gpt-5.6-luna',
+    'codex/gpt-6-luna',
+    'antigravity/claude-sonnet-5-5',
+    'antigravity/claude-opus-5-5',
+    'antigravity/gemini-4-carbon',
+    'antigravity/gemini-4-hydrogen',
+  ];
+  const debugPrompt =
+    '请彻底排查宿主机 WAF 拦截日志与反代 502 崩溃根因并修复配置：\n```text\nError: 502 Bad Gateway\n```';
+
+  // 21a: semanticDecision executionTarget=dsh_agent + L4 debug_ops picks antigravity full-tool ACP model ahead of codex/gpt-6-luna
+  const dshL4 = routeModelRequest({
+    text: debugPrompt,
+    roleId: 'operator',
+    preset: 'balanced',
+    quotaSummary: REAL_HOST12_QUOTA,
+    availableGatewayIds: FULL_GATEWAY_MODELS,
+    availableDshIds: host12DshCatalog,
+    circuitBreaker: cb,
+    semanticDecision: {
+      source: 'llm',
+      executionTarget: 'dsh_agent',
+      taskKind: 'debug_ops',
+      modelTier: 'L4',
+      intent: 'debug_ops',
+      reason: '需要宿主机 homenet MCP 与 shell 工具排障',
+    },
+  });
+  assert.equal(dshL4.tier, 'L4');
+  assert.equal(dshL4.intent, 'debug_ops');
+  assert.equal(dshL4.model, 'antigravity/claude-opus-5-5');
+  assert.equal(dshL4.routingMeta.acpFullTools, true);
+  assert.equal(dshL4.routingMeta.preferAcpFullTools, true);
+  const opusIdx = dshL4.fallbackChain.findIndex((x) => x.model === 'antigravity/claude-opus-5-5');
+  const sonnetIdx = dshL4.fallbackChain.findIndex((x) => x.model === 'antigravity/claude-sonnet-5-5');
+  const codexIdx = dshL4.fallbackChain.findIndex((x) => x.model === 'codex/gpt-6-luna');
+  assert.ok(opusIdx >= 0 && sonnetIdx > opusIdx && codexIdx > sonnetIdx);
+
+  // 21b: forceDshAcp=true routes an L4 debug_ops prompt (which uses codex/gpt-6-luna on gateway) to antigravity/claude-opus-5-5 via dsh_acp
+  const l4DebugPrompt =
+    '请彻底排查这个高负载服务的内存泄漏与死锁崩溃根因，结合以下堆栈给出严格边界条件修复与回归定位方案：\n```js\nasync function lock() { await mutex.acquire(); }\n```\n```text\nError: deadlock timeout 504\n    at Pool.acquire (pool.js:42:11)\n```';
+  const gwL4Debug = routeModelRequest({
+    text: l4DebugPrompt,
+    roleId: 'developer',
+    preset: 'balanced',
+    quotaSummary: REAL_HOST12_QUOTA,
+    availableGatewayIds: FULL_GATEWAY_MODELS,
+    availableDshIds: host12DshCatalog,
+    circuitBreaker: cb,
+  });
+  assert.equal(gwL4Debug.tier, 'L4');
+  assert.equal(gwL4Debug.transport, 'gateway');
+  assert.equal(gwL4Debug.model, 'codex/gpt-6-luna');
+
+  const forcedDsh = routeModelRequest({
+    text: l4DebugPrompt,
+    roleId: 'developer',
+    preset: 'balanced',
+    quotaSummary: REAL_HOST12_QUOTA,
+    availableGatewayIds: FULL_GATEWAY_MODELS,
+    availableDshIds: host12DshCatalog,
+    circuitBreaker: cb,
+    forceDshAcp: true,
+  });
+  assert.equal(forcedDsh.tier, 'L4');
+  assert.equal(forcedDsh.transport, 'dsh_acp');
+  assert.equal(forcedDsh.model, 'antigravity/claude-opus-5-5');
+
+  // 21c: DSH-only execution (gatewayAvailable=false, matching agent-chat.mjs on Host 12) + sticky codex previousTurnMeta
+  // MUST NOT let codex hysteresis pull stripped codex/* ahead of full-tool antigravity/*
+  const dshOnlySticky = routeModelRequest({
+    text: '继续排查一下这里的 502 报错',
+    roleId: 'operator',
+    preset: 'balanced',
+    previousTurnMeta: { tier: 'L3', intent: 'debug_ops', pool: 'codex' },
+    quotaSummary: REAL_HOST12_QUOTA,
+    availableGatewayIds: new Set(),
+    availableDshIds: host12DshCatalog,
+    gatewayAvailable: false,
+    liveReady: true,
+    circuitBreaker: cb,
+  });
+  assert.equal(dshOnlySticky.transport, 'dsh_acp');
+  assert.match(dshOnlySticky.model, /^antigravity\//);
+  assert.notEqual(dshOnlySticky.pool, 'codex');
+
+  // 21d: Even when antigravity_claude is CONSERVE and codex is NORMAL, DSH tool execution still chooses antigravity/*
+  const claudeConserveQuota = {
+    google: {
+      groups: [
+        { name: 'Gemini', fiveHour: { remainingPct: 80 }, weekly: { remainingPct: 25 } },
+        { name: 'Claude & GPT', fiveHour: { remainingPct: 80 }, weekly: { remainingPct: 22 } },
+      ],
+    },
+    gpt: { windows: [{ remainingPercent: 90 }] },
+    deepseek: { isAvailable: true, balanceInfos: [{ currency: 'CNY', totalBalance: '10.00' }] },
+  };
+  const conserveDsh = routeModelRequest({
+    text: debugPrompt,
+    roleId: 'operator',
+    preset: 'balanced',
+    quotaSummary: claudeConserveQuota,
+    availableGatewayIds: new Set(),
+    availableDshIds: host12DshCatalog,
+    gatewayAvailable: false,
+    liveReady: true,
+    circuitBreaker: cb,
+    semanticDecision: {
+      executionTarget: 'dsh_agent',
+      taskKind: 'debug_ops',
+      modelTier: 'L4',
+    },
+  });
+  assert.equal(conserveDsh.model, 'antigravity/claude-opus-5-5');
+  assert.equal(conserveDsh.transport, 'dsh_acp');
+
+  // 21e: Falls back to codex/gpt-6-luna ONLY when all antigravity/* pools are disabled/unavailable
+  const allAntigravityDisabled = [
+    'antigravity/claude-opus-5-5',
+    'antigravity/claude-sonnet-5-5',
+    'antigravity/gemini-4-carbon',
+    'antigravity/gemini-4-neon',
+    'antigravity/gemini-4-hydrogen',
+  ];
+  const fallbackToCodex = routeModelRequest({
+    text: debugPrompt,
+    roleId: 'operator',
+    preset: 'balanced',
+    quotaSummary: REAL_HOST12_QUOTA,
+    availableGatewayIds: new Set(),
+    availableDshIds: host12DshCatalog,
+    disabledIds: allAntigravityDisabled,
+    gatewayAvailable: false,
+    liveReady: true,
+    circuitBreaker: cb,
+    semanticDecision: {
+      executionTarget: 'dsh_agent',
+      taskKind: 'debug_ops',
+      modelTier: 'L4',
+    },
+  });
+  assert.equal(fallbackToCodex.model, 'codex/gpt-6-luna');
+  assert.equal(fallbackToCodex.transport, 'dsh_acp');
+  assert.equal(fallbackToCodex.routingMeta.acpFullTools, false);
+});
+
+test('22. P2-4: forceDshAcp=true with restricted catalogs never falls through to gateway transport for gateway-only candidates', () => {
+  const cb = createCircuitBreaker();
+  const l3UiPrompt =
+    '设计一个移动端内容收集App前端页面，支持实时搜索、分类筛选、星标收藏、点击+弹窗新增';
+
+  // Gateway has Claude/Codex/Gemini, but DSH catalog ONLY has antigravity/gemini-4-neon
+  const partialDsh = routeModelRequest({
+    text: l3UiPrompt,
+    roleId: 'developer',
+    preset: 'balanced',
+    quotaSummary: ALL_NORMAL_QUOTA,
+    availableGatewayIds: FULL_GATEWAY_MODELS,
+    availableDshIds: ['antigravity/gemini-4-neon'],
+    gatewayAvailable: true,
+    liveReady: true,
+    forceDshAcp: true,
+    circuitBreaker: cb,
+  });
+  assert.equal(partialDsh.transport, 'dsh_acp');
+  assert.equal(partialDsh.model, 'antigravity/gemini-4-neon');
+  assert.ok(partialDsh.fallbackChain.length > 0);
+  assert.equal(
+    partialDsh.fallbackChain.every((item) => item.transport === 'dsh_acp'),
+    true,
+    'Every fallback candidate under forceDshAcp=true must use dsh_acp transport'
+  );
+
+  // Gateway has all models, DSH catalog has NO matching models -> must return noCandidate, NEVER gateway
+  const emptyDsh = routeModelRequest({
+    text: l3UiPrompt,
+    roleId: 'developer',
+    preset: 'balanced',
+    quotaSummary: ALL_NORMAL_QUOTA,
+    availableGatewayIds: FULL_GATEWAY_MODELS,
+    availableDshIds: [],
+    gatewayAvailable: true,
+    liveReady: true,
+    forceDshAcp: true,
+    circuitBreaker: cb,
+  });
+  assert.equal(emptyDsh.model, '');
+  assert.equal(emptyDsh.transport, '');
+  assert.deepEqual(emptyDsh.fallbackChain, []);
+  assert.equal(emptyDsh.routingMeta.noCandidate, true);
 });

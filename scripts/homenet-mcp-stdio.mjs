@@ -14,11 +14,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 
+const SAFE_ROLE_ID_RE = /^[a-z0-9_-]{1,32}$/;
+
 function parseCliArgs(argv) {
   const out = {
     url: '',
     cred: '',
     credFile: '',
+    role: '',
     tlsInsecure: undefined,
     timeoutMs: undefined,
     help: false,
@@ -46,6 +49,10 @@ function parseCliArgs(argv) {
       out.credFile = String(argv[++i] || '').trim();
     } else if (arg.startsWith('--cred-file=')) {
       out.credFile = arg.slice(12).trim();
+    } else if (arg === '--role' && i + 1 < argv.length) {
+      out.role = String(argv[++i] || '').trim();
+    } else if (arg.startsWith('--role=')) {
+      out.role = arg.slice(7).trim();
     } else if (arg === '--timeout-ms' && i + 1 < argv.length) {
       out.timeoutMs = Number.parseInt(String(argv[++i] || ''), 10);
     } else if (arg.startsWith('--timeout-ms=')) {
@@ -73,6 +80,7 @@ function resolveBridgeConfig() {
         '  --url <https://hub/api/mcp>   Target HomeNet Hub MCP endpoint (or env HOMENET_MCP_URL)',
         '  --cred <hm_mcp_...>           MCP credential (or scrub-safe env HOMENET_MCP_CRED / HOMENET_BEARER)',
         '  --cred-file <path>            Read MCP credential from file (or env HOMENET_CRED_FILE)',
+        '  --role <roleId>               Role ID for X-Homenet-Role (or env HOMENET_MCP_ROLE / DSH_TASK_ROLE / DSH_ROLE)',
         '  --insecure / --strict-tls     Allow or reject self-signed TLS certificates (default: insecure=true)',
         '  --timeout-ms <ms>             Per-request HTTP timeout in milliseconds (default: 30000)',
         '',
@@ -116,6 +124,17 @@ function resolveBridgeConfig() {
     ''
   ).trim();
 
+  const rawRole = (
+    cli.role ||
+    process.env.HOMENET_MCP_ROLE ||
+    process.env.DSH_TASK_ROLE ||
+    process.env.DSH_ROLE ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const role = SAFE_ROLE_ID_RE.test(rawRole) ? rawRole : '';
+
   const tlsInsecure =
     cli.tlsInsecure !== undefined
       ? cli.tlsInsecure
@@ -129,7 +148,7 @@ function resolveBridgeConfig() {
     ? Math.min(300_000, Math.max(1000, rawTimeout))
     : 30_000;
 
-  return { targetUrl, cred, tlsInsecure, timeoutMs };
+  return { targetUrl, cred, role, tlsInsecure, timeoutMs };
 }
 
 const bridgeCfg = resolveBridgeConfig();
@@ -189,6 +208,9 @@ function forwardJsonRpcToHttp(rpcPayload) {
     if (bridgeCfg.cred) {
       headers.Authorization = `Bearer ${bridgeCfg.cred}`;
       headers['X-Mcp-Token'] = bridgeCfg.cred;
+    }
+    if (bridgeCfg.role) {
+      headers['X-Homenet-Role'] = bridgeCfg.role;
     }
     if (mcpSessionId) {
       headers['Mcp-Session-Id'] = mcpSessionId;

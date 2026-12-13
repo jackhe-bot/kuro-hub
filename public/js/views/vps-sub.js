@@ -746,6 +746,12 @@ export async function renderView(containerEl, ctx = {}) {
         };
       }
       state.loading = false;
+      store.set({
+        vpsSummary: {
+          total: state.nodes.length,
+          online: state.nodes.filter((n) => n.status === 'online').length,
+        },
+      });
       renderAll();
       if (silent && typeof ctx?.refreshOverview === 'function') {
         ctx.refreshOverview().catch(() => {});
@@ -1874,6 +1880,12 @@ export async function renderView(containerEl, ctx = {}) {
       const res = await apiPost('/api/vps/nodes/probe-all', {});
       if (Array.isArray(res?.nodes)) {
         state.nodes = res.nodes;
+        store.set({
+          vpsSummary: {
+            total: state.nodes.length,
+            online: state.nodes.filter((n) => n.status === 'online').length,
+          },
+        });
       } else {
         await fetchAll(true);
       }

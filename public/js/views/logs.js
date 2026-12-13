@@ -1,7 +1,9 @@
 /**
- * HomeNet Hub — Unified Security & Anomaly Logs Center
+ * Kuro Hub — Unified Multi-Tab Log Management Center (统一日志管理中心)
  * Apple iOS Liquid Glass Bento Layout ·
- * Independent Exact-Host Chip · Tab-Aware Filters · 2-Step Clear Preview Drawer · Zero-IME-Break Search
+ * 4-Tab Overview KPI Strip · Built-in Reverse-Proxy Error Stream ·
+ * Module Task Executions · MCP/Vault Tool Calls · Operation Audits ·
+ * Independent Exact-Host Chip · 2-Step Clear Preview Drawer · Zero-IME-Break Search
  */
 
 import { auditTableHtml, bindAuditDetails } from '../audit-format.js';
@@ -21,6 +23,19 @@ import {
 } from '../components.js';
 import { staggerReveal } from '../effects.js';
 
+const LOGS_CENTER_CSS_ID = 'kuro-logs-center-css';
+const LOGS_CENTER_CSS_HREF = '/styles/logs-center.css';
+
+function ensureLogsCenterCss() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(LOGS_CENTER_CSS_ID)) return;
+  const link = document.createElement('link');
+  link.id = LOGS_CENTER_CSS_ID;
+  link.rel = 'stylesheet';
+  link.href = LOGS_CENTER_CSS_HREF;
+  document.head.appendChild(link);
+}
+
 const CATEGORY_META = {
   attack: { label: '攻击拦截', tone: 'danger' },
   proxy_error: { label: '反代异常', tone: 'warn' },
@@ -34,6 +49,7 @@ const CATEGORY_META = {
 };
 
 const SOURCE_LABELS = {
+  gateway: '服务反代',
   waf: 'WAF',
   openlucky: 'OpenLucky',
   auth: 'Auth',
@@ -49,6 +65,68 @@ const SEVERITY_LABELS = {
   warn: '告警',
   info: '提示',
 };
+
+const TASK_MODULE_META = {
+  all: { label: '全部模块', tone: 'neutral' },
+  schedule: { label: '定时任务', tone: 'indigo' },
+  cli_updater: { label: 'CLI 升级', tone: 'teal' },
+  proactive: { label: '主动管家', tone: 'info' },
+  backup: { label: '备份快照', tone: 'ok' },
+  system: { label: '系统运维', tone: 'neutral' },
+};
+
+const TASK_STATUS_META = {
+  all: { label: '全部状态', tone: 'neutral' },
+  ok: { label: '成功', tone: 'ok' },
+  error: { label: '失败', tone: 'danger' },
+  running: { label: '运行中', tone: 'info' },
+};
+
+const TOOL_SOURCE_META = {
+  all: { label: '全部来源', tone: 'neutral' },
+  mcp: { label: 'MCP 工具', tone: 'indigo' },
+  vault: { label: '密钥库', tone: 'teal' },
+};
+
+const TOOL_STATUS_META = {
+  all: { label: '全部结果', tone: 'neutral' },
+  ok: { label: '成功', tone: 'ok' },
+  denied: { label: '拒绝/取消', tone: 'warn' },
+  error: { label: '报错', tone: 'danger' },
+  pending: { label: '待录入', tone: 'info' },
+};
+
+const TAB_META = {
+  events: {
+    label: '安全与反代报错',
+    placeholder: '搜索域名、路径、来源 IP、状态码、服务反代或详情摘要…',
+    pagerLabel: '安全与反代报错分页',
+  },
+  tasks: {
+    label: '模块任务执行',
+    placeholder: '搜索定时任务、CLI 升级、主动管家、备份快照或错误信息…',
+    pagerLabel: '模块任务分页',
+  },
+  tools: {
+    label: '工具与密钥调用',
+    placeholder: '搜索 MCP 工具名、密钥名、角色、令牌名称或调用参数…',
+    pagerLabel: '工具与密钥调用分页',
+  },
+  audits: {
+    label: '门户操作审计',
+    placeholder: '搜索审计操作、模块、操作人或目标详情…',
+    pagerLabel: '操作审计分页',
+  },
+};
+
+function normalizeInitialTab(rawTab, hasHost) {
+  const t = String(rawTab || '').trim().toLowerCase();
+  if (t === 'security' || t === 'events') return 'events';
+  if (t === 'tasks') return 'tasks';
+  if (t === 'tools') return 'tools';
+  if (t === 'audits') return hasHost && !rawTab ? 'events' : 'audits';
+  return 'events';
+}
 
 function statusToneForCode(code) {
   const n = Number(code || 0);
@@ -68,9 +146,35 @@ function severityBadge(sev, statusCode) {
   return badgeHtml('提示', 'info');
 }
 
-const LOG_SVG_SHIELD = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
-const LOG_SVG_STAR = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
-const LOG_SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+function taskStatusBadgeHtml(item) {
+  if (item.status === 'running') {
+    return `<span class="badge badge-info logs-running-pill"><span class="logs-running-dot"></span><span>运行中</span></span>`;
+  }
+  if (item.status === 'error') {
+    return badgeHtml('失败', 'danger');
+  }
+  if (item.meta?.skippedBusy || item.meta?.rawStatus === 'skipped_busy') {
+    return badgeHtml('忙碌跳过', 'warn');
+  }
+  if (item.level === 'warn') {
+    return badgeHtml('告警', 'warn');
+  }
+  return badgeHtml('成功', 'ok');
+}
+
+function toolStatusBadgeHtml(item) {
+  if (item.status === 'error') return badgeHtml('报错', 'danger');
+  if (item.status === 'denied') return badgeHtml('拒绝', 'warn');
+  if (item.status === 'pending') return badgeHtml('待录入', 'info');
+  return badgeHtml('成功', 'ok');
+}
+
+const LOG_SVG_SHIELD =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+const LOG_SVG_STAR =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+const LOG_SVG_CLOCK =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
 
 function retentionBadgeHtml(item, retentionDays) {
   if (item.retentionTier === 'permanent') {
@@ -85,6 +189,11 @@ function retentionBadgeHtml(item, retentionDays) {
 function formatDuration(ms) {
   const n = Number(ms || 0);
   if (!Number.isFinite(n) || n <= 0) return '—';
+  if (n >= 60_000) {
+    const mins = Math.floor(n / 60_000);
+    const secs = ((n % 60_000) / 1000).toFixed(0);
+    return `${mins}m ${secs}s`;
+  }
   if (n >= 1000) return `${(n / 1000).toFixed(2)}s`;
   return `${n >= 10 ? Math.round(n) : n.toFixed(1)}ms`;
 }
@@ -97,6 +206,8 @@ function windowLabel(hours) {
 }
 
 export async function renderView(containerEl, ctx = {}) {
+  ensureLogsCenterCss();
+
   // Read routeParams from unified router (with fallback to legacy sessionStorage key)
   const routeParams = ctx?.consumeRouteParams?.() || null;
   let storedHost = '';
@@ -108,28 +219,63 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   let exactHost = String(routeParams?.host || storedHost || '').trim();
-  const initialTab = routeParams?.tab === 'audits' && !exactHost ? 'audits' : 'events';
+  const initialTab = normalizeInitialTab(routeParams?.tab, Boolean(exactHost));
+
+  const parsedRouteHours =
+    routeParams?.hours !== undefined && routeParams?.hours !== null && routeParams?.hours !== ''
+      ? Number(routeParams.hours)
+      : NaN;
+  const initialHours = [0, 1, 24, 168].includes(parsedRouteHours) ? parsedRouteHours : 24;
+
+  const validTaskModules = new Set(Object.keys(TASK_MODULE_META));
+  const validTaskStatuses = new Set(Object.keys(TASK_STATUS_META));
+  const validToolSources = new Set(Object.keys(TOOL_SOURCE_META));
+  const validToolStatuses = new Set(['all', 'ok', 'denied', 'error']);
+  const validEventSources = new Set(['all', ...Object.keys(SOURCE_LABELS)]);
+  const validEventCategories = new Set(['all', ...Object.keys(CATEGORY_META)]);
+
+  const routeModule = String(routeParams?.module || '').trim().toLowerCase();
+  const routeSource = String(routeParams?.source || '').trim().toLowerCase();
+  const routeStatus = String(routeParams?.status || '').trim().toLowerCase();
+  const routeCategory = String(routeParams?.category || '').trim().toLowerCase();
 
   let destroyed = false;
   let searchDebounce = null;
   let isComposing = false;
   let fetchSeq = 0;
+  let overviewSeq = 0;
   let page = 1;
   let pageSize = 20;
   let lastFilter = '';
 
   const filterState = {
-    hours: 24,
-    category: 'all', // 'all' | 'attack' | 'proxy_error' | 'infra_limit' | 'auth_system'
+    tab: initialTab, // 'events' | 'tasks' | 'tools' | 'audits'
+    hours: initialHours,
+    search: String(routeParams?.search || '').trim(),
+    // Events tab filters
+    category: validEventCategories.has(routeCategory) ? routeCategory : 'all',
+    eventSource: initialTab === 'events' && validEventSources.has(routeSource) ? routeSource : 'all',
     retention: 'all', // 'all' | 'permanent' | 'standard'
     severity: 'all', // 'all' | 'danger' | 'warn' | 'info'
-    statusCode: '', // exact HTTP status code filter (events tab only)
-    search: '',
-    tab: initialTab, // 'events' | 'audits'
+    statusCode: String(routeParams?.statusCode || '').trim(),
+    // Tasks tab filters
+    taskModule: validTaskModules.has(routeModule) ? routeModule : 'all',
+    taskStatus: initialTab === 'tasks' && validTaskStatuses.has(routeStatus) ? routeStatus : 'all',
+    // Tools tab filters
+    toolSource: initialTab === 'tools' && validToolSources.has(routeSource) ? routeSource : 'all',
+    toolStatus: initialTab === 'tools' && validToolStatuses.has(routeStatus) ? routeStatus : 'all',
+  };
+
+  let overviewData = {
+    hours: initialHours,
+    security: { total: 0, errorCount: 0, attackCount: 0, proxyErrorCount: 0, gatewayErrorCount: 0, permanentCount: 0 },
+    tasks: { total: 0, errorCount: 0, runningCount: 0, byModule: {} },
+    tools: { total: 0, errorCount: 0, deniedCount: 0, mcpCount: 0, vaultCount: 0 },
+    audits: { total: 0, errorCount: 0 },
   };
 
   let latestData = {
-    hours: 24,
+    hours: initialHours,
     retentionDays: 7,
     summary: {
       total: 0,
@@ -147,17 +293,17 @@ export async function renderView(containerEl, ctx = {}) {
     audits: [],
   };
 
-  // Mount persistent shell once so search input & IME composition NEVER break
+  // Mount persistent shell ONCE so search input & IME composition NEVER break across tab switches
   containerEl.innerHTML = `
     <div class="logs-page">
       <!-- 1. Hero Header & Retention Policy Bar -->
       <section class="bento-card logs-hero reveal-item">
         <div class="logs-hero-top">
           <div class="logs-hero-title-wrap">
-            <div class="section-title" style="font-size:19px;">异常与安全日志中心</div>
+            <div class="section-title" style="font-size:19px;">统一日志管理中心</div>
             <div class="logs-policy-strip" id="logsPolicyStrip">
               <span class="logs-policy-dot"></span>
-              <span id="logsPolicyText">普通日志滚动保留 7 天 · 攻击与暴破事件永久存档 · 已永久归档 0 条</span>
+              <span id="logsPolicyText">普通安全日志滚动保留 7 天 · 攻击与暴破事件永久存档 · 已永久归档 0 条</span>
             </div>
           </div>
           <div class="logs-hero-actions">
@@ -178,80 +324,125 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
       </section>
 
-      <!-- 2. Four Clickable Category Bento KPI Cards (Events Tab Only) -->
-      <section class="bento-grid-4 logs-kpi-grid" id="logsKpiGrid">
-        <button type="button" class="bento-card bento-kpi logs-kpi-card tone-card-danger reveal-item" data-kpi-cat="attack">
-          <div class="bento-kpi-top">
+      <!-- 2. Four Overview KPI Bento Cards Across All 4 Tabs -->
+      <section class="bento-grid-4 logs-kpi-grid" id="logsOverviewGrid">
+        <button type="button" class="bento-card bento-kpi logs-kpi-card logs-overview-card tone-card-danger reveal-item" data-overview-tab="events">
+          <div class="logs-kpi-head-row">
             <span class="icon-tile tone-danger" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             </span>
+            <span class="logs-kpi-err-chip is-clean mono" id="ovErrSecurity">正常</span>
           </div>
           <div>
-            <div class="muted" style="font-size:12px;">网络攻击与拦截</div>
-            <div class="kpi-value mono tabular" id="kpiValAttack" style="margin-top:4px;">0</div>
+            <div class="muted" style="font-size:12px;">安全与反代报错</div>
+            <div class="kpi-value mono tabular" id="ovValSecurity" style="margin-top:4px;">0</div>
           </div>
           <div class="bento-kpi-foot">
-            <span class="muted" id="kpiSubAttack">WAF 拦截 + 登录暴破</span>
+            <span class="muted" id="ovSubSecurity">攻击 0 · 反代异常 0</span>
           </div>
         </button>
 
-        <button type="button" class="bento-card bento-kpi logs-kpi-card tone-card-warn reveal-item" data-kpi-cat="proxy_error">
-          <div class="bento-kpi-top">
-            <span class="icon-tile tone-warn" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-            </span>
-          </div>
-          <div>
-            <div class="muted" style="font-size:12px;">反代网络异常</div>
-            <div class="kpi-value mono tabular" id="kpiValProxy" style="margin-top:4px;">0</div>
-          </div>
-        </button>
-
-        <button type="button" class="bento-card bento-kpi logs-kpi-card tone-card-indigo reveal-item" data-kpi-cat="infra_limit">
-          <div class="bento-kpi-top">
+        <button type="button" class="bento-card bento-kpi logs-kpi-card logs-overview-card tone-card-indigo reveal-item" data-overview-tab="tasks">
+          <div class="logs-kpi-head-row">
             <span class="icon-tile tone-indigo" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </span>
+            <span class="logs-kpi-err-chip is-clean mono" id="ovErrTasks">正常</span>
           </div>
           <div>
-            <div class="muted" style="font-size:12px;">节点与订阅风控</div>
-            <div class="kpi-value mono tabular" id="kpiValInfra" style="margin-top:4px;">0</div>
+            <div class="muted" style="font-size:12px;">模块任务执行</div>
+            <div class="kpi-value mono tabular" id="ovValTasks" style="margin-top:4px;">0</div>
+          </div>
+          <div class="bento-kpi-foot">
+            <span class="muted" id="ovSubTasks">定时任务 · CLI 升级 · 主动管家</span>
           </div>
         </button>
 
-        <button type="button" class="bento-card bento-kpi logs-kpi-card tone-card-teal reveal-item" data-kpi-cat="auth_system">
-          <div class="bento-kpi-top">
+        <button type="button" class="bento-card bento-kpi logs-kpi-card logs-overview-card tone-card-teal reveal-item" data-overview-tab="tools">
+          <div class="logs-kpi-head-row">
             <span class="icon-tile tone-teal" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             </span>
+            <span class="logs-kpi-err-chip is-clean mono" id="ovErrTools">正常</span>
           </div>
           <div>
-            <div class="muted" style="font-size:12px;">登录失败与系统告警</div>
-            <div class="kpi-value mono tabular" id="kpiValAuth" style="margin-top:4px;">0</div>
+            <div class="muted" style="font-size:12px;">工具与密钥调用</div>
+            <div class="kpi-value mono tabular" id="ovValTools" style="margin-top:4px;">0</div>
+          </div>
+          <div class="bento-kpi-foot">
+            <span class="muted" id="ovSubTools">MCP 0 · 密钥库 0</span>
+          </div>
+        </button>
+
+        <button type="button" class="bento-card bento-kpi logs-kpi-card logs-overview-card tone-card-accent reveal-item" data-overview-tab="audits">
+          <div class="logs-kpi-head-row">
+            <span class="icon-tile tone-accent" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            </span>
+            <span class="logs-kpi-err-chip is-clean mono" id="ovErrAudits">正常</span>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px;">门户操作审计</div>
+            <div class="kpi-value mono tabular" id="ovValAudits" style="margin-top:4px;">0</div>
+          </div>
+          <div class="bento-kpi-foot">
+            <span class="muted" id="ovSubAudits">管理配置与安全操作记录</span>
           </div>
         </button>
       </section>
 
-      <!-- 3. Persistent Unified Search & Filter Bar + Active Filter Chips + Stream Host + Bottom Pagination -->
+      <!-- 3. Persistent 4-Tab Bar + Tab-Aware Filters + IME-Safe Search + Stream + Pagination -->
       <section class="bento-card band-flush reveal-item" style="overflow:visible;">
         <div class="logs-filter-bar">
+          <!-- Row 1: 4-Tab Switcher & Shared Time Window -->
           <div class="logs-filter-row">
-            <!-- Primary Tab Switcher: Events vs Audits -->
-            <div class="ios-segmented" id="logsModeSeg" role="tablist" aria-label="日志视图切换">
-              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'events' ? 'active' : ''}" aria-selected="${initialTab === 'events'}" data-tab="events">异常事件流</button>
-              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'audits' ? 'active' : ''}" aria-selected="${initialTab === 'audits'}" data-tab="audits">操作审计流水</button>
+            <div class="ios-segmented logs-tab-bar" id="logsModeSeg" role="tablist" aria-label="日志中心视图切换">
+              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'events' ? 'active' : ''}" aria-selected="${initialTab === 'events'}" data-tab="events">
+                <span>安全与反代报错</span><span class="logs-tab-count mono" id="tabCntEvents">0</span>
+              </button>
+              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'tasks' ? 'active' : ''}" aria-selected="${initialTab === 'tasks'}" data-tab="tasks">
+                <span>模块任务执行</span><span class="logs-tab-count mono" id="tabCntTasks">0</span>
+              </button>
+              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'tools' ? 'active' : ''}" aria-selected="${initialTab === 'tools'}" data-tab="tools">
+                <span>工具与密钥调用</span><span class="logs-tab-count mono" id="tabCntTools">0</span>
+              </button>
+              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'audits' ? 'active' : ''}" aria-selected="${initialTab === 'audits'}" data-tab="audits">
+                <span>门户操作审计</span><span class="logs-tab-count mono" id="tabCntAudits">0</span>
+              </button>
             </div>
 
-            <!-- Time Window -->
-            <div class="ios-segmented" id="logsTimeSeg" role="tablist" aria-label="时间范围">
+            <div class="ios-segmented" id="logsTimeSeg" role="tablist" aria-label="时间范围" style="margin-left:auto;">
               <button type="button" class="ios-seg-btn" data-hours="1">近 1 小时</button>
-              <button type="button" class="ios-seg-btn active" data-hours="24">近 24 小时</button>
+              <button type="button" class="ios-seg-btn" data-hours="24">近 24 小时</button>
               <button type="button" class="ios-seg-btn" data-hours="168">近 7 天</button>
               <button type="button" class="ios-seg-btn" data-hours="0">全部</button>
             </div>
+          </div>
 
-            <!-- Events-Only Controls: Retention & Severity -->
-            <div class="logs-filter-right" id="logsEventsOnlyControls">
+          <!-- Row 2A: Events-Only Subfilters -->
+          <div class="logs-subfilter-row" id="logsEventsOnlyControls">
+            <div class="logs-subfilter-group">
+              <div class="filter-pills" id="logsCatPills">
+                <button type="button" class="pill active" data-cat="all">全部分类</button>
+                <button type="button" class="pill" data-cat="attack">攻击拦截</button>
+                <button type="button" class="pill" data-cat="proxy_error">反代异常</button>
+                <button type="button" class="pill" data-cat="infra_limit">节点与订阅风控</button>
+                <button type="button" class="pill" data-cat="auth_system">登录与系统告警</button>
+              </div>
+              <select class="logs-sev-select" id="logsEventSourceSelect" aria-label="事件来源筛选">
+                <option value="all">全部来源</option>
+                <option value="gateway">服务反代 (Gateway)</option>
+                <option value="openlucky">OpenLucky</option>
+                <option value="waf">WAF</option>
+                <option value="auth">Auth</option>
+                <option value="vps">VPS</option>
+                <option value="sub">Sub</option>
+                <option value="mesh">Mesh</option>
+                <option value="scheduler">Scheduler</option>
+              </select>
+            </div>
+
+            <div class="logs-subfilter-group">
               <div class="filter-pills" id="logsRetPills">
                 <button type="button" class="pill active" data-ret="all">全部留存</button>
                 <button type="button" class="pill" data-ret="permanent">${LOG_SVG_SHIELD}<span>仅永久攻击</span></button>
@@ -270,7 +461,12 @@ export async function renderView(containerEl, ctx = {}) {
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
                 </button>
                 <div class="logs-level-options" id="logsLevelOptions" role="listbox" aria-label="告警级别选项" hidden>
-                  ${[['all', '全部级别'], ['danger', '严重'], ['warn', '告警'], ['info', '提示']]
+                  ${[
+                    ['all', '全部级别'],
+                    ['danger', '严重'],
+                    ['warn', '告警'],
+                    ['info', '提示'],
+                  ]
                     .map(
                       ([v, label]) =>
                         `<button type="button" role="option" aria-selected="${v === 'all'}" data-level="${v}"><span class="level-dot level-${v}"></span><span>${label}</span><span class="level-check">✓</span></button>`
@@ -281,14 +477,62 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
           </div>
 
+          <!-- Row 2B: Tasks-Only Subfilters -->
+          <div class="logs-subfilter-row" id="logsTasksOnlyControls" style="display:none;">
+            <div class="logs-subfilter-group">
+              <span class="logs-subfilter-label">模块</span>
+              <div class="filter-pills" id="logsTaskModPills">
+                <button type="button" class="pill active" data-task-mod="all">全部模块</button>
+                <button type="button" class="pill" data-task-mod="schedule">定时任务</button>
+                <button type="button" class="pill" data-task-mod="cli_updater">CLI 升级</button>
+                <button type="button" class="pill" data-task-mod="proactive">主动管家</button>
+                <button type="button" class="pill" data-task-mod="backup">备份快照</button>
+                <button type="button" class="pill" data-task-mod="system">系统运维</button>
+              </div>
+            </div>
+
+            <div class="logs-subfilter-group">
+              <span class="logs-subfilter-label">状态</span>
+              <div class="filter-pills" id="logsTaskStatusPills">
+                <button type="button" class="pill active" data-task-status="all">全部</button>
+                <button type="button" class="pill" data-task-status="ok">成功</button>
+                <button type="button" class="pill" data-task-status="error">失败</button>
+                <button type="button" class="pill" data-task-status="running">运行中</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Row 2C: Tools-Only Subfilters -->
+          <div class="logs-subfilter-row" id="logsToolsOnlyControls" style="display:none;">
+            <div class="logs-subfilter-group">
+              <span class="logs-subfilter-label">来源</span>
+              <div class="filter-pills" id="logsToolSourcePills">
+                <button type="button" class="pill active" data-tool-source="all">全部来源</button>
+                <button type="button" class="pill" data-tool-source="mcp">MCP 工具</button>
+                <button type="button" class="pill" data-tool-source="vault">密钥库</button>
+              </div>
+            </div>
+
+            <div class="logs-subfilter-group">
+              <span class="logs-subfilter-label">结果</span>
+              <div class="filter-pills" id="logsToolStatusPills">
+                <button type="button" class="pill active" data-tool-status="all">全部</button>
+                <button type="button" class="pill" data-tool-status="ok">成功</button>
+                <button type="button" class="pill" data-tool-status="denied">拒绝/取消</button>
+                <button type="button" class="pill" data-tool-status="error">报错</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Row 3: Persistent IME-Safe Search Box -->
           <div class="logs-filter-row logs-search-row">
             <div class="search-box logs-search-box">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <input
                 id="logsSearchInput"
                 type="text"
-                placeholder="搜索域名、路径、来源 IP、状态码或详情摘要…"
-                title="支持域名、路径、来源 IP、状态码或详情摘要"
+                placeholder="${esc(TAB_META[initialTab]?.placeholder || TAB_META.events.placeholder)}"
+                value="${esc(filterState.search)}"
                 autocomplete="off"
                 spellcheck="false"
               />
@@ -298,8 +542,8 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
-        <!-- Independent Dismissible Active Filter Chips Bar (Exact Host, Category, Retention, Severity) -->
-        <div id="logsActiveChipsRow" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--ios-divider);background:var(--ios-surface-low);"></div>
+        <!-- Independent Dismissible Active Filter Chips Bar -->
+        <div id="logsActiveChipsRow" class="logs-chips-row" style="display:none;"></div>
 
         <div id="logsStreamHost" style="padding:16px;">${skeletonHtml(5)}</div>
         <div id="logsPagerHost"></div>
@@ -309,9 +553,14 @@ export async function renderView(containerEl, ctx = {}) {
 
   const searchInput = containerEl.querySelector('#logsSearchInput');
   const searchClearBtn = containerEl.querySelector('#btnLogsSearchClear');
+  const eventSourceSelect = containerEl.querySelector('#logsEventSourceSelect');
   const levelAbort = new AbortController();
   const levelTrigger = containerEl.querySelector('#logsLevelTrigger');
   const levelOptions = containerEl.querySelector('#logsLevelOptions');
+
+  if (eventSourceSelect) {
+    eventSourceSelect.value = filterState.eventSource;
+  }
 
   const closeLevel = () => {
     if (!levelOptions || !levelTrigger) return;
@@ -332,65 +581,95 @@ export async function renderView(containerEl, ctx = {}) {
     const chipsRow = containerEl.querySelector('#logsActiveChipsRow');
     if (!chipsRow) return;
 
-    if (filterState.tab === 'audits') {
-      chipsRow.style.display = 'none';
-      chipsRow.innerHTML = '';
-      return;
-    }
-
     const chips = [];
-    if (exactHost) {
-      chips.push(`
-        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 12px;border-radius:999px;background:var(--accent-dim);color:var(--accent-text);border:1px solid var(--accent-border);font-size:12px;font-weight:600;">
-          <span>精确主机：</span>
-          <span class="mono">${esc(exactHost)}</span>
-          <span style="opacity:0.72;font-size:11px;font-weight:500;">(含全部入口)</span>
-          <button type="button" id="btnClearExactHost" aria-label="移除精确主机筛选" title="移除精确主机筛选"
-            style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;border:0;background:rgba(0,122,255,0.16);color:inherit;font-size:13px;line-height:1;cursor:pointer;margin-left:2px;">×</button>
-        </span>
-      `);
-    }
-
-    if (filterState.category !== 'all') {
-      const catMeta = CATEGORY_META[filterState.category] || { label: filterState.category };
-      chips.push(`
-        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
-          <span>分类：${esc(catMeta.label)}</span>
-          <button type="button" data-clear-chip="category" aria-label="清除分类筛选"
-            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
-        </span>
-      `);
-    }
-
-    if (filterState.retention !== 'all') {
-      const retLabel = filterState.retention === 'permanent' ? '仅永久攻击存档' : `${latestData.retentionDays || 7}天滚动`;
-      chips.push(`
-        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
-          <span>留存：${esc(retLabel)}</span>
-          <button type="button" data-clear-chip="retention" aria-label="清除留存筛选"
-            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
-        </span>
-      `);
-    }
-
-    if (filterState.statusCode) {
-      chips.push(`
-        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
-          <span class="mono">状态码：HTTP ${esc(filterState.statusCode)}</span>
-          <button type="button" data-clear-chip="statusCode" aria-label="清除状态码筛选"
-            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
-        </span>
-      `);
-    }
-
-    if (filterState.severity !== 'all') {
-      chips.push(`
-        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
-          <span>级别：${esc(SEVERITY_LABELS[filterState.severity] || filterState.severity)}</span>
-          <button type="button" data-clear-chip="severity" aria-label="清除级别筛选"
-            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
-        </span>
-      `);
+    if (filterState.tab === 'events') {
+      if (exactHost) {
+        chips.push(`
+          <span class="logs-chip-item is-host">
+            <span>精确主机：</span>
+            <span class="mono">${esc(exactHost)}</span>
+            <span style="opacity:0.72;font-size:11px;font-weight:500;">(含全部入口)</span>
+            <button type="button" class="logs-chip-x" id="btnClearExactHost" aria-label="移除精确主机筛选" title="移除精确主机筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.category !== 'all') {
+        const catMeta = CATEGORY_META[filterState.category] || { label: filterState.category };
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>分类：${esc(catMeta.label)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="category" aria-label="清除分类筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.eventSource !== 'all') {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>来源：${esc(SOURCE_LABELS[filterState.eventSource] || filterState.eventSource)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="eventSource" aria-label="清除来源筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.retention !== 'all') {
+        const retLabel =
+          filterState.retention === 'permanent' ? '仅永久攻击存档' : `${latestData.retentionDays || 7}天滚动`;
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>留存：${esc(retLabel)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="retention" aria-label="清除留存筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.statusCode) {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span class="mono">状态码：HTTP ${esc(filterState.statusCode)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="statusCode" aria-label="清除状态码筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.severity !== 'all') {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>级别：${esc(SEVERITY_LABELS[filterState.severity] || filterState.severity)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="severity" aria-label="清除级别筛选">×</button>
+          </span>
+        `);
+      }
+    } else if (filterState.tab === 'tasks') {
+      if (filterState.taskModule !== 'all') {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>模块：${esc(TASK_MODULE_META[filterState.taskModule]?.label || filterState.taskModule)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="taskModule" aria-label="清除模块筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.taskStatus !== 'all') {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>状态：${esc(TASK_STATUS_META[filterState.taskStatus]?.label || filterState.taskStatus)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="taskStatus" aria-label="清除状态筛选">×</button>
+          </span>
+        `);
+      }
+    } else if (filterState.tab === 'tools') {
+      if (filterState.toolSource !== 'all') {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>来源：${esc(TOOL_SOURCE_META[filterState.toolSource]?.label || filterState.toolSource)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="toolSource" aria-label="清除来源筛选">×</button>
+          </span>
+        `);
+      }
+      if (filterState.toolStatus !== 'all') {
+        chips.push(`
+          <span class="logs-chip-item">
+            <span>结果：${esc(TOOL_STATUS_META[filterState.toolStatus]?.label || filterState.toolStatus)}</span>
+            <button type="button" class="logs-chip-x" data-clear-chip="toolStatus" aria-label="清除结果筛选">×</button>
+          </span>
+        `);
+      }
     }
 
     if (!chips.length) {
@@ -412,75 +691,90 @@ export async function renderView(containerEl, ctx = {}) {
       exactHost = '';
       page = 1;
       syncFilterVisuals();
-      fetchLogs(false);
+      fetchActiveTab(false);
     });
 
     chipsRow.querySelectorAll('[data-clear-chip]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const kind = btn.getAttribute('data-clear-chip');
         if (kind === 'category') filterState.category = 'all';
-        else if (kind === 'retention') filterState.retention = 'all';
+        else if (kind === 'eventSource') {
+          filterState.eventSource = 'all';
+          if (eventSourceSelect) eventSourceSelect.value = 'all';
+        } else if (kind === 'retention') filterState.retention = 'all';
         else if (kind === 'statusCode') filterState.statusCode = '';
         else if (kind === 'severity') {
           filterState.severity = 'all';
           const sevEl = containerEl.querySelector('#logsSevSelect');
           if (sevEl) sevEl.value = 'all';
           syncLevel();
-        }
+        } else if (kind === 'taskModule') filterState.taskModule = 'all';
+        else if (kind === 'taskStatus') filterState.taskStatus = 'all';
+        else if (kind === 'toolSource') filterState.toolSource = 'all';
+        else if (kind === 'toolStatus') filterState.toolStatus = 'all';
         page = 1;
         syncFilterVisuals();
-        fetchLogs(false);
+        fetchActiveTab(false);
       });
     });
 
     chipsRow.querySelector('#btnLogsClearFilters')?.addEventListener('click', () => {
-      exactHost = '';
-      filterState.category = 'all';
-      filterState.retention = 'all';
-      filterState.severity = 'all';
-      filterState.statusCode = '';
+      if (filterState.tab === 'events') {
+        exactHost = '';
+        filterState.category = 'all';
+        filterState.eventSource = 'all';
+        filterState.retention = 'all';
+        filterState.severity = 'all';
+        filterState.statusCode = '';
+        if (eventSourceSelect) eventSourceSelect.value = 'all';
+        const sevEl = containerEl.querySelector('#logsSevSelect');
+        if (sevEl) sevEl.value = 'all';
+        syncLevel();
+      } else if (filterState.tab === 'tasks') {
+        filterState.taskModule = 'all';
+        filterState.taskStatus = 'all';
+      } else if (filterState.tab === 'tools') {
+        filterState.toolSource = 'all';
+        filterState.toolStatus = 'all';
+      }
       filterState.search = '';
-      page = 1;
       if (searchInput) searchInput.value = '';
-      const sevEl = containerEl.querySelector('#logsSevSelect');
-      if (sevEl) sevEl.value = 'all';
-      syncLevel();
+      page = 1;
       syncFilterVisuals();
-      fetchLogs(false);
+      fetchActiveTab(false);
     });
   }
 
   function syncFilterVisuals() {
-    const isAudits = filterState.tab === 'audits';
+    const tab = filterState.tab;
+    const isEvents = tab === 'events';
+    const isTasks = tab === 'tasks';
+    const isTools = tab === 'tools';
 
-    // Tab-aware visibility: hide anomaly-only controls when viewing Operation Audits
-    const kpiGrid = containerEl.querySelector('#logsKpiGrid');
-    const eventsOnlyControls = containerEl.querySelector('#logsEventsOnlyControls');
+    const eventsControls = containerEl.querySelector('#logsEventsOnlyControls');
+    const tasksControls = containerEl.querySelector('#logsTasksOnlyControls');
+    const toolsControls = containerEl.querySelector('#logsToolsOnlyControls');
     const clearBtn = containerEl.querySelector('#btnLogsClear');
 
-    if (kpiGrid) kpiGrid.style.display = isAudits ? 'none' : '';
-    if (eventsOnlyControls) eventsOnlyControls.style.display = isAudits ? 'none' : 'flex';
-    if (clearBtn) clearBtn.style.display = isAudits ? 'none' : '';
+    if (eventsControls) eventsControls.style.display = isEvents ? 'flex' : 'none';
+    if (tasksControls) tasksControls.style.display = isTasks ? 'flex' : 'none';
+    if (toolsControls) toolsControls.style.display = isTools ? 'flex' : 'none';
+    if (clearBtn) clearBtn.style.display = isEvents ? '' : 'none';
 
-    if (isAudits) closeLevel();
+    if (!isEvents) closeLevel();
 
     if (searchInput) {
-      searchInput.placeholder = isAudits
-        ? '搜索审计操作、模块、操作人或目标详情…'
-        : '搜索域名、路径、来源 IP、状态码或详情摘要…';
+      const meta = TAB_META[tab] || TAB_META.events;
+      searchInput.placeholder = meta.placeholder;
+      searchInput.title = meta.placeholder;
     }
 
-    containerEl.querySelectorAll('[data-kpi-cat]').forEach((card) => {
-      const c = card.getAttribute('data-kpi-cat');
-      card.classList.toggle('active', !isAudits && filterState.category === c);
-    });
-
-    containerEl.querySelectorAll('#logsRetPills .pill').forEach((p) => {
-      p.classList.toggle('active', p.getAttribute('data-ret') === filterState.retention);
+    containerEl.querySelectorAll('[data-overview-tab]').forEach((card) => {
+      card.classList.toggle('active', card.getAttribute('data-overview-tab') === tab);
     });
 
     containerEl.querySelectorAll('#logsModeSeg [data-tab]').forEach((btn) => {
-      const active = btn.getAttribute('data-tab') === filterState.tab;
+      const active = btn.getAttribute('data-tab') === tab;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
     });
@@ -489,11 +783,100 @@ export async function renderView(containerEl, ctx = {}) {
       btn.classList.toggle('active', Number(btn.getAttribute('data-hours')) === filterState.hours);
     });
 
+    containerEl.querySelectorAll('#logsCatPills .pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-cat') === filterState.category);
+    });
+
+    containerEl.querySelectorAll('#logsRetPills .pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-ret') === filterState.retention);
+    });
+
+    containerEl.querySelectorAll('#logsTaskModPills .pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-task-mod') === filterState.taskModule);
+    });
+
+    containerEl.querySelectorAll('#logsTaskStatusPills .pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-task-status') === filterState.taskStatus);
+    });
+
+    containerEl.querySelectorAll('#logsToolSourcePills .pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-tool-source') === filterState.toolSource);
+    });
+
+    containerEl.querySelectorAll('#logsToolStatusPills .pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-tool-status') === filterState.toolStatus);
+    });
+
+    if (eventSourceSelect && eventSourceSelect.value !== filterState.eventSource) {
+      eventSourceSelect.value = filterState.eventSource;
+    }
+
     if (searchClearBtn) {
       searchClearBtn.style.display = filterState.search ? '' : 'none';
     }
 
     renderActiveFilterChips();
+  }
+
+  function renderOverviewStrip(ov) {
+    if (!ov) return;
+    const setText = (sel, txt) => {
+      const el = containerEl.querySelector(sel);
+      if (el) el.textContent = String(txt);
+    };
+    const setErrChip = (sel, count, label, tone = 'err') => {
+      const el = containerEl.querySelector(sel);
+      if (!el) return;
+      el.classList.remove('has-err', 'is-warn', 'is-clean');
+      if (count > 0) {
+        el.classList.add(tone === 'warn' ? 'is-warn' : 'has-err');
+        el.textContent = `${label} ${count}`;
+      } else {
+        el.classList.add('is-clean');
+        el.textContent = '平稳';
+      }
+    };
+
+    const sec = ov.security || {};
+    const tasks = ov.tasks || {};
+    const tools = ov.tools || {};
+    const audits = ov.audits || {};
+
+    setText('#ovValSecurity', sec.total ?? 0);
+    setText('#ovValTasks', tasks.total ?? 0);
+    setText('#ovValTools', tools.total ?? 0);
+    setText('#ovValAudits', audits.total ?? 0);
+
+    setText('#tabCntEvents', sec.total ?? 0);
+    setText('#tabCntTasks', tasks.total ?? 0);
+    setText('#tabCntTools', tools.total ?? 0);
+    setText('#tabCntAudits', audits.total ?? 0);
+
+    setErrChip('#ovErrSecurity', sec.errorCount || 0, '告警', 'err');
+    setErrChip('#ovErrTasks', tasks.errorCount || 0, '失败', 'err');
+    setErrChip('#ovErrTools', tools.errorCount || 0, '拦截/错', 'warn');
+    setErrChip('#ovErrAudits', audits.errorCount || 0, '失败', 'err');
+
+    const gwNote = sec.gatewayErrorCount ? ` · 网关 ${sec.gatewayErrorCount}` : '';
+    setText('#ovSubSecurity', `攻击 ${sec.attackCount || 0} · 反代 ${sec.proxyErrorCount || 0}${gwNote}`);
+    setText(
+      '#ovSubTasks',
+      tasks.runningCount > 0
+        ? `运行中 ${tasks.runningCount} · 定时 ${tasks.byModule?.schedule || 0} · 升级 ${tasks.byModule?.cli_updater || 0}`
+        : `定时 ${tasks.byModule?.schedule || 0} · CLI ${tasks.byModule?.cli_updater || 0} · 管家 ${tasks.byModule?.proactive || 0}`
+    );
+    setText(
+      '#ovSubTools',
+      `MCP ${tools.mcpCount || 0} · 密钥库 ${tools.vaultCount || 0}${tools.deniedCount ? ` · 拒绝 ${tools.deniedCount}` : ''}`
+    );
+    setText('#ovSubAudits', `窗口：${windowLabel(filterState.hours)} · 异常 ${audits.errorCount || 0}`);
+
+    const days = Number(latestData.retentionDays || 7);
+    const permCount = Number(latestData.summary?.permanentCount ?? sec.permanentCount ?? 0);
+    setText(
+      '#logsPolicyText',
+      `普通安全日志滚动保留 ${days} 天 · 攻击与暴破事件永久存档 · 已永久归档 ${permCount} 条`
+    );
   }
 
   function openEventDetailDrawer(item) {
@@ -504,7 +887,7 @@ export async function renderView(containerEl, ctx = {}) {
       ? '攻击/WAF 永久存档（自动清理永不删除）'
       : item.pinned
         ? '已由管理员标星永久保留（自动清理跳过）'
-        : `普通异常日志（${latestData.retentionDays} 天滚动自动清理）`;
+        : `普通异常日志（${latestData.retentionDays || 7} 天滚动自动清理）`;
 
     openDrawer({
       title: item.title || '安全事件详情',
@@ -515,7 +898,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="logs-drawer-badges">
             ${badgeHtml(catMeta.label, catMeta.tone)}
             ${severityBadge(item.severity, item.statusCode)}
-            ${retentionBadgeHtml(item, latestData.retentionDays)}
+            ${retentionBadgeHtml(item, latestData.retentionDays || 7)}
           </div>
 
           <div class="logs-drawer-box">
@@ -530,7 +913,7 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
             <div class="logs-kv-item">
               <span class="logs-kv-k">目标主机 / 对象</span>
-              <span class="logs-kv-v mono" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="logs-kv-v mono" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
                 <span>${esc(item.host || '—')}</span>
                 ${
                   item.host && item.host !== '—'
@@ -595,7 +978,7 @@ export async function renderView(containerEl, ctx = {}) {
           page = 1;
           close();
           syncFilterVisuals();
-          fetchLogs(false);
+          fetchActiveTab(false);
         });
         bodyEl.querySelector('#drawerPinToggleBtn')?.addEventListener('click', async (e) => {
           const btn = e.currentTarget;
@@ -605,7 +988,8 @@ export async function renderView(containerEl, ctx = {}) {
             const res = await apiPost(`/api/logs/${encodeURIComponent(item.id)}/pin`, { pinned: nextPinned });
             toast(nextPinned ? '已标星为永久保留，过期清理将跳过该条' : '已取消标星，恢复按保留天数滚动清理', 'ok');
             close();
-            await fetchLogs(false);
+            await fetchActiveTab(false);
+            fetchOverview().catch(() => {});
             ctx.refreshOverview?.().catch(() => {});
             if (res?.event) openEventDetailDrawer(res.event);
           } catch (err) {
@@ -617,66 +1001,129 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
-  function renderSummaryAndInsights(data) {
-    const s = data.summary || {};
-    const days = Number(data.retentionDays || 7);
+  function openNormalizedDetailDrawer(item) {
+    if (!item) return;
+    const isTask = item.tab === 'tasks';
+    const modMeta = isTask
+      ? TASK_MODULE_META[item.module] || { label: item.moduleLabel || item.module, tone: 'neutral' }
+      : TOOL_SOURCE_META[item.source] || { label: item.moduleLabel || item.source, tone: 'neutral' };
+    const statusBadge = isTask ? taskStatusBadgeHtml(item) : toolStatusBadgeHtml(item);
+    const levelBadge =
+      item.level === 'error'
+        ? badgeHtml('ERROR', 'danger')
+        : item.level === 'warn'
+          ? badgeHtml('WARN', 'warn')
+          : badgeHtml('INFO', 'neutral');
 
-    const policyText = containerEl.querySelector('#logsPolicyText');
-    if (policyText) {
-      policyText.textContent = `普通日志滚动保留 ${days} 天 · 攻击与暴破事件永久存档 · 已永久归档 ${s.permanentCount || 0} 条`;
-    }
+    const prettyJson = JSON.stringify(item, null, 2);
+    const extraError = item.meta?.error ? String(item.meta.error) : '';
+    const extraRisk = item.meta?.riskLevel ? String(item.meta.riskLevel) : '';
+    const extraScope = item.meta?.scopeRequired ? String(item.meta.scopeRequired) : '';
+
+    openDrawer({
+      title: item.title || '日志记录详情',
+      subtitle: `${modMeta.label} · ${fmtDate(item.timestamp)}`,
+      width: 600,
+      contentHtml: `
+        <div class="logs-drawer-content">
+          <div class="logs-drawer-badges">
+            ${badgeHtml(modMeta.label, modMeta.tone)}
+            ${statusBadge}
+            ${levelBadge}
+            ${extraScope ? badgeHtml(`scope: ${extraScope}`, 'neutral') : ''}
+            ${extraRisk ? badgeHtml(`风险: ${extraRisk}`, extraRisk === 'high' || extraRisk === 'critical' ? 'danger' : extraRisk === 'medium' ? 'warn' : 'neutral') : ''}
+          </div>
+
+          <div class="logs-drawer-box">
+            <div class="logs-drawer-label">执行输出与诊断详情（已自动脱敏）</div>
+            <pre class="logs-drawer-code">${esc(item.detail || item.summary || '—')}</pre>
+          </div>
+
+          ${
+            extraError && !String(item.detail || '').includes(extraError)
+              ? `
+            <div class="logs-drawer-box" style="border-color:var(--danger-border);background:var(--danger-dim);">
+              <div class="logs-drawer-label" style="color:var(--danger-text);">错误信息</div>
+              <pre class="logs-drawer-code">${esc(extraError)}</pre>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="logs-drawer-kv">
+            <div class="logs-kv-item">
+              <span class="logs-kv-k">发生时间</span>
+              <span class="logs-kv-v mono">${esc(fmtDate(item.timestamp))} (${esc(fmtRelative(item.timestamp))})</span>
+            </div>
+            <div class="logs-kv-item">
+              <span class="logs-kv-k">${isTask ? '所属模块' : '调用来源'}</span>
+              <span class="logs-kv-v mono">${esc(item.moduleLabel || item.module)} (${esc(item.source)})</span>
+            </div>
+            <div class="logs-kv-item">
+              <span class="logs-kv-k">${isTask ? '目标对象' : '工具 / 密钥目标'}</span>
+              <span class="logs-kv-v mono" style="word-break:break-all;">${esc(item.target || '—')}</span>
+            </div>
+            <div class="logs-kv-item">
+              <span class="logs-kv-k">${isTask ? '触发 / 执行者' : '调用者 / 角色'}</span>
+              <span class="logs-kv-v mono">${esc(item.actor || '—')}</span>
+            </div>
+            <div class="logs-kv-item">
+              <span class="logs-kv-k">执行耗时</span>
+              <span class="logs-kv-v mono">${esc(formatDuration(item.durationMs))}</span>
+            </div>
+            <div class="logs-kv-item">
+              <span class="logs-kv-k">记录 ID</span>
+              <span class="logs-kv-v mono muted">${esc(item.id)}</span>
+            </div>
+          </div>
+
+          <details class="logs-drawer-json-details">
+            <summary>完整结构化 JSON 元数据</summary>
+            <div class="logs-drawer-json-body">
+              <pre class="logs-drawer-code">${esc(prettyJson)}</pre>
+            </div>
+          </details>
+
+          <div class="logs-drawer-actions">
+            <button type="button" class="btn btn-tonal" id="drawerCopyDetailBtn">复制详情文本</button>
+            <button type="button" class="btn btn-primary" id="drawerCopyNormJsonBtn">一键复制 JSON</button>
+          </div>
+        </div>
+      `,
+      onMount(bodyEl) {
+        bodyEl.querySelector('#drawerCopyDetailBtn')?.addEventListener('click', () => {
+          copyText(item.detail || item.summary || item.title || '', '已复制脱敏详情文本');
+        });
+        bodyEl.querySelector('#drawerCopyNormJsonBtn')?.addEventListener('click', () => {
+          copyText(prettyJson, '已复制结构化脱敏 JSON');
+        });
+      },
+    });
+  }
+
+  function renderEventsStream(data) {
+    const host = containerEl.querySelector('#logsStreamHost');
+    const metaEl = containerEl.querySelector('#logsResultMeta');
+    const days = Number(data.retentionDays || 7);
 
     const stdPill = containerEl.querySelector('#pillRetStd');
     if (stdPill) stdPill.innerHTML = `${LOG_SVG_CLOCK}<span>${esc(days)}天滚动</span>`;
 
-    const setVal = (sel, v) => {
-      const el = containerEl.querySelector(sel);
-      if (el) el.textContent = String(v ?? 0);
-    };
-    setVal('#kpiValAttack', s.attackCount || 0);
-    setVal('#kpiValProxy', s.proxyErrorCount || 0);
-    setVal('#kpiValInfra', s.infraLimitCount || 0);
-    setVal('#kpiValAuth', s.authFailCount || 0);
-
-    const subAttack = containerEl.querySelector('#kpiSubAttack');
-    if (subAttack) {
-      subAttack.textContent = `WAF + 登录暴破 · 累计永久 ${s.permanentAttackTotal || 0} 条`;
-    }
-  }
-
-  function renderStream(data) {
-    const host = containerEl.querySelector('#logsStreamHost');
-    const metaEl = containerEl.querySelector('#logsResultMeta');
-    if (!host) return;
-
-    if (filterState.tab === 'audits') {
-      const audits = Array.isArray(data.audits) ? data.audits : [];
-      if (metaEl) metaEl.textContent = `操作审计 ${data.pagination?.total ?? audits.length} 条`;
-
-      if (!audits.length) {
-        host.innerHTML = emptyStateHtml({
-          title: '暂无匹配的操作审计流水',
-          desc: '执行管理配置变更或放宽时间/关键词搜索条件后将显示审计记录。',
-        });
-        return;
-      }
-
-      host.innerHTML = auditTableHtml(audits);
-      bindAuditDetails(host, audits);
-      return;
+    const policyText = containerEl.querySelector('#logsPolicyText');
+    if (policyText) {
+      policyText.textContent = `普通安全日志滚动保留 ${days} 天 · 攻击与暴破事件永久存档 · 已永久归档 ${data.summary?.permanentCount || 0} 条`;
     }
 
     const items = Array.isArray(data.items) ? data.items : [];
-    const days = Number(data.retentionDays || 7);
     if (metaEl) {
       const totalMatched = Number(data.pagination?.total ?? data.summary?.filteredTotal ?? items.length);
-      metaEl.textContent = `命中 ${totalMatched} 条（当前页 ${items.length} 条）`;
+      metaEl.textContent = `安全与反代事件 · 命中 ${totalMatched} 条（当前页 ${items.length} 条）`;
     }
 
     if (!items.length) {
       host.innerHTML = emptyStateHtml({
-        title: exactHost ? `主机 ${exactHost} 暂无匹配的异常或攻击记录` : '当前筛选条件下暂无异常或攻击记录',
-        desc: '系统运行平稳，或尝试切换时间范围至「近 7 天」/「全部」查看历史永久攻击归档。',
+        title: exactHost ? `主机 ${exactHost} 暂无匹配的异常或攻击记录` : '当前筛选条件下暂无安全或反代报错记录',
+        desc: '系统运行平稳，或尝试切换时间范围至「近 7 天」/「全部」查看历史记录。',
       });
       return;
     }
@@ -686,7 +1133,7 @@ export async function renderView(containerEl, ctx = {}) {
         <div class="logs-stream-head">
           <span>时间</span>
           <span>分类与留存</span>
-          <span>状态 / 级别</span>
+          <span>状态 / 来源</span>
           <span>目标与路径</span>
           <span>来源 IP · 耗时</span>
           <span>事件摘要</span>
@@ -757,7 +1204,6 @@ export async function renderView(containerEl, ctx = {}) {
       </div>
     `;
 
-    // Bind row click -> open detail drawer
     const itemById = new Map(items.map((it) => [it.id, it]));
     host.querySelectorAll('.logs-row[data-log-id]').forEach((row) => {
       const openRow = () => openEventDetailDrawer(itemById.get(row.getAttribute('data-log-id')));
@@ -773,7 +1219,6 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Bind quick pin buttons
     host.querySelectorAll('[data-pin-id]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -783,7 +1228,8 @@ export async function renderView(containerEl, ctx = {}) {
         try {
           await apiPost(`/api/logs/${encodeURIComponent(id)}/pin`, { pinned: nextPinned });
           toast(nextPinned ? '已标星永久保留' : '已取消标星', 'ok');
-          await fetchLogs(false);
+          await fetchActiveTab(false);
+          fetchOverview().catch(() => {});
           ctx.refreshOverview?.().catch(() => {});
         } catch (err) {
           toast(err?.message || '操作失败', 'danger');
@@ -793,53 +1239,271 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
-  async function fetchLogs(forceRefresh = false) {
+  function renderTasksStream(data) {
+    const host = containerEl.querySelector('#logsStreamHost');
+    const metaEl = containerEl.querySelector('#logsResultMeta');
+    const items = Array.isArray(data.items) ? data.items : [];
+    const totalMatched = Number(data.pagination?.total ?? data.summary?.filteredTotal ?? items.length);
+
+    if (metaEl) {
+      metaEl.textContent = `模块任务执行 · 命中 ${totalMatched} 条（当前页 ${items.length} 条）`;
+    }
+
+    if (!items.length) {
+      host.innerHTML = emptyStateHtml({
+        title: '暂无匹配的模块任务执行日志',
+        desc: '放宽模块、状态或时间范围筛选后，可查看定时任务、CLI 升级、主动管家与备份快照的执行记录。',
+      });
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="logs-unified-list is-tasks" role="list">
+        <div class="logs-unified-head">
+          <span>时间</span>
+          <span>模块</span>
+          <span>状态</span>
+          <span>任务标题与目标</span>
+          <span>触发 / 执行者</span>
+          <span>耗时</span>
+          <span>执行摘要</span>
+        </div>
+        ${items
+          .map((item) => {
+            const modMeta = TASK_MODULE_META[item.module] || { label: item.moduleLabel || item.module, tone: 'neutral' };
+            const rowCls = item.status === 'error' ? 'is-error' : item.status === 'running' ? 'is-running' : '';
+            return `
+            <div class="logs-unified-row ${rowCls}" data-norm-id="${esc(item.id)}" role="listitem" tabindex="0">
+              <div class="logs-u-col logs-u-col-time" title="${esc(fmtDate(item.timestamp))}">
+                <div class="mono logs-time-rel">${esc(fmtRelative(item.timestamp))}</div>
+                <div class="mono muted logs-time-abs">${esc(fmtDate(item.timestamp).slice(5))}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-badge is-inline">
+                ${badgeHtml(modMeta.label, modMeta.tone)}
+              </div>
+
+              <div class="logs-u-col logs-u-col-status is-inline">
+                ${taskStatusBadgeHtml(item)}
+              </div>
+
+              <div class="logs-u-col logs-u-col-main">
+                <div class="logs-u-title truncate" title="${esc(item.title)}">${esc(item.title || '—')}</div>
+                <div class="mono logs-u-sub truncate" title="${esc(item.target)}">${esc(item.target || '—')}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-actor">
+                <div class="mono logs-u-actor truncate" title="${esc(item.actor)}">${esc(item.actor || '—')}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-dur">
+                <div class="mono logs-u-dur">${esc(formatDuration(item.durationMs))}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-summary">
+                <div class="logs-summary-detail truncate" title="${esc(item.summary)}">${esc(item.summary || '—')}</div>
+              </div>
+            </div>
+          `;
+          })
+          .join('')}
+      </div>
+    `;
+
+    bindNormalizedRowClicks(host, items);
+  }
+
+  function renderToolsStream(data) {
+    const host = containerEl.querySelector('#logsStreamHost');
+    const metaEl = containerEl.querySelector('#logsResultMeta');
+    const items = Array.isArray(data.items) ? data.items : [];
+    const totalMatched = Number(data.pagination?.total ?? data.summary?.filteredTotal ?? items.length);
+
+    if (metaEl) {
+      metaEl.textContent = `工具与密钥调用 · 命中 ${totalMatched} 条（当前页 ${items.length} 条）`;
+    }
+
+    if (!items.length) {
+      host.innerHTML = emptyStateHtml({
+        title: '暂无匹配的工具或密钥调用记录',
+        desc: '当 Agent 通过 MCP 调用工具或访问密钥库（租约、代理注入、明文查看、采集请求）时，将统一汇聚于此。',
+      });
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="logs-unified-list is-tools" role="list">
+        <div class="logs-unified-head">
+          <span>时间</span>
+          <span>来源</span>
+          <span>调用者 / 角色</span>
+          <span>工具 / 密钥目标</span>
+          <span>结果</span>
+          <span>耗时</span>
+          <span>调用摘要</span>
+        </div>
+        ${items
+          .map((item) => {
+            const srcMeta = TOOL_SOURCE_META[item.source] || { label: item.moduleLabel || item.source, tone: 'neutral' };
+            const rowCls = item.status === 'error' ? 'is-error' : item.status === 'denied' ? 'is-denied' : '';
+            return `
+            <div class="logs-unified-row ${rowCls}" data-norm-id="${esc(item.id)}" role="listitem" tabindex="0">
+              <div class="logs-u-col logs-u-col-time" title="${esc(fmtDate(item.timestamp))}">
+                <div class="mono logs-time-rel">${esc(fmtRelative(item.timestamp))}</div>
+                <div class="mono muted logs-time-abs">${esc(fmtDate(item.timestamp).slice(5))}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-badge is-inline">
+                ${badgeHtml(srcMeta.label, srcMeta.tone)}
+              </div>
+
+              <div class="logs-u-col logs-u-col-actor">
+                <div class="mono logs-u-actor truncate" title="${esc(item.actor)}">${esc(item.actor || '—')}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-main">
+                <div class="logs-u-title mono truncate" title="${esc(item.target)}">${esc(item.target || '—')}</div>
+                <div class="logs-u-sub truncate" title="${esc(item.title)}">${esc(item.title || '—')}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-status is-inline">
+                ${toolStatusBadgeHtml(item)}
+              </div>
+
+              <div class="logs-u-col logs-u-col-dur">
+                <div class="mono logs-u-dur">${esc(formatDuration(item.durationMs))}</div>
+              </div>
+
+              <div class="logs-u-col logs-u-col-summary">
+                <div class="logs-summary-detail truncate" title="${esc(item.summary)}">${esc(item.summary || '—')}</div>
+              </div>
+            </div>
+          `;
+          })
+          .join('')}
+      </div>
+    `;
+
+    bindNormalizedRowClicks(host, items);
+  }
+
+  function renderAuditsStream(data) {
+    const host = containerEl.querySelector('#logsStreamHost');
+    const metaEl = containerEl.querySelector('#logsResultMeta');
+    const audits = Array.isArray(data.audits) ? data.audits : [];
+    if (metaEl) metaEl.textContent = `门户操作审计 · 共 ${data.pagination?.total ?? audits.length} 条`;
+
+    if (!audits.length) {
+      host.innerHTML = emptyStateHtml({
+        title: '暂无匹配的操作审计流水',
+        desc: '执行管理配置变更或放宽时间/关键词搜索条件后将显示审计记录。',
+      });
+      return;
+    }
+
+    host.innerHTML = auditTableHtml(audits);
+    bindAuditDetails(host, audits);
+  }
+
+  function bindNormalizedRowClicks(host, items) {
+    const itemById = new Map(items.map((it) => [it.id, it]));
+    host.querySelectorAll('.logs-unified-row[data-norm-id]').forEach((row) => {
+      const openRow = () => openNormalizedDetailDrawer(itemById.get(row.getAttribute('data-norm-id')));
+      row.addEventListener('click', openRow);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openRow();
+        }
+      });
+    });
+  }
+
+  async function fetchOverview() {
+    const seq = ++overviewSeq;
+    try {
+      const data = await apiGet(`/api/logs/overview?hours=${encodeURIComponent(String(filterState.hours))}`);
+      if (destroyed || seq !== overviewSeq) return;
+      overviewData = data || overviewData;
+      renderOverviewStrip(overviewData);
+    } catch {
+      // Keep previous counts gracefully
+    }
+  }
+
+  async function fetchActiveTab(forceRefresh = false) {
     const seq = ++fetchSeq;
-    const isAudits = filterState.tab === 'audits';
+    const tab = filterState.tab;
     const params = new URLSearchParams();
     params.set('hours', String(filterState.hours));
-    if (!isAudits) {
+    if (filterState.search.trim()) params.set('search', filterState.search.trim());
+
+    let endpoint = '/api/logs/unified';
+    if (tab === 'events') {
       if (exactHost) params.set('host', exactHost);
       if (filterState.statusCode) params.set('statusCode', filterState.statusCode);
       params.set('category', filterState.category);
+      params.set('source', filterState.eventSource);
       params.set('retention', filterState.retention);
       params.set('severity', filterState.severity);
-    } else {
+      if (forceRefresh) params.set('refresh', '1');
+    } else if (tab === 'audits') {
       params.set('includeAudits', '1');
+    } else if (tab === 'tasks') {
+      endpoint = '/api/logs/tasks';
+      params.set('module', filterState.taskModule);
+      params.set('status', filterState.taskStatus);
+    } else if (tab === 'tools') {
+      endpoint = '/api/logs/tools';
+      params.set('source', filterState.toolSource);
+      params.set('status', filterState.toolStatus);
     }
-    if (filterState.search.trim()) params.set('search', filterState.search.trim());
-    if (forceRefresh) params.set('refresh', '1');
 
     const filterKey = JSON.stringify({
-      ...filterState,
-      exactHost: isAudits ? '' : exactHost,
-      statusCode: isAudits ? '' : filterState.statusCode,
+      tab,
+      hours: filterState.hours,
+      search: filterState.search,
+      exactHost: tab === 'events' ? exactHost : '',
+      category: tab === 'events' ? filterState.category : '',
+      eventSource: tab === 'events' ? filterState.eventSource : '',
+      retention: tab === 'events' ? filterState.retention : '',
+      severity: tab === 'events' ? filterState.severity : '',
+      statusCode: tab === 'events' ? filterState.statusCode : '',
+      taskModule: tab === 'tasks' ? filterState.taskModule : '',
+      taskStatus: tab === 'tasks' ? filterState.taskStatus : '',
+      toolSource: tab === 'tools' ? filterState.toolSource : '',
+      toolStatus: tab === 'tools' ? filterState.toolStatus : '',
     });
+
     if (filterKey !== lastFilter) {
       page = 1;
       lastFilter = filterKey;
     }
+
     params.set('page', String(page));
     params.set('limit', String(pageSize));
 
     try {
-      const data = await apiGet(`/api/logs/unified?${params.toString()}`);
+      const data = await apiGet(`${endpoint}?${params.toString()}`);
       if (destroyed || seq !== fetchSeq) return;
       latestData = data || latestData;
-      renderSummaryAndInsights(latestData);
       renderActiveFilterChips();
-      renderStream(latestData);
+
+      if (tab === 'events') renderEventsStream(latestData);
+      else if (tab === 'tasks') renderTasksStream(latestData);
+      else if (tab === 'tools') renderToolsStream(latestData);
+      else renderAuditsStream(latestData);
 
       const p = pageInfo(data.pagination?.total || 0, data.pagination?.page || page, pageSize);
       page = p.page;
       const ph = containerEl.querySelector('#logsPagerHost');
       if (ph) {
         if (p.total > 0) {
-          ph.innerHTML = pagerHtml(p, isAudits ? '操作审计分页' : '异常日志分页');
+          ph.innerHTML = pagerHtml(p, TAB_META[tab]?.pagerLabel || '日志分页');
           bindPager(ph, p, (next, size) => {
             page = next;
             pageSize = size;
-            fetchLogs(false);
+            fetchActiveTab(false);
           });
         } else {
           ph.innerHTML = '';
@@ -854,10 +1518,10 @@ export async function renderView(containerEl, ctx = {}) {
     }
   }
 
-  // 2-Step Clear Preview Drawer (Step 1: Choose Scope -> Step 2: Preview Counts & Confirm Execute)
+  // 2-Step Clear Preview Drawer (Events Tab Only)
   function openClearPreviewDrawer() {
-    if (filterState.tab === 'audits') {
-      toast('请切换到异常事件流后再执行手动清理', 'info');
+    if (filterState.tab !== 'events') {
+      toast('请切换到「安全与反代报错」标签后再执行手动清理', 'info');
       return;
     }
 
@@ -871,6 +1535,7 @@ export async function renderView(containerEl, ctx = {}) {
       `时间范围：${windowLabel(filterState.hours)}`,
       exactHost ? `精确主机：${exactHost}` : '',
       filterState.category !== 'all' ? `分类：${CATEGORY_META[filterState.category]?.label || filterState.category}` : '',
+      filterState.eventSource !== 'all' ? `来源：${SOURCE_LABELS[filterState.eventSource] || filterState.eventSource}` : '',
       retentionLabel ? `留存：${retentionLabel}` : '',
       filterState.statusCode ? `状态码：HTTP ${filterState.statusCode}` : '',
       filterState.severity !== 'all' ? `级别：${SEVERITY_LABELS[filterState.severity] || filterState.severity}` : '',
@@ -907,7 +1572,7 @@ export async function renderView(containerEl, ctx = {}) {
               <div style="padding:14px;border-radius:16px;background:var(--ios-surface-low);border:1px solid var(--ios-divider);display:flex;flex-direction:column;gap:10px;">
                 <div style="font-weight:650;font-size:13.5px;color:var(--text-primary);">方案二：清理全部反代访问异常日志</div>
                 <div class="muted" style="font-size:12px;line-height:1.5;">
-                  包含全部时间与域名的 HTTP 4xx/5xx 等普通反代记录，无需等待自动滚动过期。
+                  包含全部时间与域名的 HTTP 4xx/5xx 及内置反代报错记录，无需等待自动滚动过期。
                 </div>
                 <div>
                   <button type="button" class="btn btn-tonal btn-sm" data-clear-scope="proxy">下一步：预览全部反代异常</button>
@@ -927,7 +1592,16 @@ export async function renderView(containerEl, ctx = {}) {
               const label = isProxy ? '清理全部反代访问异常' : '清理当前筛选的普通异常';
               const filters = isProxy
                 ? { hours: 0, category: 'proxy_error', source: 'all', severity: 'all', retention: 'all', host: '', search: '' }
-                : { ...filterState, host: exactHost };
+                : {
+                    hours: filterState.hours,
+                    category: filterState.category,
+                    source: filterState.eventSource,
+                    severity: filterState.severity,
+                    retention: filterState.retention,
+                    host: exactHost,
+                    statusCode: filterState.statusCode,
+                    search: filterState.search,
+                  };
 
               root.querySelectorAll('button').forEach((b) => {
                 b.disabled = true;
@@ -998,7 +1672,7 @@ export async function renderView(containerEl, ctx = {}) {
               );
               close();
               page = 1;
-              await fetchLogs(false);
+              await Promise.all([fetchActiveTab(false), fetchOverview()]);
               ctx.refreshOverview?.().catch(() => {});
             } catch (err) {
               toast(err?.message || '执行清理失败', 'danger');
@@ -1013,52 +1687,65 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
-  // Bind KPI cards click -> filter category
-  containerEl.querySelectorAll('[data-kpi-cat]').forEach((card) => {
+  function switchTab(nextTab) {
+    if (!TAB_META[nextTab] || filterState.tab === nextTab) return;
+    filterState.tab = nextTab;
+    page = 1;
+    syncFilterVisuals();
+    fetchActiveTab(false);
+  }
+
+  // Bind Overview KPI Cards click -> switch tab
+  containerEl.querySelectorAll('[data-overview-tab]').forEach((card) => {
     card.addEventListener('click', () => {
-      const c = card.getAttribute('data-kpi-cat');
-      filterState.tab = 'events';
-      filterState.category = filterState.category === c ? 'all' : c;
-      page = 1;
-      syncFilterVisuals();
-      fetchLogs(false);
+      switchTab(card.getAttribute('data-overview-tab') || 'events');
     });
   });
 
-  // Bind Mode Switcher (Events vs Audits)
+  // Bind 4-Tab Switcher
   containerEl.querySelectorAll('#logsModeSeg [data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const nextTab = btn.getAttribute('data-tab') || 'events';
-      if (filterState.tab === nextTab) return;
-      filterState.tab = nextTab;
-      page = 1;
-      syncFilterVisuals();
-      fetchLogs(false);
+      switchTab(btn.getAttribute('data-tab') || 'events');
     });
   });
 
-  // Bind Time Window segmented control
+  // Bind Shared Time Window segmented control
   containerEl.querySelectorAll('#logsTimeSeg [data-hours]').forEach((btn) => {
     btn.addEventListener('click', () => {
       filterState.hours = Number(btn.getAttribute('data-hours') ?? 24);
       page = 1;
       syncFilterVisuals();
-      fetchLogs(false);
+      fetchOverview();
+      fetchActiveTab(false);
     });
   });
 
-  // Bind Retention pills
+  // Bind Events Subfilters: Category, Source, Retention, Severity
+  containerEl.querySelectorAll('#logsCatPills .pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      filterState.category = pill.getAttribute('data-cat') || 'all';
+      page = 1;
+      syncFilterVisuals();
+      fetchActiveTab(false);
+    });
+  });
+
+  eventSourceSelect?.addEventListener('change', (e) => {
+    filterState.eventSource = e.target.value || 'all';
+    page = 1;
+    syncFilterVisuals();
+    fetchActiveTab(false);
+  });
+
   containerEl.querySelectorAll('#logsRetPills .pill').forEach((pill) => {
     pill.addEventListener('click', () => {
       filterState.retention = pill.getAttribute('data-ret') || 'all';
-      filterState.tab = 'events';
       page = 1;
       syncFilterVisuals();
-      fetchLogs(false);
+      fetchActiveTab(false);
     });
   });
 
-  // Bind Severity custom listbox
   levelTrigger?.addEventListener('click', () => {
     if (!levelOptions) return;
     levelOptions.hidden = !levelOptions.hidden;
@@ -1111,20 +1798,57 @@ export async function renderView(containerEl, ctx = {}) {
 
   containerEl.querySelector('#logsSevSelect')?.addEventListener('change', (e) => {
     filterState.severity = e.target.value || 'all';
-    filterState.tab = 'events';
     page = 1;
     syncFilterVisuals();
-    fetchLogs(false);
+    fetchActiveTab(false);
   });
 
-  // Bind IME-safe Search Box
+  // Bind Tasks Subfilters
+  containerEl.querySelectorAll('#logsTaskModPills .pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      filterState.taskModule = pill.getAttribute('data-task-mod') || 'all';
+      page = 1;
+      syncFilterVisuals();
+      fetchActiveTab(false);
+    });
+  });
+
+  containerEl.querySelectorAll('#logsTaskStatusPills .pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      filterState.taskStatus = pill.getAttribute('data-task-status') || 'all';
+      page = 1;
+      syncFilterVisuals();
+      fetchActiveTab(false);
+    });
+  });
+
+  // Bind Tools Subfilters
+  containerEl.querySelectorAll('#logsToolSourcePills .pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      filterState.toolSource = pill.getAttribute('data-tool-source') || 'all';
+      page = 1;
+      syncFilterVisuals();
+      fetchActiveTab(false);
+    });
+  });
+
+  containerEl.querySelectorAll('#logsToolStatusPills .pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      filterState.toolStatus = pill.getAttribute('data-tool-status') || 'all';
+      page = 1;
+      syncFilterVisuals();
+      fetchActiveTab(false);
+    });
+  });
+
+  // Bind IME-Safe Persistent Search Box
   const scheduleSearch = () => {
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
       filterState.search = searchInput ? searchInput.value : '';
       page = 1;
       syncFilterVisuals();
-      fetchLogs(false);
+      fetchActiveTab(false);
     }, 220);
   };
 
@@ -1144,7 +1868,7 @@ export async function renderView(containerEl, ctx = {}) {
     filterState.search = '';
     page = 1;
     syncFilterVisuals();
-    fetchLogs(false);
+    fetchActiveTab(false);
     searchInput?.focus();
   });
 
@@ -1165,7 +1889,7 @@ export async function renderView(containerEl, ctx = {}) {
         `已清理 ${res.prunedEvents || 0} 条过期普通日志、${res.prunedAudits || 0} 条旧审计（永久档案保留 ${res.permanentKept || 0} 条）`,
         'ok'
       );
-      await fetchLogs(false);
+      await Promise.all([fetchActiveTab(false), fetchOverview()]);
       ctx.refreshOverview?.().catch(() => {});
     } catch (err) {
       toast(err?.message || '清理过期日志失败', 'danger');
@@ -1173,46 +1897,54 @@ export async function renderView(containerEl, ctx = {}) {
   });
 
   containerEl.querySelector('#btnLogsExport')?.addEventListener('click', () => {
-    const isAudits = filterState.tab === 'audits';
-    const payload = isAudits
-      ? {
-          exportedAt: new Date().toISOString(),
-          service: 'homenet-hub',
-          type: 'audit-logs',
-          filter: { hours: filterState.hours, search: filterState.search },
-          audits: latestData.audits || [],
-        }
-      : {
-          exportedAt: new Date().toISOString(),
-          service: 'homenet-hub',
-          type: 'security-events',
-          retentionDays: latestData.retentionDays,
-          filter: { ...filterState, host: exactHost },
-          summary: latestData.summary,
-          items: latestData.items || [],
-        };
+    const tab = filterState.tab;
+    const rows = tab === 'audits' ? latestData.audits || [] : latestData.items || [];
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      service: 'kuro-hub',
+      tab,
+      filter: {
+        hours: filterState.hours,
+        search: filterState.search,
+        ...(tab === 'events'
+          ? {
+              host: exactHost,
+              category: filterState.category,
+              source: filterState.eventSource,
+              retention: filterState.retention,
+              severity: filterState.severity,
+              statusCode: filterState.statusCode,
+            }
+          : tab === 'tasks'
+            ? { module: filterState.taskModule, status: filterState.taskStatus }
+            : tab === 'tools'
+              ? { source: filterState.toolSource, status: filterState.toolStatus }
+              : {}),
+      },
+      summary: latestData.summary || undefined,
+      items: rows,
+    };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `homenet-${isAudits ? 'audit' : 'security'}-logs-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `kuro-hub-${tab}-logs-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    const exportedCount = isAudits ? latestData.audits?.length || 0 : latestData.items?.length || 0;
-    toast(`已导出当前页 ${exportedCount} 条${isAudits ? '操作审计' : '脱敏安全'}日志 JSON`, 'ok');
+    toast(`已导出当前页 ${rows.length} 条${TAB_META[tab]?.label || ''} JSON`, 'ok');
   });
 
   containerEl.querySelector('#btnLogsRefresh')?.addEventListener('click', async () => {
-    await fetchLogs(true);
+    await Promise.all([fetchOverview(), fetchActiveTab(true)]);
     ctx.refreshOverview?.().catch(() => {});
-    toast('已同步最新异常与攻击日志', 'info');
+    toast('已同步最新日志数据', 'info');
   });
 
   syncLevel();
   syncFilterVisuals();
-  await fetchLogs(false);
+  await Promise.all([fetchOverview(), fetchActiveTab(false)]);
   staggerReveal(containerEl);
 
   return () => {

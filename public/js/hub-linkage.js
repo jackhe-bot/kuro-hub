@@ -1,7 +1,7 @@
 /**
  * HomeNet Hub — Shared Cross-Module Linkage Helpers
  * Powers Web Proxy (#/openlucky) <-> Homepage (#/homepage, #/home) <-> IconHub (#/iconhub)
- * and Cross-Subdomain Auth Return (?next=https://*.jackhe.cn/...).
+ * and Cross-Subdomain Auth Return (?next=https://*.lab.example.com/...).
  */
 
 import { apiGet, apiPut } from './api.js';

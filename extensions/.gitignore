@@ -1,0 +1,5 @@
+# 忽略 extensions/ 下所有本地私有或第三方扩展，防止私有配置、密钥或业务逻辑意外提交到 Git。
+# 仅保留本目录的 README.md 与 .gitignore。
+*
+!.gitignore
+!README.md

@@ -57,23 +57,23 @@ function createTempDb(prefix = 'kuro-dot-report-') {
 
 test('Title cleanup: deduplicates repeated domain suffixes & formats trailing HTTP status cleanly', () => {
   assert.equal(
-    cleanDotTitle('kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn'),
-    'kuro.jackhe.cn 反代访问异常（HTTP 502）'
+    cleanDotTitle('kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com'),
+    'kuro.lab.example.com 反代访问异常（HTTP 502）'
   );
   assert.equal(
-    cleanDotTitle('[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn'),
-    'kuro.jackhe.cn 反代访问异常（HTTP 502）'
+    cleanDotTitle('[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com'),
+    'kuro.lab.example.com 反代访问异常（HTTP 502）'
   );
   // Preserves non-duplicated domain suffix and non-HTTP titles
   assert.equal(
-    cleanDotTitle('反代访问异常 HTTP 502 · kuro.jackhe.cn'),
-    '反代访问异常 HTTP 502 · kuro.jackhe.cn'
+    cleanDotTitle('反代访问异常 HTTP 502 · kuro.lab.example.com'),
+    '反代访问异常 HTTP 502 · kuro.lab.example.com'
   );
   assert.equal(cleanDotTitle('Google 安全提醒'), 'Google 安全提醒');
   assert.equal(cleanDotTitle('反代上游连接拒绝 (HTTP 504)'), '反代上游连接拒绝（HTTP 504）');
   assert.equal(
-    cleanHumanSummary('[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn'),
-    'kuro.jackhe.cn 反代访问异常（HTTP 502）'
+    cleanHumanSummary('[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com'),
+    'kuro.lab.example.com 反代访问异常（HTTP 502）'
   );
 });
 
@@ -84,25 +84,25 @@ test('Infra alert: collapses 3x identical UTC logs with Asia/Shanghai conversion
   assert.equal(formatShanghaiDateTime('2026-12-05T17:40:16.418Z', { withSeconds: false }), '12-06 01:40');
 
   const repeatedRaw = [
-    '[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-    '[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-    '[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+    '[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+    '[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+    '[2026-12-05T17:40:16.418Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
   ].join('\n');
 
   const report = buildDotReportPayload({
     kind: 'event',
-    title: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+    title: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
     source: 'infra',
     sourceLabel: '基础设施',
     severity: 'high',
     reason: '命中基础设施异常关注（夜间免打扰暂存，次日解除后送达）',
-    summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+    summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
     rawDetail: repeatedRaw,
     occurrenceCount: 1,
   });
 
-  assert.equal(report.title, 'kuro.jackhe.cn 反代访问异常（HTTP 502）');
-  assert.equal(report.target, 'kuro.jackhe.cn');
+  assert.equal(report.title, 'kuro.lab.example.com 反代访问异常（HTTP 502）');
+  assert.equal(report.target, 'kuro.lab.example.com');
   assert.equal(report.channel, 'openlucky');
   assert.equal(report.dndDeferred, true);
   assert.equal(report.reason, '命中基础设施异常关注');
@@ -111,14 +111,14 @@ test('Infra alert: collapses 3x identical UTC logs with Asia/Shanghai conversion
   assert.equal(report.rawLogs.length, 1);
   assert.equal(report.rawLogs[0].count, 3);
   assert.equal(report.rawLogs[0].lastAtLocal, '12-06 01:40:16');
-  assert.equal(report.rawLogs[0].text, 'kuro.jackhe.cn 反代访问异常（HTTP 502）');
+  assert.equal(report.rawLogs[0].text, 'kuro.lab.example.com 反代访问异常（HTTP 502）');
   assert.ok(report.headline.includes('12-06 01:40'));
-  assert.ok(report.headline.includes('kuro.jackhe.cn'));
+  assert.ok(report.headline.includes('kuro.lab.example.com'));
   assert.ok(report.headline.includes('3 次'));
   assert.ok(report.headline.includes('夜间免打扰'));
 
   assert.ok(report.facts.length >= 2 && report.facts.length <= 4);
-  assert.ok(report.facts.some((f) => f.label === '影响对象' && f.value === 'kuro.jackhe.cn'));
+  assert.ok(report.facts.some((f) => f.label === '影响对象' && f.value === 'kuro.lab.example.com'));
   assert.ok(report.facts.some((f) => f.label === '发生时间' && f.value === '12-06 01:40'));
   assert.ok(report.facts.some((f) => f.label === '触发频次' && f.value === '共 3 次'));
   assert.ok(report.facts.some((f) => f.label === '监控来源' && f.value === '基础设施 · openlucky'));
@@ -129,7 +129,7 @@ test('Infra alert: collapses 3x identical UTC logs with Asia/Shanghai conversion
   );
 
   const md = formatDotReportMarkdown(report);
-  assert.ok(!md.includes('· kuro.jackhe.cn'), 'Markdown must not repeat · kuro.jackhe.cn');
+  assert.ok(!md.includes('· kuro.lab.example.com'), 'Markdown must not repeat · kuro.lab.example.com');
   assert.ok(!md.includes('2026-12-05T17:40:16.418Z'), 'Markdown must not dump raw UTC ISO timestamps');
   assert.ok(md.includes('12-06 01:40:16'), 'Markdown must show Asia/Shanghai local time');
   assert.ok(md.includes('重复 3 次'), 'Markdown must collapse duplicate log lines with count');
@@ -137,8 +137,8 @@ test('Infra alert: collapses 3x identical UTC logs with Asia/Shanghai conversion
 
 test('Multi-timestamp raw logs preserve earliest and latest Asia/Shanghai time range', () => {
   const raw = [
-    '[2026-12-05T17:40:16.000Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-    '[2026-12-05T17:45:02.000Z] [openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+    '[2026-12-05T17:40:16.000Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+    '[2026-12-05T17:45:02.000Z] [openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
   ].join('\n');
 
   const report = buildDotReportPayload({
@@ -166,13 +166,13 @@ test('dnd_wakeup_flush: groups duplicate items with Beijing times & renders clea
     items: [
       {
         source: 'infra',
-        summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+        summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
         severity: 'high',
         occurredAt: '2026-12-05T17:40:16.000Z',
       },
       {
         source: 'infra',
-        summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+        summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
         severity: 'high',
         occurredAt: '2026-12-05T17:45:00.000Z',
       },
@@ -189,7 +189,7 @@ test('dnd_wakeup_flush: groups duplicate items with Beijing times & renders clea
   assert.equal(report.dndDeferred, true);
   assert.equal(report.occurrenceCount, 3);
   assert.equal(report.items.length, 2, 'Identical infra alerts should be grouped');
-  assert.equal(report.items[0].title, 'kuro.jackhe.cn 反代访问异常（HTTP 502）');
+  assert.equal(report.items[0].title, 'kuro.lab.example.com 反代访问异常（HTTP 502）');
   assert.equal(report.items[0].count, 2);
   assert.equal(report.items[0].timeRangeLocal, '12-06 01:40 ~ 12-06 01:45');
   assert.equal(report.items[1].source, 'gmail');
@@ -201,10 +201,10 @@ test('dnd_wakeup_flush: groups duplicate items with Beijing times & renders clea
 
   const md = formatDotReportMarkdown(report);
   assert.ok(md.includes('早安补送'));
-  assert.ok(md.includes('kuro.jackhe.cn 反代访问异常（HTTP 502）'));
+  assert.ok(md.includes('kuro.lab.example.com 反代访问异常（HTTP 502）'));
   assert.ok(md.includes('触发 2 次'));
   assert.ok(md.includes('billing@cloudflare.com'));
-  assert.ok(!md.includes('· kuro.jackhe.cn'));
+  assert.ok(!md.includes('· kuro.lab.example.com'));
 });
 
 test('schedule_report and daily_briefing: produce structured Dot payloads & clean Markdown', () => {
@@ -243,8 +243,8 @@ test('schedule_report and daily_briefing: produce structured Dot payloads & clea
         title: '家庭服务与安全',
         items: [
           {
-            label: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-            detail: 'openlucky · kuro.jackhe.cn',
+            label: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+            detail: 'openlucky · kuro.lab.example.com',
             severity: 'high',
           },
         ],
@@ -266,11 +266,11 @@ test('schedule_report and daily_briefing: produce structured Dot payloads & clea
   assert.equal(brief.kind, 'daily_briefing');
   assert.equal(brief.occurredAtLocal, '12-06 08:35');
   assert.equal(brief.items.length, 2);
-  assert.equal(brief.items[0].title, 'kuro.jackhe.cn 反代访问异常（HTTP 502）');
+  assert.equal(brief.items[0].title, 'kuro.lab.example.com 反代访问异常（HTTP 502）');
   const briefMd = formatDotReportMarkdown(brief);
   assert.ok(briefMd.includes('早安简报'));
-  assert.ok(briefMd.includes('kuro.jackhe.cn 反代访问异常（HTTP 502）'));
-  assert.ok(!briefMd.includes('· kuro.jackhe.cn'));
+  assert.ok(briefMd.includes('kuro.lab.example.com 反代访问异常（HTTP 502）'));
+  assert.ok(!briefMd.includes('· kuro.lab.example.com'));
 });
 
 test('End-to-end DB: openNotificationSession, proactive events, DND flush, daily briefing, and local schedule attach meta.dotReport', async () => {
@@ -288,7 +288,7 @@ test('End-to-end DB: openNotificationSession, proactive events, DND flush, daily
       insertEvent.run(
         `aevt_dup_${i}`,
         `kuro_502_${i}`,
-        '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+        '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
         '命中基础设施异常（夜间免打扰暂存，次日解除后送达）',
         evTs,
         evTs
@@ -298,8 +298,8 @@ test('End-to-end DB: openNotificationSession, proactive events, DND flush, daily
     const listRes = listAssistantNotifications(db, { includeRead: true, limit: 20 });
     const infraNotif = listRes.items.find((it) => it.source === 'infra');
     assert.ok(infraNotif);
-    assert.equal(infraNotif.title, 'kuro.jackhe.cn 反代访问异常（HTTP 502）');
-    assert.ok(!infraNotif.summary.includes('· kuro.jackhe.cn'));
+    assert.equal(infraNotif.title, 'kuro.lab.example.com 反代访问异常（HTTP 502）');
+    assert.ok(!infraNotif.summary.includes('· kuro.lab.example.com'));
     assert.equal(infraNotif.occurrenceCount, 3);
 
     const opened = openNotificationSession(db, { key: infraNotif.key }, 'admin');
@@ -317,11 +317,11 @@ test('End-to-end DB: openNotificationSession, proactive events, DND flush, daily
     assert.equal(notifMeta.actor, 'admin');
     assert.ok(notifMeta.dotReport);
     assert.equal(notifMeta.dotReport.channel, 'openlucky');
-    assert.equal(notifMeta.dotReport.target, 'kuro.jackhe.cn');
+    assert.equal(notifMeta.dotReport.target, 'kuro.lab.example.com');
     assert.equal(notifMeta.dotReport.dndDeferred, true);
     assert.equal(notifMeta.dotReport.rawLogs.length, 1);
     assert.equal(notifMeta.dotReport.rawLogs[0].count, 3);
-    assert.ok(!notifMsg.content.includes('· kuro.jackhe.cn'));
+    assert.ok(!notifMsg.content.includes('· kuro.lab.example.com'));
     assert.ok(!notifMsg.content.includes('2026-12-05T17:40:16.418Z'));
 
     // 2. Proactive alert (daytime) + DND wakeup flush attach meta.dotReport
@@ -338,17 +338,17 @@ test('End-to-end DB: openNotificationSession, proactive events, DND flush, daily
     const proactiveRes = await enqueueProactiveEvent(db, {
       source: 'infra',
       entityId: 'sec_day_1',
-      title: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-      summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+      title: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+      summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
       dedupeKey: 'sec:day_502',
       meta: { severity: 'danger' },
       nowDate: daytime,
       skipLlm: true,
     });
     assert.ok(proactiveRes.message?.meta?.dotReport);
-    assert.equal(proactiveRes.message.meta.dotReport.title, 'kuro.jackhe.cn 反代访问异常（HTTP 502）');
+    assert.equal(proactiveRes.message.meta.dotReport.title, 'kuro.lab.example.com 反代访问异常（HTTP 502）');
     assert.equal(proactiveRes.message.meta.dotReport.channel, 'openlucky');
-    assert.ok(!proactiveRes.message.content.includes('· kuro.jackhe.cn'));
+    assert.ok(!proactiveRes.message.content.includes('· kuro.lab.example.com'));
 
     const lateNight = new Date('2026-12-06T15:30:00.000Z'); // 23:30 CST
     await enqueueProactiveEvent(db, {

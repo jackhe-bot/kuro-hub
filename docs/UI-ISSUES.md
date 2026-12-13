@@ -30,7 +30,7 @@
 - 用户要求：删除旧飞牛存储，备份通过 SMB 写入飞牛 backup/pve。
 - 已核实目录：/vol2/1000/user-data/backup/pve，历史 dump 等文件保留。
 - 原因：旧 user-data 共享未发布；旧 PVE fnos.pw 凭据连接新共享返回 NT_STATUS_LOGON_FAILURE。
-- 已建立共享：//192.168.31.100/pve-backup，仅 jackhe 可访问，映射上述目录。SMB 配置校验通过，已 reload-config。
+- 已建立共享：//10.0.0.100/pve-backup，仅 admin 可访问，映射上述目录。SMB 配置校验通过，已 reload-config。
 - NAS 配置备份：/etc/samba/smb.custom.conf.before-pve-backup-20261128。
 - 未完成：有效 SMB 凭据、PVE 新存储建立、读写验证、任务迁移、旧存储删除；均不得视为完成。
 - 原 fnos 存储及每周日 01:00 全机备份任务暂时保留；未触发备份或清理历史文件。
@@ -100,7 +100,7 @@
 - 异常次数粒度：近 24 小时、按域名统计已采集事件，所有入口合并。当前数据不足以精确归因至单一监听规则，界面提示该限制。
 - 尚待：移动端完整验收；ISO 真正文件重命名（现有适配器无此能力，宿主机原生 Content API 无直接 rename）；SMB 凭据失效后的迁移验证。
 - 服务操作：用户授权删除 home 监听组的全部 27 条，已验证剩余 0 条，其余 27 条保持一致；独立快照 /opt/docker/homenet-hub/data/before-delete-home-20261128.json。
-- VPS Monitor：.11 服务容器/镜像/部署目录已卸载，.12 客户端停止并禁用；GitLab jackhe/vps-dashboard 已删除并确认无记录。本地仓库和客户端文件删除命令被自动审批拒绝，未绕过执行；两台不可 SSH 访问的旧 VPS 客户端状态未确认。
+- VPS Monitor：.11 服务容器/镜像/部署目录已卸载，.12 客户端停止并禁用；GitLab admin/vps-dashboard 已删除并确认无记录。本地仓库和客户端文件删除命令被自动审批拒绝，未绕过执行；两台不可 SSH 访问的旧 VPS 客户端状态未确认。
 - 发布前源码备份：/opt/docker/homenet-hub/backups/app-before-ui-fixes-20261128.tar.gz。
 
 ### 补充桌面视觉验收
@@ -131,7 +131,7 @@
 
 ISO 部署配置：.11 compose.yaml 备份 compose.yaml.before-iso-rename-20261128；.10辅助程序 /usr/local/sbin/homenet-iso-rename；私钥位于 .11 secrets，未纳入源码。
 
-需要用户处理的其他阻塞：旧监控本地仓库/客户端文件删除被自动审批拒绝（blocked by policy）；未绕过。旧 VPS 的39.100.88.161密钥认证失败，104.223.123.194连接超时，未确认其客户端残留。远程GitLab仓库、.11监控服务已删除，.12客户端已停用。
+需要用户处理的其他阻塞：旧监控本地仓库/客户端文件删除被自动审批拒绝（blocked by policy）；未绕过。旧 VPS 的203.0.113.161密钥认证失败，198.51.100.194连接超时，未确认其客户端残留。远程GitLab仓库、.11监控服务已删除，.12客户端已停用。
 
 ## 14 PVE 保护按钮仅保留盾牌图标 — 已实现，待浏览器复验
 - 按用户最新要求，紧凑表保护/取消保护不显示文字；统一盾牌，已保护采用绿色状态，未保护采用中性状态。
@@ -159,7 +159,7 @@ ISO 部署配置：.11 compose.yaml 备份 compose.yaml.before-iso-rename-202611
 
 ## 2026-11-28 SMB 阻塞解除与迁移验收
 - 用户提供凭据后，SMB账号验证成功；凭据未记录到本文件。
-- 新建 PVE CIFS 存储 fnos-backup：//192.168.31.100/pve-backup，对应飞牛 /vol2/1000/user-data/backup/pve，仅允许backup内容。
+- 新建 PVE CIFS 存储 fnos-backup：//10.0.0.100/pve-backup，对应飞牛 /vol2/1000/user-data/backup/pve，仅允许backup内容。
 - 挂载、创建测试文件、fsync、读取比对、删除测试文件均通过；识别12份历史备份。
 - 原定时任务 backup-7ba9f093-8892 的目标改为fnos-backup；每周日01:00、全机、snapshot、zstd和keep-last=2策略保持。
 - 旧fnos存储配置已移除，旧挂载卸载成功；local/local-lvm未变，全部3个存储active。
@@ -194,14 +194,14 @@ ISO 部署配置：.11 compose.yaml 备份 compose.yaml.before-iso-rename-202611
 ## 2026-11-28 原生登录与VNC实际链路最终验收
 - OpenLucky：通过HomeNet原生代理POST真实账号登录返回200，签发隔离Path会话；携带会话GET auth/me返回200。没有输出、写入测试报告或变更原生密码。
 - PVE：使用现有SSH root管理通道签发仅在内存中使用的测试票据，经HomeNet原生代理access/ticket交换真实登录票据，登录后nodes接口200。此项是原生票据登录验收，不冒充PAM密码表单验证；未修改密码或账号权限。
-- VNC：创建运行中VM100只读画面会话，完整经过公网49.233.74.67:443 + homenet.jackhe.cn TLS SNI + /native/pve/...后端代理；WebSocket升级、RFB挑战认证成功，收到1280×800、4096000字节首帧。未向客户机发送键鼠或电源操作。
+- VNC：创建运行中VM100只读画面会话，完整经过公网203.0.113.67:443 + homenet.lab.example.com TLS SNI + /native/pve/...后端代理；WebSocket升级、RFB挑战认证成功，收到1280×800、4096000字节首帧。未向客户机发送键鼠或电源操作。
 - 验收脚本tests/native-live-acceptance.mjs不含票据，需经标准输入提供临时票据；所有票据仅在进程内存中使用，未保存在报告/源码。
 - UI 19审计：8行桌面均82px、手机均112px，中文动作/对象和详情抽屉正常；21日志中间统计区数量0；20级别菜单选中严重后控件正确显示，恢复全部正常；22分组背景宽度错位已修复，23后再验一致。
 - 当前主需求均已部署；保留历史外部阻塞：旧监控本地仓库及客户端文件删除被审批拒绝；两台不可SSH访问的旧VPS客户端未确认。SMB迁移阻塞已解除。
 
 ## 2026-11-28 全站一致性与误删规则恢复
-- iStore故障原因：本机内网DNS解析到 .11，home监听对应规则已删除，HTTPS入口不再匹配。恢复原始home规则到现有内网自动登录网关127.0.0.1:18090，原公网规则不变。浏览器已实际进入 https://istore.jackhe.cn/cgi-bin/luci/admin/quickstart 的iStoreOS首页。
-- 当前OIDC issuer使用auth.jackhe.cn：恢复其default/home两条原始规则，OIDC discovery返回200、公网登录跳转302；oauth.jackhe.cn旧OpenLucky回调入口保持删除。恢复前配置已备份data/before-restore-auth-istore-20261128.json，恢复动作有审计记录。
+- iStore故障原因：本机内网DNS解析到 .11，home监听对应规则已删除，HTTPS入口不再匹配。恢复原始home规则到现有内网自动登录网关127.0.0.1:18090，原公网规则不变。浏览器已实际进入 https://istore.lab.example.com/cgi-bin/luci/admin/quickstart 的iStoreOS首页。
+- 当前OIDC issuer使用auth.lab.example.com：恢复其default/home两条原始规则，OIDC discovery返回200、公网登录跳转302；oauth.lab.example.com旧OpenLucky回调入口保持删除。恢复前配置已备份data/before-restore-auth-istore-20261128.json，恢复动作有审计记录。
 - 全站select统一为自定义主题控件，原生select保留为表单数据源。已验收每页10切20触发实际分页，表单菜单、键盘上下键/Esc及浅深色显示正常，无持久配置修改。
 - settings和logs操作审计共用统一七列表格，当前20行全部64px；总览审计手机8行全部112px。详情入口保留完整原始记录。
 - 补充分页：PVE虚拟机/备份归档/备份计划、Mesh接入密钥、反代卡片/双端对照视图及证书列表。备份归档实测12条分2页。
@@ -215,7 +215,7 @@ ISO 部署配置：.11 compose.yaml 备份 compose.yaml.before-iso-rename-202611
 - 最终网络检查：istore首页HTTP200，auth OIDC discovery HTTP200。
 
 ## 2026-11-28 服务故障页
-- space.jackhe.cn未被删除：default规则仍启用、目标127.0.0.1:4427；当前首页200，未登录poll接口401。截图502是历史请求故障，不能据此判定规则被删；本次未修改该服务规则。
+- space.lab.example.com未被删除：default规则仍启用、目标127.0.0.1:4427；当前首页200，未登录poll接口401。截图502是历史请求故障，不能据此判定规则被删；本次未修改该服务规则。
 - OpenLucky基于当前生产da8ed3c源码补充error_pages模块，仅更新故障页响应，不升级依赖/前端、不调整路由/WAF配置。镜像openlucky-errorpages:20261128继承原生产镜像，仅替换新构建二进制；runtime.env旧镜像配置备份位于.11 /opt/docker/openlucky/error-pages-20261128/runtime.env.before。
 - 浏览器文档导航的500/502/503/504与网关未匹配域名404显示统一自适应浅深色页面、重试、控制台、请求编号。真实状态码和Retry-After保留；JSON、fetch、升级协议、正常响应及业务401/403/404原样保留。
 - 隔离环境fmt/clippy、27项Rust测试、smoke/groups/protocols/shutdown/deployment/reliability/shell检查通过；正式release二进制的错误页行为验收通过；手机390px无横向溢出，重试产生新请求编号。

@@ -1,0 +1,1191 @@
+/**
+ * 5-Mode Adaptive Quota & Usage Metering Engine for Kuro Hub Model Gateway.
+ *
+ * Modes:
+ *   1. local-metering       — Real SQLite `agent_chat_messages.usage_json` + `model_catalog` pricing + budget thresholds
+ *   2. provider-balance-api — Built-in live fetchers (DeepSeek / OpenRouter / SiliconFlow / Moonshot)
+ *   3. gateway-admin-api    — LiteLLM `/key/info` & New-API `/api/user/self`
+ *   4. custom-http-quota    — User-defined HTTP endpoint + safe JSONPath extraction + Vault secretRef
+ *   5. extension-hook       — Pluggable external/private quota providers via registerQuotaExtensionHook()
+ *
+ * Pure Node.js built-ins only. Never fabricates demo data on remote failures.
+ */
+
+import { getProviderPreset } from './presets.mjs';
+import {
+  buildRequestHeaders,
+  rawGatewayHttpRequest,
+  resolveProtocolEndpoint,
+} from './protocols.mjs';
+
+const QUOTA_CACHE_TTL_MS = 60_000;
+const REMOTE_QUOTA_TIMEOUT_MS = 8_000;
+const DANGEROUS_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const NEWAPI_QUOTA_PER_USD = 500_000;
+
+/** @type {Map<string, { id: string, name: string, category: string, description: string, fetch: Function }>} */
+const quotaExtensionHooks = new Map();
+
+/** @type {Map<string, { at: number, data: any }>} */
+const quotaCache = new Map();
+
+function roundUsd(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.round(v * 10000) / 10000;
+}
+
+function roundPct(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return null;
+  return Math.round(Math.max(0, Math.min(100, v)) * 100) / 100;
+}
+
+function parseJsonSafe(raw, fallback = null) {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function tableExists(sqliteDb, tableName) {
+  if (!sqliteDb) return false;
+  try {
+    const row = sqliteDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .get(tableName);
+    return Boolean(row?.name);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Register a pluggable quota extension hook (e.g. local CLI quota or external subscription monitors).
+ * Returns an unregister function.
+ */
+export function registerQuotaExtensionHook(hook) {
+  if (!hook || typeof hook !== 'object') {
+    throw new Error('Quota extension hook must be an object');
+  }
+  const id = String(hook.id || '').trim();
+  if (!id || !/^[a-zA-Z0-9._:-]{1,64}$/.test(id)) {
+    throw new Error('Quota extension hook requires a valid id');
+  }
+  if (typeof hook.fetch !== 'function') {
+    throw new Error(`Quota extension hook "${id}" requires a fetch function`);
+  }
+  const normalized = {
+    id,
+    name: String(hook.name || id).trim(),
+    category: String(hook.category || 'extension').trim(),
+    description: String(hook.description || '').trim(),
+    fetch: hook.fetch,
+  };
+  quotaExtensionHooks.set(id, normalized);
+  invalidateQuotaCache();
+  return () => {
+    if (quotaExtensionHooks.get(id) === normalized) {
+      quotaExtensionHooks.delete(id);
+      invalidateQuotaCache();
+    }
+  };
+}
+
+export function unregisterQuotaExtensionHook(id) {
+  const deleted = quotaExtensionHooks.delete(String(id || '').trim());
+  if (deleted) invalidateQuotaCache();
+  return deleted;
+}
+
+export function listQuotaExtensionHooks() {
+  return [...quotaExtensionHooks.values()].map((h) => ({
+    id: h.id,
+    name: h.name,
+    category: h.category,
+    description: h.description,
+  }));
+}
+
+export function invalidateQuotaCache() {
+  quotaCache.clear();
+}
+
+/**
+ * Safe, zero-eval JSONPath value extractor supporting dotted paths & numeric array indexes
+ * (e.g. `$.data.total_balance`, `balance_infos[0].total_balance`, `data.credits`).
+ */
+export function extractJsonPath(obj, pathExpr) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const raw = String(pathExpr || '').trim();
+  if (!raw) return undefined;
+
+  const cleaned = raw.replace(/^\$\.?/, '');
+  if (!cleaned) return obj;
+
+  const tokens = [];
+  const re = /([^.[\]]+)|\[(\d+|'[^']*'|"[^"]*")\]/g;
+  let match;
+  while ((match = re.exec(cleaned)) !== null) {
+    let tok = match[1] !== undefined ? match[1] : match[2];
+    if (
+      (tok.startsWith('"') && tok.endsWith('"')) ||
+      (tok.startsWith("'") && tok.endsWith("'"))
+    ) {
+      tok = tok.slice(1, -1);
+    }
+    if (!tok || DANGEROUS_PATH_KEYS.has(tok)) return undefined;
+    tokens.push(tok);
+  }
+
+  let cur = obj;
+  for (const tok of tokens) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    if (Array.isArray(cur)) {
+      const idx = Number.parseInt(tok, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(cur, tok)) return undefined;
+      cur = cur[tok];
+    }
+  }
+  return cur;
+}
+
+function emptyProviderSlice(providerId = '') {
+  return {
+    providerId,
+    requests: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    cachedTokens: 0,
+    estimatedCostUsd: 0,
+    todayRequests: 0,
+    todayTokens: 0,
+    todayCostUsd: 0,
+    monthRequests: 0,
+    monthTokens: 0,
+    monthCostUsd: 0,
+  };
+}
+
+/**
+ * Aggregate real local token metering & cost estimates from `agent_chat_messages.usage_json`
+ * combined with `model_catalog` pricing.
+ */
+export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) {
+  const sqliteDb = db?.db || db;
+  const safeDays = Math.max(1, Math.min(365, Math.round(Number(days) || 30)));
+  const filterProvider = String(providerId || '').trim();
+
+  const emptyResult = {
+    days: safeDays,
+    totals: {
+      requests: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      cachedTokens: 0,
+      estimatedCostUsd: 0,
+    },
+    byProvider: [],
+    byModel: [],
+    byRole: [],
+    byDay: [],
+    providerSliceMap: new Map(),
+  };
+
+  if (!sqliteDb || !tableExists(sqliteDb, 'agent_chat_messages')) {
+    return emptyResult;
+  }
+
+  // Load model_catalog pricing map if available
+  const exactPricing = new Map(); // `${providerId}::${modelId}` -> { inPrice, outPrice }
+  const modelPricing = new Map(); // `${modelId}` -> { inPrice, outPrice, providerId }
+  if (tableExists(sqliteDb, 'model_catalog')) {
+    try {
+      const catRows = sqliteDb
+        .prepare(
+          `SELECT provider_id, model_id, input_price_per_1m, output_price_per_1m
+           FROM model_catalog`
+        )
+        .all();
+      for (const r of catRows) {
+        const entry = {
+          inPrice: Number(r.input_price_per_1m || 0) || 0,
+          outPrice: Number(r.output_price_per_1m || 0) || 0,
+          providerId: String(r.provider_id || ''),
+        };
+        exactPricing.set(`${r.provider_id}::${r.model_id}`, entry);
+        if (!modelPricing.has(r.model_id) || entry.inPrice > 0 || entry.outPrice > 0) {
+          modelPricing.set(String(r.model_id), entry);
+        }
+      }
+    } catch {
+      // ignore catalog lookup failure
+    }
+  }
+
+  // Load role display names if available
+  const roleNames = new Map();
+  if (tableExists(sqliteDb, 'agent_chat_role_prefs')) {
+    try {
+      const roleRows = sqliteDb
+        .prepare('SELECT role_id, name FROM agent_chat_role_prefs')
+        .all();
+      for (const r of roleRows) {
+        if (r.role_id && r.name) roleNames.set(String(r.role_id), String(r.name));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const now = new Date();
+  const cutoffIso = new Date(now.getTime() - safeDays * 86_400_000).toISOString();
+  const todayPrefix = now.toISOString().slice(0, 10);
+  const monthPrefix = now.toISOString().slice(0, 7);
+
+  let rows = [];
+  try {
+    rows = sqliteDb
+      .prepare(
+        `SELECT role_id, sender_name, usage_json, meta_json, created_at
+         FROM agent_chat_messages
+         WHERE created_at >= ?
+           AND usage_json IS NOT NULL
+           AND usage_json != ''
+           AND usage_json != 'null'`
+      )
+      .all(cutoffIso);
+  } catch {
+    return emptyResult;
+  }
+
+  const totals = {
+    requests: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    cachedTokens: 0,
+    estimatedCostUsd: 0,
+  };
+  const providerMap = new Map();
+  const modelMap = new Map();
+  const roleMap = new Map();
+  const dayMap = new Map();
+
+  for (const row of rows) {
+    const usage = parseJsonSafe(row.usage_json, null);
+    if (!usage || typeof usage !== 'object') continue;
+    const meta = parseJsonSafe(row.meta_json, {}) || {};
+
+    const promptTokens = Math.max(
+      0,
+      Number(
+        usage.promptTokens ??
+          usage.prompt_tokens ??
+          usage.inputTokens ??
+          usage.input_tokens ??
+          0
+      ) || 0
+    );
+    const completionTokens = Math.max(
+      0,
+      Number(
+        usage.completionTokens ??
+          usage.completion_tokens ??
+          usage.outputTokens ??
+          usage.output_tokens ??
+          0
+      ) || 0
+    );
+    const totalTokens = Math.max(
+      promptTokens + completionTokens,
+      Number(usage.totalTokens ?? usage.total_tokens ?? 0) || 0
+    );
+    const cachedTokens = Math.max(
+      0,
+      Number(usage.cachedTokens ?? usage.cached_tokens ?? 0) || 0
+    );
+    if (totalTokens === 0 && promptTokens === 0 && completionTokens === 0) continue;
+
+    const modelId = String(usage.model || meta.model || meta.resolvedModel || 'unknown').trim() || 'unknown';
+    let rowProviderId = String(usage.providerId || usage.provider_id || meta.providerId || '').trim();
+    if (!rowProviderId && modelPricing.has(modelId)) {
+      rowProviderId = modelPricing.get(modelId).providerId || '';
+    }
+    if (!rowProviderId) rowProviderId = 'unattributed';
+
+    if (filterProvider && rowProviderId !== filterProvider) {
+      continue;
+    }
+
+    const priceEntry =
+      exactPricing.get(`${rowProviderId}::${modelId}`) ||
+      modelPricing.get(modelId) || { inPrice: 0, outPrice: 0 };
+    const costUsd =
+      (promptTokens / 1_000_000) * priceEntry.inPrice +
+      (completionTokens / 1_000_000) * priceEntry.outPrice;
+
+    const createdStr = String(row.created_at || '');
+    const dayKey = createdStr.slice(0, 10) || todayPrefix;
+    const isToday = dayKey === todayPrefix;
+    const isThisMonth = createdStr.slice(0, 7) === monthPrefix;
+
+    totals.requests += 1;
+    totals.promptTokens += promptTokens;
+    totals.completionTokens += completionTokens;
+    totals.totalTokens += totalTokens;
+    totals.cachedTokens += cachedTokens;
+    totals.estimatedCostUsd += costUsd;
+
+    // Provider bucket
+    let pBucket = providerMap.get(rowProviderId);
+    if (!pBucket) {
+      pBucket = emptyProviderSlice(rowProviderId);
+      providerMap.set(rowProviderId, pBucket);
+    }
+    pBucket.requests += 1;
+    pBucket.promptTokens += promptTokens;
+    pBucket.completionTokens += completionTokens;
+    pBucket.totalTokens += totalTokens;
+    pBucket.cachedTokens += cachedTokens;
+    pBucket.estimatedCostUsd += costUsd;
+    if (isToday) {
+      pBucket.todayRequests += 1;
+      pBucket.todayTokens += totalTokens;
+      pBucket.todayCostUsd += costUsd;
+    }
+    if (isThisMonth) {
+      pBucket.monthRequests += 1;
+      pBucket.monthTokens += totalTokens;
+      pBucket.monthCostUsd += costUsd;
+    }
+
+    // Model bucket
+    const mKey = `${rowProviderId}::${modelId}`;
+    let mBucket = modelMap.get(mKey);
+    if (!mBucket) {
+      mBucket = {
+        providerId: rowProviderId,
+        modelId,
+        requests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        cachedTokens: 0,
+        estimatedCostUsd: 0,
+      };
+      modelMap.set(mKey, mBucket);
+    }
+    mBucket.requests += 1;
+    mBucket.promptTokens += promptTokens;
+    mBucket.completionTokens += completionTokens;
+    mBucket.totalTokens += totalTokens;
+    mBucket.cachedTokens += cachedTokens;
+    mBucket.estimatedCostUsd += costUsd;
+
+    // Role bucket
+    const roleId = String(row.role_id || 'default').trim() || 'default';
+    let rBucket = roleMap.get(roleId);
+    if (!rBucket) {
+      rBucket = {
+        roleId,
+        roleName: roleNames.get(roleId) || String(row.sender_name || roleId).trim() || roleId,
+        requests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        cachedTokens: 0,
+        estimatedCostUsd: 0,
+      };
+      roleMap.set(roleId, rBucket);
+    }
+    rBucket.requests += 1;
+    rBucket.promptTokens += promptTokens;
+    rBucket.completionTokens += completionTokens;
+    rBucket.totalTokens += totalTokens;
+    rBucket.cachedTokens += cachedTokens;
+    rBucket.estimatedCostUsd += costUsd;
+
+    // Day bucket
+    let dBucket = dayMap.get(dayKey);
+    if (!dBucket) {
+      dBucket = {
+        date: dayKey,
+        requests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        cachedTokens: 0,
+        estimatedCostUsd: 0,
+      };
+      dayMap.set(dayKey, dBucket);
+    }
+    dBucket.requests += 1;
+    dBucket.promptTokens += promptTokens;
+    dBucket.completionTokens += completionTokens;
+    dBucket.totalTokens += totalTokens;
+    dBucket.cachedTokens += cachedTokens;
+    dBucket.estimatedCostUsd += costUsd;
+  }
+
+  totals.estimatedCostUsd = roundUsd(totals.estimatedCostUsd);
+
+  const byProvider = [...providerMap.values()]
+    .map((p) => ({
+      ...p,
+      estimatedCostUsd: roundUsd(p.estimatedCostUsd),
+      todayCostUsd: roundUsd(p.todayCostUsd),
+      monthCostUsd: roundUsd(p.monthCostUsd),
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const finalizedSliceMap = new Map(byProvider.map((p) => [p.providerId, p]));
+
+  const byModel = [...modelMap.values()]
+    .map((m) => ({ ...m, estimatedCostUsd: roundUsd(m.estimatedCostUsd) }))
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const byRole = [...roleMap.values()]
+    .map((r) => ({ ...r, estimatedCostUsd: roundUsd(r.estimatedCostUsd) }))
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const byDay = [...dayMap.values()]
+    .map((d) => ({ ...d, estimatedCostUsd: roundUsd(d.estimatedCostUsd) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  return {
+    days: safeDays,
+    totals,
+    byProvider,
+    byModel,
+    byRole,
+    byDay,
+    providerSliceMap: finalizedSliceMap,
+  };
+}
+
+// ============================================================================
+// Per-Provider 5-Mode Quota Fetchers
+// ============================================================================
+
+function computeBudgetStatus(localSlice, quotaConfig = {}) {
+  const warnThreshold = Math.max(1, Math.min(100, Number(quotaConfig.warningThresholdPct) || 80));
+  const monthlyBudget = Number(quotaConfig.monthlyBudgetUsd || 0);
+  const dailyBudget = Number(quotaConfig.dailyBudgetUsd || 0);
+
+  let percentUsed = null;
+  let budgetLimitUsd = null;
+  let budgetUsedUsd = localSlice.estimatedCostUsd;
+  let budgetPeriod = 'window';
+
+  if (Number.isFinite(dailyBudget) && dailyBudget > 0) {
+    const dailyPct = (localSlice.todayCostUsd / dailyBudget) * 100;
+    percentUsed = roundPct(dailyPct);
+    budgetLimitUsd = roundUsd(dailyBudget);
+    budgetUsedUsd = roundUsd(localSlice.todayCostUsd);
+    budgetPeriod = 'daily';
+  }
+  if (Number.isFinite(monthlyBudget) && monthlyBudget > 0) {
+    const monthlyPct = (localSlice.monthCostUsd / monthlyBudget) * 100;
+    if (percentUsed === null || monthlyPct >= percentUsed) {
+      percentUsed = roundPct(monthlyPct);
+      budgetLimitUsd = roundUsd(monthlyBudget);
+      budgetUsedUsd = roundUsd(localSlice.monthCostUsd);
+      budgetPeriod = 'monthly';
+    }
+  }
+
+  let status = 'healthy';
+  if (percentUsed !== null) {
+    if (percentUsed >= 100) status = 'exhausted';
+    else if (percentUsed >= warnThreshold) status = 'warning';
+  }
+
+  return {
+    status,
+    percentUsed,
+    budgetLimitUsd,
+    budgetUsedUsd,
+    budgetRemainingUsd: budgetLimitUsd !== null ? roundUsd(Math.max(0, budgetLimitUsd - budgetUsedUsd)) : null,
+    budgetPeriod,
+    warningThresholdPct: warnThreshold,
+  };
+}
+
+function buildDegradedCard(provider, mode, adapterId, localSlice, errorMsg) {
+  return {
+    providerId: provider.id,
+    providerName: provider.name,
+    presetId: provider.presetId || 'custom',
+    protocol: provider.protocol || 'openai-chat',
+    mode,
+    adapterId: adapterId || '',
+    status: 'degraded',
+    error: String(errorMsg || '无法获取远端额度'),
+    percentUsed: null,
+    remaining: null,
+    used: null,
+    total: null,
+    unit: '',
+    currency: '',
+    resetAt: '',
+    localUsage: localSlice,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlice, timeoutMs) {
+  const key = String(apiKey || '').trim();
+  if (!key) {
+    return buildDegradedCard(provider, 'provider-balance-api', adapterId, localSlice, '未配置 API Key，无法查询余额');
+  }
+  const tlsInsecure = Boolean(provider.tlsInsecure ?? false);
+  const authHeaders = {
+    Authorization: `Bearer ${key}`,
+    Accept: 'application/json',
+  };
+
+  if (adapterId === 'deepseek-balance') {
+    const res = await rawGatewayHttpRequest('GET', 'https://api.deepseek.com/user/balance', {
+      headers: authHeaders,
+      tlsInsecure,
+      timeoutMs,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json) {
+      return buildDegradedCard(
+        provider,
+        'provider-balance-api',
+        adapterId,
+        localSlice,
+        `DeepSeek 余额查询失败 (HTTP ${res.statusCode})`
+      );
+    }
+    const infos = Array.isArray(res.json.balance_infos) ? res.json.balance_infos : [];
+    const primary = infos.find((b) => String(b.currency).toUpperCase() === 'CNY') || infos[0] || {};
+    const totalBal = Number(primary.total_balance ?? 0);
+    const isAvailable = res.json.is_available !== false && totalBal > 0;
+    const currency = String(primary.currency || 'CNY').toUpperCase();
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'deepseek',
+      protocol: provider.protocol,
+      mode: 'provider-balance-api',
+      adapterId,
+      status: !isAvailable ? 'exhausted' : totalBal < 5 ? 'warning' : 'healthy',
+      error: '',
+      percentUsed: null,
+      remaining: roundUsd(totalBal),
+      used: roundUsd(localSlice.estimatedCostUsd),
+      total: null,
+      unit: currency,
+      currency,
+      resetAt: '',
+      details: {
+        isAvailable: Boolean(res.json.is_available),
+        grantedBalance: Number(primary.granted_balance ?? 0),
+        toppedUpBalance: Number(primary.topped_up_balance ?? 0),
+        balanceInfos: infos,
+      },
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  if (adapterId === 'openrouter-credits') {
+    const res = await rawGatewayHttpRequest('GET', 'https://openrouter.ai/api/v1/credits', {
+      headers: authHeaders,
+      tlsInsecure,
+      timeoutMs,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
+      return buildDegradedCard(
+        provider,
+        'provider-balance-api',
+        adapterId,
+        localSlice,
+        `OpenRouter Credits 查询失败 (HTTP ${res.statusCode})`
+      );
+    }
+    const totalCredits = Number(res.json.data.total_credits ?? 0);
+    const totalUsage = Number(res.json.data.total_usage ?? 0);
+    const remaining = Math.max(0, totalCredits - totalUsage);
+    const pct = totalCredits > 0 ? roundPct((totalUsage / totalCredits) * 100) : null;
+    const status =
+      totalCredits > 0 && remaining <= 0
+        ? 'exhausted'
+        : pct !== null && pct >= 85
+          ? 'warning'
+          : 'healthy';
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'openrouter',
+      protocol: provider.protocol,
+      mode: 'provider-balance-api',
+      adapterId,
+      status,
+      error: '',
+      percentUsed: pct,
+      remaining: roundUsd(remaining),
+      used: roundUsd(totalUsage),
+      total: roundUsd(totalCredits),
+      unit: 'USD',
+      currency: 'USD',
+      resetAt: '',
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  if (adapterId === 'siliconflow-info') {
+    const res = await rawGatewayHttpRequest('GET', 'https://api.siliconflow.cn/v1/user/info', {
+      headers: authHeaders,
+      tlsInsecure,
+      timeoutMs,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
+      return buildDegradedCard(
+        provider,
+        'provider-balance-api',
+        adapterId,
+        localSlice,
+        `SiliconFlow 账户余额查询失败 (HTTP ${res.statusCode})`
+      );
+    }
+    const d = res.json.data;
+    const totalBal = Number(d.totalBalance ?? d.balance ?? 0);
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'siliconflow',
+      protocol: provider.protocol,
+      mode: 'provider-balance-api',
+      adapterId,
+      status: totalBal <= 0 ? 'exhausted' : totalBal < 5 ? 'warning' : 'healthy',
+      error: '',
+      percentUsed: null,
+      remaining: roundUsd(totalBal),
+      used: roundUsd(localSlice.estimatedCostUsd),
+      total: null,
+      unit: 'CNY',
+      currency: 'CNY',
+      resetAt: '',
+      details: {
+        balance: Number(d.balance ?? 0),
+        chargeBalance: Number(d.chargeBalance ?? 0),
+        status: d.status || '',
+      },
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  if (adapterId === 'moonshot-balance') {
+    const res = await rawGatewayHttpRequest('GET', 'https://api.moonshot.cn/v1/users/me/balance', {
+      headers: authHeaders,
+      tlsInsecure,
+      timeoutMs,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
+      return buildDegradedCard(
+        provider,
+        'provider-balance-api',
+        adapterId,
+        localSlice,
+        `Moonshot 余额查询失败 (HTTP ${res.statusCode})`
+      );
+    }
+    const d = res.json.data;
+    const avail = Number(d.available_balance ?? 0);
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'moonshot',
+      protocol: provider.protocol,
+      mode: 'provider-balance-api',
+      adapterId,
+      status: avail <= 0 ? 'exhausted' : avail < 5 ? 'warning' : 'healthy',
+      error: '',
+      percentUsed: null,
+      remaining: roundUsd(avail),
+      used: roundUsd(localSlice.estimatedCostUsd),
+      total: null,
+      unit: 'CNY',
+      currency: 'CNY',
+      resetAt: '',
+      details: {
+        voucherBalance: Number(d.voucher_balance ?? 0),
+        cashBalance: Number(d.cash_balance ?? 0),
+      },
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  return buildDegradedCard(
+    provider,
+    'provider-balance-api',
+    adapterId,
+    localSlice,
+    `未知的内置余额适配器: ${adapterId}`
+  );
+}
+
+async function fetchGatewayAdminQuota(adapterId, provider, apiKey, localSlice, timeoutMs) {
+  const key = String(apiKey || '').trim();
+  if (!key) {
+    return buildDegradedCard(provider, 'gateway-admin-api', adapterId, localSlice, '未配置网关 API Key');
+  }
+  const tlsInsecure = Boolean(provider.tlsInsecure ?? false);
+  const effectiveAdapter =
+    adapterId ||
+    (provider.adminExtension === 'newapi-admin' ? 'newapi-self' : 'litellm-key-info');
+
+  if (effectiveAdapter === 'litellm-key-info') {
+    const endpoint = resolveProtocolEndpoint(provider.baseUrl, provider.protocol, 'litellm_key_info');
+    const headers = buildRequestHeaders(
+      { ...provider, adminExtension: 'litellm-admin' },
+      key
+    );
+    const res = await rawGatewayHttpRequest('GET', endpoint, {
+      headers,
+      tlsInsecure,
+      timeoutMs,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json) {
+      return buildDegradedCard(
+        provider,
+        'gateway-admin-api',
+        effectiveAdapter,
+        localSlice,
+        `LiteLLM /key/info 查询失败 (HTTP ${res.statusCode})`
+      );
+    }
+    const info = res.json.info && typeof res.json.info === 'object' ? res.json.info : res.json;
+    const spend = Number(info.spend ?? 0);
+    const maxBudget = info.max_budget !== null && info.max_budget !== undefined ? Number(info.max_budget) : null;
+    const remaining = maxBudget !== null && Number.isFinite(maxBudget) ? Math.max(0, maxBudget - spend) : null;
+    const pct = maxBudget && maxBudget > 0 ? roundPct((spend / maxBudget) * 100) : null;
+    const status =
+      pct !== null && pct >= 100
+        ? 'exhausted'
+        : pct !== null && pct >= 80
+          ? 'warning'
+          : 'healthy';
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'litellm',
+      protocol: provider.protocol,
+      mode: 'gateway-admin-api',
+      adapterId: effectiveAdapter,
+      status,
+      error: '',
+      percentUsed: pct,
+      remaining: remaining !== null ? roundUsd(remaining) : null,
+      used: roundUsd(spend),
+      total: maxBudget !== null ? roundUsd(maxBudget) : null,
+      unit: 'USD',
+      currency: 'USD',
+      resetAt: String(info.budget_reset_at || ''),
+      details: {
+        rpmLimit: info.rpm_limit ?? null,
+        tpmLimit: info.tpm_limit ?? null,
+        keyAlias: info.key_alias || '',
+      },
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  if (effectiveAdapter === 'newapi-self') {
+    const endpoint = resolveProtocolEndpoint(provider.baseUrl, provider.protocol, 'newapi_self');
+    const extra = {};
+    if (provider.quotaConfig?.userId) {
+      extra['New-Api-User'] = String(provider.quotaConfig.userId);
+    }
+    const headers = buildRequestHeaders(provider, key, extra);
+    const res = await rawGatewayHttpRequest('GET', endpoint, {
+      headers,
+      tlsInsecure,
+      timeoutMs,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
+      return buildDegradedCard(
+        provider,
+        'gateway-admin-api',
+        effectiveAdapter,
+        localSlice,
+        `New-API /api/user/self 查询失败 (HTTP ${res.statusCode})`
+      );
+    }
+    const d = res.json.data;
+    const rawQuota = Number(d.quota ?? 0);
+    const rawUsed = Number(d.used_quota ?? 0);
+    const remUsd = rawQuota / NEWAPI_QUOTA_PER_USD;
+    const usedUsd = rawUsed / NEWAPI_QUOTA_PER_USD;
+    const totalUsd = remUsd + usedUsd;
+    const pct = totalUsd > 0 ? roundPct((usedUsd / totalUsd) * 100) : null;
+    const status =
+      rawQuota <= 0
+        ? 'exhausted'
+        : pct !== null && pct >= 85
+          ? 'warning'
+          : 'healthy';
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'newapi',
+      protocol: provider.protocol,
+      mode: 'gateway-admin-api',
+      adapterId: effectiveAdapter,
+      status,
+      error: '',
+      percentUsed: pct,
+      remaining: roundUsd(remUsd),
+      used: roundUsd(usedUsd),
+      total: roundUsd(totalUsd),
+      unit: 'USD',
+      currency: 'USD',
+      resetAt: '',
+      details: {
+        rawQuota,
+        rawUsedQuota: rawUsed,
+        username: d.username || '',
+      },
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  return buildDegradedCard(
+    provider,
+    'gateway-admin-api',
+    effectiveAdapter,
+    localSlice,
+    `未知的网关管理额度适配器: ${effectiveAdapter}`
+  );
+}
+
+async function fetchCustomHttpQuota(provider, apiKey, localSlice, opts, timeoutMs) {
+  const qc = provider.quotaConfig || {};
+  const customUrl = String(qc.customUrl || qc.url || '').trim();
+  if (!customUrl) {
+    return buildDegradedCard(provider, 'custom-http-quota', 'custom', localSlice, '未配置自定义额度查询 URL');
+  }
+
+  let resolvedSecret = '';
+  if (qc.secretRef && typeof opts.resolveSecret === 'function') {
+    resolvedSecret = String((await opts.resolveSecret(qc.secretRef)) || '').trim();
+  } else if (apiKey) {
+    resolvedSecret = String(apiKey).trim();
+  }
+
+  const headers = {
+    Accept: 'application/json',
+    ...(qc.headers && typeof qc.headers === 'object' ? qc.headers : {}),
+  };
+  if (resolvedSecret && !headers.Authorization && !headers.authorization) {
+    const authHeaderName = String(qc.authHeaderName || 'Authorization').trim() || 'Authorization';
+    const authPrefix = qc.authPrefix !== undefined ? String(qc.authPrefix) : 'Bearer ';
+    headers[authHeaderName] = `${authPrefix}${resolvedSecret}`;
+  }
+
+  const res = await rawGatewayHttpRequest(String(qc.method || 'GET').toUpperCase(), customUrl, {
+    headers,
+    tlsInsecure: Boolean(qc.tlsInsecure ?? provider.tlsInsecure ?? false),
+    timeoutMs,
+  });
+
+  if (res.statusCode < 200 || res.statusCode >= 300 || !res.json) {
+    return buildDegradedCard(
+      provider,
+      'custom-http-quota',
+      'custom',
+      localSlice,
+      `自定义额度接口返回 HTTP ${res.statusCode}`
+    );
+  }
+
+  const rawUsed = qc.usedPath ? extractJsonPath(res.json, qc.usedPath) : undefined;
+  const rawTotal = qc.totalPath ? extractJsonPath(res.json, qc.totalPath) : undefined;
+  const rawRemaining = qc.remainingPath ? extractJsonPath(res.json, qc.remainingPath) : undefined;
+  const rawResetAt = qc.resetAtPath ? extractJsonPath(res.json, qc.resetAtPath) : undefined;
+
+  const used = rawUsed !== undefined && Number.isFinite(Number(rawUsed)) ? Number(rawUsed) : null;
+  const total = rawTotal !== undefined && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : null;
+  let remaining =
+    rawRemaining !== undefined && Number.isFinite(Number(rawRemaining)) ? Number(rawRemaining) : null;
+  if (remaining === null && total !== null && used !== null) {
+    remaining = Math.max(0, total - used);
+  }
+
+  let percentUsed = null;
+  if (total !== null && total > 0) {
+    if (used !== null) percentUsed = roundPct((used / total) * 100);
+    else if (remaining !== null) percentUsed = roundPct(((total - remaining) / total) * 100);
+  }
+
+  const warnPct = Math.max(1, Math.min(100, Number(qc.warningThresholdPct) || 80));
+  let status = 'healthy';
+  if ((remaining !== null && remaining <= 0) || (percentUsed !== null && percentUsed >= 100)) {
+    status = 'exhausted';
+  } else if (percentUsed !== null && percentUsed >= warnPct) {
+    status = 'warning';
+  }
+
+  const unit = String(qc.unit || 'USD').trim();
+  return {
+    providerId: provider.id,
+    providerName: provider.name,
+    presetId: provider.presetId || 'custom',
+    protocol: provider.protocol,
+    mode: 'custom-http-quota',
+    adapterId: 'custom-http-quota',
+    status,
+    error: '',
+    percentUsed,
+    remaining: remaining !== null ? roundUsd(remaining) : null,
+    used: used !== null ? roundUsd(used) : null,
+    total: total !== null ? roundUsd(total) : null,
+    unit,
+    currency: unit,
+    resetAt: rawResetAt ? String(rawResetAt) : '',
+    localUsage: localSlice,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fetch quota status for a single provider across the 5 adaptive quota modes.
+ */
+export async function fetchProviderQuota(provider, apiKey = '', localMeteringSlice = null, opts = {}) {
+  const localSlice = localMeteringSlice || emptyProviderSlice(provider?.id || '');
+  const preset = getProviderPreset(provider?.presetId);
+  const qc = provider?.quotaConfig && typeof provider.quotaConfig === 'object' ? provider.quotaConfig : {};
+  const mode = String(qc.mode || preset?.defaultQuotaMode || 'local-metering').trim().toLowerCase();
+  const adapterId = String(qc.adapterId || preset?.defaultQuotaAdapterId || '').trim();
+  const timeoutMs = Number(opts.timeoutMs) || REMOTE_QUOTA_TIMEOUT_MS;
+
+  try {
+    if (mode === 'provider-balance-api') {
+      return await fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlice, timeoutMs);
+    }
+
+    if (mode === 'gateway-admin-api') {
+      return await fetchGatewayAdminQuota(adapterId, provider, apiKey, localSlice, timeoutMs);
+    }
+
+    if (mode === 'custom-http-quota') {
+      return await fetchCustomHttpQuota(provider, apiKey, localSlice, opts, timeoutMs);
+    }
+
+    if (mode === 'extension-hook') {
+      const hookId = String(qc.extensionHookId || adapterId || '').trim();
+      const hook = quotaExtensionHooks.get(hookId);
+      if (!hook) {
+        return buildDegradedCard(
+          provider,
+          'extension-hook',
+          hookId,
+          localSlice,
+          `扩展额度 Hook "${hookId || '(未指定)'}" 未注册`
+        );
+      }
+      const extResult = await hook.fetch({ provider, apiKey, localUsage: localSlice, opts });
+      return {
+        providerId: provider.id,
+        providerName: provider.name,
+        presetId: provider.presetId || 'custom',
+        protocol: provider.protocol,
+        mode: 'extension-hook',
+        adapterId: hook.id,
+        status: extResult?.status || 'healthy',
+        error: extResult?.error || '',
+        percentUsed: extResult?.percentUsed ?? null,
+        remaining: extResult?.remaining ?? null,
+        used: extResult?.used ?? null,
+        total: extResult?.total ?? null,
+        unit: extResult?.unit || '',
+        currency: extResult?.currency || extResult?.unit || '',
+        resetAt: extResult?.resetAt || '',
+        details: extResult?.details || undefined,
+        localUsage: localSlice,
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+
+    // Default Mode 1: local-metering
+    const budget = computeBudgetStatus(localSlice, qc);
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      presetId: provider.presetId || 'custom',
+      protocol: provider.protocol,
+      mode: 'local-metering',
+      adapterId: 'local-metering',
+      status: budget.status,
+      error: '',
+      percentUsed: budget.percentUsed,
+      remaining: budget.budgetRemainingUsd,
+      used: budget.budgetUsedUsd,
+      total: budget.budgetLimitUsd,
+      unit: 'USD',
+      currency: 'USD',
+      resetAt: '',
+      budgetPeriod: budget.budgetPeriod,
+      localUsage: localSlice,
+      fetchedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    return buildDegradedCard(
+      provider,
+      mode,
+      adapterId,
+      localSlice,
+      err?.message || '额度查询异常'
+    );
+  }
+}
+
+/**
+ * Collect live quota & metering dashboard across all providers + registered extension hooks.
+ * Includes a 60s in-memory cache (bypassed via `forceRefresh: true`).
+ */
+export async function collectAllProviderQuotas({
+  db,
+  registry,
+  vault = null,
+  days = 30,
+  forceRefresh = false,
+} = {}) {
+  const safeDays = Math.max(1, Math.min(365, Math.round(Number(days) || 30)));
+  const cacheKey = String(safeDays);
+  const now = Date.now();
+
+  if (!forceRefresh) {
+    const cachedEntry = quotaCache.get(cacheKey);
+    if (cachedEntry && now - cachedEntry.at < QUOTA_CACHE_TTL_MS) {
+      return { ...cachedEntry.data, cached: true };
+    }
+  }
+
+  const metering = aggregateLocalMetering(db, { days: safeDays });
+  const allProviders = registry?.listProviders?.({ includeDisabled: true, includeModels: false }) || [];
+  const enabledProviders = allProviders.filter((p) => p.enabled);
+
+  const resolveSecret = async (ref) => {
+    if (!ref) return '';
+    if (typeof registry?.resolveSecretValue === 'function') {
+      return registry.resolveSecretValue(ref);
+    }
+    if (typeof vault?.resolveSecretRef === 'function') {
+      const res = vault.resolveSecretRef(ref);
+      return typeof res === 'string' ? res : res?.value || '';
+    }
+    if (String(ref).startsWith('vault://') && typeof vault?.revealSecret === 'function') {
+      try {
+        return vault.revealSecret(ref, { actorRole: 'system', note: 'quota lookup' })?.value || '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  };
+
+  const providerCards = await Promise.all(
+    enabledProviders.map(async (provider) => {
+      const apiKey = provider.apiKeyRef ? await resolveSecret(provider.apiKeyRef) : '';
+      const slice = metering.providerSliceMap.get(provider.id) || emptyProviderSlice(provider.id);
+      return fetchProviderQuota(provider, apiKey, slice, { resolveSecret });
+    })
+  );
+
+  // Run all registered extension hooks as standalone cards as well
+  const extensionCards = await Promise.all(
+    [...quotaExtensionHooks.values()].map(async (hook) => {
+      try {
+        const res = await hook.fetch({ db, registry, vault, days: safeDays, metering });
+        return {
+          id: hook.id,
+          name: hook.name,
+          category: hook.category,
+          description: hook.description,
+          status: res?.status || 'healthy',
+          error: res?.error || '',
+          data: res || null,
+          fetchedAt: new Date().toISOString(),
+        };
+      } catch (err) {
+        return {
+          id: hook.id,
+          name: hook.name,
+          category: hook.category,
+          description: hook.description,
+          status: 'degraded',
+          error: err?.message || '扩展额度获取失败',
+          data: null,
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+    })
+  );
+
+  // Build summary
+  let healthyCount = 0;
+  let warningCount = 0;
+  let exhaustedCount = 0;
+  let degradedCount = 0;
+  for (const card of providerCards) {
+    if (card.status === 'exhausted') exhaustedCount += 1;
+    else if (card.status === 'warning') warningCount += 1;
+    else if (card.status === 'degraded') degradedCount += 1;
+    else healthyCount += 1;
+  }
+
+  // Feed exhausted status back to registry if supported
+  if (typeof registry?._syncProviderQuotaStatuses === 'function') {
+    registry._syncProviderQuotaStatuses(providerCards);
+  }
+
+  const payload = {
+    sourceMode: 'live',
+    days: safeDays,
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+    summary: {
+      totalProviders: allProviders.length,
+      enabledProviders: enabledProviders.length,
+      healthyCount,
+      warningCount,
+      exhaustedCount,
+      degradedCount,
+      extensionCount: extensionCards.length,
+      totalRequests: metering.totals.requests,
+      totalPromptTokens: metering.totals.promptTokens,
+      totalCompletionTokens: metering.totals.completionTokens,
+      totalTokens: metering.totals.totalTokens,
+      totalCachedTokens: metering.totals.cachedTokens,
+      totalEstimatedCostUsd: metering.totals.estimatedCostUsd,
+    },
+    providers: providerCards,
+    extensions: extensionCards,
+    breakdown: {
+      byProvider: metering.byProvider,
+      byModel: metering.byModel,
+      byRole: metering.byRole,
+      byDay: metering.byDay,
+    },
+  };
+
+  quotaCache.set(cacheKey, { at: now, data: payload });
+  return payload;
+}

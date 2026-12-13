@@ -13,10 +13,11 @@ import {
   esc,
   fmtRelative,
   openDrawer,
+  renderViewLoadingStageHtml,
   safeUrl,
   toast,
 } from '../components.js';
-import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261205v15';
+import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
 import {
   currentYearMonth,
   downloadAuthedFile,
@@ -1455,7 +1456,13 @@ export async function renderView(hostEl, ctx) {
             <div class="ps-timeline-viewport" id="psTimelineViewport">
               ${
                 loading
-                  ? `<div class="bento-card" style="padding:36px;text-align:center;color:var(--text-muted);font-size:13px;">正在加载随手记时间线…</div>`
+                  ? renderViewLoadingStageHtml({
+                      title: '正在加载随手记',
+                      subtitle: '读取最近记录与时间线…',
+                      layout: 'table',
+                      tone: 'blue',
+                      compact: true,
+                    })
                   : loadError
                     ? `<div class="bento-card">${emptyStateHtml({
                         title: '加载随手记失败',

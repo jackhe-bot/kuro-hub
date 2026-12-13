@@ -3,8 +3,11 @@ export const MAX_UI_BLOCKS = 4;
 const VALID_TONES = new Set(['blue', 'indigo', 'teal', 'ok', 'warn', 'danger', 'neutral']);
 const VALID_CHART_TYPES = new Set(['bar', 'line', 'donut']);
 const VALID_STEP_STATUSES = new Set(['done', 'in_progress', 'todo', 'warn']);
-const VALID_ACTION_KINDS = new Set(['navigate', 'prompt', 'copy', 'client_action']);
+const VALID_ACTION_KINDS = new Set(['navigate', 'prompt', 'fill', 'copy', 'client_action']);
 const VALID_ALIGN = new Set(['left', 'center', 'right']);
+const VALID_CHECKLIST_LAYOUTS = new Set(['compact', 'cards']);
+const CHECKLIST_TYPE_ALIASES = new Set(['checklist', 'multi_select', 'upgrade_review']);
+const CHOICES_TYPE_ALIASES = new Set(['choice', 'choices', 'poll', 'questions', 'decision']);
 const VALID_PVE_GUEST_TYPES = new Set(['qemu', 'lxc']);
 const VALID_PVE_TERMINAL_TYPES = new Set(['node', 'lxc', 'qemu']);
 const VALID_PVE_POWER_ACTIONS = new Set(['start', 'shutdown', 'reboot', 'stop', 'reset']);
@@ -65,23 +68,37 @@ export function listClientActionRegistry() {
   return Object.values(CLIENT_ACTION_REGISTRY);
 }
 
+export const GEN_UI_INTERACTIVE_PROMPT = [
+  '[互动确认 UI 规范]',
+  '当你的回复需要用户确认、完成外部操作后继续（如点击授权/登录/重启/弹窗确认）、在 2~4 个方案中选型或回答 1~3 个快速问题时，必须在精炼中文结论后附加 1 个 ```genui JSON 块供一键点选（禁止只用纯文本提问）：',
+  '1) actions: {"type":"actions","title":"","items":[{"label":"","kind":"prompt|fill","prompt":"","tone":"blue|ok|warn|danger|neutral"}]}（kind:"prompt" 一键发送如“✓ 我已完成，继续执行”/“按你推荐的来”/“暂不继续”；kind:"fill" 预填输入框供编辑）',
+  '2) choices: {"type":"choices","title":"","subtitle":"","submitLabel":"确认提交","allowNote":true,"questions":[{"id":"q1","question":"","multi":false,"options":[{"label":"","value":"","description":"","recommended":true}]}]}（单/多题选项卡，推荐项标 recommended:true）',
+  '3) comparison: {"type":"comparison","title":"","options":[{"name":"","recommended":true,"tag":"","summary":"","pros":[],"cons":[],"prompt":""}]}（点击方案卡片直接选定）',
+  '4) checklist: 分组多选确认清单（批量升级/多项运维确认）',
+  '普通短寒暄（你好/谢谢）或无需确认/选择的纯信息回答不输出 ```genui；字段仅限纯文本或数字，禁止 HTML/脚本。',
+].join('\n');
+
 export const GEN_UI_SYSTEM_PROMPT = [
   '[Generative UI 声明式视图规范]',
-  '当你的回复涉及系统指标/状态、方案对比、趋势/分布图表、结构化明细表格、排障/实施步骤、推荐后续操作或需要直接驱动前端操作时，请无需用户手动要求，自动在精炼中文结论后输出 1~2 个 ```genui 代码块作为主要可视化呈现（JSON 对象或数组，支持以下 7 种组件 type）：',
+  '当你的回复涉及系统指标/状态、方案对比、趋势/分布图表、结构化明细表格、分组多选确认清单、单/多题选择确认、推荐后续操作或需要直接驱动前端操作时，请无需用户手动要求，自动在精炼中文结论后输出 1~2 个 ```genui 代码块作为主要可视化呈现（JSON 对象或数组，支持以下 8 种组件 type）：',
   '1) metrics: {"type":"metrics","title":"","badge":"","tone":"blue|indigo|teal|ok|warn|danger|neutral","items":[{"label":"","value":"","sub":"","delta":"","tone":""}],"action":{"label":"","view":"","prompt":""}}',
   '2) chart: {"type":"chart","chartType":"bar|line|donut","title":"","subtitle":"","unit":"","data":[{"label":"","value":0,"tone":""}]}',
   '3) table: {"type":"table","title":"","columns":[{"key":"","label":"","align":"left|center|right"}],"rows":[{}],"statusCol":""}',
-  '4) comparison: {"type":"comparison","title":"","options":[{"name":"","recommended":true,"tag":"","summary":"","pros":[],"cons":[],"metrics":[{"label":"","value":""}]}]}',
-  '5) steps: {"type":"steps","title":"","items":[{"title":"","detail":"","status":"done|in_progress|todo|warn","owner":""}]}',
-  '6) kv: {"type":"kv","title":"","badge":"","items":[{"label":"","value":"","tone":"","mono":false}]}',
-  '7) actions: {"type":"actions","title":"","items":[{"label":"","kind":"navigate|prompt|copy|client_action","view":"","query":{},"prompt":"","value":"","actionId":"","params":{},"autoRun":false,"confirmText":"","tone":""}]}',
+  '4) comparison: {"type":"comparison","title":"","options":[{"name":"","recommended":true,"tag":"","summary":"","pros":[],"cons":[],"metrics":[{"label":"","value":""}],"prompt":""}]}（用户可直接点击方案卡片选定并发送对应 prompt）',
+  '5) kv: {"type":"kv","title":"","badge":"","items":[{"label":"","value":"","tone":"","mono":false}]}',
+  '6) actions: {"type":"actions","title":"","items":[{"label":"","kind":"navigate|prompt|fill|copy|client_action","view":"","query":{},"prompt":"","value":"","actionId":"","params":{},"autoRun":false,"confirmText":"","tone":""}]}（kind:"prompt" 一键发送确认/继续指令如“✓ 我已完成，继续执行”/“按你推荐的来”/“暂不继续”；kind:"fill" 预填输入框供用户补充编辑）',
+  '7) checklist（分组多选确认清单，支持批量勾选安全项与逐项单独确认风险项，一键交由 Agent 执行；别名 multi_select / upgrade_review）：{"type":"checklist","title":"","subtitle":"","submitLabel":"交由 Agent 升级已选服务","promptPrefix":"请由运维/开发 Agent 协助升级我勾选的以下服务（严格执行安全升级 SOP：1. 升级前先做好完整备份/快照并记录原版本镜像；2. 逐项执行升级，未勾选的服务保持原版本不变；3. 升级后必须执行真实可用性自测，含健康检查与核心功能验证；4. 若自测不通过或服务异常，立即自动回滚到升级前版本并验证恢复可用）：","groups":[{"id":"safe","title":"无明显兼容性风险（可批量勾选）","tone":"ok","layout":"compact","allowSelectAll":true,"items":[{"id":"","label":"","meta":"v1.0 → v1.1","description":"","badge":"兼容","tone":"ok","checked":false,"value":""}]},{"id":"risky","title":"存在潜在兼容性风险（逐项单独确认）","tone":"warn","layout":"cards","allowSelectAll":false,"items":[{"id":"","label":"","meta":"v2.0 → v3.0","description":"","risk":"破坏性变更说明","badge":"有风险","tone":"warn","checked":false,"value":""}]}]}',
+  '8) choices（单题/多题互动选项卡，别名 choice / poll / questions / decision）：{"type":"choices","title":"","subtitle":"","submitLabel":"确认提交","allowNote":true,"notePlaceholder":"补充说明（可选）","questions":[{"id":"q1","question":"","multi":false,"options":[{"label":"","value":"","description":"","recommended":true,"prompt":"","tone":""}]}]}（推荐项标 "recommended":true）',
+  '强约束：只要你的回复需要用户确认、完成外部操作后继续（如点击授权/登录/重启/弹窗确认）、在 2~4 个方案中选型或回答 1~3 个快速问题，必须在精炼中文结论后附加对应的 actions / choices / comparison / checklist 类型的 ```genui 块供一键点选，禁止只用纯文本提问。',
+  '任务分工与实时执行进度由右侧「任务清单」面板由管家统一实时托管，禁止在对话正文输出 type:"steps" 或静态进度清单卡片。',
+  '当需要用户对多项候选进行分组多选确认（例如家庭重要服务周检升级：无明显兼容性风险归组并允许批量全选，存在潜在兼容性风险用 layout:"cards" 逐项独立展示并写明 risk 原因）时，必须输出 type:"checklist"，并在升级场景的 promptPrefix 中明确要求 Agent 严格遵循“升级前完整备份/快照并记录原版本镜像 → 逐项升级 → 升级后真实可用性自测（健康检查 + 核心功能验证）→ 若自测不通过或异常立即自动回滚并验证恢复可用”的 SOP。',
   '[前端直达动作 Client Action Bridge 规范]',
   '你已具备通过 actions 块中的 kind:"client_action" 直接驱动 Kuro Hub 前端界面的能力（仅限白名单 actionId）：',
   '- pve.open_vnc：params={"vmid":101,"node":"pve","type":"qemu|lxc","name":"...","hostId":""}，支持 "autoRun":true。当用户要求“打开某某虚拟机的 VNC / 控制台”且已查到 vmid（及 node/hostId/type）时，必须直接输出 pve.open_vnc 的 client_action（带 "autoRun":true），并简洁说明“已为你打开 … 的 VNC 控制台”；不要再回复“我无法替你操作浏览器或打开 VNC”。',
   '- pve.open_terminal：params={"node":"pve","type":"node|lxc|qemu","vmid":102,"name":"...","hostId":""}，支持 "autoRun":true；用户要求打开容器或节点终端时直接输出并附简洁确认。',
   '- view.navigate_target：params={"view":"pve|logs|...","tab":"","targetId":"","query":{}}（不自动执行，供用户一键直达目标页）。',
   '- pve.guest_power（高危电源操作，前端自动弹二次确认卡，不自动执行）：params={"vmid":101,"action":"start|shutdown|reboot|stop|reset","node":"pve","type":"qemu|lxc","name":"...","hostId":""}，可附 confirmText 说明影响。',
-  '注意：普通短寒暄（如“你好”“在吗”“谢谢”）直接用自然中文回复，不要输出 ```genui 块；所有字段只填纯文本或数字，禁止嵌入 HTML/脚本。',
+  '注意：普通短寒暄（如“你好”“在吗”“谢谢”）或无需确认/选择的纯信息回答直接用自然中文回复，不要输出 ```genui 块；所有字段只填纯文本或数字，禁止嵌入 HTML/脚本。',
 ].join('\n');
 
 function stripHtmlAndControl(raw) {
@@ -452,6 +469,7 @@ function sanitizeComparisonBlock(raw) {
       })
       .filter(Boolean)
       .slice(0, 6);
+    const prompt = cleanStr(opt.prompt, 240);
     options.push({
       name,
       recommended: Boolean(opt.recommended),
@@ -460,6 +478,7 @@ function sanitizeComparisonBlock(raw) {
       pros,
       cons,
       metrics,
+      ...(prompt ? { prompt } : {}),
     });
   }
   if (options.length === 0) return null;
@@ -526,15 +545,25 @@ function sanitizeKvBlock(raw) {
 }
 
 function sanitizeActionsBlock(raw, state = { autoRunUsed: false }) {
-  const rawItems = Array.isArray(raw.items) ? raw.items : [];
+  const rawItems = Array.isArray(raw.items)
+    ? raw.items
+    : Array.isArray(raw.actions)
+      ? raw.actions
+      : Array.isArray(raw.buttons)
+        ? raw.buttons
+        : [];
   const items = [];
   for (const it of rawItems.slice(0, 6)) {
     if (!it || typeof it !== 'object') continue;
     const label = cleanStr(it.label, 48);
     if (!label) continue;
-    const rawKind = String(it.kind || '').trim().toLowerCase();
-    const kind = VALID_ACTION_KINDS.has(rawKind)
-      ? rawKind
+    const rawKindToken = String(it.kind ?? it.type ?? '').trim().toLowerCase();
+    const normalizedKind =
+      rawKindToken === 'fill' || rawKindToken === 'prefill'
+        ? 'fill'
+        : rawKindToken;
+    const kind = VALID_ACTION_KINDS.has(normalizedKind)
+      ? normalizedKind
       : it.actionId
         ? 'client_action'
         : it.view
@@ -545,6 +574,17 @@ function sanitizeActionsBlock(raw, state = { autoRunUsed: false }) {
               ? 'copy'
               : '';
     if (!kind) continue;
+
+    if (kind === 'fill') {
+      const prompt = cleanStr(it.prompt ?? it.value ?? '', 240);
+      items.push({
+        label,
+        kind: 'fill',
+        prompt,
+        tone: cleanTone(it.tone, 'neutral'),
+      });
+      continue;
+    }
 
     if (kind === 'client_action') {
       const actionId = String(it.actionId ?? '').trim();
@@ -604,6 +644,230 @@ function sanitizeActionsBlock(raw, state = { autoRunUsed: false }) {
   };
 }
 
+function sanitizeChecklistItem(it, fallbackId, groupTone) {
+  if (!it || typeof it !== 'object' || Array.isArray(it)) return null;
+  const label = cleanStr(it.label ?? it.name ?? it.title, 80);
+  if (!label) return null;
+  const id = cleanStr(it.id, 64) || fallbackId;
+  const meta = cleanStr(it.meta ?? it.version ?? it.diff, 80);
+  const description = cleanStr(it.description ?? it.desc ?? it.detail ?? it.summary, 240);
+  const risk = cleanStr(it.risk ?? it.riskNote ?? it.warning, 240);
+  const badge = cleanStr(it.badge ?? it.tag, 32);
+  const defaultTone = risk ? 'warn' : groupTone || 'neutral';
+  const tone = cleanTone(it.tone ?? it.status, defaultTone);
+  const checked = Boolean(it.checked ?? it.selected);
+  const value = cleanStr(it.value, 160);
+  return {
+    id,
+    label,
+    ...(meta ? { meta } : {}),
+    ...(description ? { description } : {}),
+    ...(risk ? { risk } : {}),
+    ...(badge ? { badge } : {}),
+    tone,
+    checked,
+    ...(value ? { value } : {}),
+  };
+}
+
+const DEFAULT_UPGRADE_REVIEW_PROMPT_PREFIX =
+  '请由运维/开发 Agent 协助升级我勾选的以下服务（严格执行安全升级 SOP：1. 升级前先做好完整备份/快照并记录原版本镜像；2. 逐项执行升级，未勾选的服务保持原版本不变；3. 升级后必须执行真实可用性自测，含健康检查与核心功能验证；4. 若自测不通过或服务异常，立即自动回滚到升级前版本并验证恢复可用）：';
+
+function sanitizeChecklistBlock(raw, rawType = 'checklist') {
+  let rawGroups = [];
+  if (Array.isArray(raw.groups) && raw.groups.length > 0) {
+    rawGroups = raw.groups;
+  } else if (Array.isArray(raw.items) && raw.items.length > 0) {
+    rawGroups = [
+      {
+        id: 'default',
+        title: raw.groupTitle ?? '',
+        tone: raw.groupTone ?? raw.tone,
+        layout: raw.layout,
+        allowSelectAll: raw.allowSelectAll,
+        items: raw.items,
+      },
+    ];
+  } else {
+    return null;
+  }
+
+  const groups = [];
+  let totalItems = 0;
+  const MAX_TOTAL_ITEMS = 40;
+
+  for (const g of rawGroups.slice(0, 8)) {
+    if (totalItems >= MAX_TOTAL_ITEMS) break;
+    if (!g || typeof g !== 'object' || Array.isArray(g)) continue;
+    const rawItems = Array.isArray(g.items) ? g.items : [];
+    const hasExplicitGroupTone =
+      g.tone !== undefined && g.tone !== null && String(g.tone).trim() !== '';
+    const explicitGroupTone = hasExplicitGroupTone ? cleanTone(g.tone, 'neutral') : '';
+
+    const items = [];
+    for (const it of rawItems.slice(0, 24)) {
+      if (totalItems >= MAX_TOTAL_ITEMS) break;
+      const sanitizedItem = sanitizeChecklistItem(
+        it,
+        `item-${groups.length + 1}-${items.length + 1}`,
+        explicitGroupTone || 'neutral'
+      );
+      if (!sanitizedItem) continue;
+      items.push(sanitizedItem);
+      totalItems += 1;
+    }
+    if (items.length === 0) continue;
+
+    const hasRiskyItem = items.some(
+      (it) => Boolean(it.risk) || it.tone === 'warn' || it.tone === 'danger'
+    );
+    const tone = explicitGroupTone || (hasRiskyItem ? 'warn' : 'neutral');
+    const isRiskyGroup = tone === 'warn' || tone === 'danger' || hasRiskyItem;
+    const rawLayout = String(g.layout || '').trim().toLowerCase();
+    const layout = VALID_CHECKLIST_LAYOUTS.has(rawLayout)
+      ? rawLayout
+      : isRiskyGroup
+        ? 'cards'
+        : 'compact';
+    const allowSelectAll =
+      g.allowSelectAll !== undefined && g.allowSelectAll !== null
+        ? Boolean(g.allowSelectAll)
+        : !(tone === 'warn' || tone === 'danger' || layout === 'cards');
+
+    const id = cleanStr(g.id, 64) || `group-${groups.length + 1}`;
+    const title = cleanStr(g.title ?? g.label ?? g.name, 100);
+    groups.push({
+      id,
+      ...(title ? { title } : {}),
+      tone,
+      layout,
+      allowSelectAll,
+      items,
+    });
+  }
+
+  if (groups.length === 0) return null;
+
+  const title = cleanStr(raw.title ?? raw.heading, 100);
+  const subtitle = cleanStr(raw.subtitle ?? raw.description ?? raw.desc, 200);
+  const badge = cleanStr(raw.badge ?? raw.tag, 40);
+  const submitLabel = cleanStr(raw.submitLabel ?? raw.actionLabel, 60);
+  const cleanedPromptPrefix = cleanStr(raw.promptPrefix, 600);
+  const promptPrefix =
+    cleanedPromptPrefix ||
+    (rawType === 'upgrade_review' ? DEFAULT_UPGRADE_REVIEW_PROMPT_PREFIX : '');
+
+  return {
+    type: 'checklist',
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(badge ? { badge } : {}),
+    tone: cleanTone(raw.tone, 'blue'),
+    ...(submitLabel ? { submitLabel } : {}),
+    ...(promptPrefix ? { promptPrefix } : {}),
+    groups,
+  };
+}
+
+function sanitizeChoicesBlock(raw) {
+  const blockTitle = cleanStr(raw.title ?? raw.heading, 100);
+  let rawQuestions = [];
+  if (Array.isArray(raw.questions) && raw.questions.length > 0) {
+    rawQuestions = raw.questions;
+  } else if (Array.isArray(raw.options) && raw.options.length > 0) {
+    rawQuestions = [
+      {
+        id: raw.id ?? 'q1',
+        question: raw.question ?? raw.prompt ?? raw.title ?? '',
+        multi: raw.multi ?? raw.multiple ?? false,
+        options: raw.options,
+      },
+    ];
+  } else if (Array.isArray(raw.items) && raw.items.length > 0) {
+    rawQuestions = [
+      {
+        id: raw.id ?? 'q1',
+        question: raw.question ?? raw.prompt ?? raw.title ?? '',
+        multi: raw.multi ?? raw.multiple ?? false,
+        options: raw.items,
+      },
+    ];
+  } else {
+    return null;
+  }
+
+  const questions = [];
+  for (const q of rawQuestions.slice(0, 6)) {
+    if (!q || typeof q !== 'object' || Array.isArray(q)) continue;
+    const rawOpts = Array.isArray(q.options)
+      ? q.options
+      : Array.isArray(q.items)
+        ? q.items
+        : [];
+    const options = [];
+    for (const opt of rawOpts.slice(0, 8)) {
+      if (typeof opt === 'string') {
+        const label = cleanStr(opt, 80);
+        if (!label) continue;
+        options.push({
+          label,
+          value: label,
+          recommended: false,
+          tone: 'neutral',
+        });
+        continue;
+      }
+      if (!opt || typeof opt !== 'object' || Array.isArray(opt)) continue;
+      const label = cleanStr(opt.label ?? opt.name ?? opt.title ?? opt.value, 80);
+      if (!label) continue;
+      const value = cleanStr(opt.value ?? opt.id ?? label, 120) || label;
+      const description = cleanStr(opt.description ?? opt.desc ?? opt.sub ?? opt.detail, 200);
+      const recommended = Boolean(opt.recommended ?? opt.default);
+      const prompt = cleanStr(opt.prompt, 240);
+      const tone = cleanTone(opt.tone, recommended ? 'blue' : 'neutral');
+      options.push({
+        label,
+        value,
+        ...(description ? { description } : {}),
+        recommended,
+        ...(prompt ? { prompt } : {}),
+        tone,
+      });
+    }
+    if (options.length === 0) continue;
+
+    const id = cleanStr(q.id, 64) || `q${questions.length + 1}`;
+    const question = cleanStr(q.question ?? q.title ?? q.label, 160);
+    const multi = Boolean(q.multi ?? q.multiple);
+    questions.push({
+      id,
+      ...(question ? { question } : {}),
+      multi,
+      options,
+    });
+  }
+
+  if (questions.length === 0) return null;
+
+  const subtitle = cleanStr(raw.subtitle ?? raw.description ?? raw.desc, 200);
+  const submitLabel = cleanStr(raw.submitLabel ?? raw.actionLabel, 60) || '确认提交';
+  const allowNote =
+    raw.allowNote !== undefined && raw.allowNote !== null ? Boolean(raw.allowNote) : true;
+  const notePlaceholder = cleanStr(raw.notePlaceholder, 100) || '补充说明（可选）';
+  const promptPrefix = cleanStr(raw.promptPrefix, 240);
+
+  return {
+    type: 'choices',
+    ...(blockTitle ? { title: blockTitle } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    submitLabel,
+    allowNote,
+    notePlaceholder,
+    ...(promptPrefix ? { promptPrefix } : {}),
+    questions,
+  };
+}
+
 export function hasDeliveredClientAction(blocks) {
   const list = Array.isArray(blocks) ? blocks : blocks && typeof blocks === 'object' ? [blocks] : [];
   for (const block of list) {
@@ -640,6 +904,8 @@ export function sanitizeGenUiBlocks(blocks) {
     else if (type === 'steps') sanitized = sanitizeStepsBlock(raw);
     else if (type === 'kv') sanitized = sanitizeKvBlock(raw);
     else if (type === 'actions') sanitized = sanitizeActionsBlock(raw, state);
+    else if (CHECKLIST_TYPE_ALIASES.has(type)) sanitized = sanitizeChecklistBlock(raw, type);
+    else if (CHOICES_TYPE_ALIASES.has(type)) sanitized = sanitizeChoicesBlock(raw);
     if (sanitized) out.push(sanitized);
   }
   return out;

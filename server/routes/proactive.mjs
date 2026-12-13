@@ -90,6 +90,57 @@ export async function handleProactiveRoutes(ctx) {
   const actor = user.username || 'admin';
   const gmailCaller = proactiveOptions?.gmailCaller || null;
   const llmCaller = proactiveOptions?.llmCaller || null;
+  const autonomousExecutor = proactiveOptions?.autonomousExecutor || null;
+
+  const SCANNABLE_CONCERN_SOURCES = new Set(['notes', 'ledger', 'infra', 'gmail', 'open_loops']);
+  const runSingleConcernScan = async (rawConcernId, body = {}) => {
+    const concernId = String(rawConcernId || '').trim();
+    const concern = concernId ? listConcerns(db).find((c) => c.id === concernId) : null;
+    if (!concern) {
+      sendError(res, 404, '巡检任务或动态行为规则不存在');
+      return true;
+    }
+    const explicitSources =
+      Array.isArray(body?.sources) && body.sources.length > 0 ? body.sources : null;
+    const concernSources = Array.isArray(concern.sources)
+      ? concern.sources
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter((s) => SCANNABLE_CONCERN_SOURCES.has(s))
+      : [];
+    const effectiveSources = explicitSources || (concernSources.length > 0 ? concernSources : null);
+
+    const scanResult = await runProactiveScan(db, {
+      sources: effectiveSources,
+      manual: true,
+      trigger: 'manual_single',
+      gmailCaller,
+      llmCaller,
+      autonomousExecutor,
+      dueConcernIds: [concern.id],
+    });
+
+    const checkedAt = new Date().toISOString();
+    db.db
+      .prepare('UPDATE assistant_concerns SET last_checked_at = ? WHERE id = ?')
+      .run(checkedAt, concern.id);
+
+    db.addAudit?.({
+      actor,
+      module: 'proactive_assistant',
+      action: 'manual_single_concern_run',
+      target: concern.id,
+      detail: `title=${concern.title}, scanned=${scanResult.scanned}, digest=${scanResult.digestCount}, notified=${scanResult.notifiedCount}, failed=${(scanResult.failedSources || []).join(',') || 'none'}`,
+    });
+
+    sendJson(res, 200, {
+      ...scanResult,
+      ok: true,
+      concernId: concern.id,
+      title: concern.title,
+      lastCheckedAt: checkedAt,
+    });
+    return true;
+  };
 
   try {
     // 1. GET /api/assistant/brain/overview
@@ -146,13 +197,30 @@ export async function handleProactiveRoutes(ctx) {
     }
 
     // 2. Concerns CRUD
-    if (method === 'GET' && pathname === '/api/assistant/concerns') {
-      const concerns = listConcerns(db);
+    if (
+      method === 'GET' &&
+      (pathname === '/api/assistant/concerns' || pathname === '/api/assistant/proactive/concerns')
+    ) {
+      const ruleType = String(
+        url?.searchParams?.get('ruleType') || url?.searchParams?.get('rule_type') || ''
+      )
+        .trim()
+        .toLowerCase();
+      const enabledOnlyRaw = String(url?.searchParams?.get('enabledOnly') || '').trim().toLowerCase();
+      const enabledOnly =
+        enabledOnlyRaw === '1' || enabledOnlyRaw === 'true' || enabledOnlyRaw === 'yes';
+      const concerns = listConcerns(db, {
+        ...(enabledOnly ? { enabledOnly: true } : {}),
+        ...(ruleType ? { ruleType } : {}),
+      });
       sendJson(res, 200, { ok: true, concerns, templates: CONCERN_TEMPLATES });
       return true;
     }
 
-    if (method === 'POST' && pathname === '/api/assistant/concerns') {
+    if (
+      method === 'POST' &&
+      (pathname === '/api/assistant/concerns' || pathname === '/api/assistant/proactive/concerns')
+    ) {
       const body = await readJsonBody(req);
       const concern = createConcern(db, body);
       db.addAudit?.({
@@ -166,10 +234,10 @@ export async function handleProactiveRoutes(ctx) {
       return true;
     }
 
-    const concernMatch = pathname.match(/^\/api\/assistant\/concerns\/([^/]+)$/);
+    const concernMatch = pathname.match(/^\/api\/assistant\/(?:proactive\/)?concerns\/([^/]+)$/);
     if (concernMatch) {
       const id = safeDecodeURIComponent(concernMatch[1]);
-      if (method === 'PATCH') {
+      if (method === 'PATCH' || method === 'PUT') {
         const body = await readJsonBody(req);
         const concern = updateConcern(db, id, body);
         db.addAudit?.({
@@ -272,18 +340,25 @@ export async function handleProactiveRoutes(ctx) {
     if (profileConsolidateMatch && method === 'POST') {
       const roleId = safeDecodeURIComponent(profileConsolidateMatch[1]);
       const body = await readJsonBody(req);
+      const dryRun = Boolean(body.dryRun || body.preview);
+      const approvedSummaryMd =
+        typeof body.approvedSummaryMd === 'string' ? body.approvedSummaryMd : null;
       const result = await consolidateRoleMemorySummary(db, {
         roleId,
         force: Boolean(body.force),
         llmCaller,
+        dryRun,
+        approvedSummaryMd,
       });
-      db.addAudit?.({
-        actor,
-        module: 'proactive_assistant',
-        action: 'consolidate_memory_profile',
-        target: result.profile?.roleId || roleId,
-        detail: `skipped=${Boolean(result.skipped)}, count=${result.profile?.sourceMemoryCount ?? 0}, model=${result.modelUsed || 'none'}`,
-      });
+      if (!dryRun) {
+        db.addAudit?.({
+          actor,
+          module: 'proactive_assistant',
+          action: 'consolidate_memory_profile',
+          target: result.profile?.roleId || roleId,
+          detail: `skipped=${Boolean(result.skipped)}, applied=${Boolean(result.applied)}, count=${result.profile?.sourceMemoryCount ?? 0}, model=${result.modelUsed || 'none'}`,
+        });
+      }
       sendJson(res, 200, { ok: true, ...result });
       return true;
     }
@@ -521,13 +596,25 @@ export async function handleProactiveRoutes(ctx) {
       return true;
     }
 
+    const runConcernMatch = pathname.match(/^\/api\/assistant\/(?:proactive\/)?concerns\/([^/]+)\/run$/);
+    if (method === 'POST' && runConcernMatch) {
+      const concernId = safeDecodeURIComponent(runConcernMatch[1]);
+      const body = await readJsonBody(req);
+      return await runSingleConcernScan(concernId, body);
+    }
+
     if (method === 'POST' && pathname === '/api/assistant/proactive/scan') {
       const body = await readJsonBody(req);
+      const requestedConcernId = String(body?.concernId || '').trim();
+      if (requestedConcernId) {
+        return await runSingleConcernScan(requestedConcernId, body);
+      }
       const result = await runProactiveScan(db, {
         sources: Array.isArray(body.sources) ? body.sources : null,
         manual: true,
         gmailCaller,
         llmCaller,
+        autonomousExecutor,
       });
       db.addAudit?.({
         actor,

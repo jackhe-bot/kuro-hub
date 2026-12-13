@@ -1,0 +1,2646 @@
+/**
+ * Kuro Hub Microkernel — Core Plugin Host
+ *
+ * Manages the full plugin lifecycle across:
+ *   1. Built-in plugins: `<rootDir>/plugins/<id>/manifest.mjs`
+ *   2. External mounted extensions: `<extensionsDir>/<id>/manifest.{mjs,json}`
+ *   3. User-created Web custom plugins stored in SQLite `custom_plugins`
+ *
+ * Coordinates CapabilityBus, MigrationLedger, McpHub, UI navigation overrides,
+ * Home dashboard layout, declarative widget data fetching, HTTP service proxying,
+ * and Agent-interactive proactive sources & webhooks.
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { assertSafeOutboundTargetUrl } from '../../server/adapters/dsh.mjs';
+import { redactSecrets } from '../../server/lib/secret-redaction.mjs';
+import { createCapabilityBus } from './capability-bus.mjs';
+import { createMigrationLedger } from './migration-ledger.mjs';
+import { createPluginDbManager } from './plugin-db-manager.mjs';
+import {
+  DEFAULT_EXTERNAL_TIMEOUT_MS,
+  DEFAULT_MAX_OUTPUT_CHARS,
+  MCP_MODES,
+  createMcpHub,
+  extractJsonPath,
+} from './mcp-hub.mjs';
+
+export const VALID_PROTOCOLS = Object.freeze([
+  'native-fullstack',
+  'http-service',
+  'iframe-embed',
+  'mcp-only',
+  'declarative-card',
+]);
+const PROTOCOL_SET = new Set(VALID_PROTOCOLS);
+
+export const VALID_NAV_ZONES = Object.freeze([
+  'panel-top',
+  'panel-group',
+  'panel-bottom',
+  'chat-sidebar',
+  'settings-tab',
+  'hidden',
+]);
+const NAV_ZONE_SET = new Set(VALID_NAV_ZONES);
+
+export const VALID_ICON_TYPES = Object.freeze(['builtin', 'iconhub', 'url', 'emoji']);
+const ICON_TYPE_SET = new Set(VALID_ICON_TYPES);
+
+export const VALID_WIDGET_SLOTS = Object.freeze([
+  'hero-kpi',
+  'main-left',
+  'main-right',
+  'full-bottom',
+]);
+const WIDGET_SLOT_SET = new Set(VALID_WIDGET_SLOTS);
+
+export const VALID_WIDGET_RENDER_MODES = Object.freeze([
+  'template-card',
+  'native-widget',
+  'iframe-widget',
+]);
+const WIDGET_RENDER_MODE_SET = new Set(VALID_WIDGET_RENDER_MODES);
+
+export const VALID_WIDGET_TEMPLATES = Object.freeze([
+  'stat-kpi',
+  'status-list',
+  'quick-links',
+  'sparkline-chart',
+  'action-panel',
+]);
+const WIDGET_TEMPLATE_SET = new Set(VALID_WIDGET_TEMPLATES);
+
+const SAFE_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const RESERVED_PLUGIN_IDS = new Set(['core', 'custom', 'bootstrap', 'all', '__proto__', 'constructor', 'prototype']);
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'host',
+  'content-length',
+]);
+
+const initializedHostDbs = new WeakSet();
+
+function resolveSqlite(db) {
+  const sqlite = db?.db ?? db;
+  if (!sqlite || typeof sqlite.exec !== 'function' || typeof sqlite.prepare !== 'function') {
+    throw new Error('createPluginHost requires a valid SQLite DatabaseSync or HubDatabase instance');
+  }
+  return sqlite;
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function makeHttpError(statusCode, message, code = '', extra = undefined) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  if (extra && typeof extra === 'object') err.extra = extra;
+  return err;
+}
+
+function safeJsonParse(raw, fallback) {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw, (key, value) => (DANGEROUS_KEYS.has(key) ? undefined : value));
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizePluginId(raw) {
+  const id = String(raw ?? '').trim().toLowerCase();
+  if (!id || RESERVED_PLUGIN_IDS.has(id) || !SAFE_PLUGIN_ID_RE.test(id)) {
+    return '';
+  }
+  return id;
+}
+
+function toStoragePluginId(pluginId) {
+  const clean = String(pluginId ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^[_-]+/, '');
+  return clean.slice(0, 64) || 'plugin';
+}
+
+function normalizeStringArray(raw, { lower = false, max = 64 } = {}) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    let val = String(item ?? '').trim();
+    if (lower) val = val.toLowerCase();
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function normalizeIcon(raw, fallbackTone = 'teal') {
+  if (!raw) {
+    return { type: 'builtin', value: 'puzzle', tone: fallbackTone };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) {
+      return { type: 'url', value: trimmed, tone: fallbackTone };
+    }
+    return { type: 'builtin', value: trimmed || 'puzzle', tone: fallbackTone };
+  }
+  const type = ICON_TYPE_SET.has(String(raw.type || '').trim().toLowerCase())
+    ? String(raw.type).trim().toLowerCase()
+    : 'builtin';
+  return {
+    type,
+    value: String(raw.value ?? 'puzzle').trim().slice(0, 512),
+    tone: String(raw.tone || fallbackTone || 'teal').trim().slice(0, 32),
+  };
+}
+
+function normalizeNav(rawNav, { pluginId, name, shortName, tone }) {
+  if (!rawNav || typeof rawNav !== 'object') {
+    return {
+      zone: 'hidden',
+      group: null,
+      order: 100,
+      items: [],
+    };
+  }
+
+  const zoneRaw = String(rawNav.zone || 'panel-group').trim().toLowerCase();
+  const zone = NAV_ZONE_SET.has(zoneRaw) ? zoneRaw : 'panel-group';
+
+  let group = null;
+  if (typeof rawNav.group === 'string' && rawNav.group.trim()) {
+    const gid = rawNav.group.trim().toLowerCase();
+    group = { id: gid, label: rawNav.groupLabel || rawNav.group.trim(), order: 50 };
+  } else if (rawNav.group && typeof rawNav.group === 'object') {
+    const gid = String(rawNav.group.id || 'default').trim().toLowerCase();
+    group = {
+      id: gid || 'default',
+      label: String(rawNav.group.label || gid || '通用').trim(),
+      order: Number.isFinite(Number(rawNav.group.order)) ? Number(rawNav.group.order) : 50,
+    };
+  }
+
+  const baseOrder = Number.isFinite(Number(rawNav.order)) ? Number(rawNav.order) : 100;
+  const rawItems = Array.isArray(rawNav.items) ? rawNav.items : [];
+  const items = rawItems
+    .filter((item) => item && typeof item === 'object')
+    .map((item, idx) => {
+      const view = String(item.view || item.viewId || item.id || pluginId).trim();
+      const itemId = String(item.id || view || `${pluginId}-${idx}`).trim();
+      const itemLabel = String(item.label || item.name || name || pluginId).trim();
+      return {
+        id: itemId,
+        view,
+        label: itemLabel,
+        shortLabel: String(item.shortLabel || item.shortName || shortName || itemLabel).trim(),
+        aliases: normalizeStringArray(item.aliases, { lower: true }),
+        order: Number.isFinite(Number(item.order)) ? Number(item.order) : baseOrder + idx,
+        icon: normalizeIcon(item.icon, tone),
+        badge: item.badge && typeof item.badge === 'object' ? { ...item.badge } : item.badge ? String(item.badge) : null,
+        render: item.render && typeof item.render === 'object' ? { ...item.render } : item.render ? String(item.render) : null,
+      };
+    });
+
+  return {
+    zone,
+    group,
+    order: baseOrder,
+    items,
+  };
+}
+
+function normalizeHomeWidgets(rawWidgets, { pluginId, name }) {
+  if (!Array.isArray(rawWidgets)) return [];
+  const out = [];
+  const seen = new Set();
+
+  for (let i = 0; i < rawWidgets.length; i += 1) {
+    const w = rawWidgets[i];
+    if (!w || typeof w !== 'object') continue;
+    const id = String(w.id || `${pluginId}-widget-${i + 1}`).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const slotRaw = String(w.slot || 'main-left').trim().toLowerCase();
+    const slot = WIDGET_SLOT_SET.has(slotRaw) ? slotRaw : 'main-left';
+
+    const renderModeRaw = String(w.renderMode || 'template-card').trim().toLowerCase();
+    const renderMode = WIDGET_RENDER_MODE_SET.has(renderModeRaw) ? renderModeRaw : 'template-card';
+
+    const templateRaw = String(w.template || 'status-list').trim().toLowerCase();
+    const template = WIDGET_TEMPLATE_SET.has(templateRaw) ? templateRaw : 'status-list';
+
+    const size = String(w.size || 'md').trim().toLowerCase();
+    const allowedSizes = normalizeStringArray(w.allowedSizes, { lower: true });
+
+    const refresh =
+      w.refresh && typeof w.refresh === 'object'
+        ? {
+            intervalSec: Number.isFinite(Number(w.refresh.intervalSec)) ? Math.max(0, Number(w.refresh.intervalSec)) : 0,
+            manual: w.refresh.manual !== false,
+          }
+        : {
+            intervalSec: Number.isFinite(Number(w.refresh)) ? Math.max(0, Number(w.refresh)) : 0,
+            manual: true,
+          };
+
+    out.push({
+      id,
+      pluginId,
+      title: String(w.title || name || id).trim(),
+      description: String(w.description || '').trim(),
+      slot,
+      size,
+      allowedSizes: allowedSizes.length > 0 ? allowedSizes : [size],
+      renderMode,
+      template,
+      refresh,
+      order: Number.isFinite(Number(w.order)) ? Number(w.order) : (i + 1) * 10,
+      iframeUrl: String(w.iframeUrl || '').trim(),
+      dataEndpoint: String(w.dataEndpoint || '').trim(),
+      entry: String(w.entry || '').trim(),
+      styles: normalizeStringArray(w.styles),
+      clickTargetView: String(w.clickTargetView || '').trim(),
+      dataSource: w.dataSource && typeof w.dataSource === 'object' ? { ...w.dataSource } : null,
+      userPropsSchema: w.userPropsSchema && typeof w.userPropsSchema === 'object' ? w.userPropsSchema : null,
+      defaultProps: w.defaultProps && typeof w.defaultProps === 'object' ? { ...w.defaultProps } : {},
+      fetchData: typeof w.fetchData === 'function' ? w.fetchData : null,
+    });
+  }
+  return out;
+}
+
+function normalizeMcpSpec(rawMcp, { pluginId, httpSpec }) {
+  if (!rawMcp || typeof rawMcp !== 'object') {
+    return {
+      enabled: false,
+      mode: 'none',
+      namespace: pluginId.replace(/[^a-z0-9_]+/g, '_'),
+      systemHint: '',
+      legacyToolPrefixes: [],
+      connection: {},
+      policy: { scopeKey: `plugin:${pluginId}`, defaultRoles: ['chief'], defaultApprovalMode: 'auto' },
+      tools: [],
+      resources: [],
+      prompts: [],
+      actions: [],
+    };
+  }
+
+  const rawMode = String(rawMcp.mode || '').trim().toLowerCase();
+  let mode = rawMode === 'native' ? 'native' : MCP_MODES.includes(rawMode) ? rawMode : 'none';
+  if (mode === 'none') {
+    if (Array.isArray(rawMcp.actions) && rawMcp.actions.length > 0) {
+      mode = 'http-action-bridge';
+    } else if (rawMcp.connection?.url) {
+      mode = 'external-endpoint';
+    } else if (Array.isArray(rawMcp.tools) && rawMcp.tools.length > 0) {
+      mode = 'in-process';
+    }
+  }
+
+  const namespace = String(rawMcp.namespace || pluginId)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'plugin';
+
+  const rawPolicy = rawMcp.policy && typeof rawMcp.policy === 'object' ? rawMcp.policy : {};
+  const defaultRoles = normalizeStringArray(rawPolicy.defaultRoles ?? rawMcp.defaultRoles ?? ['chief'], { lower: true });
+
+  const connection = {
+    ...(httpSpec && typeof httpSpec === 'object' ? httpSpec : {}),
+    ...(rawMcp.connection && typeof rawMcp.connection === 'object' ? rawMcp.connection : {}),
+    ...(rawMcp.baseUrl ? { baseUrl: String(rawMcp.baseUrl).trim() } : {}),
+    ...(rawMcp.secretRef ? { secretRef: String(rawMcp.secretRef).trim() } : {}),
+  };
+
+  return {
+    enabled: rawMcp.enabled !== false && rawMcp.enabledByDefault !== false && mode !== 'none',
+    mode,
+    namespace,
+    systemHint: String(rawMcp.systemHint || '').trim().slice(0, 600),
+    legacyToolPrefixes: normalizeStringArray(rawMcp.legacyToolPrefixes, { lower: true }),
+    maxOutputChars: Number.isFinite(Number(rawMcp.maxOutputChars))
+      ? Number(rawMcp.maxOutputChars)
+      : DEFAULT_MAX_OUTPUT_CHARS,
+    connection,
+    policy: {
+      scopeKey: `plugin:${pluginId}`,
+      defaultRoles: defaultRoles.length > 0 ? defaultRoles : ['chief'],
+      defaultApprovalMode: String(rawPolicy.defaultApprovalMode || rawMcp.defaultApprovalMode || 'auto').trim().toLowerCase(),
+      legacyScopes: normalizeStringArray(rawPolicy.legacyScopes, { lower: true }),
+    },
+    tools: Array.isArray(rawMcp.tools) ? rawMcp.tools : [],
+    resources: Array.isArray(rawMcp.resources) ? rawMcp.resources : [],
+    prompts: Array.isArray(rawMcp.prompts) ? rawMcp.prompts : [],
+    actions: Array.isArray(rawMcp.actions) ? rawMcp.actions : [],
+  };
+}
+
+function normalizeAgentSpec(rawAgent, { pluginId, name }) {
+  const agent = rawAgent && typeof rawAgent === 'object' ? rawAgent : {};
+  const rawProactive = agent.proactiveSource && typeof agent.proactiveSource === 'object' ? agent.proactiveSource : null;
+  const triggerModeRaw = String(rawProactive?.triggerMode || 'poll').trim().toLowerCase();
+  const triggerMode = ['poll', 'webhook', 'event'].includes(triggerModeRaw) ? triggerModeRaw : 'poll';
+
+  const proactiveSource = rawProactive
+    ? {
+        enabled: rawProactive.enabled !== false,
+        sourceId: String(rawProactive.sourceId || pluginId).trim(),
+        label: String(rawProactive.label || name || pluginId).trim(),
+        triggerMode,
+        pollEndpoint: String(rawProactive.pollEndpoint || '').trim(),
+        pollMethod: String(rawProactive.pollMethod || 'GET').trim().toUpperCase(),
+        intervalSec: Number.isFinite(Number(rawProactive.intervalSec))
+          ? Math.max(15, Number(rawProactive.intervalSec))
+          : 300,
+        dedupeKeyPath: String(rawProactive.dedupeKeyPath || 'id').trim(),
+        itemsPath: String(rawProactive.itemsPath || '').trim(),
+        titlePath: String(rawProactive.titlePath || 'title').trim(),
+        summaryPath: String(rawProactive.summaryPath || 'summary').trim(),
+        triagePromptHint: String(rawProactive.triagePromptHint || '').trim().slice(0, 1000),
+        defaultAutonomy: String(rawProactive.defaultAutonomy || 'notify').trim().toLowerCase(),
+        redlines: normalizeStringArray(rawProactive.redlines, { max: 32 }),
+        webhookSecretRef: String(rawProactive.webhookSecretRef || '').trim(),
+        webhookSignatureHeader: String(rawProactive.webhookSignatureHeader || '').trim(),
+      }
+    : null;
+
+  const inboxActions = Array.isArray(agent.inboxActions)
+    ? agent.inboxActions
+        .filter((a) => a && typeof a === 'object' && (a.id || a.name))
+        .map((a) => ({
+          id: String(a.id || a.name).trim(),
+          label: String(a.label || a.title || a.id || a.name).trim(),
+          description: String(a.description || '').trim(),
+          toolName: String(a.toolName || '').trim(),
+          actionName: String(a.actionName || '').trim(),
+          method: String(a.method || 'POST').trim().toUpperCase(),
+          path: String(a.path || '').trim(),
+          confirmRequired: a.confirmRequired !== false,
+          tone: String(a.tone || 'blue').trim(),
+        }))
+    : [];
+
+  const routingRaw = agent.routing && typeof agent.routing === 'object' ? agent.routing : {};
+  const routing = {
+    preferredRoles: normalizeStringArray(routingRaw.preferredRoles, { lower: true }),
+    keywords: normalizeStringArray(routingRaw.keywords),
+  };
+
+  return {
+    proactiveSource,
+    inboxActions,
+    routing,
+    quickAskChips: Array.isArray(agent.quickAskChips) ? agent.quickAskChips : [],
+    spotlightActions: Array.isArray(agent.spotlightActions) ? agent.spotlightActions : [],
+  };
+}
+
+/**
+ * Validate and normalize a plugin manifest object (built-in, extension, or custom).
+ */
+export function validatePluginManifest(rawManifest) {
+  if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
+    throw makeHttpError(400, 'Plugin manifest must be an object', 'INVALID_MANIFEST');
+  }
+
+  const id = normalizePluginId(rawManifest.id);
+  if (!id) {
+    throw makeHttpError(
+      400,
+      `Invalid or reserved plugin id: "${rawManifest.id ?? ''}" (must match /^[a-z0-9][a-z0-9._-]{0,63}$/)`,
+      'INVALID_PLUGIN_ID'
+    );
+  }
+
+  const protocol = String(rawManifest.protocol || '').trim().toLowerCase();
+  if (!PROTOCOL_SET.has(protocol)) {
+    throw makeHttpError(
+      400,
+      `Invalid plugin protocol "${rawManifest.protocol ?? ''}". Allowed: ${VALID_PROTOCOLS.join(', ')}`,
+      'INVALID_PROTOCOL'
+    );
+  }
+
+  if (protocol === 'iframe-embed') {
+    const iframeUrl = String(rawManifest.iframe?.url || rawManifest.iframeUrl || '').trim();
+    if (iframeUrl && !iframeUrl.startsWith('/')) {
+      assertSafeOutboundTargetUrl(iframeUrl, { allowPrivateLan: true });
+    }
+  }
+
+  return { id, protocol };
+}
+
+export function normalizePluginManifest(rawManifest, { source = 'builtin', pluginDir = '' } = {}) {
+  const { id, protocol } = validatePluginManifest(rawManifest);
+
+  const name = String(rawManifest.name || id).trim().slice(0, 80);
+  const shortName = String(rawManifest.shortName || name).trim().slice(0, 32);
+  const tone = String(rawManifest.tone || 'teal').trim().slice(0, 32);
+  const httpSpec =
+    rawManifest.http && typeof rawManifest.http === 'object'
+      ? { ...rawManifest.http }
+      : rawManifest.service && typeof rawManifest.service === 'object'
+        ? { ...rawManifest.service }
+        : rawManifest.baseUrl
+          ? { baseUrl: String(rawManifest.baseUrl).trim(), secretRef: String(rawManifest.secretRef || '').trim() }
+          : {};
+
+  const nav = normalizeNav(rawManifest.nav, { pluginId: id, name, shortName, tone });
+  const homeWidgets = normalizeHomeWidgets(rawManifest.homeWidgets, { pluginId: id, name });
+  const mcp = normalizeMcpSpec(rawManifest.mcp, { pluginId: id, httpSpec });
+  const agent = normalizeAgentSpec(rawManifest.agent, { pluginId: id, name });
+
+  const quickAskChips = [
+    ...(Array.isArray(rawManifest.quickAskChips) ? rawManifest.quickAskChips : []),
+    ...agent.quickAskChips,
+  ].map((chip, idx) =>
+    typeof chip === 'string'
+      ? { id: `${id}-chip-${idx}`, pluginId: id, label: chip, prompt: chip }
+      : { id: chip.id || `${id}-chip-${idx}`, pluginId: id, ...chip }
+  );
+
+  const spotlightActions = [
+    ...(Array.isArray(rawManifest.spotlightActions) ? rawManifest.spotlightActions : []),
+    ...agent.spotlightActions,
+  ].map((act, idx) => ({
+    id: act.id || `${id}-spot-${idx}`,
+    pluginId: id,
+    ...act,
+  }));
+
+  const iframe =
+    rawManifest.iframe && typeof rawManifest.iframe === 'object'
+      ? {
+          url: String(rawManifest.iframe.url || '').trim(),
+          sandbox: String(rawManifest.iframe.sandbox || 'allow-same-origin allow-scripts allow-forms allow-popups').trim(),
+          allow: String(rawManifest.iframe.allow || '').trim(),
+          height: String(rawManifest.iframe.height || '100%').trim(),
+        }
+      : rawManifest.iframeUrl
+        ? {
+            url: String(rawManifest.iframeUrl).trim(),
+            sandbox: 'allow-same-origin allow-scripts allow-forms allow-popups',
+            allow: '',
+            height: '100%',
+          }
+        : null;
+
+  const rawStorage = rawManifest.storage && typeof rawManifest.storage === 'object' ? rawManifest.storage : {};
+  const rawStorageMode = String(rawStorage.mode || '').trim().toLowerCase();
+  const explicitStorageMode =
+    rawStorageMode === 'plugin-dir' || rawStorageMode === 'data-root' ? rawStorageMode : '';
+  const storage = {
+    mode: explicitStorageMode || 'data-root',
+    explicitMode: explicitStorageMode,
+    sharedCoreDb: Boolean(rawStorage.sharedCoreDb),
+  };
+
+  const jobs = Array.isArray(rawManifest.jobs)
+    ? rawManifest.jobs
+        .filter(
+          (j) =>
+            j &&
+            typeof j === 'object' &&
+            typeof j.run === 'function' &&
+            Number.isFinite(Number(j.intervalMs)) &&
+            Number(j.intervalMs) > 0
+        )
+        .map((j, idx) => ({
+          id: String(j.id || `${id}-job-${idx + 1}`).trim(),
+          intervalMs: Math.max(1000, Math.floor(Number(j.intervalMs))),
+          runOnBoot: Boolean(j.runOnBoot),
+          run: j.run,
+        }))
+    : [];
+
+  return {
+    id,
+    name,
+    shortName,
+    version: String(rawManifest.version || '1.0.0').trim().slice(0, 32),
+    description: String(rawManifest.description || '').trim().slice(0, 1000),
+    readme: typeof rawManifest.readme === 'string' ? rawManifest.readme : '',
+    category: String(rawManifest.category || (source === 'custom' ? '自定义插件' : '系统插件')).trim().slice(0, 48),
+    tone,
+    author: String(rawManifest.author || (source === 'builtin' ? 'Kuro Hub' : 'User')).trim().slice(0, 64),
+    protocol,
+    source,
+    pluginDir,
+    defaultEnabled: rawManifest.defaultEnabled !== false,
+    requires: normalizeStringArray(rawManifest.requires, { lower: true }),
+    provides: normalizeStringArray(rawManifest.provides, { lower: true }),
+    consumes: normalizeStringArray(rawManifest.consumes, { lower: true }),
+    storage,
+    routePrefixes: normalizeStringArray(rawManifest.routePrefixes, { max: 32 }),
+    configSchema: rawManifest.configSchema && typeof rawManifest.configSchema === 'object' ? rawManifest.configSchema : null,
+    defaultConfig: rawManifest.defaultConfig && typeof rawManifest.defaultConfig === 'object' ? { ...rawManifest.defaultConfig } : {},
+    http: httpSpec,
+    iframe,
+    nav,
+    homeWidgets,
+    mcp,
+    agent,
+    quickAskChips,
+    spotlightActions,
+    migrations: Array.isArray(rawManifest.migrations) ? rawManifest.migrations : [],
+    jobs,
+    // Lifecycle hooks & optional capability provider objects (kept in memory, stripped when serializing)
+    capabilities: rawManifest.capabilities && typeof rawManifest.capabilities === 'object' ? rawManifest.capabilities : null,
+    registerCapabilities: typeof rawManifest.registerCapabilities === 'function' ? rawManifest.registerCapabilities : null,
+    handleRoute: typeof rawManifest.handleRoute === 'function' ? rawManifest.handleRoute : null,
+    handleUpgrade: typeof rawManifest.handleUpgrade === 'function' ? rawManifest.handleUpgrade : null,
+    healthCheck: typeof rawManifest.healthCheck === 'function' ? rawManifest.healthCheck : null,
+    onEnable: typeof rawManifest.onEnable === 'function' ? rawManifest.onEnable : null,
+    onDisable: typeof rawManifest.onDisable === 'function' ? rawManifest.onDisable : null,
+    onConfigChange: typeof rawManifest.onConfigChange === 'function' ? rawManifest.onConfigChange : null,
+  };
+}
+
+/**
+ * Strip non-serializable function hooks / internal paths from a manifest for API responses.
+ */
+function sanitizeManifestForApi(manifest) {
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    shortName: manifest.shortName,
+    version: manifest.version,
+    description: manifest.description,
+    category: manifest.category,
+    tone: manifest.tone,
+    author: manifest.author,
+    protocol: manifest.protocol,
+    source: manifest.source,
+    defaultEnabled: manifest.defaultEnabled,
+    requires: manifest.requires,
+    provides: manifest.provides,
+    consumes: manifest.consumes,
+    storage: {
+      mode: manifest.storage?.mode || 'data-root',
+      sharedCoreDb: Boolean(manifest.storage?.sharedCoreDb),
+    },
+    routePrefixes: manifest.routePrefixes || [],
+    jobCount: Array.isArray(manifest.jobs) ? manifest.jobs.length : 0,
+    hasHealthCheck: Boolean(manifest.healthCheck),
+    configSchema: manifest.configSchema,
+    http: manifest.http
+      ? {
+          ...manifest.http,
+          secretRef: manifest.http.secretRef || '',
+        }
+      : {},
+    iframe: manifest.iframe,
+    nav: manifest.nav,
+    homeWidgets: manifest.homeWidgets.map(({ fetchData: _fn, ...rest }) => rest),
+    mcp: {
+      enabled: manifest.mcp.enabled,
+      mode: manifest.mcp.mode,
+      namespace: manifest.mcp.namespace,
+      systemHint: manifest.mcp.systemHint,
+      legacyToolPrefixes: manifest.mcp.legacyToolPrefixes || [],
+      maxOutputChars: manifest.mcp.maxOutputChars,
+      connection: {
+        ...manifest.mcp.connection,
+        secretRef: manifest.mcp.connection?.secretRef || '',
+      },
+      policy: manifest.mcp.policy,
+      toolCount: manifest.mcp.tools.length + manifest.mcp.actions.length,
+      actions: manifest.mcp.actions,
+    },
+    agent: manifest.agent,
+    quickAskChips: manifest.quickAskChips,
+    spotlightActions: manifest.spotlightActions,
+  };
+}
+
+export function ensurePluginHostSchema(db) {
+  const sqlite = resolveSqlite(db);
+  if (initializedHostDbs.has(sqlite)) return;
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS plugin_states (
+      plugin_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      mcp_enabled INTEGER NOT NULL DEFAULT 1,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      mcp_overrides_json TEXT NOT NULL DEFAULT '{}',
+      agent_overrides_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS plugin_ui_overrides (
+      plugin_id TEXT PRIMARY KEY,
+      custom_name TEXT NOT NULL DEFAULT '',
+      custom_short_name TEXT NOT NULL DEFAULT '',
+      custom_zone TEXT NOT NULL DEFAULT '',
+      custom_group_id TEXT NOT NULL DEFAULT '',
+      custom_order INTEGER,
+      custom_icon_json TEXT NOT NULL DEFAULT '',
+      hidden_in_nav INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS home_layout_config (
+      id TEXT PRIMARY KEY DEFAULT 'default',
+      layout_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_plugins (
+      id TEXT PRIMARY KEY,
+      manifest_json TEXT NOT NULL,
+      secret_ref TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS plugin_mcp_tools_cache (
+      plugin_id TEXT PRIMARY KEY,
+      tools_json TEXT NOT NULL DEFAULT '[]',
+      synced_at TEXT NOT NULL DEFAULT '',
+      last_error TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS plugin_core_secrets (
+      key_name TEXT PRIMARY KEY,
+      ciphertext TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      auth_tag TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
+  initializedHostDbs.add(sqlite);
+}
+
+/**
+ * Minimal priority-0 fallback secret store registered by Core microkernel.
+ * Automatically superseded whenever `plugins/vault` registers `secret-store` at priority 100.
+ */
+function createCoreFallbackSecretStore(sqlite, config = {}) {
+  const seed = String(
+    config?.vaultMasterKey ||
+      process.env.HOMENET_VAULT_MASTER_KEY ||
+      config?.jwtSecret ||
+      config?.dataDir ||
+      'kuro-hub-core-fallback-secret-key'
+  );
+  const keyBuf = crypto.scryptSync(seed, 'kuro-core-plugin-secret-v1', 32);
+
+  function normKey(raw = '') {
+    let s = String(raw ?? '').trim();
+    if (/^vault:\/\//i.test(s)) s = s.slice('vault://'.length);
+    return s
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]+/g, '_')
+      .replace(/_{2,}/g, '_')
+      .replace(/^[_.-]+|[_.-]+$/g, '')
+      .slice(0, 64);
+  }
+
+  function storeSystemSecret(keyName, plaintext) {
+    const k = normKey(keyName);
+    if (!k) throw makeHttpError(400, 'Invalid secret key name');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+    const enc = Buffer.concat([cipher.update(String(plaintext ?? ''), 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    sqlite
+      .prepare(
+        `INSERT INTO plugin_core_secrets (key_name, ciphertext, iv, auth_tag, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(key_name) DO UPDATE SET
+           ciphertext = excluded.ciphertext,
+           iv = excluded.iv,
+           auth_tag = excluded.auth_tag,
+           updated_at = excluded.updated_at`
+      )
+      .run(k, enc.toString('base64'), iv.toString('base64'), tag.toString('base64'), nowIso());
+    return `vault://${k}`;
+  }
+
+  function resolveSecretRef(rawValue) {
+    const str = String(rawValue ?? '').trim();
+    if (!str) return '';
+    if (!str.startsWith('vault://')) return str;
+    const k = normKey(str);
+    if (!k) return '';
+    const row = sqlite
+      .prepare('SELECT ciphertext, iv, auth_tag FROM plugin_core_secrets WHERE key_name = ? LIMIT 1')
+      .get(k);
+    if (!row) return '';
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, Buffer.from(row.iv, 'base64'));
+      decipher.setAuthTag(Buffer.from(row.auth_tag, 'base64'));
+      return Buffer.concat([
+        decipher.update(Buffer.from(row.ciphertext, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+    } catch {
+      return '';
+    }
+  }
+
+  function deleteSystemSecret(refOrKey) {
+    const k = normKey(refOrKey);
+    if (!k) return false;
+    const info = sqlite.prepare('DELETE FROM plugin_core_secrets WHERE key_name = ?').run(k);
+    return Number(info?.changes || 0) > 0;
+  }
+
+  return {
+    isVaultRef: (v) => typeof v === 'string' && v.startsWith('vault://'),
+    storeSystemSecret,
+    resolveSecretRef,
+    deleteSystemSecret,
+  };
+}
+
+function normalizeHomeLayoutPayload(raw = {}) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const rawSlots = input.slots && typeof input.slots === 'object' ? input.slots : {};
+  const slots = {};
+  for (const slotName of VALID_WIDGET_SLOTS) {
+    slots[slotName] = normalizeStringArray(rawSlots[slotName], { max: 128 });
+  }
+  return {
+    slots,
+    hiddenWidgets: normalizeStringArray(input.hiddenWidgets, { max: 256 }),
+    widgetSizes: input.widgetSizes && typeof input.widgetSizes === 'object' ? { ...input.widgetSizes } : {},
+    widgetSpans: input.widgetSpans && typeof input.widgetSpans === 'object' ? { ...input.widgetSpans } : {},
+    widgetProps: input.widgetProps && typeof input.widgetProps === 'object' ? { ...input.widgetProps } : {},
+    cards: input.cards && typeof input.cards === 'object' ? { ...input.cards } : {},
+  };
+}
+
+function buildAuthHeadersForOutbound(httpSpec = {}, secretPlaintext = '') {
+  const headers = {};
+  if (httpSpec.headers && typeof httpSpec.headers === 'object') {
+    for (const [k, v] of Object.entries(httpSpec.headers)) {
+      const key = String(k || '').trim();
+      if (!key || /[\r\n]/.test(key)) continue;
+      let val = String(v ?? '');
+      if (secretPlaintext && val.includes('{{secret}}')) {
+        val = val.replaceAll('{{secret}}', secretPlaintext);
+      }
+      headers[key] = val;
+    }
+  }
+  if (secretPlaintext) {
+    const authType = String(httpSpec.authType || 'bearer').trim().toLowerCase();
+    const customHeader = String(httpSpec.authHeader || '').trim();
+    if (authType === 'none' || authType === 'query') {
+      // noop
+    } else if (authType === 'header' && customHeader) {
+      const prefix = httpSpec.authPrefix !== undefined ? String(httpSpec.authPrefix) : '';
+      headers[customHeader] = `${prefix}${secretPlaintext}`;
+    } else if (authType === 'api-key' || authType === 'apikey') {
+      headers[customHeader || 'X-API-Key'] = secretPlaintext;
+    } else if (authType === 'basic') {
+      const encoded = secretPlaintext.includes(':')
+        ? Buffer.from(secretPlaintext, 'utf8').toString('base64')
+        : secretPlaintext;
+      headers[customHeader || 'Authorization'] = `Basic ${encoded}`;
+    } else {
+      const headerName = customHeader || 'Authorization';
+      const prefix = httpSpec.authPrefix !== undefined ? String(httpSpec.authPrefix) : 'Bearer ';
+      if (!headers[headerName]) {
+        headers[headerName] = `${prefix}${secretPlaintext}`;
+      }
+    }
+  }
+  return headers;
+}
+
+function constantTimeStringEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function createPluginHost({ config = {}, db, vault = null, rootDir = process.cwd() } = {}) {
+  const sqlite = resolveSqlite(db);
+  ensurePluginHostSchema(db);
+
+  const resolvedRootDir = path.resolve(rootDir || process.cwd());
+  const pluginsDir = path.resolve(config?.pluginsDir || path.join(resolvedRootDir, 'plugins'));
+  const extensionsDir = path.resolve(config?.extensionsDir || path.join(resolvedRootDir, 'extensions'));
+
+  const capabilityBus = createCapabilityBus();
+  const migrationLedger = createMigrationLedger(db);
+  const pluginDbManager = createPluginDbManager({
+    dataDir: config?.dataDir,
+    defaultStorageMode: config?.pluginDbStorageMode || process.env.PLUGIN_DB_STORAGE_MODE || 'data-root',
+  });
+
+  // Core registers a minimal secret-store fallback at priority 0.
+  const coreFallbackSecretStore = createCoreFallbackSecretStore(sqlite, config);
+  capabilityBus.register('secret-store', coreFallbackSecretStore, { pluginId: 'core', priority: 0 });
+
+  // If a Vault manager is passed at boot, register it at priority 50
+  // (allowing `plugins/vault` to upgrade to priority 100 seamlessly).
+  if (vault && typeof vault.resolveSecretRef === 'function') {
+    capabilityBus.register('secret-store', vault, { pluginId: 'vault-builtin', priority: 50 });
+    if (typeof vault.issueSecretLease === 'function') {
+      capabilityBus.register('secret-lease', vault, { pluginId: 'vault-builtin', priority: 50 });
+    }
+  }
+
+  const mcpHub = createMcpHub({ db, vault, capabilityBus });
+
+  /** @type {Map<string, { manifest: any, pluginDir: string, state: any, uiOverride: any, secretRef: string, hasReadme: boolean }>} */
+  const plugins = new Map();
+
+  /** @type {Map<string, Array<{ id: string, timer: any }>>} */
+  const pluginJobTimers = new Map();
+
+  /** @type {Set<(event: any) => any>} */
+  const proactiveListeners = new Set();
+
+  function getActiveSecretStore() {
+    return capabilityBus.get('secret-store') || vault || coreFallbackSecretStore;
+  }
+
+  function resolveSecret(secretRef) {
+    const raw = String(secretRef ?? '').trim();
+    if (!raw) return '';
+    const store = getActiveSecretStore();
+    if (store && typeof store.resolveSecretRef === 'function') {
+      return String(store.resolveSecretRef(raw) ?? '');
+    }
+    return raw.startsWith('vault://') ? '' : raw;
+  }
+
+  function storePluginSecret(pluginId, plaintext, label = '') {
+    const store = getActiveSecretStore();
+    const keyPath = `plugin/${pluginId}/secret`;
+    if (store && typeof store.storeSystemSecret === 'function') {
+      return store.storeSystemSecret(keyPath, plaintext, {
+        label: label || `Plugin ${pluginId} Secret`,
+        category: 'api_key',
+        source: 'plugin_config',
+      });
+    }
+    return coreFallbackSecretStore.storeSystemSecret(keyPath, plaintext);
+  }
+
+  function deletePluginSecret(secretRef) {
+    if (!secretRef) return false;
+    const store = getActiveSecretStore();
+    if (store && typeof store.deleteSystemSecret === 'function') {
+      try {
+        return Boolean(store.deleteSystemSecret(secretRef));
+      } catch {
+        return false;
+      }
+    }
+    return coreFallbackSecretStore.deleteSystemSecret(secretRef);
+  }
+
+  function parseEnvEnabledPlugins() {
+    const raw = String(process.env.KURO_ENABLED_PLUGINS ?? config?.enabledPlugins ?? '').trim();
+    if (!raw) return null;
+    const items = raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? new Set(items) : null;
+  }
+
+  function readSavedPluginState(pluginId) {
+    const row = sqlite
+      .prepare(
+        `SELECT plugin_id, enabled, mcp_enabled, config_json, mcp_overrides_json, agent_overrides_json, updated_at
+         FROM plugin_states WHERE plugin_id = ? LIMIT 1`
+      )
+      .get(pluginId);
+    if (!row) return null;
+    return {
+      enabled: Boolean(row.enabled),
+      mcpEnabled: Boolean(row.mcp_enabled),
+      config: safeJsonParse(row.config_json, {}),
+      mcpOverrides: safeJsonParse(row.mcp_overrides_json, {}),
+      agentOverrides: safeJsonParse(row.agent_overrides_json, {}),
+      updatedAt: row.updated_at || '',
+    };
+  }
+
+  function savePluginState(pluginId, state) {
+    const ts = nowIso();
+    sqlite
+      .prepare(
+        `INSERT INTO plugin_states (
+          plugin_id, enabled, mcp_enabled, config_json, mcp_overrides_json, agent_overrides_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(plugin_id) DO UPDATE SET
+          enabled = excluded.enabled,
+          mcp_enabled = excluded.mcp_enabled,
+          config_json = excluded.config_json,
+          mcp_overrides_json = excluded.mcp_overrides_json,
+          agent_overrides_json = excluded.agent_overrides_json,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        pluginId,
+        state.enabled ? 1 : 0,
+        state.mcpEnabled ? 1 : 0,
+        JSON.stringify(state.config || {}),
+        JSON.stringify(state.mcpOverrides || {}),
+        JSON.stringify(state.agentOverrides || {}),
+        ts
+      );
+    state.updatedAt = ts;
+  }
+
+  function readUiOverride(pluginId) {
+    const row = sqlite
+      .prepare(
+        `SELECT plugin_id, custom_name, custom_short_name, custom_zone, custom_group_id,
+                custom_order, custom_icon_json, hidden_in_nav, updated_at
+         FROM plugin_ui_overrides WHERE plugin_id = ? LIMIT 1`
+      )
+      .get(pluginId);
+    if (!row) return null;
+    return {
+      pluginId: row.plugin_id,
+      customName: row.custom_name || '',
+      customShortName: row.custom_short_name || '',
+      customZone: row.custom_zone || '',
+      customGroupId: row.custom_group_id || '',
+      customOrder: row.custom_order !== null && row.custom_order !== undefined ? Number(row.custom_order) : null,
+      customIcon: row.custom_icon_json ? safeJsonParse(row.custom_icon_json, null) : null,
+      hiddenInNav: Boolean(row.hidden_in_nav),
+      updatedAt: row.updated_at || '',
+    };
+  }
+
+  function resolveStorageOptsForRecord(rec) {
+    return {
+      pluginDir: rec.pluginDir || rec.manifest.pluginDir || '',
+      storageMode: rec.manifest.storage?.explicitMode || undefined,
+      migrations: rec.manifest.migrations || [],
+    };
+  }
+
+  function getPluginDb(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (!rec.state.enabled) {
+      throw makeHttpError(409, `Plugin "${id}" is disabled`, 'PLUGIN_DISABLED');
+    }
+    const handle = pluginDbManager.openPluginDb(toStoragePluginId(id), resolveStorageOptsForRecord(rec));
+    return handle.db;
+  }
+
+  function getPluginStorage(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    const opts = resolveStorageOptsForRecord(rec);
+    return pluginDbManager.getPluginDbStats(toStoragePluginId(id), {
+      pluginDir: opts.pluginDir,
+      storageMode: opts.storageMode,
+    });
+  }
+
+  function purgePluginStorage(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (rec.state.enabled) {
+      throw makeHttpError(
+        409,
+        `Cannot purge storage while plugin "${id}" is enabled; disable it first`,
+        'PLUGIN_ENABLED'
+      );
+    }
+    const opts = resolveStorageOptsForRecord(rec);
+    const purged = pluginDbManager.purgePluginStorage(toStoragePluginId(id), {
+      pluginDir: opts.pluginDir,
+      storageMode: opts.storageMode,
+    });
+    return {
+      pluginId: id,
+      purged,
+      storage: getPluginStorage(id),
+    };
+  }
+
+  function getPluginAssetDir(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (!rec.state.enabled) {
+      throw makeHttpError(403, `Plugin "${id}" is disabled`, 'PLUGIN_DISABLED');
+    }
+    return rec.pluginDir || rec.manifest.pluginDir || '';
+  }
+
+  function stopPluginJobs(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const entries = pluginJobTimers.get(id);
+    if (!entries) return;
+    for (const item of entries) {
+      try {
+        clearInterval(item.timer);
+      } catch {
+        // ignore clearInterval errors
+      }
+    }
+    pluginJobTimers.delete(id);
+  }
+
+  function startPluginJobs(record) {
+    const id = record.manifest.id;
+    stopPluginJobs(id);
+    if (!record.state.enabled) return;
+    if (config?.enableScheduler === false) return;
+    const jobs = Array.isArray(record.manifest.jobs) ? record.manifest.jobs : [];
+    if (jobs.length === 0) return;
+
+    const activeTimers = [];
+    for (const job of jobs) {
+      let inFlight = false;
+      const runOnce = () => {
+        if (inFlight || !record.state.enabled) return;
+        inFlight = true;
+        Promise.resolve()
+          .then(() => job.run(makePluginRuntimeCtx(record)))
+          .catch(() => {
+            // isolate plugin background job errors
+          })
+          .finally(() => {
+            inFlight = false;
+          });
+      };
+
+      if (job.runOnBoot) {
+        const bootTimer = setTimeout(runOnce, 0);
+        bootTimer.unref?.();
+      }
+      const timer = setInterval(runOnce, Math.max(1000, Number(job.intervalMs) || 60_000));
+      timer.unref?.();
+      activeTimers.push({ id: job.id, timer });
+    }
+    pluginJobTimers.set(id, activeTimers);
+  }
+
+  function makePluginRuntimeCtx(record) {
+    const id = record.manifest.id;
+    return {
+      pluginId: id,
+      pluginDir: record.pluginDir || record.manifest.pluginDir || '',
+      config: { ...record.manifest.defaultConfig, ...record.state.config },
+      db,
+      get pluginDb() {
+        return getPluginDb(id);
+      },
+      getPluginDb: () => getPluginDb(id),
+      get storage() {
+        return getPluginStorage(id);
+      },
+      vault: getActiveSecretStore(),
+      capabilityBus,
+      migrationLedger,
+      mcpHub,
+      resolveSecret,
+      emitProactiveEvent,
+    };
+  }
+
+  function registerCapabilitiesForRecord(record) {
+    const { manifest } = record;
+    const priority = manifest.source === 'builtin' ? 100 : manifest.source === 'extension' ? 80 : 60;
+    if (manifest.capabilities && typeof manifest.capabilities === 'object') {
+      for (const [cap, provider] of Object.entries(manifest.capabilities)) {
+        if (provider !== null && provider !== undefined) {
+          capabilityBus.register(cap, provider, { pluginId: manifest.id, priority });
+        }
+      }
+    }
+    if (typeof manifest.registerCapabilities === 'function') {
+      manifest.registerCapabilities(capabilityBus, makePluginRuntimeCtx(record));
+    }
+  }
+
+  function syncRecordToMcpHub(record) {
+    const { manifest, state, secretRef } = record;
+    const effectiveConfig = { ...manifest.defaultConfig, ...state.config };
+    const mcpSpec = manifest.mcp;
+
+    // Built-in `mode: 'native'` manifests declare metadata for static tools in server/routes/mcp.mjs;
+    // do not register non-executable stub tools into McpHub unless they provide executable handlers/actions/endpoint.
+    if (
+      mcpSpec?.mode === 'native' &&
+      !(Array.isArray(mcpSpec.actions) && mcpSpec.actions.length > 0) &&
+      !mcpSpec.connection?.url &&
+      !(Array.isArray(mcpSpec.tools) && mcpSpec.tools.some((t) => typeof t?.execute === 'function'))
+    ) {
+      mcpHub.unregisterPluginMcp(manifest.id);
+      return;
+    }
+
+    const wrappedManifest =
+      mcpSpec?.mode === 'in-process' && Array.isArray(mcpSpec.tools) && mcpSpec.tools.length > 0
+        ? {
+            ...manifest,
+            mcp: {
+              ...mcpSpec,
+              tools: mcpSpec.tools.map((tool) =>
+                tool && typeof tool.execute === 'function'
+                  ? {
+                      ...tool,
+                      execute: (args, callCtx = {}) =>
+                        tool.execute(args, {
+                          ...makePluginRuntimeCtx(record),
+                          ...callCtx,
+                        }),
+                    }
+                  : tool
+              ),
+            },
+          }
+        : manifest;
+
+    mcpHub.registerPluginMcp(manifest.id, wrappedManifest, {
+      enabled: state.enabled,
+      mcpEnabled: state.mcpEnabled,
+      config: effectiveConfig,
+      mcpOverrides: state.mcpOverrides,
+      secretRef: secretRef || effectiveConfig.secretRef || manifest.mcp?.connection?.secretRef || manifest.http?.secretRef || '',
+      source: manifest.source,
+    });
+  }
+
+  function detectHasReadme(manifest) {
+    if (manifest.source === 'custom') {
+      return Boolean(manifest.readme || manifest.description);
+    }
+    if (!manifest.pluginDir) return false;
+    try {
+      const readmePath = path.join(manifest.pluginDir, 'README.md');
+      return fs.existsSync(readmePath) && fs.statSync(readmePath).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  async function mountPluginRecord(rawManifest, { source, pluginDir = '', secretRef = '' } = {}) {
+    const manifest = normalizePluginManifest(rawManifest, { source, pluginDir });
+
+    const savedState = readSavedPluginState(manifest.id);
+    const envEnabled = parseEnvEnabledPlugins();
+    const initialEnabled = savedState
+      ? savedState.enabled
+      : envEnabled
+        ? envEnabled.has('*') || envEnabled.has(manifest.id)
+        : manifest.defaultEnabled;
+
+    const state = savedState || {
+      enabled: initialEnabled,
+      mcpEnabled: manifest.mcp?.enabled !== false,
+      config: { ...manifest.defaultConfig },
+      mcpOverrides: {},
+      agentOverrides: {},
+      updatedAt: '',
+    };
+
+    const effectiveSecretRef =
+      secretRef ||
+      String(state.config?.secretRef || manifest.mcp?.connection?.secretRef || manifest.http?.secretRef || '').trim();
+
+    const record = {
+      manifest,
+      pluginDir: manifest.pluginDir,
+      state,
+      uiOverride: readUiOverride(manifest.id),
+      secretRef: effectiveSecretRef,
+      hasReadme: detectHasReadme(manifest),
+    };
+
+    // Execute idempotent plugin SQLite migrations if declared:
+    // - default: physically isolated per-plugin SQLite via pluginDbManager (when enabled)
+    // - opt-in sharedCoreDb: legacy migrationLedger on core SQLite
+    if (manifest.migrations.length > 0) {
+      if (manifest.storage?.sharedCoreDb) {
+        migrationLedger.runPluginMigrations(manifest.id, manifest.migrations);
+      } else if (state.enabled) {
+        pluginDbManager.openPluginDb(toStoragePluginId(manifest.id), resolveStorageOptsForRecord(record));
+      }
+    }
+
+    plugins.set(manifest.id, record);
+
+    if (state.enabled) {
+      registerCapabilitiesForRecord(record);
+      if (typeof manifest.onEnable === 'function') {
+        await manifest.onEnable(makePluginRuntimeCtx(record));
+      }
+      startPluginJobs(record);
+    }
+
+    syncRecordToMcpHub(record);
+    return record;
+  }
+
+  async function scanDirectoryForManifests(baseDir, source) {
+    const loaded = [];
+    if (!baseDir || !fs.existsSync(baseDir)) return loaded;
+
+    let entries = [];
+    try {
+      entries = fs.readdirSync(baseDir, { withFileTypes: true });
+    } catch {
+      return loaded;
+    }
+
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const dirent of entries) {
+      if (!dirent.isDirectory()) continue;
+      if (dirent.name === '_template' || dirent.name.startsWith('_') || dirent.name.startsWith('.')) {
+        continue;
+      }
+
+      const dirPath = path.join(baseDir, dirent.name);
+      const mjsPath = path.join(dirPath, 'manifest.mjs');
+      const jsonPath = path.join(dirPath, 'manifest.json');
+
+      let rawManifest = null;
+      if (fs.existsSync(mjsPath)) {
+        const mod = await import(`${pathToFileURL(mjsPath).href}?t=${Date.now()}`);
+        rawManifest = mod.default || mod.manifest || null;
+      } else if (source === 'extension' && fs.existsSync(jsonPath)) {
+        rawManifest = safeJsonParse(fs.readFileSync(jsonPath, 'utf8'), null);
+      }
+
+      if (!rawManifest) continue;
+      if (!rawManifest.id) {
+        rawManifest = { ...rawManifest, id: dirent.name };
+      }
+      loaded.push({ rawManifest, pluginDir: dirPath, source });
+    }
+    return loaded;
+  }
+
+  /**
+   * Discover and load all plugins from:
+   *   1. `<rootDir>/plugins/*\/manifest.mjs`
+   *   2. `<extensionsDir>/*\/manifest.{mjs,json}`
+   *   3. SQLite `custom_plugins`
+   */
+  async function loadAllPlugins() {
+    const results = { loaded: [], errors: [] };
+
+    // 1. Built-in plugins
+    const builtinCandidates = await scanDirectoryForManifests(pluginsDir, 'builtin');
+    // 2. External extensions
+    const extensionCandidates = await scanDirectoryForManifests(extensionsDir, 'extension');
+
+    for (const item of [...builtinCandidates, ...extensionCandidates]) {
+      try {
+        const rec = await mountPluginRecord(item.rawManifest, {
+          source: item.source,
+          pluginDir: item.pluginDir,
+        });
+        results.loaded.push(rec.manifest.id);
+      } catch (err) {
+        results.errors.push({
+          pluginDir: item.pluginDir,
+          source: item.source,
+          error: err?.message || String(err),
+        });
+      }
+    }
+
+    // 3. SQLite custom plugins
+    const customRows = sqlite
+      .prepare('SELECT id, manifest_json, secret_ref, created_at, updated_at FROM custom_plugins ORDER BY created_at ASC')
+      .all();
+
+    for (const row of customRows) {
+      try {
+        const parsed = safeJsonParse(row.manifest_json, null);
+        if (!parsed) continue;
+        if (!parsed.id) parsed.id = row.id;
+        const rec = await mountPluginRecord(parsed, {
+          source: 'custom',
+          secretRef: row.secret_ref || '',
+        });
+        results.loaded.push(rec.manifest.id);
+      } catch (err) {
+        results.errors.push({
+          pluginId: row.id,
+          source: 'custom',
+          error: err?.message || String(err),
+        });
+      }
+    }
+
+    return results;
+  }
+
+  function findDependents(pluginId, { enabledOnly = false } = {}) {
+    const deps = [];
+    for (const rec of plugins.values()) {
+      if (rec.manifest.id === pluginId) continue;
+      if (enabledOnly && !rec.state.enabled) continue;
+      if (rec.manifest.requires.includes(pluginId)) {
+        deps.push(rec.manifest.id);
+      }
+    }
+    return deps;
+  }
+
+  function buildAgentSummary(record) {
+    const { manifest, state } = record;
+    const overrides = state.agentOverrides && typeof state.agentOverrides === 'object' ? state.agentOverrides : {};
+    const baseSource = manifest.agent?.proactiveSource;
+    const mergedProactive = baseSource
+      ? {
+          ...baseSource,
+          ...(overrides.proactiveSource && typeof overrides.proactiveSource === 'object'
+            ? overrides.proactiveSource
+            : {}),
+        }
+      : null;
+
+    return {
+      hasProactiveSource: Boolean(mergedProactive),
+      proactiveEnabled: Boolean(record.state.enabled && mergedProactive?.enabled),
+      proactiveSource: mergedProactive,
+      inboxActionsCount: manifest.agent?.inboxActions?.length || 0,
+      inboxActions: manifest.agent?.inboxActions || [],
+      routing: manifest.agent?.routing || { preferredRoles: [], keywords: [] },
+    };
+  }
+
+  function serializePluginSummary(record, { detailed = false } = {}) {
+    const { manifest, state, uiOverride, secretRef, hasReadme } = record;
+    const effectiveConfig = { ...manifest.defaultConfig, ...state.config };
+    const sanitizedConfig = { ...effectiveConfig };
+    delete sanitizedConfig.secretValue;
+    delete sanitizedConfig.rawSecret;
+
+    const rawMcpSummary = mcpHub.getPluginMcpSummary(manifest.id);
+    const mcpSummary =
+      rawMcpSummary ||
+      (manifest.mcp?.mode === 'native'
+        ? {
+            pluginId: manifest.id,
+            mode: 'native',
+            namespace: manifest.mcp.namespace,
+            scopeKey: manifest.mcp.policy?.scopeKey || `plugin:${manifest.id}`,
+            enabled: Boolean(state.enabled && state.mcpEnabled),
+            mcpEnabled: Boolean(state.mcpEnabled),
+            defaultRoles: [...(manifest.mcp.policy?.defaultRoles || ['chief'])],
+            defaultApprovalMode: manifest.mcp.policy?.defaultApprovalMode || 'auto',
+            systemHint: manifest.mcp.systemHint || '',
+            legacyToolPrefixes: [...(manifest.mcp.legacyToolPrefixes || [])],
+            toolCount: manifest.mcp.tools.length,
+            tools: manifest.mcp.tools.map((t) => ({
+              fullName: t.legacyAlias || t.name,
+              name: t.name,
+              legacyName: t.legacyAlias || t.legacyName || '',
+              title: t.title || t.name,
+              description: t.description || '',
+              riskLevel: t.riskLevel || 'low',
+              approvalMode: t.approvalMode || 'auto',
+            })),
+            resourceCount: manifest.mcp.resources.length,
+            promptCount: manifest.mcp.prompts.length,
+          }
+        : null);
+    const agentSummary = buildAgentSummary(record);
+    const dependents = findDependents(manifest.id);
+    const storageOpts = resolveStorageOptsForRecord(record);
+    const storage = pluginDbManager.getPluginDbStats(toStoragePluginId(manifest.id), {
+      pluginDir: storageOpts.pluginDir,
+      storageMode: storageOpts.storageMode,
+    });
+
+    const base = {
+      id: manifest.id,
+      name: manifest.name,
+      shortName: manifest.shortName,
+      version: manifest.version,
+      description: manifest.description,
+      category: manifest.category,
+      tone: manifest.tone,
+      author: manifest.author,
+      source: manifest.source,
+      protocol: manifest.protocol,
+      enabled: state.enabled,
+      mcpEnabled: state.mcpEnabled,
+      defaultEnabled: manifest.defaultEnabled,
+      requires: manifest.requires,
+      provides: manifest.provides,
+      consumes: manifest.consumes,
+      dependents,
+      nav: manifest.nav,
+      uiOverride,
+      homeWidgets: manifest.homeWidgets.map(({ fetchData: _fn, ...rest }) => rest),
+      storage,
+      mcpSummary,
+      agentSummary,
+      hasReadme,
+      secretConfigured: Boolean(secretRef),
+      secretRef: secretRef || '',
+      updatedAt: state.updatedAt || '',
+    };
+
+    if (!detailed) return base;
+
+    return {
+      ...base,
+      manifest: sanitizeManifestForApi(manifest),
+      config: sanitizedConfig,
+      mcpOverrides: state.mcpOverrides || {},
+      agentOverrides: state.agentOverrides || {},
+      cachedMcpTools: manifest.mcp?.mode === 'external-endpoint' ? mcpHub.getCachedExternalTools(manifest.id) : null,
+    };
+  }
+
+  function listPlugins() {
+    return [...plugins.values()]
+      .map((rec) => serializePluginSummary(rec, { detailed: false }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  function getPlugin(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) return null;
+    return serializePluginSummary(rec, { detailed: true });
+  }
+
+  function isPluginEnabled(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    if (id === 'core') return true;
+    const rec = plugins.get(id);
+    return Boolean(rec && rec.state.enabled);
+  }
+
+  function getPluginReadme(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+
+    if (rec.manifest.source === 'custom') {
+      const content = rec.manifest.readme || rec.manifest.description || '';
+      return {
+        pluginId: id,
+        source: 'custom',
+        exists: Boolean(content),
+        content,
+      };
+    }
+
+    if (!rec.manifest.pluginDir) {
+      return { pluginId: id, source: rec.manifest.source, exists: false, content: '' };
+    }
+
+    const resolvedDir = path.resolve(rec.manifest.pluginDir);
+    const candidate = path.resolve(resolvedDir, 'README.md');
+    if (!candidate.startsWith(resolvedDir + path.sep) || path.basename(candidate) !== 'README.md') {
+      throw makeHttpError(403, 'Forbidden README path', 'FORBIDDEN_PATH');
+    }
+
+    if (!fs.existsSync(candidate)) {
+      return { pluginId: id, source: rec.manifest.source, exists: false, content: '' };
+    }
+
+    const realDir = fs.realpathSync(resolvedDir);
+    const realTarget = fs.realpathSync(candidate);
+    if (!realTarget.startsWith(realDir + path.sep)) {
+      throw makeHttpError(403, 'Forbidden README symlink target', 'FORBIDDEN_PATH');
+    }
+
+    const content = fs.readFileSync(realTarget, 'utf8');
+    return {
+      pluginId: id,
+      source: rec.manifest.source,
+      exists: true,
+      content,
+    };
+  }
+
+  async function applyEnableSingle(rec) {
+    if (rec.state.enabled) return false;
+    rec.state.enabled = true;
+    savePluginState(rec.manifest.id, rec.state);
+    if (!rec.manifest.storage?.sharedCoreDb && rec.manifest.migrations.length > 0) {
+      pluginDbManager.openPluginDb(toStoragePluginId(rec.manifest.id), resolveStorageOptsForRecord(rec));
+    }
+    registerCapabilitiesForRecord(rec);
+    syncRecordToMcpHub(rec);
+    if (typeof rec.manifest.onEnable === 'function') {
+      await rec.manifest.onEnable(makePluginRuntimeCtx(rec));
+    }
+    startPluginJobs(rec);
+    return true;
+  }
+
+  async function applyDisableSingle(rec) {
+    if (!rec.state.enabled) return false;
+    rec.state.enabled = false;
+    stopPluginJobs(rec.manifest.id);
+    savePluginState(rec.manifest.id, rec.state);
+    capabilityBus.unregisterByPlugin(rec.manifest.id);
+    syncRecordToMcpHub(rec);
+    if (typeof rec.manifest.onDisable === 'function') {
+      await rec.manifest.onDisable(makePluginRuntimeCtx(rec));
+    }
+    // Checkpoint WAL and close isolated SQLite handle cleanly while preserving data files on disk
+    pluginDbManager.closePluginDb(toStoragePluginId(rec.manifest.id));
+    return true;
+  }
+
+  async function setPluginEnabled(pluginId, enabled, { cascade = false } = {}) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    const targetEnabled = Boolean(enabled);
+    const affectedIds = [];
+
+    if (!targetEnabled) {
+      // Collect transitive enabled dependents
+      const toDisable = [];
+      const visited = new Set([id]);
+      const queue = [id];
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        const deps = findDependents(cur, { enabledOnly: true });
+        for (const depId of deps) {
+          if (!visited.has(depId)) {
+            visited.add(depId);
+            toDisable.push(depId);
+            queue.push(depId);
+          }
+        }
+      }
+
+      if (toDisable.length > 0 && !cascade) {
+        throw makeHttpError(
+          409,
+          `无法停用 "${id}"：以下已启用插件依赖它 (${toDisable.join(', ')})。可传入 cascade=true 一并停用。`,
+          'PLUGIN_DEPENDENCY_BLOCKED',
+          { dependents: toDisable }
+        );
+      }
+
+      // Disable dependents first (reverse topological order)
+      for (const depId of toDisable.reverse()) {
+        const depRec = plugins.get(depId);
+        if (depRec && (await applyDisableSingle(depRec))) {
+          affectedIds.push(depId);
+        }
+      }
+      if (await applyDisableSingle(rec)) {
+        affectedIds.push(id);
+      }
+    } else {
+      // Collect transitive missing or disabled requirements
+      const missingUnknown = [];
+      const disabledDeps = [];
+      const visited = new Set([id]);
+      const stack = [...rec.manifest.requires];
+
+      while (stack.length > 0) {
+        const reqId = stack.shift();
+        if (visited.has(reqId)) continue;
+        visited.add(reqId);
+        const depRec = plugins.get(reqId);
+        if (!depRec) {
+          missingUnknown.push(reqId);
+        } else if (!depRec.state.enabled) {
+          disabledDeps.push(reqId);
+          for (const subReq of depRec.manifest.requires) {
+            if (!visited.has(subReq)) stack.push(subReq);
+          }
+        }
+      }
+
+      if (missingUnknown.length > 0) {
+        throw makeHttpError(
+          409,
+          `无法启用 "${id}"：缺少必需依赖插件 (${missingUnknown.join(', ')})`,
+          'PLUGIN_DEPENDENCY_MISSING',
+          { missingDependencies: missingUnknown, disabledDependencies: disabledDeps }
+        );
+      }
+
+      if (disabledDeps.length > 0 && !cascade) {
+        throw makeHttpError(
+          409,
+          `无法启用 "${id}"：以下依赖插件当前未启用 (${disabledDeps.join(', ')})。可传入 cascade=true 一并启用。`,
+          'PLUGIN_DEPENDENCY_DISABLED',
+          { disabledDependencies: disabledDeps }
+        );
+      }
+
+      for (const depId of disabledDeps.reverse()) {
+        const depRec = plugins.get(depId);
+        if (depRec && (await applyEnableSingle(depRec))) {
+          affectedIds.push(depId);
+        }
+      }
+      if (await applyEnableSingle(rec)) {
+        affectedIds.push(id);
+      }
+    }
+
+    return {
+      plugin: serializePluginSummary(rec, { detailed: true }),
+      affectedIds,
+    };
+  }
+
+  async function updatePluginConfig(
+    pluginId,
+    { config: nextConfig, mcpEnabled, mcpOverrides, agentOverrides, secretValue, clearSecret = false } = {}
+  ) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+
+    if (nextConfig !== undefined) {
+      if (!nextConfig || typeof nextConfig !== 'object' || Array.isArray(nextConfig)) {
+        throw makeHttpError(400, 'config must be a JSON object', 'INVALID_CONFIG');
+      }
+      const cleaned = { ...nextConfig };
+      delete cleaned.secretValue;
+      rec.state.config = { ...rec.state.config, ...cleaned };
+    }
+
+    if (typeof mcpEnabled === 'boolean') {
+      rec.state.mcpEnabled = mcpEnabled;
+    }
+
+    if (mcpOverrides !== undefined) {
+      if (!mcpOverrides || typeof mcpOverrides !== 'object' || Array.isArray(mcpOverrides)) {
+        throw makeHttpError(400, 'mcpOverrides must be a JSON object', 'INVALID_MCP_OVERRIDES');
+      }
+      rec.state.mcpOverrides = { ...rec.state.mcpOverrides, ...mcpOverrides };
+    }
+
+    if (agentOverrides !== undefined) {
+      if (!agentOverrides || typeof agentOverrides !== 'object' || Array.isArray(agentOverrides)) {
+        throw makeHttpError(400, 'agentOverrides must be a JSON object', 'INVALID_AGENT_OVERRIDES');
+      }
+      rec.state.agentOverrides = { ...rec.state.agentOverrides, ...agentOverrides };
+    }
+
+    if (clearSecret) {
+      if (rec.secretRef) {
+        deletePluginSecret(rec.secretRef);
+      }
+      rec.secretRef = '';
+      if (rec.state.config.secretRef) {
+        delete rec.state.config.secretRef;
+      }
+      if (rec.manifest.source === 'custom') {
+        sqlite.prepare('UPDATE custom_plugins SET secret_ref = ?, updated_at = ? WHERE id = ?').run('', nowIso(), id);
+      }
+    } else if (typeof secretValue === 'string' && secretValue.length > 0) {
+      const vaultRef = storePluginSecret(id, secretValue, `${rec.manifest.name} 凭据`);
+      rec.secretRef = vaultRef;
+      rec.state.config = { ...rec.state.config, secretRef: vaultRef };
+      if (rec.manifest.source === 'custom') {
+        sqlite.prepare('UPDATE custom_plugins SET secret_ref = ?, updated_at = ? WHERE id = ?').run(vaultRef, nowIso(), id);
+      }
+    }
+
+    savePluginState(id, rec.state);
+    syncRecordToMcpHub(rec);
+
+    if (rec.state.enabled && typeof rec.manifest.onConfigChange === 'function') {
+      await rec.manifest.onConfigChange(
+        { ...rec.manifest.defaultConfig, ...rec.state.config },
+        makePluginRuntimeCtx(rec)
+      );
+    }
+
+    return serializePluginSummary(rec, { detailed: true });
+  }
+
+  function updatePluginUiOverride(pluginId, overridePayload = {}) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+
+    const customZone = String(overridePayload.customZone ?? '').trim().toLowerCase();
+    if (customZone && !NAV_ZONE_SET.has(customZone)) {
+      throw makeHttpError(400, `Invalid customZone "${customZone}". Allowed: ${VALID_NAV_ZONES.join(', ')}`, 'INVALID_NAV_ZONE');
+    }
+
+    const customOrder =
+      overridePayload.customOrder === null || overridePayload.customOrder === undefined || overridePayload.customOrder === ''
+        ? null
+        : Number(overridePayload.customOrder);
+    if (customOrder !== null && !Number.isFinite(customOrder)) {
+      throw makeHttpError(400, 'customOrder must be a finite number or null', 'INVALID_ORDER');
+    }
+
+    const customIcon = overridePayload.customIcon ? normalizeIcon(overridePayload.customIcon, rec.manifest.tone) : null;
+    const ts = nowIso();
+    const record = {
+      pluginId: id,
+      customName: String(overridePayload.customName ?? '').trim().slice(0, 80),
+      customShortName: String(overridePayload.customShortName ?? '').trim().slice(0, 32),
+      customZone,
+      customGroupId: String(overridePayload.customGroupId ?? '').trim().toLowerCase().slice(0, 48),
+      customOrder: customOrder !== null ? Math.floor(customOrder) : null,
+      customIcon,
+      hiddenInNav: Boolean(overridePayload.hiddenInNav),
+      updatedAt: ts,
+    };
+
+    sqlite
+      .prepare(
+        `INSERT INTO plugin_ui_overrides (
+          plugin_id, custom_name, custom_short_name, custom_zone, custom_group_id,
+          custom_order, custom_icon_json, hidden_in_nav, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(plugin_id) DO UPDATE SET
+          custom_name = excluded.custom_name,
+          custom_short_name = excluded.custom_short_name,
+          custom_zone = excluded.custom_zone,
+          custom_group_id = excluded.custom_group_id,
+          custom_order = excluded.custom_order,
+          custom_icon_json = excluded.custom_icon_json,
+          hidden_in_nav = excluded.hidden_in_nav,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        record.pluginId,
+        record.customName,
+        record.customShortName,
+        record.customZone,
+        record.customGroupId,
+        record.customOrder,
+        record.customIcon ? JSON.stringify(record.customIcon) : '',
+        record.hiddenInNav ? 1 : 0,
+        ts
+      );
+
+    rec.uiOverride = record;
+    return record;
+  }
+
+  function resetPluginUiOverride(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    sqlite.prepare('DELETE FROM plugin_ui_overrides WHERE plugin_id = ?').run(id);
+    rec.uiOverride = null;
+    return { pluginId: id, reset: true };
+  }
+
+  async function upsertCustomPlugin(manifestPayload, { secretValue } = {}) {
+    const normalized = normalizePluginManifest(manifestPayload, { source: 'custom' });
+    const id = normalized.id;
+
+    const existing = plugins.get(id);
+    if (existing && existing.manifest.source !== 'custom') {
+      throw makeHttpError(
+        409,
+        `Plugin id "${id}" belongs to a ${existing.manifest.source} plugin and cannot be overwritten as custom`,
+        'PLUGIN_ID_CONFLICT'
+      );
+    }
+
+    let secretRef = existing?.secretRef || normalized.mcp?.connection?.secretRef || normalized.http?.secretRef || '';
+    if (typeof secretValue === 'string' && secretValue.length > 0) {
+      secretRef = storePluginSecret(id, secretValue, `${normalized.name} 凭据`);
+    }
+
+    // Store sanitized manifest payload (never plaintext secrets)
+    const storableManifest = {
+      ...manifestPayload,
+      id,
+      protocol: normalized.protocol,
+      ...(secretRef
+        ? {
+            http: { ...(manifestPayload.http || {}), secretRef },
+            mcp: manifestPayload.mcp
+              ? {
+                  ...manifestPayload.mcp,
+                  connection: { ...(manifestPayload.mcp.connection || {}), secretRef },
+                }
+              : undefined,
+          }
+        : {}),
+    };
+    delete storableManifest.secretValue;
+
+    const ts = nowIso();
+    sqlite
+      .prepare(
+        `INSERT INTO custom_plugins (id, manifest_json, secret_ref, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           manifest_json = excluded.manifest_json,
+           secret_ref = excluded.secret_ref,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, JSON.stringify(storableManifest), secretRef, ts, ts);
+
+    const mounted = await mountPluginRecord(storableManifest, {
+      source: 'custom',
+      secretRef,
+    });
+    savePluginState(id, mounted.state);
+
+    return serializePluginSummary(mounted, { detailed: true });
+  }
+
+  async function deleteCustomPlugin(pluginId) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (rec.manifest.source !== 'custom') {
+      throw makeHttpError(403, `Plugin "${id}" is a ${rec.manifest.source} plugin and cannot be deleted`, 'CANNOT_DELETE_NON_CUSTOM');
+    }
+
+    const enabledDeps = findDependents(id, { enabledOnly: true });
+    if (enabledDeps.length > 0) {
+      throw makeHttpError(
+        409,
+        `无法删除 "${id}"：以下已启用插件依赖它 (${enabledDeps.join(', ')})`,
+        'PLUGIN_DEPENDENCY_BLOCKED',
+        { dependents: enabledDeps }
+      );
+    }
+
+    stopPluginJobs(id);
+    if (rec.state.enabled && typeof rec.manifest.onDisable === 'function') {
+      await rec.manifest.onDisable(makePluginRuntimeCtx(rec));
+    }
+
+    pluginDbManager.closePluginDb(toStoragePluginId(id));
+    capabilityBus.unregisterByPlugin(id);
+    mcpHub.unregisterPluginMcp(id);
+    if (rec.secretRef) {
+      deletePluginSecret(rec.secretRef);
+    }
+
+    plugins.delete(id);
+    sqlite.prepare('DELETE FROM custom_plugins WHERE id = ?').run(id);
+    sqlite.prepare('DELETE FROM plugin_states WHERE plugin_id = ?').run(id);
+    sqlite.prepare('DELETE FROM plugin_ui_overrides WHERE plugin_id = ?').run(id);
+    sqlite.prepare('DELETE FROM plugin_mcp_tools_cache WHERE plugin_id = ?').run(id);
+
+    return { pluginId: id, deleted: true };
+  }
+
+  function getHomeLayout() {
+    const row = sqlite
+      .prepare("SELECT id, layout_json, updated_at FROM home_layout_config WHERE id = 'default' LIMIT 1")
+      .get();
+    if (!row) {
+      return {
+        id: 'default',
+        ...normalizeHomeLayoutPayload({}),
+        updatedAt: '',
+      };
+    }
+    return {
+      id: row.id,
+      ...normalizeHomeLayoutPayload(safeJsonParse(row.layout_json, {})),
+      updatedAt: row.updated_at || '',
+    };
+  }
+
+  function updateHomeLayout(layout) {
+    const normalized = normalizeHomeLayoutPayload(layout);
+    const ts = nowIso();
+    sqlite
+      .prepare(
+        `INSERT INTO home_layout_config (id, layout_json, updated_at)
+         VALUES ('default', ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           layout_json = excluded.layout_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(JSON.stringify(normalized), ts);
+
+    return {
+      id: 'default',
+      ...normalized,
+      updatedAt: ts,
+    };
+  }
+
+  function resetHomeLayout() {
+    sqlite.prepare("DELETE FROM home_layout_config WHERE id = 'default'").run();
+    return getHomeLayout();
+  }
+
+  function listProactiveSources() {
+    const sources = [];
+    for (const rec of plugins.values()) {
+      if (!rec.state.enabled) continue;
+      const agentSummary = buildAgentSummary(rec);
+      if (!agentSummary.proactiveEnabled || !agentSummary.proactiveSource) continue;
+      sources.push({
+        pluginId: rec.manifest.id,
+        pluginName: rec.manifest.name,
+        source: rec.manifest.source,
+        ...agentSummary.proactiveSource,
+        inboxActions: agentSummary.inboxActions,
+        routing: agentSummary.routing,
+      });
+    }
+    sources.sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+    return sources;
+  }
+
+  /**
+   * Build the frontend bootstrap payload merging manifests + UI overrides + home layout.
+   */
+  function getBootstrapPayload() {
+    const enabledPluginIds = [];
+    const navGroupsMap = new Map();
+    const views = [];
+    const viewAliases = {};
+    const homeWidgets = [];
+    const quickAskChips = [];
+    const spotlightActions = [];
+    const inboxActionsMap = {};
+
+    const homeLayout = getHomeLayout();
+    const hiddenWidgetSet = new Set(homeLayout.hiddenWidgets || []);
+
+    for (const rec of plugins.values()) {
+      if (!rec.state.enabled) continue;
+      const { manifest, uiOverride } = rec;
+      enabledPluginIds.push(manifest.id);
+
+      // 1. Navigation & views (with UI override merge)
+      const effectiveZone = uiOverride?.customZone || manifest.nav.zone || 'hidden';
+      const hiddenInNav = Boolean(uiOverride?.hiddenInNav) || effectiveZone === 'hidden';
+      const baseGroupId = uiOverride?.customGroupId || manifest.nav.group?.id || effectiveZone;
+      const baseGroupLabel =
+        (manifest.nav.group && manifest.nav.group.id === baseGroupId && manifest.nav.group.label) ||
+        manifest.category ||
+        baseGroupId;
+      const baseGroupOrder = manifest.nav.group?.order ?? 50;
+
+      for (let i = 0; i < manifest.nav.items.length; i += 1) {
+        const item = manifest.nav.items[i];
+        const isPrimary = i === 0;
+        const label = isPrimary && uiOverride?.customName ? uiOverride.customName : item.label;
+        const shortLabel = isPrimary && uiOverride?.customShortName ? uiOverride.customShortName : item.shortLabel;
+        const icon = isPrimary && uiOverride?.customIcon ? uiOverride.customIcon : item.icon;
+        const order =
+          isPrimary && uiOverride?.customOrder !== null && uiOverride?.customOrder !== undefined
+            ? uiOverride.customOrder
+            : item.order;
+
+        const viewDef = {
+          id: item.id,
+          view: item.view,
+          viewId: item.view,
+          pluginId: manifest.id,
+          protocol: manifest.protocol,
+          zone: effectiveZone,
+          groupId: baseGroupId,
+          label,
+          name: label,
+          shortLabel,
+          shortName: shortLabel,
+          icon,
+          badge: item.badge,
+          order,
+          hiddenInNav,
+          render: item.render,
+          iframe: manifest.iframe,
+        };
+        views.push(viewDef);
+
+        for (const alias of item.aliases || []) {
+          viewAliases[alias] = item.view;
+        }
+
+        if (!hiddenInNav) {
+          const groupKey = `${effectiveZone}:${baseGroupId}`;
+          if (!navGroupsMap.has(groupKey)) {
+            navGroupsMap.set(groupKey, {
+              id: baseGroupId,
+              zone: effectiveZone,
+              label: baseGroupLabel,
+              order: baseGroupOrder,
+              items: [],
+            });
+          }
+          navGroupsMap.get(groupKey).items.push(viewDef);
+        }
+      }
+
+      // 2. Home widgets (merged with homeLayout sizes/props/hidden)
+      for (const w of manifest.homeWidgets) {
+        const { fetchData: _fn, ...cleanWidget } = w;
+        const customSize = homeLayout.widgetSizes?.[w.id];
+        const customProps = homeLayout.widgetProps?.[w.id];
+        homeWidgets.push({
+          ...cleanWidget,
+          size: customSize || cleanWidget.size,
+          userProps: { ...(cleanWidget.defaultProps || {}), ...(customProps || {}) },
+          hidden: hiddenWidgetSet.has(w.id),
+        });
+      }
+
+      // 3. Quick ask chips, spotlight actions, inbox actions
+      quickAskChips.push(...manifest.quickAskChips);
+      spotlightActions.push(...manifest.spotlightActions);
+      if (manifest.agent?.inboxActions?.length) {
+        inboxActionsMap[manifest.id] = manifest.agent.inboxActions;
+      }
+    }
+
+    const navGroups = [...navGroupsMap.values()]
+      .map((g) => ({
+        ...g,
+        items: g.items.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label)),
+      }))
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+
+    views.sort((a, b) => a.order - b.order || a.view.localeCompare(b.view));
+    homeWidgets.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    enabledPluginIds.sort();
+
+    return {
+      enabledPluginIds,
+      capabilities: capabilityBus.listCapabilities(),
+      navGroups,
+      views,
+      viewAliases,
+      homeWidgets,
+      homeLayout,
+      quickAskChips,
+      spotlightActions,
+      proactiveSources: listProactiveSources(),
+      inboxActionsMap,
+      mcpScopes: mcpHub.getPluginPolicies(),
+    };
+  }
+
+  /**
+   * Fetch data for a `declarative-card` / `http-service` / `native-widget` Home widget.
+   */
+  async function executeDeclarativeWidgetData(pluginId, widgetId, { query = {} } = {}) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (!rec.state.enabled) {
+      throw makeHttpError(403, `Plugin "${id}" is disabled`, 'PLUGIN_DISABLED');
+    }
+
+    const widget = rec.manifest.homeWidgets.find((w) => w.id === widgetId);
+    if (!widget) {
+      throw makeHttpError(404, `Widget "${widgetId}" not found on plugin "${id}"`, 'WIDGET_NOT_FOUND');
+    }
+
+    if (typeof widget.fetchData === 'function') {
+      const data = await widget.fetchData({
+        ...makePluginRuntimeCtx(rec),
+        widget,
+        query,
+      });
+      return {
+        ok: true,
+        pluginId: id,
+        widgetId: widget.id,
+        template: widget.template,
+        data,
+        fetchedAt: nowIso(),
+      };
+    }
+
+    const ds = widget.dataSource;
+    if (!ds) {
+      return {
+        ok: true,
+        pluginId: id,
+        widgetId: widget.id,
+        template: widget.template,
+        data: widget.defaultProps || {},
+        fetchedAt: nowIso(),
+      };
+    }
+
+    if (ds.staticData !== undefined) {
+      return {
+        ok: true,
+        pluginId: id,
+        widgetId: widget.id,
+        template: widget.template,
+        data: ds.staticData,
+        fetchedAt: nowIso(),
+      };
+    }
+
+    const effectiveConfig = { ...rec.manifest.defaultConfig, ...rec.state.config };
+    const baseUrl = String(effectiveConfig.baseUrl || rec.manifest.http?.baseUrl || rec.manifest.mcp?.connection?.baseUrl || '').trim();
+    const rawTarget = ds.url
+      ? String(ds.url).trim()
+      : baseUrl
+        ? `${baseUrl.replace(/\/+$/, '')}${String(ds.path || '/').startsWith('/') ? ds.path || '/' : `/${ds.path}`}`
+        : '';
+
+    if (!rawTarget) {
+      throw makeHttpError(400, `Widget "${widgetId}" missing dataSource URL or plugin baseUrl`, 'MISSING_DATA_SOURCE_URL');
+    }
+
+    const allowPrivateLan = rec.manifest.http?.allowPrivateLan !== false;
+    assertSafeOutboundTargetUrl(rawTarget, { allowPrivateLan });
+
+    const secretRef = rec.secretRef || effectiveConfig.secretRef || rec.manifest.http?.secretRef || '';
+    const secretPlaintext = resolveSecret(secretRef);
+    const httpSpec = { ...rec.manifest.http, ...effectiveConfig };
+    const headers = {
+      Accept: 'application/json, text/plain;q=0.9',
+      ...buildAuthHeadersForOutbound(httpSpec, secretPlaintext),
+      ...(ds.headers && typeof ds.headers === 'object' ? ds.headers : {}),
+    };
+
+    const timeoutMs = Number(ds.timeoutMs || httpSpec.timeoutMs || DEFAULT_EXTERNAL_TIMEOUT_MS);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(Math.max(timeoutMs, 1000), 60_000));
+
+    try {
+      const response = await fetch(rawTarget, {
+        method: String(ds.method || 'GET').toUpperCase(),
+        headers,
+        redirect: 'error',
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      if (!response.ok) {
+        const safeErr = redactSecrets(rawText).slice(0, 300);
+        throw makeHttpError(502, `Widget upstream returned HTTP ${response.status}: ${safeErr}`, 'WIDGET_UPSTREAM_ERROR');
+      }
+
+      let parsed = safeJsonParse(rawText, rawText);
+
+      // Apply JSONPath extraction if fields / itemsPath / mapping configured
+      let extracted = parsed;
+      if (ds.itemsPath) {
+        extracted = extractJsonPath(parsed, ds.itemsPath);
+      }
+      if (ds.fields && typeof ds.fields === 'object' && !Array.isArray(ds.fields)) {
+        const mapped = {};
+        for (const [fieldKey, jsonPath] of Object.entries(ds.fields)) {
+          mapped[fieldKey] = extractJsonPath(parsed, String(jsonPath));
+        }
+        extracted = ds.itemsPath ? { items: extracted, fields: mapped } : mapped;
+      }
+
+      // Redact any secrets in serialized output
+      const safeStr = redactSecrets(
+        typeof extracted === 'string' ? extracted : JSON.stringify(extracted)
+      );
+      const finalData =
+        typeof extracted === 'string'
+          ? secretPlaintext
+            ? safeStr.replaceAll(secretPlaintext, '[REDACTED:VAULT]')
+            : safeStr
+          : safeJsonParse(
+              secretPlaintext && secretPlaintext.length >= 4
+                ? safeStr.replaceAll(secretPlaintext, '[REDACTED:VAULT]')
+                : safeStr,
+              extracted
+            );
+
+      return {
+        ok: true,
+        pluginId: id,
+        widgetId: widget.id,
+        template: widget.template,
+        data: finalData,
+        fetchedAt: nowIso(),
+      };
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        throw makeHttpError(504, `Widget upstream request timed out (${timeoutMs}ms)`, 'WIDGET_UPSTREAM_TIMEOUT');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Authenticated HTTP proxy for `http-service` plugins with SSRF protection & Vault injection.
+   */
+  async function executeProxyRequest(pluginId, subPath, req, res) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (!rec.state.enabled) {
+      throw makeHttpError(403, `Plugin "${id}" is disabled`, 'PLUGIN_DISABLED');
+    }
+
+    const effectiveConfig = { ...rec.manifest.defaultConfig, ...rec.state.config };
+    const baseUrl = String(effectiveConfig.baseUrl || rec.manifest.http?.baseUrl || '').trim().replace(/\/+$/, '');
+    if (!baseUrl) {
+      throw makeHttpError(400, `Plugin "${id}" has no baseUrl configured for proxying`, 'MISSING_BASE_URL');
+    }
+
+    const cleanSub = String(subPath || '').replace(/^\/+/, '');
+    if (cleanSub.includes('..') || cleanSub.includes('\0') || cleanSub.includes('\\')) {
+      throw makeHttpError(400, 'Invalid proxy sub-path', 'INVALID_PROXY_PATH');
+    }
+
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const targetUrl = `${baseUrl}/${cleanSub}${reqUrl.search || ''}`;
+    const allowPrivateLan = rec.manifest.http?.allowPrivateLan !== false;
+    assertSafeOutboundTargetUrl(targetUrl, { allowPrivateLan });
+
+    const secretRef = rec.secretRef || effectiveConfig.secretRef || rec.manifest.http?.secretRef || '';
+    const secretPlaintext = resolveSecret(secretRef);
+    const httpSpec = { ...rec.manifest.http, ...effectiveConfig };
+
+    const forwardHeaders = {};
+    for (const [k, v] of Object.entries(req.headers || {})) {
+      const lower = k.toLowerCase();
+      if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'cookie' || lower === 'authorization' || lower === 'x-admin-token') {
+        continue;
+      }
+      if (typeof v === 'string') forwardHeaders[k] = v;
+    }
+    Object.assign(forwardHeaders, buildAuthHeadersForOutbound(httpSpec, secretPlaintext));
+
+    const method = String(req.method || 'GET').toUpperCase();
+    let bodyBuf = undefined;
+    if (!['GET', 'HEAD'].includes(method)) {
+      const chunks = [];
+      let total = 0;
+      const maxBytes = 4 * 1024 * 1024;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > maxBytes) {
+          throw makeHttpError(413, 'Proxy request body too large', 'BODY_TOO_LARGE');
+        }
+        chunks.push(chunk);
+      }
+      if (chunks.length > 0) {
+        bodyBuf = Buffer.concat(chunks);
+      }
+    }
+
+    const timeoutMs = Number(httpSpec.timeoutMs || DEFAULT_EXTERNAL_TIMEOUT_MS);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(Math.max(timeoutMs, 1000), 60_000));
+
+    try {
+      const upstream = await fetch(targetUrl, {
+        method,
+        headers: forwardHeaders,
+        body: bodyBuf,
+        redirect: 'error',
+        signal: controller.signal,
+      });
+
+      const respHeaders = { 'Cache-Control': 'no-store' };
+      const ct = upstream.headers.get('content-type');
+      if (ct) respHeaders['Content-Type'] = ct;
+
+      const arrBuf = await upstream.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      res.writeHead(upstream.status, respHeaders);
+      res.end(buf);
+      return true;
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        throw makeHttpError(504, `Proxy upstream timed out (${timeoutMs}ms)`, 'PROXY_TIMEOUT');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function onProactiveEvent(listener) {
+    if (typeof listener !== 'function') return () => {};
+    proactiveListeners.add(listener);
+    return () => proactiveListeners.delete(listener);
+  }
+
+  async function emitProactiveEvent(event) {
+    const listeners = [...proactiveListeners];
+    for (const fn of listeners) {
+      try {
+        await fn(event);
+      } catch {
+        // isolate listener failures
+      }
+    }
+    return event;
+  }
+
+  /**
+   * Handle an inbound webhook event for Agent-interactive `triggerMode: 'webhook'` plugins.
+   */
+  async function handleWebhookEvent(pluginId, payload = {}, headers = {}, { rawBody = '', authenticatedUser = null } = {}) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (!rec.state.enabled) {
+      throw makeHttpError(403, `Plugin "${id}" is disabled`, 'PLUGIN_DISABLED');
+    }
+
+    const agentSummary = buildAgentSummary(rec);
+    const ps = agentSummary.proactiveSource;
+    if (!ps || !ps.enabled || ps.triggerMode !== 'webhook') {
+      throw makeHttpError(400, `Plugin "${id}" does not accept webhook proactive events`, 'WEBHOOK_NOT_ENABLED');
+    }
+
+    // Verify optional webhook secret (mandatory if unauthenticated caller!)
+    const secretRef = ps.webhookSecretRef || rec.secretRef || '';
+    const expectedSecret = resolveSecret(secretRef);
+    if (expectedSecret) {
+      const normHeaders = {};
+      for (const [k, v] of Object.entries(headers || {})) {
+        normHeaders[k.toLowerCase()] = String(v ?? '').trim();
+      }
+      const sigHeaderName = (ps.webhookSignatureHeader || 'x-hub-signature-256').toLowerCase();
+      const presentedSig = normHeaders[sigHeaderName] || '';
+      const presentedToken =
+        normHeaders['x-plugin-webhook-secret'] ||
+        normHeaders['x-webhook-secret'] ||
+        (normHeaders.authorization?.startsWith('Bearer ') ? normHeaders.authorization.slice(7).trim() : '');
+
+      let verified = false;
+      if (presentedToken && constantTimeStringEqual(presentedToken, expectedSecret)) {
+        verified = true;
+      } else if (presentedSig && rawBody) {
+        const hmacHex = crypto.createHmac('sha256', expectedSecret).update(rawBody, 'utf8').digest('hex');
+        if (
+          constantTimeStringEqual(presentedSig, `sha256=${hmacHex}`) ||
+          constantTimeStringEqual(presentedSig, hmacHex)
+        ) {
+          verified = true;
+        }
+      }
+
+      if (!verified && !authenticatedUser) {
+        throw makeHttpError(401, 'Invalid webhook secret or signature', 'INVALID_WEBHOOK_SECRET');
+      }
+    } else if (!authenticatedUser) {
+      throw makeHttpError(401, 'Webhook requires authentication or a configured webhook secret', 'WEBHOOK_AUTH_REQUIRED');
+    }
+
+    const dedupeVal = extractJsonPath(payload, ps.dedupeKeyPath || 'id');
+    const titleVal = extractJsonPath(payload, ps.titlePath || 'title');
+    const summaryVal = extractJsonPath(payload, ps.summaryPath || 'summary');
+
+    const event = {
+      id: `pevt_${crypto.randomBytes(6).toString('hex')}`,
+      pluginId: id,
+      sourceId: ps.sourceId || id,
+      label: ps.label || rec.manifest.name,
+      triggerMode: 'webhook',
+      dedupeKey: String(dedupeVal ?? `${id}:${Date.now()}`).slice(0, 200),
+      title: redactSecrets(String(titleVal || `${ps.label || rec.manifest.name} 新事件`)).slice(0, 240),
+      summary: redactSecrets(String(summaryVal || JSON.stringify(payload))).slice(0, 1000),
+      triagePromptHint: ps.triagePromptHint || '',
+      defaultAutonomy: ps.defaultAutonomy || 'notify',
+      redlines: ps.redlines || [],
+      payload,
+      receivedAt: nowIso(),
+    };
+
+    await emitProactiveEvent(event);
+    return event;
+  }
+
+  function matchesRoutePrefixes(pathname, prefixes = []) {
+    if (!Array.isArray(prefixes) || prefixes.length === 0) return true;
+    const cleanPath = String(pathname || '');
+    for (const rawPrefix of prefixes) {
+      const prefix = String(rawPrefix || '').trim();
+      if (!prefix) continue;
+      if (
+        cleanPath === prefix ||
+        cleanPath.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function dispatchPluginRoute(ctx) {
+    const pathname = String(ctx?.pathname || '');
+    if (!pathname) return false;
+    for (const rec of plugins.values()) {
+      if (!rec.state.enabled || typeof rec.manifest.handleRoute !== 'function') continue;
+      if (!matchesRoutePrefixes(pathname, rec.manifest.routePrefixes)) continue;
+      const pluginCtx = makePluginRuntimeCtx(rec);
+      const handled = await rec.manifest.handleRoute({ ...ctx, pluginCtx });
+      if (handled !== false && handled !== undefined) {
+        return true;
+      }
+      if (ctx?.res?.writableEnded || ctx?.res?.headersSent) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function dispatchPluginUpgrade(req, socket, head, ctx = {}) {
+    const rawUrl = String(req?.url || '/');
+    const qIdx = rawUrl.indexOf('?');
+    const pathname = (qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)).replace(/\/{2,}/g, '/');
+    for (const rec of plugins.values()) {
+      if (!rec.state.enabled || typeof rec.manifest.handleUpgrade !== 'function') continue;
+      if (!matchesRoutePrefixes(pathname, rec.manifest.routePrefixes)) continue;
+      const pluginCtx = makePluginRuntimeCtx(rec);
+      const handled = rec.manifest.handleUpgrade(req, socket, head, { ...ctx, pathname, pluginCtx });
+      if (handled) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function collectPluginHealth() {
+    const items = [];
+    const byId = {};
+    for (const rec of plugins.values()) {
+      const id = rec.manifest.id;
+      if (!rec.state.enabled) {
+        const entry = { pluginId: id, enabled: false, ok: true, status: 'disabled' };
+        items.push(entry);
+        byId[id] = entry;
+        continue;
+      }
+      if (typeof rec.manifest.healthCheck !== 'function') {
+        const entry = { pluginId: id, enabled: true, ok: true, status: 'healthy' };
+        items.push(entry);
+        byId[id] = entry;
+        continue;
+      }
+      try {
+        const detail = await rec.manifest.healthCheck(makePluginRuntimeCtx(rec));
+        const ok = detail?.ok !== false;
+        const entry = {
+          pluginId: id,
+          enabled: true,
+          ok,
+          status: String(detail?.status || (ok ? 'healthy' : 'degraded')),
+          detail: detail && typeof detail === 'object' ? detail : { value: detail },
+        };
+        items.push(entry);
+        byId[id] = entry;
+      } catch (err) {
+        const entry = {
+          pluginId: id,
+          enabled: true,
+          ok: false,
+          status: 'error',
+          error: String(err?.message || err || 'Health check failed'),
+        };
+        items.push(entry);
+        byId[id] = entry;
+      }
+    }
+    items.sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+    return {
+      checkedAt: nowIso(),
+      plugins: items,
+      byId,
+    };
+  }
+
+  function resolveLegacyToolPluginId(toolName) {
+    const name = String(toolName ?? '').trim().toLowerCase();
+    if (!name) return '';
+    let bestPluginId = '';
+    let bestPrefixLen = 0;
+    for (const rec of plugins.values()) {
+      const prefixes = rec.manifest.mcp?.legacyToolPrefixes;
+      if (!Array.isArray(prefixes)) continue;
+      for (const prefix of prefixes) {
+        if (prefix && name.startsWith(prefix) && prefix.length > bestPrefixLen) {
+          bestPluginId = rec.manifest.id;
+          bestPrefixLen = prefix.length;
+        }
+      }
+    }
+    return bestPluginId;
+  }
+
+  function shutdown() {
+    for (const id of [...pluginJobTimers.keys()]) {
+      stopPluginJobs(id);
+    }
+    pluginDbManager.closeAll();
+  }
+
+  return {
+    // Exposed microkernel subsystems
+    capabilityBus,
+    migrationLedger,
+    pluginDbManager,
+    mcpHub,
+
+    // Discovery & lifecycle
+    loadAllPlugins,
+    listPlugins,
+    getPlugin,
+    getPluginReadme,
+    isPluginEnabled,
+    setPluginEnabled,
+    updatePluginConfig,
+    shutdown,
+
+    // Per-plugin isolated SQLite storage & static assets
+    getPluginDb,
+    getPluginStorage,
+    purgePluginStorage,
+    getPluginAssetDir,
+
+    // Generic plugin HTTP routes, WebSocket upgrades, health & legacy MCP tool ownership
+    dispatchPluginRoute,
+    dispatchPluginUpgrade,
+    collectPluginHealth,
+    resolveLegacyToolPluginId,
+
+    // UI overrides & Home layout
+    updatePluginUiOverride,
+    resetPluginUiOverride,
+    getHomeLayout,
+    updateHomeLayout,
+    resetHomeLayout,
+    getBootstrapPayload,
+
+    // Custom plugins CRUD
+    upsertCustomPlugin,
+    deleteCustomPlugin,
+
+    // Proactive sources, webhooks, declarative widgets & proxy
+    listProactiveSources,
+    onProactiveEvent,
+    emitProactiveEvent,
+    handleWebhookEvent,
+    executeDeclarativeWidgetData,
+    executeProxyRequest,
+  };
+}

@@ -45,7 +45,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'ws-headscale-ts2021',
       createdAt: now,
-      host: 'hs.jackhe.cn',
+      host: 'hs.lab.example.com',
       method: 'POST',
       path: '/ts2021',
       status: 101,
@@ -56,7 +56,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'ws-headscale-derp',
       createdAt: now,
-      host: 'hs.jackhe.cn',
+      host: 'hs.lab.example.com',
       method: 'GET',
       path: '/derp',
       statusCode: 101,
@@ -67,7 +67,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'ws-bitwarden-hub',
       createdAt: now,
-      host: 'bw.jackhe.cn',
+      host: 'bw.lab.example.com',
       method: 'GET',
       path: '/notifications/hub',
       statusCode: 101,
@@ -80,7 +80,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-favicon-get',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'GET',
       path: '/favicon.ico',
       statusCode: 404,
@@ -89,7 +89,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-favicon-head',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'HEAD',
       path: '/favicon.ico?v=2',
       statusCode: 404,
@@ -98,7 +98,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-robots',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'GET',
       path: '/robots.txt',
       statusCode: 404,
@@ -107,7 +107,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-sitemap',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'GET',
       path: '/sitemap.xml',
       statusCode: 404,
@@ -116,7 +116,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-metrics',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'GET',
       path: '/-/metrics',
       statusCode: 404,
@@ -125,7 +125,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-ping-response',
       createdAt: now,
-      host: 'hs.jackhe.cn',
+      host: 'hs.lab.example.com',
       method: 'GET',
       path: '/machine/ping-response',
       statusCode: 404,
@@ -134,7 +134,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-luci-protocol-directip',
       createdAt: now,
-      host: 'istore.jackhe.cn',
+      host: 'istore.lab.example.com',
       method: 'GET',
       path: '/luci-static/resources/protocol/directip.js',
       statusCode: 404,
@@ -143,7 +143,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-luci-protocol-mbim',
       createdAt: now,
-      host: 'istore.jackhe.cn',
+      host: 'istore.lab.example.com',
       method: 'GET',
       path: '/luci-static/resources/protocol/mbim.js',
       statusCode: 404,
@@ -152,7 +152,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'benign-luci-protocol-wwan',
       createdAt: now,
-      host: 'istore.jackhe.cn',
+      host: 'istore.lab.example.com',
       method: 'GET',
       path: '/luci-static/resources/protocol/wwan.js',
       statusCode: 404,
@@ -163,7 +163,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-502',
       createdAt: now,
-      host: 'nas.jackhe.cn',
+      host: 'nas.lab.example.com',
       method: 'GET',
       path: '/-/metrics',
       statusCode: 502,
@@ -173,7 +173,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-403-waf',
       createdAt: now,
-      host: 'blog.jackhe.cn',
+      host: 'blog.lab.example.com',
       method: 'GET',
       path: '/robots.txt',
       statusCode: 403,
@@ -183,7 +183,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-403-plain',
       createdAt: now,
-      host: 'admin.jackhe.cn',
+      host: 'admin.lab.example.com',
       method: 'GET',
       path: '/.env',
       statusCode: 403,
@@ -193,7 +193,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-401',
       createdAt: now,
-      host: 'api.jackhe.cn',
+      host: 'api.lab.example.com',
       method: 'GET',
       path: '/api/v1/secret',
       statusCode: 401,
@@ -202,7 +202,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-404-app',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'GET',
       path: '/api/v1/missing-endpoint',
       statusCode: 404,
@@ -211,7 +211,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-404-post-robots',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'POST',
       path: '/robots.txt',
       statusCode: 404,
@@ -220,7 +220,7 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
     {
       id: 'real-404-waf',
       createdAt: now,
-      host: 'app.jackhe.cn',
+      host: 'app.lab.example.com',
       method: 'GET',
       path: '/robots.txt',
       statusCode: 404,

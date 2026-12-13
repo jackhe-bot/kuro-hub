@@ -1,0 +1,423 @@
+/* ============================================================================
+ * Kuro Hub — Unified Multi-Tab Log Management Center (统一日志管理中心)
+ * Apple iOS Liquid Glass Bento Aesthetic (Light & Dark Theme Safe)
+ * ============================================================================ */
+
+.logs-overview-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.logs-overview-card.active {
+  transform: translateY(-1px);
+}
+
+.logs-overview-card.active.tone-card-accent {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow-card-hover);
+}
+
+.logs-kpi-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.logs-kpi-err-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.logs-kpi-err-chip.has-err {
+  background: var(--danger-dim);
+  color: var(--danger-text);
+  border: 1px solid var(--danger-border);
+}
+
+.logs-kpi-err-chip.is-warn {
+  background: var(--warn-dim);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
+
+.logs-kpi-err-chip.is-clean {
+  background: var(--ok-dim);
+  color: var(--ok-text);
+  border: 1px solid var(--ok-border);
+}
+
+.logs-tab-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.logs-tab-bar .ios-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.logs-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .logs-tab-count {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.ios-seg-btn.active .logs-tab-count {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.logs-subfilter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.logs-subfilter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.logs-subfilter-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.logs-chips-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--ios-divider, var(--border));
+  background: var(--ios-surface-low, var(--bg-tonal));
+}
+
+.logs-chip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-tonal);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.logs-chip-item.is-host {
+  padding: 4px 8px 4px 12px;
+  background: var(--accent-dim);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.logs-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(15, 23, 42, 0.1);
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+[data-theme="dark"] .logs-chip-x {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.logs-chip-item.is-host .logs-chip-x {
+  background: rgba(0, 122, 255, 0.16);
+}
+
+/* ============================================================================
+ * Unified Normalized Tables (Tasks & Tools Tabs)
+ * ============================================================================ */
+
+.logs-unified-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.logs-unified-head,
+.logs-unified-row {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 16px;
+}
+
+.logs-unified-list.is-tasks .logs-unified-head,
+.logs-unified-list.is-tasks .logs-unified-row {
+  grid-template-columns:
+    96px
+    102px
+    88px
+    minmax(180px, 1.3fr)
+    126px
+    72px
+    minmax(180px, 1.4fr);
+}
+
+.logs-unified-list.is-tools .logs-unified-head,
+.logs-unified-list.is-tools .logs-unified-row {
+  grid-template-columns:
+    96px
+    92px
+    124px
+    minmax(175px, 1.25fr)
+    88px
+    72px
+    minmax(180px, 1.4fr);
+}
+
+.logs-unified-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-tonal);
+  border-radius: 12px 12px 0 0;
+}
+
+.logs-unified-row {
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background var(--t-fast) ease;
+}
+
+.logs-unified-row:last-child {
+  border-bottom: none;
+}
+
+.logs-unified-row:hover {
+  background: var(--bg-hover);
+}
+
+.logs-unified-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.logs-unified-row.is-error {
+  background: linear-gradient(90deg, rgba(255, 59, 48, 0.045), transparent 28%);
+}
+
+.logs-unified-row.is-error:hover {
+  background: linear-gradient(90deg, rgba(255, 59, 48, 0.085), var(--bg-hover) 32%);
+}
+
+.logs-unified-row.is-denied {
+  background: linear-gradient(90deg, rgba(255, 149, 0, 0.05), transparent 28%);
+}
+
+.logs-unified-row.is-denied:hover {
+  background: linear-gradient(90deg, rgba(255, 149, 0, 0.09), var(--bg-hover) 32%);
+}
+
+.logs-u-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.logs-u-col.is-inline {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.logs-u-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.logs-u-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.logs-u-actor {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.logs-u-dur {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.logs-running-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.logs-running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: logsPulseDot 1.3s ease-in-out infinite;
+}
+
+@keyframes logsPulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+/* ============================================================================
+ * Unified Detail Drawer Code & Structured JSON Preview
+ * ============================================================================ */
+
+.logs-drawer-code {
+  margin: 0;
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--bg-input, var(--bg-tonal));
+  border: 1px solid var(--border);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.logs-drawer-json-details {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-tonal);
+  overflow: hidden;
+}
+
+.logs-drawer-json-details > summary {
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.logs-drawer-json-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.logs-drawer-json-details > summary::after {
+  content: '展开';
+  font-size: 11px;
+  color: var(--accent-text);
+}
+
+.logs-drawer-json-details[open] > summary::after {
+  content: '收起';
+}
+
+.logs-drawer-json-body {
+  padding: 0 12px 12px;
+}
+
+.logs-drawer-json-body .logs-drawer-code {
+  max-height: 300px;
+  font-size: 11.5px;
+}
+
+/* ============================================================================
+ * Responsive Layout
+ * ============================================================================ */
+
+@media (max-width: 1120px) {
+  .logs-unified-head {
+    display: none;
+  }
+
+  .logs-unified-list.is-tasks .logs-unified-row,
+  .logs-unified-list.is-tools .logs-unified-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 12px 14px;
+  }
+
+  .logs-unified-row .logs-u-col-time {
+    order: 1;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .logs-unified-row .logs-u-col-badge {
+    order: 2;
+  }
+
+  .logs-unified-row .logs-u-col-status {
+    order: 3;
+    margin-left: auto;
+  }
+
+  .logs-unified-row .logs-u-col-main {
+    order: 4;
+    flex: 1 1 100%;
+  }
+
+  .logs-unified-row .logs-u-col-actor,
+  .logs-unified-row .logs-u-col-dur {
+    order: 5;
+  }
+
+  .logs-unified-row .logs-u-col-summary {
+    order: 6;
+    flex: 1 1 100%;
+  }
+}

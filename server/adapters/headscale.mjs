@@ -96,9 +96,11 @@ export class HeadscaleAdapter {
     this.config = config;
     this.url = config.headscale.url;
     this.apiKey = config.headscale.apiKey;
-    this.controlUrl = config.headscale.controlUrl || config.headscale.url || 'https://hs.example.com';
+    this.isDemo = Boolean(config.demoMode);
+    this.isUnconfigured = !this.isDemo && !this.url;
+    this.controlUrl =
+      config.headscale.controlUrl || config.headscale.url || (this.isDemo ? 'https://hs.example.com' : '');
     this.headplanePublicUrl = config.headscale.headplanePublicUrl || '';
-    this.isDemo = !this.url || config.demoMode;
     this._initDemoState();
   }
 
@@ -202,6 +204,14 @@ export class HeadscaleAdapter {
     this._demoSeq = 300;
   }
 
+  _assertConfigured() {
+    if (this.isUnconfigured) {
+      const err = new Error('Headscale is not configured (set HEADSCALE_URL)');
+      err.statusCode = 503;
+      throw err;
+    }
+  }
+
   async _api(pathname, options = {}) {
     if (!this.apiKey) {
       throw new Error('HEADSCALE_API_KEY or HEADSCALE_API_KEY_FILE is not configured');
@@ -251,6 +261,31 @@ export class HeadscaleAdapter {
   }
 
   async getOverview() {
+    if (this.isUnconfigured) {
+      return {
+        status: 'unconfigured',
+        mode: 'unconfigured',
+        configured: false,
+        message: 'Headscale is not configured',
+        controlUrl: this.controlUrl,
+        headplanePublicUrl: this.headplanePublicUrl,
+        users: [],
+        nodes: [],
+        routes: [],
+        preAuthKeys: [],
+        summary: {
+          totalNodes: 0,
+          onlineNodes: 0,
+          total: 0,
+          online: 0,
+          offline: 0,
+          approvedRoutes: 0,
+          pendingRoutes: 0,
+          activeKeys: 0,
+        },
+      };
+    }
+
     if (this.isDemo) {
       const nodes = this._demoNodes.map(sanitizeNode);
       const preAuthKeys = this._demoKeys.map(sanitizePreAuthKey);
@@ -329,6 +364,7 @@ export class HeadscaleAdapter {
   }
 
   async createPreAuthKey({ user = 'homelab', reusable = false, ephemeral = false, expirationHours = 24, aclTags = [] } = {}) {
+    this._assertConfigured();
     const cleanTags = Array.isArray(aclTags)
       ? aclTags.map((t) => String(t).trim()).filter(Boolean)
       : [];
@@ -395,6 +431,7 @@ export class HeadscaleAdapter {
   }
 
   async expirePreAuthKey({ user = '', keyId = '', key = '' } = {}) {
+    this._assertConfigured();
     if (this.isDemo) {
       const target = this._demoKeys.find(
         (k) => (keyId && k.id === String(keyId)) || (key && k.key === String(key))
@@ -420,6 +457,7 @@ export class HeadscaleAdapter {
   }
 
   async approveRoutes(nodeId, routes = []) {
+    this._assertConfigured();
     const cleanRoutes = Array.isArray(routes)
       ? routes.map((r) => String(r).trim()).filter(Boolean)
       : [];
@@ -443,6 +481,7 @@ export class HeadscaleAdapter {
   }
 
   async renameNode(nodeId, newName) {
+    this._assertConfigured();
     const cleanName = String(newName || '').trim();
     if (!cleanName) {
       const err = new Error('New node name is required');
@@ -469,6 +508,7 @@ export class HeadscaleAdapter {
   }
 
   async deleteNode(nodeId) {
+    this._assertConfigured();
     if (this.isDemo) {
       const idx = this._demoNodes.findIndex((n) => n.id === String(nodeId));
       if (idx === -1) {

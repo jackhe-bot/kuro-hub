@@ -1,6 +1,6 @@
 /**
  * HomeNet Hub — macOS Sequoia / iOS 26 Liquid Glass Global System Settings
- * 3 Truly-Global Tabs: 账号与安全 (default) · 系统与状态 · 数据与备份
+ * 4 Global Tabs: 账号与安全 (default) · 模型网关 · 系统与状态 · 数据与备份
  */
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js';
@@ -24,6 +24,18 @@ const SECTIONS = [
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
   },
   {
+    id: 'model-gateway',
+    label: '模型网关',
+    desc: '多协议动态 Provider、AES-256-GCM Vault 密钥、模型目录与 5 槽位智能路由',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
+  },
+  {
+    id: 'plugins',
+    label: '插件配置中心',
+    desc: '管理内置插件与自定义扩展、Panel 导航布局编排、AI/MCP 权限、Agent 主动接入与首页卡片',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/></svg>`,
+  },
+  {
     id: 'system',
     label: '系统与状态',
     desc: '',
@@ -41,12 +53,54 @@ const LEGACY_TAB_MAP = {
   general: 'system',
   subscription: 'system',
   audit: 'backup',
+  gateway: 'model-gateway',
+  providers: 'model-gateway',
+  models: 'model-gateway',
+  plugin: 'plugins',
+  extensions: 'plugins',
+  integrations: 'plugins',
 };
 
 function normalizeSettingsTab(rawTab) {
   const key = String(rawTab || '').trim().toLowerCase();
   const mapped = LEGACY_TAB_MAP[key] || key;
   return SECTIONS.some((s) => s.id === mapped) ? mapped : 'account';
+}
+
+function resolveDeepLinkSettingsTab(explicitTab, ctx = {}) {
+  const candidates = [explicitTab, ctx?.tab, ctx?.routeParams?.tab];
+
+  try {
+    const hash = String(window.location.hash || '');
+    const qIdx = hash.indexOf('?');
+    if (qIdx >= 0) {
+      const sp = new URLSearchParams(hash.slice(qIdx + 1));
+      const hashTab = sp.get('tab');
+      if (hashTab) candidates.push(hashTab);
+    }
+    const subMatch = hash.match(/^#\/?settings\/([^/?#]+)/i);
+    if (subMatch?.[1]) candidates.push(subMatch[1]);
+  } catch {
+    // ignore hash parsing errors
+  }
+
+  try {
+    const stored = sessionStorage.getItem('settingsInitialTab');
+    if (stored) {
+      sessionStorage.removeItem('settingsInitialTab');
+      candidates.push(stored);
+    }
+  } catch {
+    // ignore sessionStorage restrictions
+  }
+
+  for (const cand of candidates) {
+    const key = String(cand || '').trim().toLowerCase();
+    if (!key) continue;
+    const mapped = LEGACY_TAB_MAP[key] || key;
+    if (SECTIONS.some((s) => s.id === mapped)) return mapped;
+  }
+  return 'account';
 }
 
 function formatUptime(sec) {
@@ -142,9 +196,15 @@ function readFileAsBase64(file) {
   });
 }
 
-function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'account', onClose = null } = {}) {
+function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = '', onClose = null } = {}) {
   let destroyed = false;
-  let activeTab = normalizeSettingsTab(initialTab);
+  let activeTab = resolveDeepLinkSettingsTab(initialTab, ctx);
+  let gatewayCleanup = null;
+  let gatewayMounted = false;
+  let gatewayLoadSeq = 0;
+  let pluginsCleanup = null;
+  let pluginsMounted = false;
+  let pluginsLoadSeq = 0;
   let loaded = false;
   let loadError = null;
   let settingsData = null;
@@ -436,24 +496,29 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
     const headscaleInt = integrations.headscale || {};
     const openluckyInt = integrations.openlucky || {};
     const pveInt = integrations.pve || null;
+    const wafInt = integrations.waf || null;
     const version = system.version || authState.app?.version || '1.0.0';
 
     const renderIntegrationStatus = (info) => {
-      const mode = String(info?.mode || 'demo').trim().toLowerCase();
-      const status = String(info?.status || mode || 'unknown').trim().toLowerCase();
+      const mode = String(info?.mode || '').trim().toLowerCase();
+      const status = String(info?.status || '').trim().toLowerCase();
+      if (status === 'unconfigured' && mode !== 'demo') {
+        return badgeHtml('未配置', 'neutral');
+      }
       if (mode === 'demo' || status === 'demo') {
         return badgeHtml('演示模式', 'indigo');
       }
+      const effectiveStatus = status || mode || 'unconfigured';
       const statusLabel =
-        status === 'ok' || status === 'online' || status === 'connected'
+        effectiveStatus === 'ok' || effectiveStatus === 'online' || effectiveStatus === 'connected'
           ? '已连接'
-          : status === 'error' || status === 'offline'
+          : effectiveStatus === 'error' || effectiveStatus === 'offline'
             ? '连接异常'
-            : status === 'unconfigured'
+            : effectiveStatus === 'unconfigured'
               ? '未配置'
               : info?.status || '未知';
-      const showMode = mode && mode !== status && mode !== 'live';
-      return `${showMode ? `<span class="codex-inline-meta mono">${esc(mode.toUpperCase())}</span>` : ''}${badgeHtml(statusLabel, statusTone(status))}`;
+      const showMode = mode && mode !== effectiveStatus && mode !== 'live';
+      return `${showMode ? `<span class="codex-inline-meta mono">${esc(mode.toUpperCase())}</span>` : ''}${badgeHtml(statusLabel, statusTone(effectiveStatus))}`;
     };
 
     const pveDesc = pveInt
@@ -544,6 +609,22 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
               ${renderIntegrationStatus(pveInt || { mode: 'live', status: 'unconfigured' })}
             </div>
           </div>
+
+          ${
+            wafInt
+              ? `
+          <div class="codex-settings-row">
+            <div class="codex-settings-row-info">
+              <div class="codex-settings-row-title">WAF 安全防护</div>
+              <div class="codex-settings-row-desc mono truncate">${esc(wafInt.url || wafInt.logPath || (wafInt.mode === 'demo' ? '内置演示沙盒 (Demo)' : '未配置实连地址'))}</div>
+            </div>
+            <div class="codex-settings-row-ctrl">
+              ${renderIntegrationStatus(wafInt)}
+            </div>
+          </div>
+          `
+              : ''
+          }
         </div>
       </section>
     `;
@@ -1699,6 +1780,88 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
     });
   }
 
+  function cleanupGatewayPanel() {
+    gatewayLoadSeq += 1;
+    gatewayMounted = false;
+    if (typeof gatewayCleanup === 'function') {
+      try {
+        gatewayCleanup();
+      } catch {
+        // ignore cleanup errors
+      }
+      gatewayCleanup = null;
+    }
+  }
+
+  function mountGatewayTab(contentEl) {
+    if (gatewayMounted) return;
+    cleanupGatewayPanel();
+    const seq = ++gatewayLoadSeq;
+    gatewayMounted = true;
+    contentEl.innerHTML = renderLoadingHtml();
+    import('../components/model-gateway-panel.js')
+      .then((mod) => {
+        if (destroyed || activeTab !== 'model-gateway' || seq !== gatewayLoadSeq) return;
+        if (typeof mod.ensureModelGatewayStyles === 'function') {
+          mod.ensureModelGatewayStyles();
+        }
+        if (typeof mod.renderModelGatewayPanel === 'function') {
+          gatewayCleanup = mod.renderModelGatewayPanel(contentEl, ctx);
+        }
+      })
+      .catch((err) => {
+        if (destroyed || activeTab !== 'model-gateway' || seq !== gatewayLoadSeq) return;
+        gatewayMounted = false;
+        contentEl.innerHTML = emptyStateHtml({
+          title: '模型网关模块加载失败',
+          desc: err?.message || '无法加载模型网关组件',
+          actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryGatewayMod">重试加载</button>`,
+        });
+        contentEl.querySelector('#btnRetryGatewayMod')?.addEventListener('click', () => mountGatewayTab(contentEl));
+      });
+  }
+
+  function cleanupPluginsPanel() {
+    pluginsLoadSeq += 1;
+    pluginsMounted = false;
+    if (typeof pluginsCleanup === 'function') {
+      try {
+        pluginsCleanup();
+      } catch {
+        // ignore cleanup errors
+      }
+      pluginsCleanup = null;
+    }
+  }
+
+  function mountPluginsTab(contentEl) {
+    if (pluginsMounted) return;
+    cleanupPluginsPanel();
+    const seq = ++pluginsLoadSeq;
+    pluginsMounted = true;
+    contentEl.innerHTML = renderLoadingHtml();
+    import('../components/plugin-manager.js')
+      .then((mod) => {
+        if (destroyed || activeTab !== 'plugins' || seq !== pluginsLoadSeq) return;
+        if (typeof mod.ensurePluginManagerStyles === 'function') {
+          mod.ensurePluginManagerStyles();
+        }
+        if (typeof mod.renderPluginManagerPanel === 'function') {
+          pluginsCleanup = mod.renderPluginManagerPanel(contentEl, ctx);
+        }
+      })
+      .catch((err) => {
+        if (destroyed || activeTab !== 'plugins' || seq !== pluginsLoadSeq) return;
+        pluginsMounted = false;
+        contentEl.innerHTML = emptyStateHtml({
+          title: '插件配置中心加载失败',
+          desc: err?.message || '无法加载插件管理组件',
+          actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryPluginsMod">重试加载</button>`,
+        });
+        contentEl.querySelector('#btnRetryPluginsMod')?.addEventListener('click', () => mountPluginsTab(contentEl));
+      });
+  }
+
   function renderContent({ preserveScroll = false } = {}) {
     if (destroyed) return;
     const section = SECTIONS.find((s) => s.id === activeTab) || SECTIONS[0];
@@ -1709,6 +1872,12 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
       btn.classList.toggle('active', isCur);
       btn.setAttribute('aria-selected', String(isCur));
     });
+
+    const modalEl = hostEl.querySelector('.codex-settings-modal');
+    if (modalEl) {
+      modalEl.classList.toggle('is-wide-gateway', activeTab === 'model-gateway');
+      modalEl.classList.toggle('is-wide-plugins', activeTab === 'plugins');
+    }
 
     const titleEl = hostEl.querySelector('#csActiveTitle');
     const descEl = hostEl.querySelector('#csActiveDesc');
@@ -1726,6 +1895,24 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
 
     const contentEl = hostEl.querySelector('#csContentBody');
     if (!contentEl) return;
+
+    contentEl.classList.toggle('is-gateway-pane', activeTab === 'model-gateway');
+    contentEl.classList.toggle('is-plugins-pane', activeTab === 'plugins');
+
+    if (activeTab === 'model-gateway') {
+      cleanupPluginsPanel();
+      mountGatewayTab(contentEl);
+      return;
+    }
+
+    if (activeTab === 'plugins') {
+      cleanupGatewayPanel();
+      mountPluginsTab(contentEl);
+      return;
+    }
+
+    cleanupGatewayPanel();
+    cleanupPluginsPanel();
 
     if (!loaded) {
       if (loadError) {
@@ -1769,6 +1956,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
                 role="tab"
                 class="codex-settings-nav-item ${s.id === activeTab ? 'active' : ''}"
                 data-cs-tab="${esc(s.id)}"
+                data-settings-tab="${esc(s.id)}"
                 aria-selected="${s.id === activeTab}"
               >
                 <span class="codex-settings-nav-icon" aria-hidden="true">${s.icon}</span>
@@ -1856,6 +2044,8 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'a
 
   return () => {
     destroyed = true;
+    cleanupGatewayPanel();
+    cleanupPluginsPanel();
     window.removeEventListener('homenet:theme-change', onThemeChange);
   };
 }
@@ -1930,7 +2120,7 @@ export function openSettingsModal(ctxOrTab = {}, options = {}) {
 
   activeSettingsCleanup = mountSettingsPanel(backdrop, ctx, {
     isModal: true,
-    initialTab: normalizeSettingsTab(requestedTab),
+    initialTab: requestedTab || '',
     onClose: close,
   });
 
@@ -1958,6 +2148,6 @@ export function openSettingsModal(ctxOrTab = {}, options = {}) {
 export async function renderView(containerEl, ctx = {}) {
   return mountSettingsPanel(containerEl, ctx, {
     isModal: false,
-    initialTab: 'account',
+    initialTab: '',
   });
 }

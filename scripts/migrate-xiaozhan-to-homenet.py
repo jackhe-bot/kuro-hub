@@ -6,7 +6,7 @@ Usage:
     --xiaozhan-dir /path/to/xiaozhan/data \
     --homenet-db /path/to/homenet-hub/data/homenet-hub.sqlite \
     --attachments-dir /path/to/homenet-hub/data/personal-attachments \
-    --username jackhe \
+    --username admin \
     [--dry-run]
 """
 
@@ -988,7 +988,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default="",
         help="Target personal-attachments directory (default: <dirname(homenet-db)>/personal-attachments)",
     )
-    parser.add_argument("--username", default="jackhe", help="Username in auth.sqlite to migrate (default: jackhe)")
+    parser.add_argument("--username", default="admin", help="Username in auth.sqlite to migrate (default: admin)")
     parser.add_argument("--dry-run", action="store_true", help="Inspect and report migration stats without modifying target DB or files")
     return parser.parse_args(argv)
 

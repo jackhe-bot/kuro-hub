@@ -19,6 +19,7 @@ import {
   badgeHtml,
   emptyStateHtml,
   skeletonCardsHtml,
+  renderViewLoadingStageHtml,
   ringGaugeSvg,
   bindSegmentedIndicators,
   bindPopoverMenus,
@@ -462,7 +463,7 @@ function resolveServiceIconUrl(title, domain) {
       candidates.push(sub);
       if (SUBDOMAIN_ICON_ALIASES[sub]) candidates.push(...SUBDOMAIN_ICON_ALIASES[sub]);
     }
-    if (parts.length >= 3 && parts[1] && parts[1] !== 'jackhe') {
+    if (parts.length >= 3 && parts[1]) {
       candidates.push(parts[1]);
     }
   }
@@ -892,10 +893,13 @@ export async function renderView(containerEl, ctx = {}) {
     iconhubIcons: [],
   };
 
-  containerEl.innerHTML =
-    typeof skeletonCardsHtml === 'function'
-      ? `<div style="padding:20px 24px;">${skeletonCardsHtml(6)}</div>`
-      : `<div style="padding:24px;" class="muted">加载中…</div>`;
+  containerEl.innerHTML = renderViewLoadingStageHtml({
+    title: '正在加载反代与站点',
+    subtitle: '读取规则配置与证书状态…',
+    layout: 'cards',
+    tone: 'teal',
+    compact: true,
+  });
 
   /* --------------------------------------------------------------------------
    * Data Derivations
@@ -1522,6 +1526,13 @@ export async function renderView(containerEl, ctx = {}) {
       };
       state.loading = false;
       state.error = null;
+      if (state.data?.status !== 'error') {
+        const domainsTotal = Number(
+          state.data?.summary?.domainsTotal ??
+            (Array.isArray(state.data?.pairedDomains) ? state.data.pairedDomains.length : 0)
+        );
+        store.set({ openluckySummary: { domainsTotal } });
+      }
       pruneSelectedIds();
 
       if (!state.shellMounted) {

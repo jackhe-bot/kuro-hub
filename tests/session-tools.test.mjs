@@ -933,10 +933,21 @@ test('E2E Gateway Native tool_calls Loop: session_create + initialMessage dispat
     assert.ok(round1Req, 'expected round 1 gateway request with 5 session tools');
     assert.ok(round2Req, 'expected round 2 gateway request carrying role=tool response');
     assert.ok(childRoomReq, 'expected dispatched child room gateway request');
+    const childTools = Array.isArray(childRoomReq.body?.tools) ? childRoomReq.body.tools : [];
+    const childSessionTools = childTools.filter((t) =>
+      String(t?.function?.name || '').startsWith('session_')
+    );
+    const childHubReadTools = childTools.filter((t) =>
+      String(t?.function?.name || '').startsWith('hub_')
+    );
     assert.equal(
-      Boolean(childRoomReq.body?.tools),
-      false,
-      'dispatched child room must NOT receive session tools (max delegation depth = 1)'
+      childSessionTools.length,
+      0,
+      'dispatched child room must NOT receive session_* tools (max delegation depth = 1)'
+    );
+    assert.ok(
+      childHubReadTools.length > 0,
+      'P1-6: dispatched child room retains read-only hub_* tools'
     );
   } finally {
     await hub.close();
@@ -977,5 +988,353 @@ test('E2E Gateway HTTP 400 tools-unsupported fallback retries cleanly without to
   } finally {
     await hub.close();
     await mockGw.close();
+  }
+});
+
+test('P1-5: inbox_task / inbox / room-chief-inbox callers are strictly isolated and never gain isGlobal access', async () => {
+  const hub = await createIsolatedHub();
+  try {
+    const { db, dsh } = hub.app;
+    const ts = new Date().toISOString();
+    const insertRoom = db.db.prepare(`
+      INSERT OR REPLACE INTO agent_chat_rooms (
+        id, name, description, default_role_id, member_role_ids_json,
+        auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+        idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
+        dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
+        archived, session_group_id, last_read_at, created_at, updated_at
+      ) VALUES (?, ?, '', 'chief', '["chief"]', 1, 0, 12000, 180, 30, 'chief', '', '', ?, 0, ?, ?, ?, '', 0, ?, ?, ?, ?)
+    `);
+
+    const inboxTaskId = 'room-inbox-task-p15-a';
+    const otherInboxTaskId = 'room-inbox-task-p15-b';
+    const childSubagentId = 'room-subagent-p15-child';
+    insertRoom.run(inboxTaskId, '收件箱追踪A', `conv-${inboxTaskId}`, 'assistant', 'inbox_task', '', 'room-chief-inbox', ts, ts, ts);
+    insertRoom.run(otherInboxTaskId, '收件箱追踪B', `conv-${otherInboxTaskId}`, 'assistant', 'inbox_task', '', 'room-chief-inbox', ts, ts, ts);
+    insertRoom.run(childSubagentId, '追踪A子代理', `conv-${childSubagentId}`, 'subagent', 'manual', inboxTaskId, '', ts, ts, ts);
+    insertRoom.run('room-chief-inbox', '收件箱', 'conv-room-chief-inbox', 'assistant', 'inbox', '', 'room-chief-inbox', ts, ts, ts);
+    insertRoom.run('room-dm-developer', '程序员 DM', 'conv-room-dm-developer', 'dm', 'manual', '', 'room-dm-developer', ts, ts, ts);
+
+    const inboxCaller = {
+      id: inboxTaskId,
+      kind: 'assistant',
+      origin: 'inbox_task',
+      defaultRoleId: 'chief',
+      sessionGroupId: 'room-chief-inbox',
+    };
+    const chiefRole = { id: 'chief', name: '小黑' };
+
+    // 1. Even with scope='all', includeInboxTasks=true, and callerScope='global', inbox_task ONLY sees itself & its own child
+    const listRes = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: inboxCaller,
+      callerRole: chiefRole,
+      callerScope: 'global',
+      toolName: 'session_list',
+      args: { scope: 'all', includeInboxTasks: true },
+    });
+    assert.equal(listRes.ok, true);
+    const listedIds = listRes.sessions.map((s) => s.roomId).sort();
+    assert.deepEqual(listedIds, [inboxTaskId, childSubagentId].sort());
+
+    // 2. inbox_task cannot read, send, or manage other rooms (assistant main, #channel, DM, other inbox_task)
+    for (const forbiddenId of [ASSISTANT_ROOM_ID, DEFAULT_ROOM_ID, 'room-dm-developer', otherInboxTaskId]) {
+      const rRead = await executeSessionTool({
+        db,
+        dsh,
+        callerRoom: inboxCaller,
+        callerRole: chiefRole,
+        toolName: 'session_read',
+        args: { roomId: forbiddenId },
+      });
+      assert.equal(rRead.ok, false);
+      assert.match(rRead.error, /权限不足/);
+
+      const rManage = await executeSessionTool({
+        db,
+        dsh,
+        callerRoom: inboxCaller,
+        callerRole: chiefRole,
+        toolName: 'session_manage',
+        args: { roomId: forbiddenId, action: 'pin' },
+      });
+      assert.equal(rManage.ok, false);
+      assert.match(rManage.error, /权限不足/);
+    }
+
+    // 3. inbox_task CAN read itself and its own child subagent
+    const readSelf = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: inboxCaller,
+      callerRole: chiefRole,
+      toolName: 'session_read',
+      args: { roomId: inboxTaskId },
+    });
+    assert.equal(readSelf.ok, true);
+
+    const readChild = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: inboxCaller,
+      callerRole: chiefRole,
+      toolName: 'session_read',
+      args: { roomId: childSubagentId },
+    });
+    assert.equal(readChild.ok, true);
+
+    // 4. room-chief-inbox itself also cannot read room-assistant-main
+    const chiefInboxReadMain = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: { id: 'room-chief-inbox', kind: 'assistant', origin: 'inbox' },
+      callerRole: chiefRole,
+      toolName: 'session_read',
+      args: { roomId: ASSISTANT_ROOM_ID },
+    });
+    assert.equal(chiefInboxReadMain.ok, false);
+    assert.match(chiefInboxReadMain.error, /权限不足/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('P1-6: session_send rejects acp_observed subagent, running subagent, and room-chief-inbox / origin=inbox', async () => {
+  const hub = await createIsolatedHub();
+  try {
+    const { db, dsh } = hub.app;
+    const ts = new Date().toISOString();
+    const insertRoom = db.db.prepare(`
+      INSERT OR REPLACE INTO agent_chat_rooms (
+        id, name, description, default_role_id, member_role_ids_json,
+        auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+        idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
+        dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
+        archived, session_group_id, subagent_source, subagent_state, last_read_at, created_at, updated_at
+      ) VALUES (?, ?, '', 'developer', '["developer"]', 0, 0, 12000, 180, 30, 'developer', '', '', ?, 0, ?, ?, ?, '', 0, '', ?, ?, ?, ?, ?)
+    `);
+
+    insertRoom.run('room-sub-observed', '观测子代理', 'conv-sub-obs', 'subagent', 'manual', ASSISTANT_ROOM_ID, 'acp_observed', 'idle', ts, ts, ts);
+    insertRoom.run('room-sub-busy', '运行中子代理', 'conv-sub-busy', 'subagent', 'manual', ASSISTANT_ROOM_ID, 'spawned', 'running', ts, ts, ts);
+    insertRoom.run('room-sub-idle', '空闲子代理', 'conv-sub-idle', 'subagent', 'manual', ASSISTANT_ROOM_ID, 'spawned', 'idle', ts, ts, ts);
+    insertRoom.run('room-chief-inbox', '收件箱', 'conv-chief-inbox', 'assistant', 'inbox', '', '', '', ts, ts, ts);
+    insertRoom.run('room-inbox-task-ok', '追踪任务', 'conv-inbox-task-ok', 'assistant', 'inbox_task', '', '', '', ts, ts, ts);
+
+    const chiefRoom = {
+      id: ASSISTANT_ROOM_ID,
+      kind: 'assistant',
+      defaultRoleId: 'chief',
+      sessionGroupId: ASSISTANT_ROOM_ID,
+    };
+    const chiefRole = { id: 'chief', name: '小黑' };
+
+    let dispatchCount = 0;
+    const mockDispatch = async ({ roomId }) => {
+      dispatchCount += 1;
+      return { ok: true, messageId: `msg-${roomId}-${dispatchCount}` };
+    };
+
+    const obsRes = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_send',
+      args: { roomId: 'room-sub-observed', message: '你好' },
+      dispatchMessage: mockDispatch,
+    });
+    assert.equal(obsRes.ok, false);
+    assert.match(obsRes.error, /只读观测子代理|acp_observed/);
+
+    const busyRes = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_send',
+      args: { roomId: 'room-sub-busy', message: '继续' },
+      dispatchMessage: mockDispatch,
+    });
+    assert.equal(busyRes.ok, false);
+    assert.match(busyRes.error, /运行中/);
+
+    const inboxRes = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_send',
+      args: { roomId: 'room-chief-inbox', message: '发给收件箱' },
+      dispatchMessage: mockDispatch,
+    });
+    assert.equal(inboxRes.ok, false);
+    assert.match(inboxRes.error, /收件箱/);
+    assert.equal(dispatchCount, 0);
+
+    // Permitted idle non-observed subagent & normal inbox_task room still succeed
+    const idleSubRes = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_send',
+      args: { roomId: 'room-sub-idle', message: '追问一句' },
+      dispatchMessage: mockDispatch,
+    });
+    assert.equal(idleSubRes.ok, true);
+
+    const taskRes = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_send',
+      args: { roomId: 'room-inbox-task-ok', message: '补充线索' },
+      dispatchMessage: mockDispatch,
+    });
+    assert.equal(taskRes.ok, true);
+    assert.equal(dispatchCount, 2);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('P2-1: resolveRoleInfo queries agent_chat_role_prefs when dsh adapter is absent', async () => {
+  const hub = await createIsolatedHub();
+  try {
+    const { db } = hub.app;
+    const ts = new Date().toISOString();
+    const insertPref = db.db.prepare(`
+      INSERT OR REPLACE INTO agent_chat_role_prefs (
+        role_id, name, desc, definition, avatar, color, keywords_json,
+        default_model, auto_model, allow_self_escalation, thought_level,
+        enabled, is_custom, updated_at
+      ) VALUES (?, ?, '', '', '', '', '[]', '', 1, 0, 'auto', ?, 1, ?)
+    `);
+    insertPref.run('custom-analyst', '数据分析师', 1, ts);
+    insertPref.run('custom-disabled', '停用角色', 0, ts);
+
+    const chiefRoom = {
+      id: ASSISTANT_ROOM_ID,
+      kind: 'assistant',
+      defaultRoleId: 'chief',
+      sessionGroupId: ASSISTANT_ROOM_ID,
+    };
+    const chiefRole = { id: 'chief', name: '小黑' };
+
+    // dsh = null forces SQLite fallback via agent_chat_role_prefs
+    const created = await executeSessionTool({
+      db,
+      dsh: null,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_create',
+      args: { title: '季度指标拆解', kind: 'dm', roleId: 'custom-analyst' },
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.roleId, 'custom-analyst');
+    const row = db.db.prepare('SELECT description FROM agent_chat_rooms WHERE id = ?').get(created.roomId);
+    assert.match(row.description, /数据分析师/);
+
+    const disabledRes = await executeSessionTool({
+      db,
+      dsh: null,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_create',
+      args: { title: '不应创建', kind: 'dm', roleId: 'custom-disabled' },
+    });
+    assert.equal(disabledRes.ok, false);
+    assert.match(disabledRes.error, /已禁用/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('P2-2: session_list(scope=self) honors kind filter and session_manage rejects archive on singleton system rooms', async () => {
+  const hub = await createIsolatedHub();
+  try {
+    const { db, dsh } = hub.app;
+    const ts = new Date().toISOString();
+    db.db
+      .prepare(`
+        INSERT OR REPLACE INTO agent_chat_rooms (
+          id, name, description, default_role_id, member_role_ids_json,
+          auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+          idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
+          dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
+          archived, session_group_id, last_read_at, created_at, updated_at
+        ) VALUES ('room-chief-inbox', '收件箱', '', 'chief', '["chief"]', 1, 0, 12000, 180, 30, 'chief', '', '', 'conv-chief-inbox', 0, 'assistant', 'inbox', '', '', 0, 'room-chief-inbox', ?, ?, ?)
+      `)
+      .run(ts, ts, ts);
+
+    const chiefRoom = {
+      id: ASSISTANT_ROOM_ID,
+      kind: 'assistant',
+      defaultRoleId: 'chief',
+      sessionGroupId: ASSISTANT_ROOM_ID,
+    };
+    const chiefRole = { id: 'chief', name: '小黑' };
+
+    // 1. Global caller with scope='self' and kind='dm' MUST NOT return assistant rooms
+    const selfDmOnly = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_list',
+      args: { scope: 'self', kind: 'dm' },
+    });
+    assert.equal(selfDmOnly.ok, true);
+    assert.equal(selfDmOnly.sessions.every((s) => s.kind === 'dm'), true);
+    assert.equal(selfDmOnly.sessions.some((s) => s.roomId === ASSISTANT_ROOM_ID), false);
+
+    // 2. Global caller in #channel with scope='self' and kind='channel' ONLY returns channel rooms (not assistant)
+    const channelSelfOnly = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: { id: DEFAULT_ROOM_ID, kind: 'channel' },
+      callerRole: chiefRole,
+      toolName: 'session_list',
+      args: { scope: 'self', kind: 'channel' },
+    });
+    assert.equal(channelSelfOnly.ok, true);
+    assert.ok(channelSelfOnly.sessions.length >= 1);
+    assert.equal(channelSelfOnly.sessions.every((s) => s.kind === 'channel'), true);
+    assert.equal(channelSelfOnly.sessions.some((s) => s.roomId === ASSISTANT_ROOM_ID), false);
+
+    // 3. Archiving singleton system rooms room-assistant-main and room-chief-inbox is rejected
+    const archiveMain = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_manage',
+      args: { roomId: ASSISTANT_ROOM_ID, action: 'archive' },
+    });
+    assert.equal(archiveMain.ok, false);
+    assert.match(archiveMain.error, /不支持归档/);
+    assert.equal(
+      db.db.prepare('SELECT archived FROM agent_chat_rooms WHERE id = ?').get(ASSISTANT_ROOM_ID).archived,
+      0
+    );
+
+    const archiveInbox = await executeSessionTool({
+      db,
+      dsh,
+      callerRoom: chiefRoom,
+      callerRole: chiefRole,
+      toolName: 'session_manage',
+      args: { roomId: 'room-chief-inbox', action: 'archive' },
+    });
+    assert.equal(archiveInbox.ok, false);
+    assert.match(archiveInbox.error, /不支持归档/);
+    assert.equal(
+      db.db.prepare('SELECT archived FROM agent_chat_rooms WHERE id = ?').get('room-chief-inbox').archived,
+      0
+    );
+  } finally {
+    await hub.close();
   }
 });

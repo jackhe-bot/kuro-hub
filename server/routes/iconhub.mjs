@@ -62,7 +62,7 @@ export const BUILTIN_ICONS = [
   { slug: 'code-server', name: 'code-server', category: '创作与工具', file: 'icon-16.svg' },
   { slug: 'kuro-hub', name: 'Kuro Hub', category: '设备管理', file: 'icon-17.svg' },
   { slug: 'homenet-hub', name: 'Kuro Hub (兼容)', category: '设备管理', file: 'icon-17.svg' },
-  { slug: 'jackhe-mesh', name: '私有组网', category: '设备管理', file: 'icon-18.svg' },
+  { slug: 'private-mesh', name: '私有组网', category: '设备管理', file: 'icon-18.svg' },
   { slug: 'pve', name: 'PVE', category: '设备管理', file: 'icon-19.png' },
   { slug: 'lucky', name: 'OpenLucky', category: '设备管理', file: 'icon-20.png' },
   { slug: 'waf', name: '网站防护', category: '设备管理', file: 'icon-21.svg' },

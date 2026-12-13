@@ -1091,9 +1091,7 @@ export class PveAdapter {
   }
 
   _isDemoEffective() {
-    if (this.config?.demoMode) return true;
-    const enabled = this._getConfiguredHostsWithSecrets().filter((h) => h.enabled);
-    return enabled.length === 0;
+    return Boolean(this.config?.demoMode);
   }
 
   getHostWithSecret(hostId) {
@@ -1666,6 +1664,45 @@ export class PveAdapter {
 
     const allHosts = this._getConfiguredHostsWithSecrets();
     const enabledHosts = allHosts.filter((h) => h.enabled);
+
+    if (enabledHosts.length === 0 && !(hostId && hostId !== 'all')) {
+      const hostsSummary = allHosts.map((h) =>
+        this._sanitizeHostSummary(h, {
+          mode: 'live',
+          status: 'disabled',
+          version: '',
+          error: '',
+          nodesCount: 0,
+          guestsCount: 0,
+        })
+      );
+      return {
+        status: 'unconfigured',
+        mode: 'unconfigured',
+        configured: false,
+        message: allHosts.length === 0 ? 'PVE is not configured' : 'No enabled PVE hosts configured',
+        version: { version: '', release: '', repoid: '' },
+        publicUrl: this.config?.pve?.publicUrl || '',
+        activeHostId: 'all',
+        hosts: hostsSummary,
+        capabilities: emptyCapabilities(),
+        nodes: [],
+        vms: [],
+        storages: [],
+        rrd: [],
+        tasks: [],
+        summary: {
+          ...this._computeSummary({ nodes: [], vms: [], storages: [], tasks: [] }),
+          totalHosts: hostsSummary.length,
+          onlineHosts: 0,
+          totalVms: 0,
+          runningVms: 0,
+          totalCpus: 0,
+          usedMem: 0,
+          totalMem: 0,
+        },
+      };
+    }
 
     let targetHosts;
     if (hostId && hostId !== 'all') {

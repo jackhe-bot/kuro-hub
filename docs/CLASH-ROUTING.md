@@ -10,7 +10,7 @@
 4. 标准模板保留广告拦截；AI、Google/YouTube、GitHub 的主要资源域名优先使用 PROXY。
 5. 国内服务与 CN IP 直连，未命中的流量使用 PROXY。
 
-`192.168.31.0/24`、Docker 的 `172.16.0.0/12` 子网、公司 VPN 的 `10.0.0.0/8` 子网均被上述私有网段覆盖。`DIRECT` 表示交给系统路由；不会代替 Tailscale 子网路由审批、建立公司 VPN 或自动新增路由。
+`10.0.0.0/24`、Docker 的 `172.16.0.0/12` 子网、公司 VPN 的 `10.0.0.0/8` 子网均被上述私有网段覆盖。`DIRECT` 表示交给系统路由；不会代替 Tailscale 子网路由审批、建立公司 VPN 或自动新增路由。
 
 ## DNS
 
@@ -22,7 +22,7 @@
 
 ## 当前实例（2026-11-28）
 
-`customDirectDomains` 配置为 `jackhe.cn` 与 `sailyond.com`，覆盖家庭域名、公司域名和 `vpn.sailyond.com`。
+`customDirectDomains` 配置为 `lab.example.com` 与 `corp.example.net`，覆盖家庭域名、公司域名和 `vpn.corp.example.net`。
 
 公司私有系统须先连接公司 VPN；在未连接 VPN 的环境中，只能验证规则命中和公开 VPN 入口解析，不能据此宣称公司内网应用已经连通。
 

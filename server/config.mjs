@@ -164,14 +164,10 @@ export function loadConfig(overrides = {}) {
   const dshApiToken =
     readSecretFromFile(dshApiTokenFile) ||
     String(get('DSH_API_TOKEN', '')).trim();
-  const dshUrl =
-    String(get('DSH_URL', 'https://192.168.31.12:4414')).trim().replace(/\/+$/, '') ||
-    'https://192.168.31.12:4414';
-  const dshTlsInsecure = parseBool(get('DSH_TLS_INSECURE', 'true'), true);
+  const dshUrl = String(get('DSH_URL', '')).trim().replace(/\/+$/, '');
+  const dshTlsInsecure = parseBool(get('DSH_TLS_INSECURE', 'false'), false);
   const dshTimeoutMs = Math.max(1000, parseIntSafe(get('DSH_TIMEOUT_MS', '15000'), 15000));
-  const modelGatewayUrl =
-    String(get('MODEL_GATEWAY_URL', 'https://192.168.31.12:4400')).trim().replace(/\/+$/, '') ||
-    'https://192.168.31.12:4400';
+  const modelGatewayUrl = String(get('MODEL_GATEWAY_URL', '')).trim().replace(/\/+$/, '');
   const modelGatewayKeyFile = String(get('MODEL_GATEWAY_API_KEY_FILE', '')).trim();
   const modelGatewayKey =
     readSecretFromFile(modelGatewayKeyFile) ||
@@ -180,6 +176,20 @@ export function loadConfig(overrides = {}) {
   const deepseekApiKey =
     readSecretFromFile(deepseekApiKeyFile) ||
     String(get('DEEPSEEK_API_KEY', '')).trim();
+
+  const iconhubEngineUrl = String(get('ICONHUB_ENGINE_URL', '')).trim().replace(/\/+$/, '');
+  const iconhubEngineToken =
+    readSecretFromFile(String(get('ICONHUB_ENGINE_TOKEN_FILE', '')).trim()) ||
+    String(get('ICONHUB_ENGINE_TOKEN', '')).trim();
+
+  const cliUpdaterUrl = String(get('CLI_UPDATER_URL', '')).trim().replace(/\/+$/, '');
+  const cliUpdaterTokenFile = String(get('CLI_UPDATER_TOKEN_FILE', '')).trim();
+  const cliUpdaterToken =
+    readSecretFromFile(cliUpdaterTokenFile) ||
+    String(get('CLI_UPDATER_TOKEN', '')).trim();
+
+  const gmailControlPlaneUrl = String(get('GMAIL_CONTROL_PLANE_URL', '')).trim().replace(/\/+$/, '');
+  const timezone = String(get('TZ', '')).trim() || 'UTC';
 
   const oidcIssuer = String(get('OIDC_ISSUER', '') || get('OIDC_ISSUER_URL', ''))
     .trim()
@@ -304,6 +314,23 @@ export function loadConfig(overrides = {}) {
       modelGatewayKey,
       deepseekApiKey,
     },
+
+    iconhub: {
+      engineUrl: iconhubEngineUrl,
+      engineToken: iconhubEngineToken,
+    },
+
+    cliUpdater: {
+      url: cliUpdaterUrl,
+      token: cliUpdaterToken,
+      tokenFile: cliUpdaterTokenFile,
+    },
+
+    gmailControlPlane: {
+      url: gmailControlPlaneUrl,
+    },
+
+    timezone,
 
     webhookSecret: String(get('WEBHOOK_SECRET', '')).trim(),
     probeIntervalMin: Math.max(0, parseIntSafe(get('PROBE_INTERVAL_MIN', '15'), 15)),

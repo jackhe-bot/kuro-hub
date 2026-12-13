@@ -524,11 +524,11 @@ function startMockModelGatewayServer({ models = ['deepseek/deepseek-chat'], expe
 
 test('loadConfig: dsh defaults, modelGatewayUrl, env overrides & token file loading', () => {
   const defCfg = loadConfig({ skipDotEnv: true, env: {} });
-  assert.equal(defCfg.dsh.url, 'https://192.168.31.12:4414');
+  assert.equal(defCfg.dsh.url, '');
   assert.equal(defCfg.dsh.apiToken, '');
-  assert.equal(defCfg.dsh.tlsInsecure, true);
+  assert.equal(defCfg.dsh.tlsInsecure, false);
   assert.equal(defCfg.dsh.timeoutMs, 15000);
-  assert.equal(defCfg.dsh.modelGatewayUrl, 'https://192.168.31.12:4400');
+  assert.equal(defCfg.dsh.modelGatewayUrl, '');
   assert.equal(defCfg.dsh.modelGatewayKey, '');
   assert.equal(defCfg.dsh.deepseekApiKey, '');
 

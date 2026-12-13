@@ -7,7 +7,9 @@ ENV NODE_ENV=production \
     PORT=8787 \
     DATA_DIR=/app/data
 
-RUN sed -i 's|https://dl-cdn.alpinelinux.org|https://mirrors.aliyun.com|g' /etc/apk/repositories \
+ARG APK_MIRROR=""
+
+RUN if [ -n "$APK_MIRROR" ]; then sed -i "s|https://dl-cdn.alpinelinux.org|${APK_MIRROR}|g" /etc/apk/repositories; fi \
     && apk add --no-cache openssh-client samba-client \
     && mkdir -p /app/data \
     && chown -R node:node /app
@@ -15,6 +17,7 @@ RUN sed -i 's|https://dl-cdn.alpinelinux.org|https://mirrors.aliyun.com|g' /etc/
 COPY --chown=node:node package.json LICENSE ./
 COPY --chown=node:node server ./server
 COPY --chown=node:node public ./public
+COPY --chown=node:node scripts ./scripts
 
 USER node
 
@@ -22,7 +25,7 @@ EXPOSE 8787
 
 VOLUME ["/app/data"]
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/livez').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["node", "server/index.mjs"]

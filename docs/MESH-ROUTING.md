@@ -6,7 +6,7 @@
 
 1. 配置私有网段、规则名称、生效域名（含子域名）以及该域名使用的 DNS 服务器 IP，逗号分隔。默认 DNS 为 1.1.1.1 / 1.0.0.1；内部专用域名可指定可达的公司 DNS。
 2. 勾选批准，点击“保存并应用规则”。域名进入 Headscale 的 `dns.nameservers.split`，其他域名保留客户端原有 DNS（global 为空、override_local_dns 为 false）。域名状态显示控制端的真实配置。
-3. 公司示例：sailyond.com → 指定 DNS；gitlab.sailyond.com 解析到 10.8.0.52 → 公司网关 10.0.0.0/8；同域名解析出的公网地址不因这条规则被强制送入公司。
+3. 公司示例：corp.example.net → 指定 DNS；gitlab.corp.example.net 解析到 10.200.0.52 → 公司网关 10.0.0.0/8；同域名解析出的公网地址不因这条规则被强制送入公司。
 4. 取消批准或移除域名并保存，会撤销对应 DNS 策略（其他规则仍可能覆盖）。没有域名的规则只管理子网审批。新增网段仍需网关设备发布，页面提供保留现有发布网段的命令。
 
 域名策略下发至整个组网。客户端必须接收 DNS 和子网路由：Windows/Linux 可运行 `tailscale set --accept-dns=true --accept-routes=true`；iPad/iPhone 中开启 Use Tailscale DNS 和子网路由。控制端无法证明每台客户端均已接收，应用状态不等于端到端连通性测试。

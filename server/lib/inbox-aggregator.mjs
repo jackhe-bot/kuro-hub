@@ -352,6 +352,209 @@ function archiveLinkedTrackingSession(db, roomId, ts) {
   return archivedRoomIds;
 }
 
+function deleteLinkedTrackingResources(
+  db,
+  { itemKey = '', linkedRoomId = '', linkedTodoId = '', investigations = [], ts = '' } = {}
+) {
+  if (!db?.db) {
+    return { deletedRoomIds: [], deletedTodoIds: [] };
+  }
+
+  const effectiveTs = String(ts || '').trim() || nowIso();
+  const cleanItemKey = String(itemKey || '').trim();
+  const cleanLinkedRoomId = String(linkedRoomId || '').trim();
+  const cleanLinkedTodoId = String(linkedTodoId || '').trim();
+
+  const isProtectedRoomId = (rid) =>
+    !rid ||
+    rid === 'room-assistant-main' ||
+    rid === 'room-chief-inbox' ||
+    rid === ASSISTANT_ROOM_ID ||
+    rid === ASSISTANT_INBOX_ROOM_ID;
+
+  const isSafeDeletableRoom = (row) => {
+    if (!row?.id) return false;
+    const rid = String(row.id).trim();
+    if (isProtectedRoomId(rid)) return false;
+    const kind = String(row.kind || '').trim();
+    const origin = String(row.origin || '').trim();
+    const sessionGroupId = String(row.session_group_id || '').trim();
+    return (
+      origin === 'inbox_task' ||
+      origin === 'inbox_investigation' ||
+      sessionGroupId === ASSISTANT_INBOX_ROOM_ID ||
+      kind === 'subagent'
+    );
+  };
+
+  const roomIdSet = new Set();
+
+  // 1. Collect linkedRoomId (only if safe inbox/subagent room) and its child subagents
+  if (cleanLinkedRoomId && !isProtectedRoomId(cleanLinkedRoomId)) {
+    try {
+      const linkedRow = db.db
+        .prepare('SELECT id, kind, origin, session_group_id FROM agent_chat_rooms WHERE id = ?')
+        .get(cleanLinkedRoomId);
+      if (isSafeDeletableRoom(linkedRow)) {
+        roomIdSet.add(cleanLinkedRoomId);
+        const childRows = db.db
+          .prepare("SELECT id FROM agent_chat_rooms WHERE parent_room_id = ? AND kind = 'subagent'")
+          .all(cleanLinkedRoomId);
+        for (const cr of childRows) {
+          const cid = String(cr?.id || '').trim();
+          if (cid && !isProtectedRoomId(cid)) {
+            roomIdSet.add(cid);
+          }
+        }
+      }
+    } catch {
+      // ignore if rooms table unavailable
+    }
+  }
+
+  // 2. Collect investigation rooms provided from pre-action feed item
+  if (Array.isArray(investigations)) {
+    for (const inv of investigations) {
+      const invRoomId = String(inv?.roomId || inv?.id || '').trim();
+      if (!invRoomId || isProtectedRoomId(invRoomId) || roomIdSet.has(invRoomId)) continue;
+      try {
+        const invRow = db.db
+          .prepare('SELECT id, kind, origin, session_group_id FROM agent_chat_rooms WHERE id = ?')
+          .get(invRoomId);
+        if (isSafeDeletableRoom(invRow)) {
+          roomIdSet.add(invRoomId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 3. Collect investigation rooms directly from DB matching [inbox:<itemKey>]
+  if (cleanItemKey) {
+    try {
+      const markerLike = `%[inbox:${cleanItemKey}]%`;
+      const invRows = db.db
+        .prepare(
+          `SELECT id FROM agent_chat_rooms
+           WHERE kind = 'subagent'
+             AND (origin = 'inbox_investigation' OR parent_room_id = ?)
+             AND (subagent_summary LIKE ? OR description LIKE ?)`
+        )
+        .all(ASSISTANT_INBOX_ROOM_ID, markerLike, markerLike);
+      for (const ir of invRows) {
+        const irId = String(ir?.id || '').trim();
+        if (irId && !isProtectedRoomId(irId)) {
+          roomIdSet.add(irId);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const roomIdsToDelete = [...roomIdSet];
+  const deletedRoomIds = [];
+  const deletedTodoIdSet = new Set();
+
+  for (const rid of roomIdsToDelete) {
+    try {
+      // 1. Cancel any running/queued messages first
+      try {
+        db.db
+          .prepare(
+            "UPDATE agent_chat_messages SET status = 'cancelled', updated_at = ? WHERE room_id = ? AND status IN ('running', 'queued')"
+          )
+          .run(effectiveTs, rid);
+      } catch {
+        // ignore
+      }
+
+      // 2. Collect and delete todos for this room
+      try {
+        const todoRows = db.db
+          .prepare('SELECT id FROM agent_chat_todos WHERE room_id = ?')
+          .all(rid);
+        for (const tr of todoRows) {
+          const tid = String(tr?.id || '').trim();
+          if (tid) deletedTodoIdSet.add(tid);
+        }
+        db.db.prepare('DELETE FROM agent_chat_todos WHERE room_id = ?').run(rid);
+      } catch {
+        // ignore if todos table unavailable
+      }
+
+      // 3. Delete messages for this room
+      try {
+        db.db.prepare('DELETE FROM agent_chat_messages WHERE room_id = ?').run(rid);
+      } catch {
+        // ignore
+      }
+
+      // 4. Delete artifacts and role contexts if tables exist
+      try {
+        db.db.prepare('DELETE FROM agent_chat_artifacts WHERE room_id = ?').run(rid);
+      } catch {
+        // ignore if table absent in minimal DBs
+      }
+      try {
+        db.db.prepare('DELETE FROM agent_chat_role_contexts WHERE room_id = ?').run(rid);
+      } catch {
+        // ignore if table absent in minimal DBs
+      }
+
+      // 5. Delete the room
+      const delRes = db.db.prepare('DELETE FROM agent_chat_rooms WHERE id = ?').run(rid);
+      if (Number(delRes?.changes || 0) > 0) {
+        deletedRoomIds.push(rid);
+      }
+    } catch {
+      // ignore room deletion errors
+    }
+  }
+
+  // Delete linkedTodoId if set and not yet deleted
+  if (cleanLinkedTodoId && !deletedTodoIdSet.has(cleanLinkedTodoId)) {
+    try {
+      const delTodoRes = db.db
+        .prepare('DELETE FROM agent_chat_todos WHERE id = ?')
+        .run(cleanLinkedTodoId);
+      if (Number(delTodoRes?.changes || 0) > 0) {
+        deletedTodoIdSet.add(cleanLinkedTodoId);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const deletedTodoIds = [...deletedTodoIdSet];
+
+  if (deletedRoomIds.length > 0 || deletedTodoIds.length > 0) {
+    try {
+      if (deletedRoomIds.length > 0) {
+        emitAgentChatEvent('rooms_changed', {
+          roomId: cleanLinkedRoomId || deletedRoomIds[0],
+          deletedRoomIds,
+          action: 'inbox_task_deleted',
+          at: effectiveTs,
+        });
+      }
+      if (deletedTodoIds.length > 0) {
+        emitAgentChatEvent('todos_updated', {
+          roomId: cleanLinkedRoomId || deletedRoomIds[0] || '',
+          deletedTodoIds,
+          action: 'inbox_task_deleted',
+          at: effectiveTs,
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return { deletedRoomIds, deletedTodoIds };
+}
+
 export function checkCanCompleteTodo(db, roomId, todoId = '') {
   ensureInboxSchema(db);
   const cleanRoomId = String(roomId || '').trim();
@@ -839,19 +1042,27 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
   }
 
   // Load covered assistant_events rows so pushed inbox cards don't duplicate Source 1 events
+  // and silent auto-executed receipts (status = 'recorded') can be hydrated cleanly
   const coveredEventsMap = new Map();
+  const recordedAutoEventRows = [];
   try {
     const evtRows = db.db
       .prepare(
-        `SELECT id, source, summary, dedupe_key, entity_id, meta_json, created_at
+        `SELECT id, source, summary, score, status, reason, dedupe_key, entity_id, meta_json, created_at, processed_at
          FROM assistant_events
-         WHERE status IN ('notified', 'digest_queued', 'deferred_dnd', 'dnd_deferred') AND score >= 40
+         WHERE (status IN ('notified', 'digest_queued', 'deferred_dnd', 'dnd_deferred') AND score >= 40)
+            OR (status = 'recorded' AND (meta_json LIKE '%"autoReceipt"%' OR meta_json LIKE '%"autoExecuted"%'))
          ORDER BY created_at DESC
-         LIMIT 120`
+         LIMIT 150`
       )
       .all();
     for (const r of evtRows) {
-      if (r?.id) coveredEventsMap.set(String(r.id), r);
+      if (r?.id) {
+        coveredEventsMap.set(String(r.id), r);
+        if (String(r.status || '') === 'recorded') {
+          recordedAutoEventRows.push(r);
+        }
+      }
     }
   } catch {
     // ignore
@@ -920,6 +1131,8 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
     });
 
     const itemMeta = n.emailMeta ? { emailMeta: n.emailMeta } : {};
+    let autoReceipt = null;
+    let autoExecuted = false;
     const candidateEventIds = [
       ...(n.eventId ? [String(n.eventId)] : []),
       ...(Array.isArray(n.eventIds) ? n.eventIds.map(String) : []),
@@ -928,16 +1141,39 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
       const evtRow = coveredEventsMap.get(eid);
       if (!evtRow?.meta_json) continue;
       const evtMeta = parseJsonSafe(evtRow.meta_json, null);
-      if (evtMeta && typeof evtMeta === 'object' && Object.prototype.hasOwnProperty.call(evtMeta, 'nextActions')) {
+      if (!evtMeta || typeof evtMeta !== 'object') continue;
+      if (
+        !Object.prototype.hasOwnProperty.call(itemMeta, 'nextActions') &&
+        Object.prototype.hasOwnProperty.call(evtMeta, 'nextActions')
+      ) {
         itemMeta.nextActions = evtMeta.nextActions;
-        break;
       }
+      if (!autoReceipt && evtMeta.autoReceipt && typeof evtMeta.autoReceipt === 'object') {
+        autoReceipt = evtMeta.autoReceipt;
+        autoExecuted = true;
+        itemMeta.autoExecuted = true;
+        itemMeta.autoReceipt = autoReceipt;
+      } else if (!autoExecuted && evtMeta.autoExecuted) {
+        autoExecuted = true;
+        itemMeta.autoExecuted = true;
+      }
+    }
+
+    let itemTriageLevel = n.triageLevel || 'notice';
+    if (autoReceipt?.status === 'completed') {
+      itemTriageLevel = 'notice';
+    } else if (
+      autoReceipt?.status === 'redline_blocked' ||
+      autoReceipt?.status === 'failed' ||
+      autoReceipt?.status === 'budget_exceeded'
+    ) {
+      itemTriageLevel = 'action_required';
     }
 
     itemsByKey.set(n.key, {
       key: n.key,
       kind: n.kind,
-      triageLevel: n.triageLevel || 'notice',
+      triageLevel: itemTriageLevel,
       severity: normalizeSeverity(n.severity),
       source: itemSource,
       sourceLabel: n.sourceLabel || mapDotSourceLabel(itemSource),
@@ -963,14 +1199,117 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
       gmailMessageId: n.gmailMessageId || '',
       gmailUid: n.gmailUid || '',
       emailMeta: n.emailMeta || null,
-      roomId: n.roomId || '',
-      messageId: '',
+      roomId: n.roomId || String(autoReceipt?.roomId || ''),
+      messageId: String(autoReceipt?.messageId || ''),
       rawDetail,
       rawRecords: splitRawRecords(rawDetail),
       dotReport,
       dotReportItemStates: {},
+      autoExecuted,
+      autoReceipt,
       meta: itemMeta,
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Source 1b: Silent completed autonomous execution receipts (assistant_events.status = 'recorded')
+  // ---------------------------------------------------------------------------
+  const representedEventIds = new Set();
+  for (const it of itemsByKey.values()) {
+    if (it.eventId) representedEventIds.add(String(it.eventId));
+    for (const eid of it.eventIds || []) {
+      if (eid) representedEventIds.add(String(eid));
+    }
+  }
+
+  for (const row of recordedAutoEventRows) {
+    const eid = String(row.id || '').trim();
+    if (!eid || representedEventIds.has(eid)) continue;
+    const evtSource = String(row.source || 'infra').trim().toLowerCase();
+    if (evtSource === 'chat' || evtSource === 'briefing' || evtSource === 'dnd') continue;
+    const evtMeta = parseJsonSafe(row.meta_json, null);
+    if (!evtMeta || typeof evtMeta !== 'object') continue;
+    const autoReceipt = evtMeta.autoReceipt && typeof evtMeta.autoReceipt === 'object' ? evtMeta.autoReceipt : null;
+    const autoExecuted = Boolean(evtMeta.autoExecuted || autoReceipt);
+    if (!autoExecuted) continue;
+
+    const itemKey = `evt:auto:${eid}`;
+    if (itemsByKey.has(itemKey)) continue;
+
+    const st = resolveNotificationStateEntry(stateMap.get(itemKey));
+    const resolvedStatus = st.resolvedStatus || '';
+    const status = resolvedStatus || 'pending';
+    const receiptStatus = String(autoReceipt?.status || '').trim();
+    const triageLevel =
+      receiptStatus === 'completed'
+        ? 'notice'
+        : receiptStatus === 'redline_blocked' || receiptStatus === 'failed' || receiptStatus === 'budget_exceeded'
+          ? 'action_required'
+          : 'notice';
+    const severity = triageLevel === 'action_required' ? 'high' : 'info';
+    const rawSummary = String(row.summary || '').trim();
+    const title =
+      cleanDotTitle(evtMeta.subject || rawSummary) ||
+      String(autoReceipt?.ruleTitle || '').trim() ||
+      '自动处理回执';
+    const summary = String(autoReceipt?.summary || cleanHumanSummary(rawSummary) || title).trim();
+    const reason = autoReceipt?.ruleTitle
+      ? `命中自主规则「${autoReceipt.ruleTitle}」`
+      : String(row.reason || '自主规则自动执行').trim();
+    const occurredAt = String(autoReceipt?.executedAt || row.processed_at || row.created_at || '');
+    const dotReport = buildDotReportPayload({
+      kind: 'notification',
+      title,
+      source: evtSource,
+      sourceLabel: mapDotSourceLabel(evtSource),
+      severity,
+      reason,
+      summary,
+      rawDetail: rawSummary,
+      occurrenceCount: 1,
+      occurredAt,
+    });
+
+    itemsByKey.set(itemKey, {
+      key: itemKey,
+      kind: 'event',
+      triageLevel,
+      severity,
+      source: evtSource,
+      sourceLabel: mapDotSourceLabel(evtSource),
+      title,
+      summary,
+      reason,
+      sender: String(evtMeta.senderReadable || evtMeta.from || evtMeta.host || '').trim(),
+      score: Number(row.score || 0),
+      count: 1,
+      occurrenceCount: 1,
+      status,
+      resolvedStatus,
+      resolvedAt: st.resolvedAt || '',
+      unread: receiptStatus === 'completed' ? false : !resolvedStatus && !st.readAt,
+      readAt: st.readAt || st.resolvedAt || '',
+      createdAt: String(row.created_at || occurredAt),
+      updatedAt: st.resolvedAt || occurredAt || String(row.created_at || ''),
+      proposalId: String(autoReceipt?.proposalId || ''),
+      openLoopId: '',
+      dueAt: '',
+      eventId: eid,
+      eventIds: [eid],
+      gmailMessageId: String(evtMeta.gmailMessageId || ''),
+      gmailUid: String(evtMeta.gmailUid || ''),
+      emailMeta: evtSource === 'gmail' ? evtMeta : null,
+      roomId: String(autoReceipt?.roomId || ''),
+      messageId: String(autoReceipt?.messageId || ''),
+      rawDetail: rawSummary,
+      rawRecords: splitRawRecords(rawSummary),
+      dotReport,
+      dotReportItemStates: {},
+      autoExecuted: true,
+      autoReceipt,
+      meta: evtMeta,
+    });
+    representedEventIds.add(eid);
   }
 
   // Note: Daily briefings (morning/evening/manual) are intentionally NOT injected into the inbox feed.
@@ -1247,8 +1586,27 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
     const canComplete = linkedSession ? linkedSession.canComplete : true;
     const completeBlockReason = linkedSession ? linkedSession.blockReason : '';
 
+    const autoReceipt =
+      (item.autoReceipt && typeof item.autoReceipt === 'object' ? item.autoReceipt : null) ||
+      (item.meta?.autoReceipt && typeof item.meta.autoReceipt === 'object' ? item.meta.autoReceipt : null);
+    const autoExecuted = Boolean(item.autoExecuted || item.meta?.autoExecuted || autoReceipt);
+    let effectiveTriageLevel = item.triageLevel || 'notice';
+    if (autoReceipt?.status === 'completed') {
+      effectiveTriageLevel = 'notice';
+    } else if (
+      autoReceipt?.status === 'redline_blocked' ||
+      autoReceipt?.status === 'failed' ||
+      autoReceipt?.status === 'budget_exceeded'
+    ) {
+      effectiveTriageLevel = 'action_required';
+    }
+
     const enrichedDraft = {
       ...item,
+      triageLevel: effectiveTriageLevel,
+      roomId: item.roomId || String(autoReceipt?.roomId || ''),
+      autoExecuted,
+      autoReceipt,
       status: effectiveStatus,
       unread: effectiveUnread,
       readAt: effectiveReadAt,
@@ -1330,7 +1688,7 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
   };
 
   for (const item of enrichedItems) {
-    if (item.status !== 'dismissed') {
+    if (item.status !== 'dismissed' && item.status !== 'done') {
       counts.inboxAll += 1;
       if (item.source === 'gmail' || item.source === 'mail') {
         counts.mail += 1;
@@ -1589,6 +1947,8 @@ export async function applyInboxItemAction(
   }
 
   const archivedRoomIds = [];
+  const deletedRoomIds = [];
+  const deletedTodoIds = [];
   let gmailSync = null;
 
   const buildResolvedMetaJson = (taskRow) => {
@@ -1751,15 +2111,24 @@ export async function applyInboxItemAction(
       }
     } else if (canonicalAction === 'ignore_delete') {
       const updTaskStmt = db.db.prepare(
-        "UPDATE inbox_item_state SET status = 'dismissed', meta_json = ?, updated_at = ? WHERE item_key = ?"
+        "UPDATE inbox_item_state SET status = 'dismissed', linked_room_id = '', linked_todo_id = '', meta_json = ?, updated_at = ? WHERE item_key = ?"
       );
       for (const k of keys) {
         const taskRow = taskRowsByKey.get(k);
+        const item = preItemMap.get(k);
+        const cleanup = deleteLinkedTrackingResources(db, {
+          itemKey: k,
+          linkedRoomId: String(taskRow?.linked_room_id || item?.linkedRoomId || '').trim(),
+          linkedTodoId: String(taskRow?.linked_todo_id || item?.linkedTodoId || '').trim(),
+          investigations: Array.isArray(item?.investigations) ? item.investigations : [],
+          ts,
+        });
+        deletedRoomIds.push(...cleanup.deletedRoomIds);
+        deletedTodoIds.push(...cleanup.deletedTodoIds);
         if (taskRow) {
           updTaskStmt.run(buildResolvedMetaJson(taskRow), ts, k);
         }
 
-        const item = preItemMap.get(k);
         const isGmail = item?.source === 'gmail' || k.startsWith('evt:gmail:');
         if (isGmail) {
           const emailMeta = item?.emailMeta || {};
@@ -1811,11 +2180,23 @@ export async function applyInboxItemAction(
       }
     } else if (canonicalAction === 'dismissed') {
       const updTaskStmt = db.db.prepare(
-        "UPDATE inbox_item_state SET status = 'dismissed', meta_json = ?, updated_at = ? WHERE item_key = ?"
+        "UPDATE inbox_item_state SET status = 'dismissed', linked_room_id = '', linked_todo_id = '', meta_json = ?, updated_at = ? WHERE item_key = ?"
       );
       for (const k of keys) {
         const taskRow = taskRowsByKey.get(k);
-        if (taskRow) updTaskStmt.run(buildResolvedMetaJson(taskRow), ts, k);
+        const item = preItemMap.get(k);
+        const cleanup = deleteLinkedTrackingResources(db, {
+          itemKey: k,
+          linkedRoomId: String(taskRow?.linked_room_id || item?.linkedRoomId || '').trim(),
+          linkedTodoId: String(taskRow?.linked_todo_id || item?.linkedTodoId || '').trim(),
+          investigations: Array.isArray(item?.investigations) ? item.investigations : [],
+          ts,
+        });
+        deletedRoomIds.push(...cleanup.deletedRoomIds);
+        deletedTodoIds.push(...cleanup.deletedTodoIds);
+        if (taskRow) {
+          updTaskStmt.run(buildResolvedMetaJson(taskRow), ts, k);
+        }
       }
     } else if (canonicalAction === 'reopen') {
       // Allow reopening dismissed proposals cleanly & reset archived inbox_item_state links
@@ -1854,11 +2235,17 @@ export async function applyInboxItemAction(
     syncInboxMessageStatesForKeys(db, keys, resolutionForNotif, ts, linkedMsgIds);
   }
 
+  const uniqueArchivedRoomIds = [...new Set(archivedRoomIds)];
+  const uniqueDeletedRoomIds = [...new Set(deletedRoomIds)];
+  const uniqueDeletedTodoIds = [...new Set(deletedTodoIds)];
+
   try {
     emitAgentChatEvent('notifications_updated', {
       action: canonicalAction,
       keys,
-      archivedRoomIds,
+      archivedRoomIds: uniqueArchivedRoomIds,
+      deletedRoomIds: uniqueDeletedRoomIds,
+      deletedTodoIds: uniqueDeletedTodoIds,
       at: ts,
     });
   } catch {
@@ -1873,7 +2260,9 @@ export async function applyInboxItemAction(
     keys,
     updatedCount: keys.length,
     counts: latestFeed.counts,
-    archivedRoomIds: [...new Set(archivedRoomIds)],
+    archivedRoomIds: uniqueArchivedRoomIds,
+    deletedRoomIds: uniqueDeletedRoomIds,
+    deletedTodoIds: uniqueDeletedTodoIds,
     ...(gmailSync ? { gmailSync } : {}),
     ...(canonicalAction === 'ignore_delete'
       ? { deletedFromQueue: true, suppressedFutureScan: true }
@@ -1958,7 +2347,7 @@ function buildOfflineAskFallback(item, prompt) {
 export async function askInboxItem(
   db,
   itemKey,
-  { prompt = '', llmCaller = null, dsh = null } = {}
+  { prompt = '', llmCaller = null, dsh = null, modelGateway = null } = {}
 ) {
   ensureInboxSchema(db);
   const cleanKey = String(itemKey || '').trim();
@@ -2036,36 +2425,86 @@ export async function askInboxItem(
     }
   }
 
-  // 2. DSH model gateway if ready
+  const effectiveModelGateway = modelGateway || dsh?.modelGateway || null;
+  const dynamicGwReady = Boolean(
+    effectiveModelGateway &&
+      typeof effectiveModelGateway.isReady === 'function' &&
+      effectiveModelGateway.isReady()
+  );
+
+  // 2. Dynamic Model Gateway or DSH model gateway if ready
   if (
     !replyContent &&
-    dsh &&
-    typeof dsh.chatCompletionViaGateway === 'function' &&
-    Boolean(dsh.isModelGatewayChatReady?.())
+    ((dsh &&
+      typeof dsh.chatCompletionViaGateway === 'function' &&
+      Boolean(dsh.isModelGatewayChatReady?.())) ||
+      dynamicGwReady)
   ) {
     try {
-      const effCfg = typeof dsh.getEffectiveConfig === 'function' ? dsh.getEffectiveConfig() : {};
-      const model = String(effCfg?.defaultModel || 'deepseek-flash').trim() || 'deepseek-flash';
-      const gwRes = await dsh.chatCompletionViaGateway({
-        model,
-        messages: chatMessages,
-        temperature: 0.3,
-        maxTokens: 1024,
-        timeoutMs: 30000,
-      });
-      if (gwRes && typeof gwRes.content === 'string' && gwRes.content.trim()) {
-        replyContent = gwRes.content.trim();
-        modelUsed = String(gwRes.model || model);
+      let resolvedModel = '';
+      let resolvedProviderId = '';
+      let useSlot = '';
+      if (dynamicGwReady && typeof effectiveModelGateway.resolveTarget === 'function') {
+        const triageTarget = effectiveModelGateway.resolveTarget({ slot: 'triage' });
+        const fastTarget =
+          triageTarget?.candidates?.length > 0
+            ? triageTarget
+            : effectiveModelGateway.resolveTarget({ slot: 'fast' });
+        const picked = fastTarget?.candidates?.[0] || null;
+        if (picked?.modelId) {
+          resolvedModel = String(picked.modelId).trim();
+          resolvedProviderId = String(picked.provider?.id || '').trim();
+          useSlot = String(fastTarget?.slot || 'triage');
+        }
+      }
+
+      if (
+        dsh &&
+        typeof dsh.chatCompletionViaGateway === 'function' &&
+        Boolean(dsh.isModelGatewayChatReady?.())
+      ) {
+        const effCfg = typeof dsh.getEffectiveConfig === 'function' ? dsh.getEffectiveConfig() : {};
+        const model =
+          resolvedModel ||
+          String(effCfg?.defaultModel || effCfg?.defaultAcpModel || 'deepseek-flash').trim() ||
+          'deepseek-flash';
+        const gwRes = await dsh.chatCompletionViaGateway({
+          model,
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          ...(useSlot ? { slot: useSlot } : {}),
+          messages: chatMessages,
+          temperature: 0.3,
+          maxTokens: 1024,
+          timeoutMs: 30000,
+        });
+        if (gwRes && typeof gwRes.content === 'string' && gwRes.content.trim()) {
+          replyContent = gwRes.content.trim();
+          modelUsed = String(gwRes.model || model);
+        }
+      } else if (dynamicGwReady && typeof effectiveModelGateway.chatCompletion === 'function') {
+        const gwRes = await effectiveModelGateway.chatCompletion({
+          slot: useSlot || 'triage',
+          ...(resolvedModel ? { model: resolvedModel, modelId: resolvedModel } : {}),
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          messages: chatMessages,
+          temperature: 0.3,
+          maxTokens: 1024,
+          timeoutMs: 30000,
+        });
+        if (gwRes && typeof gwRes.content === 'string' && gwRes.content.trim()) {
+          replyContent = gwRes.content.trim();
+          modelUsed = String(gwRes.model || resolvedModel || 'triage');
+        }
       }
     } catch {
       // fall through
     }
   }
 
-  // 3. Proactive low-cost triage model if gateway key configured in DB/env
+  // 3. Proactive low-cost triage model if gateway key or dynamic gateway configured in DB/env
   if (!replyContent) {
     try {
-      let hasKey = Boolean(String(process.env.MODEL_GATEWAY_API_KEY || '').trim());
+      let hasKey = dynamicGwReady || Boolean(String(process.env.MODEL_GATEWAY_API_KEY || '').trim());
       if (!hasKey && db?.db) {
         const row = db.db
           .prepare("SELECT value FROM agent_chat_config WHERE key = 'model_gateway_key'")
@@ -2079,6 +2518,7 @@ export async function askInboxItem(
           maxTokens: 900,
           temperature: 0.3,
           timeoutMs: 20000,
+          modelGateway: effectiveModelGateway,
         });
         if (triageRes?.ok && triageRes.content) {
           replyContent = triageRes.content.trim();
@@ -2360,7 +2800,11 @@ function ensureTrackingTodoForSession(db, { roomId, existingTodoId = '', title =
   };
 }
 
-export function forkInboxItemToSession(db, itemKey, { prompt = '', actor = 'admin' } = {}) {
+export function forkInboxItemToSession(
+  db,
+  itemKey,
+  { prompt = '', actor = 'admin', promoteToAssistant = false } = {}
+) {
   ensureProactiveSchema(db);
   ensureNotificationSchema(db);
   ensureInboxSchema(db);
@@ -2410,6 +2854,14 @@ export function forkInboxItemToSession(db, itemKey, { prompt = '', actor = 'admi
     // Reuse active linked tracking session
     roomId = existingRoomRow.id;
     reused = true;
+    if (promoteToAssistant === true && String(existingRoomRow.origin || '') === 'inbox_task') {
+      const promoteTs = nowIso(seqMs);
+      db.db
+        .prepare(
+          "UPDATE agent_chat_rooms SET origin = 'session', session_group_id = ?, parent_room_id = ?, updated_at = ? WHERE id = ?"
+        )
+        .run(ASSISTANT_ROOM_ID, ASSISTANT_ROOM_ID, promoteTs, existingRoomRow.id);
+    }
     if (extraPrompt) {
       seqMs += 5;
       const promptTs = nowIso(seqMs);
@@ -2451,7 +2903,8 @@ export function forkInboxItemToSession(db, itemKey, { prompt = '', actor = 'admi
         occurredAt: item.createdAt,
         dotReport: item.dotReport,
         emailMeta: item.emailMeta || null,
-        origin: 'inbox_task',
+        origin: promoteToAssistant ? 'session' : 'inbox_task',
+        promoteToAssistant: Boolean(promoteToAssistant),
       },
       actor
     );

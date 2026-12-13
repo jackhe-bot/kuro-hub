@@ -893,8 +893,8 @@ test('P0-10: syncLiveRoomTasks parses rich thought/tool_call/tool_result/progres
     assert.equal(m1.traces[1].status, 'running');
     assert.equal(m1.traces[1].output, 'npm test');
     assert.equal(m1.meta?.liveStage, '运行命令 · npm test');
-    assert.equal(m1.meta?.liveThought, longThought.slice(0, 400));
-    assert.equal(m1.meta?.liveThought?.length, 400);
+    assert.equal(m1.meta?.liveThought, longThought);
+    assert.equal(m1.meta?.liveThought?.length, longThought.length);
 
     const sseUpdates1 = sse.frames.filter(
       (f) => f.event === 'message_updated' && f.data?.messageId === 'msg-rich-1'
@@ -902,7 +902,7 @@ test('P0-10: syncLiveRoomTasks parses rich thought/tool_call/tool_result/progres
     assert.equal(sseUpdates1.length, 1);
     assert.equal(sseUpdates1[0].data.status, 'running');
     assert.equal(sseUpdates1[0].data.liveStage, '运行命令 · npm test');
-    assert.equal(sseUpdates1[0].data.thinkingText, longThought.slice(0, 400));
+    assert.equal(sseUpdates1[0].data.thinkingText, longThought);
     assert.equal(sseUpdates1[0].data.traces?.length, 2);
 
     // Phase 2: still running; tool_result finishes bash and progress updates liveStage
@@ -920,7 +920,7 @@ test('P0-10: syncLiveRoomTasks parses rich thought/tool_call/tool_result/progres
     assert.equal(m2.traces[3].kind, 'progress');
     assert.equal(m2.traces[3].title, '汇总最终报告');
     assert.equal(m2.meta?.liveStage, '汇总最终报告');
-    assert.equal(m2.meta?.liveThought, longThought.slice(0, 400));
+    assert.equal(m2.meta?.liveThought, longThought);
 
     const sseUpdates2 = sse.frames.filter(
       (f) => f.event === 'message_updated' && f.data?.messageId === 'msg-rich-1'
@@ -938,7 +938,7 @@ test('P0-10: syncLiveRoomTasks parses rich thought/tool_call/tool_result/progres
     assert.equal(m3?.status, 'completed');
     assert.equal(m3?.content, '所有单测已通过。');
     assert.equal(m3?.meta?.liveStage, undefined);
-    assert.equal(m3?.meta?.liveThought, longThought.slice(0, 400));
+    assert.equal(m3?.meta?.liveThought, longThought);
   } finally {
     closeAllAgentChatSseClients();
     await new Promise((r) => appServer.close(r));

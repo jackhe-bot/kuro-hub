@@ -843,6 +843,8 @@ export function createKuroRichEditor(
     onUploadImage = null,
     onUploadVideo = null,
     compact = false,
+    allowMedia = true,
+    allowHashtag = true,
   } = {}
 ) {
   if (!hostEl) {
@@ -1043,30 +1045,34 @@ export function createKuroRichEditor(
     onClick: () =>
       editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
   });
-  addTbBtn({
-    id: 'image',
-    title: '插入图片',
-    icon: ICONS.image,
-    onClick: () => triggerImagePick(),
-  });
-  addTbBtn({
-    id: 'video',
-    title: '插入视频 (MP4 / WebM / MOV / OGV)',
-    icon: ICONS.video,
-    onClick: () => triggerVideoPick(),
-  });
+  if (allowMedia) {
+    addTbBtn({
+      id: 'image',
+      title: '插入图片',
+      icon: ICONS.image,
+      onClick: () => triggerImagePick(),
+    });
+    addTbBtn({
+      id: 'video',
+      title: '插入视频 (MP4 / WebM / MOV / OGV)',
+      icon: ICONS.video,
+      onClick: () => triggerVideoPick(),
+    });
+  }
   addTbBtn({
     id: 'hr',
     title: '分割线',
     icon: ICONS.minus,
     onClick: () => editor.chain().focus().setHorizontalRule().run(),
   });
-  addTbBtn({
-    id: 'hashtag',
-    title: '插入 #标签',
-    icon: ICONS.hash,
-    onClick: () => insertHashtagAtCursor(),
-  });
+  if (allowHashtag) {
+    addTbBtn({
+      id: 'hashtag',
+      title: '插入 #标签',
+      icon: ICONS.hash,
+      onClick: () => insertHashtagAtCursor(),
+    });
+  }
 
   // Right-aligned Undo / Redo group
   const tbRightEl = document.createElement('div');
@@ -1565,7 +1571,7 @@ export function createKuroRichEditor(
   }
 
   async function handleImageFiles(files, { dropPos = null } = {}) {
-    if (destroyed || !editor) return;
+    if (destroyed || !editor || !allowMedia) return;
     const imageFiles = extractImageFiles(files);
     if (!imageFiles.length) return;
 
@@ -1668,7 +1674,7 @@ export function createKuroRichEditor(
   }
 
   async function handleVideoFiles(files, { dropPos = null } = {}) {
-    if (destroyed || !editor) return;
+    if (destroyed || !editor || !allowMedia) return;
     const videoFiles = extractVideoFiles(files);
     if (!videoFiles.length) return;
 
@@ -1738,13 +1744,13 @@ export function createKuroRichEditor(
   }
 
   function triggerImagePick() {
-    if (destroyed) return;
+    if (destroyed || !allowMedia) return;
     fileInputEl.value = '';
     fileInputEl.click();
   }
 
   function triggerVideoPick() {
-    if (destroyed) return;
+    if (destroyed || !allowMedia) return;
     videoInputEl.value = '';
     videoInputEl.click();
   }
@@ -1777,10 +1783,16 @@ export function createKuroRichEditor(
    * G. `/` Slash Command Menu Controller
    * -------------------------------------------------------------------------- */
 
+  const enabledSlashCommands = SLASH_COMMANDS.filter((cmd) => {
+    if (!allowMedia && (cmd.id === 'image' || cmd.id === 'video')) return false;
+    if (!allowHashtag && cmd.id === 'hashtag') return false;
+    return true;
+  });
+
   function filterSlashCommands(query) {
     const q = String(query || '').trim().toLowerCase();
-    if (!q) return SLASH_COMMANDS.slice();
-    return SLASH_COMMANDS.filter((cmd) => {
+    if (!q) return enabledSlashCommands.slice();
+    return enabledSlashCommands.filter((cmd) => {
       if (cmd.label.toLowerCase().includes(q)) return true;
       if (cmd.hint.toLowerCase().includes(q)) return true;
       return cmd.keywords.some((kw) => kw.toLowerCase().includes(q));
@@ -2322,6 +2334,7 @@ export function createKuroRichEditor(
               if (slashState.open) {
                 if (event.key === 'Escape') {
                   event.preventDefault();
+                  event.stopPropagation();
                   closeSlashMenu({ markDismissed: true });
                   return true;
                 }
@@ -2378,6 +2391,7 @@ export function createKuroRichEditor(
             },
 
             handlePaste(_view, event) {
+              if (!allowMedia) return false;
               const dt = event.clipboardData;
               if (!dt) return false;
 
@@ -2403,7 +2417,7 @@ export function createKuroRichEditor(
             },
 
             handleDrop(view, event, _slice, moved) {
-              if (moved) return false;
+              if (moved || !allowMedia) return false;
               const imgFiles = extractImageFiles(event.dataTransfer?.files);
               const vidFiles = extractVideoFiles(event.dataTransfer?.files);
               if (!imgFiles.length && !vidFiles.length) return false;
@@ -2488,7 +2502,7 @@ export function createKuroRichEditor(
         transformPastedText: true,
         transformCopiedText: true,
       }),
-      KuroHashtagExtension,
+      ...(allowHashtag ? [KuroHashtagExtension] : []),
       KuroInteractionExtension,
     ],
     onUpdate() {
@@ -2545,53 +2559,55 @@ export function createKuroRichEditor(
     return Array.from(types).includes('Files');
   }
 
-  shellEl.addEventListener(
-    'dragenter',
-    (e) => {
-      if (!hasDraggedFiles(e)) return;
-      dragDepth += 1;
-      shellEl.classList.add('is-dragover');
-    },
-    { signal }
-  );
+  if (allowMedia) {
+    shellEl.addEventListener(
+      'dragenter',
+      (e) => {
+        if (!hasDraggedFiles(e)) return;
+        dragDepth += 1;
+        shellEl.classList.add('is-dragover');
+      },
+      { signal }
+    );
 
-  shellEl.addEventListener(
-    'dragover',
-    (e) => {
-      if (!hasDraggedFiles(e)) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-    },
-    { signal }
-  );
+    shellEl.addEventListener(
+      'dragover',
+      (e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      },
+      { signal }
+    );
 
-  shellEl.addEventListener(
-    'dragleave',
-    (e) => {
-      if (!hasDraggedFiles(e)) return;
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) {
+    shellEl.addEventListener(
+      'dragleave',
+      (e) => {
+        if (!hasDraggedFiles(e)) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) {
+          shellEl.classList.remove('is-dragover');
+        }
+      },
+      { signal }
+    );
+
+    shellEl.addEventListener(
+      'drop',
+      (e) => {
+        dragDepth = 0;
         shellEl.classList.remove('is-dragover');
-      }
-    },
-    { signal }
-  );
-
-  shellEl.addEventListener(
-    'drop',
-    (e) => {
-      dragDepth = 0;
-      shellEl.classList.remove('is-dragover');
-      if (e.defaultPrevented) return;
-      const imgFiles = extractImageFiles(e.dataTransfer?.files);
-      const vidFiles = extractVideoFiles(e.dataTransfer?.files);
-      if (!imgFiles.length && !vidFiles.length) return;
-      e.preventDefault();
-      if (imgFiles.length) handleImageFiles(imgFiles);
-      if (vidFiles.length) handleVideoFiles(vidFiles);
-    },
-    { signal }
-  );
+        if (e.defaultPrevented) return;
+        const imgFiles = extractImageFiles(e.dataTransfer?.files);
+        const vidFiles = extractVideoFiles(e.dataTransfer?.files);
+        if (!imgFiles.length && !vidFiles.length) return;
+        e.preventDefault();
+        if (imgFiles.length) handleImageFiles(imgFiles);
+        if (vidFiles.length) handleVideoFiles(vidFiles);
+      },
+      { signal }
+    );
+  }
 
   // Clicking blank area inside editorBodyEl focuses editor naturally
   editorBodyEl.addEventListener(

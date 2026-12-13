@@ -872,7 +872,7 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
   const authDb = new DatabaseSync(path.join(xzDir, 'auth.sqlite'));
   authDb.exec(`
     CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL);
-    INSERT INTO users (id, username) VALUES ('u_jackhe', 'jackhe'), ('u_test', 'test_account');
+    INSERT INTO users (id, username) VALUES ('u_admin', 'admin'), ('u_test', 'test_account');
   `);
   authDb.close();
 
@@ -888,11 +888,11 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
       sha256 TEXT, storage_relpath TEXT, created_at TEXT
     );
     INSERT INTO attachments VALUES
-      ('na1', 'u_jackhe', 'pic1.png', 'image/png', ${TINY_PNG_BUF.length}, '', 'attachments/note-pic-1.png', '2026-01-01T00:00:00Z'),
+      ('na1', 'u_admin', 'pic1.png', 'image/png', ${TINY_PNG_BUF.length}, '', 'attachments/note-pic-1.png', '2026-01-01T00:00:00Z'),
       ('na_other', 'u_test', 'other.png', 'image/png', 10, '', 'attachments/other.png', '2026-01-01T00:00:00Z');
     INSERT INTO notes VALUES
-      ('n1', 'u_jackhe', '栖序第一条', '搬家到 HomeNet Hub', '2026-02-01T10:00:00Z', '上海', '["na1"]', '', '2026-02-01T10:00:00Z', '2026-02-01T10:00:00Z', ''),
-      ('n_del', 'u_jackhe', '已删记录', '不应迁移', '2026-02-02T10:00:00Z', '', '[]', '', '2026-02-02T10:00:00Z', '2026-02-02T10:00:00Z', '2026-02-03T00:00:00Z'),
+      ('n1', 'u_admin', '栖序第一条', '搬家到 HomeNet Hub', '2026-02-01T10:00:00Z', '上海', '["na1"]', '', '2026-02-01T10:00:00Z', '2026-02-01T10:00:00Z', ''),
+      ('n_del', 'u_admin', '已删记录', '不应迁移', '2026-02-02T10:00:00Z', '', '[]', '', '2026-02-02T10:00:00Z', '2026-02-02T10:00:00Z', '2026-02-03T00:00:00Z'),
       ('n_other', 'u_test', '测试账号记录', '不应迁移', '2026-02-02T10:00:00Z', '', '[]', '', '2026-02-02T10:00:00Z', '2026-02-02T10:00:00Z', '');
   `);
   notesDb.close();
@@ -914,21 +914,21 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
       sha256 TEXT, storage_relpath TEXT, created_at TEXT
     );
     INSERT INTO categories VALUES
-      ('c1', 'u_jackhe', '好友周转', 'lend', '2026-01-01T00:00:00Z'),
+      ('c1', 'u_admin', '好友周转', 'lend', '2026-01-01T00:00:00Z'),
       ('c_other', 'u_test', '测试分类', 'lend', '2026-01-01T00:00:00Z');
     INSERT INTO attachments VALUES
-      ('la1', 'u_jackhe', 'slip.png', 'image/png', ${TINY_PNG_BUF.length}, '', 'attachments/ledger-pic-1.png', '2026-01-02T00:00:00Z');
+      ('la1', 'u_admin', 'slip.png', 'image/png', ${TINY_PNG_BUF.length}, '', 'attachments/ledger-pic-1.png', '2026-01-02T00:00:00Z');
     INSERT INTO ledger_groups VALUES
-      ('g1', 'u_jackhe', '老王', '装修借款', '分两笔', '2026-01-05T00:00:00Z', '2026-01-05T00:00:00Z', ''),
+      ('g1', 'u_admin', '老王', '装修借款', '分两笔', '2026-01-05T00:00:00Z', '2026-01-05T00:00:00Z', ''),
       ('g_other', 'u_test', '测试人', '测试组', '', '2026-01-05T00:00:00Z', '2026-01-05T00:00:00Z', '');
     INSERT INTO entries VALUES
-      ('e1', 'u_jackhe', '老王', 'lend', 50000, '2026-01-02', '微信', '第一笔', '["la1"]', '', 'c1', '', '', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', ''),
-      ('e2', 'u_jackhe', '老王', 'collect', 20000, '2026-01-10', '微信', '组还款子记录', '[]', 'e1', '', 'g1', 'gp1', '2026-01-10T00:00:00Z', '2026-01-10T00:00:00Z', ''),
-      ('e_del', 'u_jackhe', '老王', 'lend', 99999, '2026-01-03', '微信', '已删', '[]', '', '', '', '', '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z', '2026-01-04T00:00:00Z'),
+      ('e1', 'u_admin', '老王', 'lend', 50000, '2026-01-02', '微信', '第一笔', '["la1"]', '', 'c1', '', '', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', ''),
+      ('e2', 'u_admin', '老王', 'collect', 20000, '2026-01-10', '微信', '组还款子记录', '[]', 'e1', '', 'g1', 'gp1', '2026-01-10T00:00:00Z', '2026-01-10T00:00:00Z', ''),
+      ('e_del', 'u_admin', '老王', 'lend', 99999, '2026-01-03', '微信', '已删', '[]', '', '', '', '', '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z', '2026-01-04T00:00:00Z'),
       ('e_other', 'u_test', '其他人', 'lend', 88888, '2026-01-03', '微信', '测试账号', '[]', '', '', '', '', '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z', '');
     INSERT INTO group_members VALUES ('g1', 'e1');
     INSERT INTO group_payments VALUES
-      ('gp1', 'u_jackhe', 'g1', '老王', 20000, '2026-01-10', '微信', '首期还款', '2026-01-10T00:00:00Z', '');
+      ('gp1', 'u_admin', 'g1', '老王', 20000, '2026-01-10', '微信', '首期还款', '2026-01-10T00:00:00Z', '');
   `);
   ledgerDb.close();
 
@@ -946,7 +946,7 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
         '--xiaozhan-dir', xzDir,
         '--homenet-db', homenetDbPath,
         '--attachments-dir', attachmentsDir,
-        '--username', 'jackhe',
+        '--username', 'admin',
         '--dry-run',
       ],
       { encoding: 'utf8' }
@@ -955,7 +955,7 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
     const dryJson = JSON.parse(dryRun.stdout);
     assert.equal(dryJson.ok, true);
     assert.equal(dryJson.dryRun, true);
-    assert.equal(dryJson.sourceUserId, 'u_jackhe');
+    assert.equal(dryJson.sourceUserId, 'u_admin');
     assert.equal(dryJson.stats.notes.inserted, 1);
     assert.equal(dryJson.stats.ledgerCategories.inserted, 1);
     assert.equal(dryJson.stats.ledgerGroups.inserted, 1);
@@ -972,7 +972,7 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
         '--xiaozhan-dir', xzDir,
         '--homenet-db', homenetDbPath,
         '--attachments-dir', attachmentsDir,
-        '--username', 'jackhe',
+        '--username', 'admin',
       ],
       { encoding: 'utf8' }
     );
@@ -991,7 +991,7 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
         '--xiaozhan-dir', xzDir,
         '--homenet-db', homenetDbPath,
         '--attachments-dir', attachmentsDir,
-        '--username', 'jackhe',
+        '--username', 'admin',
       ],
       { encoding: 'utf8' }
     );

@@ -557,7 +557,7 @@ test('hasDeliveredClientAction & proactive-assistant pseudo open_loop suppressio
       .prepare(
         `INSERT INTO agent_chat_messages (
           id, room_id, sender_type, sender_id, sender_name, role_id, content, status, meta_json, created_at, updated_at
-        ) VALUES (?, ?, 'user', 'u1', '杰', '', '明天提醒我续费 sailyond 域名', 'completed', '{}', ?, ?)`
+        ) VALUES (?, ?, 'user', 'u1', '杰', '', '明天提醒我续费 corp.example.net 域名', 'completed', '{}', ?, ?)`
       )
       .run('msg_cab_u3', ASSISTANT_ROOM_ID, ts5, ts5);
     db.db
@@ -577,7 +577,7 @@ test('hasDeliveredClientAction & proactive-assistant pseudo open_loop suppressio
           memoryOps: [],
           openLoops: [
             { title: '确认是否需要进入 windows 虚拟机控制台', detail: '旧轮次残留', priority: 'low', dueAt: '' },
-            { title: '续费 sailyond 域名', detail: '用户明确要求明天提醒', priority: 'high', dueAt: '' },
+            { title: '续费 corp.example.net 域名', detail: '用户明确要求明天提醒', priority: 'high', dueAt: '' },
           ],
         }),
       }),
@@ -585,7 +585,7 @@ test('hasDeliveredClientAction & proactive-assistant pseudo open_loop suppressio
     assert.equal(extNormal.openLoopsAdded, 1);
     const loops = listOpenLoops(db);
     assert.equal(loops.length, 1);
-    assert.equal(loops[0].title, '续费 sailyond 域名');
+    assert.equal(loops[0].title, '续费 corp.example.net 域名');
   } finally {
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -7,6 +8,7 @@ import {
   sendError,
   sendRedirect,
 } from './http-utils.mjs';
+import { redactSecrets } from './lib/secret-redaction.mjs';
 import { finishSocket } from './socket-close.mjs';
 
 const BASE_HOP_BY_HOP_HEADERS = [
@@ -22,6 +24,201 @@ const BASE_HOP_BY_HOP_HEADERS = [
 ];
 
 const UPGRADE_HANDSHAKE_TIMEOUT_MS = 15 * 1000;
+const GATEWAY_ERROR_THROTTLE_MS = 10 * 1000;
+const GATEWAY_ERROR_THROTTLE_MAX_KEYS = 512;
+const SENSITIVE_QUERY_KEY_RE =
+  /(?:^|_|-)(?:token|key|secret|pass|password|passwd|auth|code|sig|signature|jwt|apikey|api_key|access_token|credential)$/i;
+
+const gatewayErrorThrottle = new Map();
+
+export function resetGatewayErrorThrottle() {
+  gatewayErrorThrottle.clear();
+}
+
+function sanitizeGatewayPath(rawUrl) {
+  const raw = String(rawUrl || '/').trim() || '/';
+  const normalized = raw.startsWith('/') ? raw : `/${raw}`;
+  try {
+    const u = new URL(normalized, 'http://gateway.local');
+    let mutated = false;
+    for (const [k] of [...u.searchParams.entries()]) {
+      if (SENSITIVE_QUERY_KEY_RE.test(k)) {
+        u.searchParams.set(k, '[REDACTED]');
+        mutated = true;
+      }
+    }
+    const rebuilt = mutated ? `${u.pathname}${u.search}` : normalized;
+    return redactSecrets(rebuilt).slice(0, 512);
+  } catch {
+    return redactSecrets(normalized).slice(0, 512);
+  }
+}
+
+function sanitizeUpstreamUrl(target, fallbackRaw = '') {
+  if (target && typeof target === 'object' && target.protocol && target.host) {
+    const pathname = target.pathname && target.pathname !== '/' ? target.pathname : '';
+    return redactSecrets(`${target.protocol}//${target.host}${pathname}`).slice(0, 256);
+  }
+  const str = String(fallbackRaw || '').trim();
+  if (!str) return '';
+  try {
+    const parsed = new URL(str);
+    const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+    return redactSecrets(`${parsed.protocol}//${parsed.host}${pathname}`).slice(0, 256);
+  } catch {
+    return redactSecrets(str).slice(0, 256);
+  }
+}
+
+function extractGatewayClientIp(req) {
+  const xff = String(req?.headers?.['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  return normalizeIp(xff || req?.socket?.remoteAddress || '');
+}
+
+function pruneGatewayThrottle(nowMs) {
+  for (const [k, ts] of gatewayErrorThrottle.entries()) {
+    if (nowMs - ts >= GATEWAY_ERROR_THROTTLE_MS) {
+      gatewayErrorThrottle.delete(k);
+    }
+  }
+  while (gatewayErrorThrottle.size >= GATEWAY_ERROR_THROTTLE_MAX_KEYS) {
+    const oldestKey = gatewayErrorThrottle.keys().next().value;
+    if (oldestKey === undefined) break;
+    gatewayErrorThrottle.delete(oldestKey);
+  }
+}
+
+function recordGatewayProxyError({
+  db,
+  req,
+  host,
+  route,
+  target = null,
+  useLanAutologin = false,
+  statusCode = 502,
+  kind = 'http_network',
+  errorCode = '',
+  errorMessage = '',
+  startedAt = Date.now(),
+}) {
+  if (typeof db?.recordSecurityEvent !== 'function') return null;
+
+  try {
+    const nowMs = Date.now();
+    const durationMs = Math.max(0, nowMs - (Number(startedAt) || nowMs));
+    const safeHost = String(host || '').trim().slice(0, 255);
+    const method = String(req?.method || 'GET').trim().toUpperCase().slice(0, 16) || 'GET';
+    const safePath = sanitizeGatewayPath(req?.url || '/');
+    const safeUpstream = sanitizeUpstreamUrl(target, route?.upstreamUrl || '');
+    const cleanErrCode = String(errorCode || '').trim().slice(0, 48);
+    const cleanErrMsg = redactSecrets(String(errorMessage || '')).trim().slice(0, 320);
+    const code = Math.max(0, Math.round(Number(statusCode || 502)));
+
+    const throttleKey = `${safeHost}|${kind}|${code}|${safePath}|${cleanErrCode}`;
+    const lastTs = gatewayErrorThrottle.get(throttleKey);
+    if (lastTs !== undefined && nowMs - lastTs < GATEWAY_ERROR_THROTTLE_MS) {
+      return null;
+    }
+    if (gatewayErrorThrottle.size >= GATEWAY_ERROR_THROTTLE_MAX_KEYS) {
+      pruneGatewayThrottle(nowMs);
+    }
+    gatewayErrorThrottle.set(throttleKey, nowMs);
+
+    const bucket = Math.floor(nowMs / GATEWAY_ERROR_THROTTLE_MS);
+    const pathHash = crypto
+      .createHash('sha1')
+      .update(`${method}:${safePath}`)
+      .digest('hex')
+      .slice(0, 10);
+    const errTag = (cleanErrCode || 'http').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24) || 'http';
+    const dedupeKey = `gateway:${kind}:${safeHost}:${code}:${errTag}:${pathHash}:${bucket}`;
+
+    const isSevere =
+      code === 502 ||
+      code === 503 ||
+      code === 504 ||
+      kind === 'http_network' ||
+      kind === 'http_stream_error' ||
+      kind === 'invalid_upstream' ||
+      kind === 'ws_network' ||
+      kind === 'ws_invalid_upstream';
+    const severity = isSevere ? 'danger' : 'warn';
+
+    let title = `内置反代异常 (${code}) · ${safeHost}`;
+    if (kind === 'invalid_upstream' || kind === 'ws_invalid_upstream') {
+      title = `内置反代上游配置无效 (${code}) · ${safeHost}`;
+    } else if (kind === 'ws_network' || kind === 'ws_rejected') {
+      title = `内置反代 WebSocket 握手失败 (${code}) · ${safeHost}`;
+    } else if (kind === 'http_network' || kind === 'http_stream_error') {
+      title = `内置反代上游连接失败 (${code}) · ${safeHost}`;
+    } else if (kind === 'http_upstream_5xx') {
+      title = `内置反代上游返回 ${code} · ${safeHost}`;
+    }
+
+    const serviceName = String(route?.serviceName || '').trim();
+    const meta = {
+      kind,
+      upstream: safeUpstream,
+      serviceName,
+      useLanAutologin: Boolean(useLanAutologin),
+      errorCode: cleanErrCode,
+      errorMessage: cleanErrMsg,
+      durationMs,
+    };
+
+    const detailParts = [
+      cleanErrMsg || `上游返回 HTTP ${code}`,
+      cleanErrCode ? `code=${cleanErrCode}` : '',
+      safeUpstream ? `upstream=${safeUpstream}` : '',
+      serviceName ? `service=${serviceName}` : '',
+      `kind=${kind}`,
+      `duration=${durationMs}ms`,
+    ].filter(Boolean);
+
+    const listener = kind.startsWith('ws_')
+      ? useLanAutologin
+        ? 'gateway-ws-lan'
+        : 'gateway-ws'
+      : useLanAutologin
+        ? 'gateway-lan'
+        : 'gateway';
+
+    const rec = db.recordSecurityEvent({
+      dedupeKey,
+      category: 'proxy_error',
+      source: 'gateway',
+      severity,
+      host: safeHost,
+      listener,
+      method,
+      path: safePath,
+      statusCode: code,
+      clientIp: extractGatewayClientIp(req),
+      durationMs,
+      title,
+      detail: redactSecrets(detailParts.join(' · ')).slice(0, 1800),
+      upstream: safeUpstream,
+      meta,
+    });
+
+    // db.recordSecurityEvent currently normalizes unknown sources against a static Set;
+    // preserve the exact 'gateway' source column when backed by SQLite.
+    if (rec?.inserted && rec.source !== 'gateway' && typeof db?.db?.prepare === 'function') {
+      try {
+        db.db.prepare("UPDATE security_events SET source = 'gateway' WHERE id = ?").run(rec.id);
+        rec.source = 'gateway';
+      } catch {
+        // ignore if custom mock db without raw sqlite handle
+      }
+    }
+
+    return rec;
+  } catch {
+    return null;
+  }
+}
 
 export function parseRequestHost(req) {
   const rawForwarded = String(req?.headers?.['x-forwarded-host'] || '')
@@ -297,10 +494,25 @@ export async function handleServiceGateway(req, res, { config, db, auth }) {
   }
 
   if (!target) {
+    recordGatewayProxyError({
+      db,
+      req,
+      host,
+      route,
+      target: null,
+      useLanAutologin,
+      statusCode: 502,
+      kind: 'invalid_upstream',
+      errorCode: 'INVALID_UPSTREAM',
+      errorMessage: `Invalid upstream configuration for ${host}`,
+      startedAt: Date.now(),
+    });
     sendError(res, 502, `Invalid upstream configuration for ${host}`);
     return true;
   }
 
+  const startedAt = Date.now();
+  let clientAborted = false;
   const transport = target.protocol === 'https:' ? https : http;
   const headers = buildUpstreamHeaders(req, {
     host,
@@ -324,6 +536,22 @@ export async function handleServiceGateway(req, res, { config, db, auth }) {
       const statusCode = upstreamRes.statusCode || 502;
       const outHeaders = filterResponseHeaders(upstreamRes.headers);
 
+      if (statusCode >= 500) {
+        recordGatewayProxyError({
+          db,
+          req,
+          host,
+          route,
+          target,
+          useLanAutologin,
+          statusCode,
+          kind: 'http_upstream_5xx',
+          errorCode: `HTTP_${statusCode}`,
+          errorMessage: upstreamRes.statusMessage || `Upstream HTTP ${statusCode}`,
+          startedAt,
+        });
+      }
+
       if (!res.headersSent) {
         res.writeHead(statusCode, outHeaders);
       }
@@ -334,17 +562,54 @@ export async function handleServiceGateway(req, res, { config, db, auth }) {
         return;
       }
 
-      upstreamRes.on('error', () => {
+      upstreamRes.on('error', (err) => {
+        if (!clientAborted) {
+          recordGatewayProxyError({
+            db,
+            req,
+            host,
+            route,
+            target,
+            useLanAutologin,
+            statusCode: statusCode >= 400 ? statusCode : 502,
+            kind: 'http_stream_error',
+            errorCode: err?.code || 'UPSTREAM_STREAM_ERROR',
+            errorMessage: err?.message || 'Upstream response stream error',
+            startedAt,
+          });
+        }
         if (!res.writableEnded) res.destroy();
       });
       res.on('close', () => {
-        if (!res.writableEnded) upstreamReq.destroy();
+        if (!res.writableEnded) {
+          clientAborted = true;
+          upstreamReq.destroy();
+        }
       });
       upstreamRes.pipe(res);
     }
   );
 
   upstreamReq.on('error', (err) => {
+    if (!clientAborted) {
+      const isTimeout =
+        err?.code === 'ETIMEDOUT' ||
+        err?.code === 'ESOCKETTIMEDOUT' ||
+        /timed?\s*out/i.test(String(err?.message || ''));
+      recordGatewayProxyError({
+        db,
+        req,
+        host,
+        route,
+        target,
+        useLanAutologin,
+        statusCode: isTimeout ? 504 : 502,
+        kind: 'http_network',
+        errorCode: err?.code || (isTimeout ? 'ETIMEDOUT' : 'UPSTREAM_ERROR'),
+        errorMessage: err?.message || 'unreachable',
+        startedAt,
+      });
+    }
     if (!res.headersSent) {
       sendError(res, 502, `Gateway upstream error (${host}): ${err?.message || 'unreachable'}`);
     } else if (!res.writableEnded) {
@@ -353,10 +618,12 @@ export async function handleServiceGateway(req, res, { config, db, auth }) {
   });
 
   req.on('aborted', () => {
+    clientAborted = true;
     upstreamReq.destroy();
   });
 
   req.on('error', () => {
+    clientAborted = true;
     upstreamReq.destroy();
   });
 
@@ -386,10 +653,25 @@ export function upgradeServiceGateway(req, socket, head, { config, db, auth }) {
   }
 
   if (!target) {
+    recordGatewayProxyError({
+      db,
+      req,
+      host,
+      route,
+      target: null,
+      useLanAutologin,
+      statusCode: 502,
+      kind: 'ws_invalid_upstream',
+      errorCode: 'INVALID_UPSTREAM',
+      errorMessage: `Invalid WebSocket upstream configuration for ${host}`,
+      startedAt: Date.now(),
+    });
     socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
     return true;
   }
 
+  const startedAt = Date.now();
+  let clientAborted = false;
   const transport = target.protocol === 'https:' ? https : http;
   const headers = buildUpstreamHeaders(req, {
     host,
@@ -444,13 +726,47 @@ export function upgradeServiceGateway(req, socket, head, { config, db, auth }) {
   upstreamReq.on('response', (upstreamRes) => {
     const code = upstreamRes.statusCode || 502;
     const msg = upstreamRes.statusMessage || 'Upgrade Rejected';
+    if (code >= 400) {
+      recordGatewayProxyError({
+        db,
+        req,
+        host,
+        route,
+        target,
+        useLanAutologin,
+        statusCode: code,
+        kind: 'ws_rejected',
+        errorCode: `WS_HTTP_${code}`,
+        errorMessage: `WebSocket upgrade rejected: HTTP ${code} ${msg}`,
+        startedAt,
+      });
+    }
     if (!socket.destroyed && socket.writable) {
       socket.end(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\n\r\n`);
     }
     upstreamRes.resume();
   });
 
-  upstreamReq.on('error', () => {
+  upstreamReq.on('error', (err) => {
+    if (!clientAborted) {
+      const isTimeout =
+        err?.code === 'ETIMEDOUT' ||
+        err?.code === 'ESOCKETTIMEDOUT' ||
+        /timed?\s*out/i.test(String(err?.message || ''));
+      recordGatewayProxyError({
+        db,
+        req,
+        host,
+        route,
+        target,
+        useLanAutologin,
+        statusCode: isTimeout ? 504 : 502,
+        kind: 'ws_network',
+        errorCode: err?.code || (isTimeout ? 'ETIMEDOUT' : 'WS_UPSTREAM_ERROR'),
+        errorMessage: err?.message || 'WebSocket upstream unreachable',
+        startedAt,
+      });
+    }
     if (!socket.destroyed && socket.writable) {
       socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
     } else {
@@ -459,6 +775,7 @@ export function upgradeServiceGateway(req, socket, head, { config, db, auth }) {
   });
 
   socket.on('error', () => {
+    clientAborted = true;
     upstreamReq.destroy();
   });
 

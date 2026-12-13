@@ -123,7 +123,8 @@ export class OpenLuckyAdapter {
     this.password = config.openlucky.password;
     this.publicUrl = config.openlucky.publicUrl || '';
     this.lanAuthHeader = config.openlucky.lanAuthHeader || 'X-Lan-Auth-Bypass';
-    this.isDemo = !this.url || config.demoMode;
+    this.isDemo = Boolean(config.demoMode);
+    this.isUnconfigured = !this.isDemo && !this.url;
     this.backupDir = path.join(config.dataDir, 'backups', 'openlucky');
     this._sessionCookie = '';
     this._autoRenewCooldown = new Map();
@@ -509,10 +510,19 @@ export class OpenLuckyAdapter {
     return this.exportBackup(reason);
   }
 
+  _assertConfigured() {
+    if (this.isUnconfigured) {
+      const err = new Error('OpenLucky is not configured (set OPENLUCKY_URL)');
+      err.statusCode = 503;
+      throw err;
+    }
+  }
+
   /**
    * 铁律：所有写操作执行前必须先成功导出备份并落盘，失败立即中止写操作
    */
   async exportBackup(reason = 'manual') {
+    this._assertConfigured();
     fs.mkdirSync(this.backupDir, { recursive: true });
     let snapshot;
 
@@ -747,6 +757,37 @@ export class OpenLuckyAdapter {
   }
 
   async getOverview() {
+    if (this.isUnconfigured) {
+      return {
+        status: 'unconfigured',
+        mode: 'unconfigured',
+        configured: false,
+        message: 'OpenLucky is not configured',
+        publicUrl: this.publicUrl,
+        groups: [],
+        webRules: [],
+        rules: [],
+        pairedDomains: [],
+        certificates: [],
+        ddns: [],
+        backups: [],
+        alerts: [],
+        summary: {
+          totalRules: 0,
+          enabledRules: 0,
+          totalCerts: 0,
+          expiringCerts: 0,
+          expiredCerts: 0,
+          rulesTotal: 0,
+          rulesEnabled: 0,
+          domainsTotal: 0,
+          certsTotal: 0,
+          certsExpiringSoon: 0,
+          ddnsTotal: 0,
+        },
+      };
+    }
+
     if (this.isDemo) {
       return this._buildOverviewPayload({
         mode: 'demo',
@@ -796,6 +837,7 @@ export class OpenLuckyAdapter {
   }
 
   async createWebRule(payload = {}) {
+    this._assertConfigured();
     const domain = String(payload.domain || '').trim().toLowerCase();
     if (!isValidRuleDomain(domain)) {
       const err = new Error('Valid domain is required');
@@ -909,6 +951,7 @@ export class OpenLuckyAdapter {
   }
 
   async saveSite(domain, payload = {}, create = false) {
+    this._assertConfigured();
     domain = String(domain || '').trim().toLowerCase();
     if (!isValidRuleDomain(domain)) throw siteError('请输入有效域名');
     const patch = validateSitePatch(payload, create);
@@ -995,6 +1038,7 @@ export class OpenLuckyAdapter {
   }
 
   async updateWebRule(id, payload = {}) {
+    this._assertConfigured();
     if (!id) {
       const err = new Error('Rule ID is required');
       err.statusCode = 400;
@@ -1172,6 +1216,7 @@ export class OpenLuckyAdapter {
   }
 
   async deleteWebRule(id) {
+    this._assertConfigured();
     if (!id) {
       const err = new Error('Rule ID is required');
       err.statusCode = 400;
@@ -1197,6 +1242,7 @@ export class OpenLuckyAdapter {
   }
 
   async updateCertificate(id, patch = {}) {
+    this._assertConfigured();
     if (!id) {
       const err = new Error('Certificate ID is required');
       err.statusCode = 400;
@@ -1265,6 +1311,7 @@ export class OpenLuckyAdapter {
   }
 
   async renewCertificate(id) {
+    this._assertConfigured();
     if (!id) {
       const err = new Error('Certificate ID is required');
       err.statusCode = 400;
@@ -1303,7 +1350,34 @@ export class OpenLuckyAdapter {
       : 15;
     const isForce = Boolean(force);
 
+    if (this.isUnconfigured) {
+      return {
+        ok: true,
+        status: 'unconfigured',
+        skippedUnconfigured: true,
+        beforeDays: thresholdDays,
+        force: isForce,
+        checked: 0,
+        renewed: [],
+        skipped: [],
+        failed: [],
+      };
+    }
+
     const overview = await this.getOverview();
+    if (overview.status === 'unconfigured') {
+      return {
+        ok: true,
+        status: 'unconfigured',
+        skippedUnconfigured: true,
+        beforeDays: thresholdDays,
+        force: isForce,
+        checked: 0,
+        renewed: [],
+        skipped: [],
+        failed: [],
+      };
+    }
     if (overview.status === 'error') {
       return {
         ok: false,
@@ -1410,6 +1484,10 @@ export class OpenLuckyAdapter {
   async getAccessLogs({ hours = 24, limit = 150 } = {}) {
     const safeHours = Math.min(720, Math.max(1, Math.round(Number(hours) || 24)));
     const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 150)));
+
+    if (this.isUnconfigured) {
+      return [];
+    }
 
     if (!this.url) {
       if (!this.config.demoMode) {

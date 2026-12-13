@@ -85,7 +85,7 @@ test('dotReport.items[]: produces stable itemKey, triageLevel, and contextual pr
   const inputItems = [
     {
       source: 'infra',
-      summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+      summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
       severity: 'high',
       occurredAt: '2026-12-05T17:40:16.000Z',
     },
@@ -110,7 +110,7 @@ test('dotReport.items[]: produces stable itemKey, triageLevel, and contextual pr
   assert.equal(r1.items[0].itemKey, r2.items[0].itemKey, 'itemKey must be deterministic');
   assert.ok(r1.items[0].itemKey.startsWith('item-'));
   assert.equal(r1.items[0].triageLevel, 'action_required');
-  assert.ok(r1.items[0].prompt.includes('kuro.jackhe.cn'));
+  assert.ok(r1.items[0].prompt.includes('kuro.lab.example.com'));
 
   assert.equal(r1.items[1].triageLevel, 'alert');
   assert.ok(r1.items[1].prompt.includes('邮件'));
@@ -149,7 +149,7 @@ test('Single fixed inbox (room-chief-inbox): proactive pushes & bell clicks neve
           id, source, entity_id, dedupe_key, summary, score, matched_concern_ids_json,
           status, reason, model_used, created_at, processed_at
         ) VALUES
-          ('aevt_inb_1', 'infra', 'h1', 'k1', '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn', 88, '[]', 'notified', '反代 502 告警', 'rule_heuristic', ?, ?),
+          ('aevt_inb_1', 'infra', 'h1', 'k1', '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com', 88, '[]', 'notified', '反代 502 告警', 'rule_heuristic', ?, ?),
           ('aevt_inb_2', 'gmail', 'g1', 'k2', 'billing@cloudflare.com: 域名续费提醒', 78, '[]', 'notified', '账单续费关注', 'rule_heuristic', ?, ?)`
       )
       .run(ts, ts, ts, ts);
@@ -199,7 +199,7 @@ test('Single fixed inbox (room-chief-inbox): proactive pushes & bell clicks neve
       .get(forked.messageId);
     const forkedMeta = JSON.parse(forkedMsg.meta_json);
     assert.equal(forkedMeta.forkedFromMessageId, open1.messageId);
-    assert.equal(forkedMeta.dotReport.target, 'kuro.jackhe.cn');
+    assert.equal(forkedMeta.dotReport.target, 'kuro.lab.example.com');
   } finally {
     cleanup();
   }
@@ -223,8 +223,8 @@ test('HTTP Workbench: POST /api/agent-chat/messages/:msgId/report-item-action & 
     await enqueueProactiveEvent(db, {
       source: 'infra',
       entityId: 'sec_wb_1',
-      title: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-      summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+      title: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+      summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
       dedupeKey: 'sec:wb_1',
       meta: { severity: 'danger' },
       nowDate: lateNight1,
@@ -251,7 +251,7 @@ test('HTTP Workbench: POST /api/agent-chat/messages/:msgId/report-item-action & 
 
     // Also open a single-item notification card so we can test notificationKey cross-sync
     const notifList = listAssistantNotifications(db, { includeRead: true });
-    const kuroNotif = notifList.items.find((i) => i.title.includes('kuro.jackhe.cn'));
+    const kuroNotif = notifList.items.find((i) => i.title.includes('kuro.lab.example.com'));
     assert.ok(kuroNotif);
     const opened = openNotificationSession(db, { key: kuroNotif.key }, 'admin');
     assert.equal(opened.roomId, ASSISTANT_INBOX_ROOM_ID);

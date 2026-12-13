@@ -1,15 +1,17 @@
 /**
  * Kuro Hub — 小黑主动中枢 (Dot-Style Proactive Personal Assistant) Frontend UI
  *
- * Exports 4 self-contained mountable widgets following Apple iOS Liquid Glass design & strict CSP:
+ * Exports 5 self-contained mountable widgets following Apple iOS Liquid Glass design & strict CSP:
  *  1. mountHomeBriefingCard(containerEl, { onAskAssistant, onOpenBrain, toast })
- *  2. mountAssistantBrainPane(containerEl, { roleId, roleName, toast, onCountChange })
+ *  2. mountAssistantBrainPane(containerEl, { roleId, roleName, toast, onCountChange, onOpenRoleMemories, onOpenSchedules })
  *  3. mountProactiveSettingsSection(containerEl, { toast })
  *  4. mountRoleMemoryPanel(containerEl, { roleId, roleName, toast })
+ *  5. mountScheduledConcernsPanel(containerEl, { toast, onCountChange })
  */
 
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from './api.js';
 import { esc, fmtRelative, fmtDate, toast as defaultToast } from './components.js';
+import { mountFeishuMdEditor } from './feishu-md-editor.js?v=20261212v153';
 
 /* ============================================================================
  * 0. Constants, Metadata & Inline Lucide-Style SVGs (Zero External CDN)
@@ -26,11 +28,112 @@ const SOURCE_OPTIONS = [
 const SOURCE_MAP = Object.fromEntries(SOURCE_OPTIONS.map((s) => [s.key, s]));
 
 const NOTIFY_LEVELS = [
-  { key: 'digest_only', label: '仅进简报', tone: 'neutral' },
-  { key: 'proactive_chat', label: '主动私聊', tone: 'accent' },
-  { key: 'proposal', label: '生成提案', tone: 'indigo' },
+  { key: 'digest_only', label: '仅记入收件箱', pillLabel: '仅记入收件箱', shortDesc: '静默归档，不打扰', tone: 'neutral' },
+  { key: 'proactive_chat', label: '提醒并给建议', pillLabel: '提醒并给建议', shortDesc: '主动推送消息与处理建议', tone: 'accent' },
+  { key: 'proposal', label: '生成待批提案', pillLabel: '生成待批提案', shortDesc: '起草动作方案，待您一键审批', tone: 'indigo' },
+  { key: 'auto_execute', label: '✦ 自主处理（免审）', pillLabel: '自主处理（免审）', shortDesc: '可逆操作自动执行，高危操作留红线', tone: 'auto' },
 ];
 const NOTIFY_MAP = Object.fromEntries(NOTIFY_LEVELS.map((n) => [n.key, n]));
+
+const AUTONOMY_GUARDRAIL_COPY =
+  '免审边界：放行排查、修复分支/Draft MR、邮件草稿、安全重启等可逆操作；对外发邮件、删数据、合并主干仍自动红线拦截。处理完成后静默写入收件箱回执，仅失败或触及红线时提醒。';
+
+const FULL_AUTONOMY_LABEL = '授予最高权限（免红线拦截，可直接修复并推送）';
+const FULL_AUTONOMY_HINT_ON =
+  '已开启最高权限：小黑可在每日上限内直接排查根因、修改代码、测试并提交推送，完成后仅在收件箱留静默回执；失败时再提醒你。';
+const FULL_AUTONOMY_HINT_OFF =
+  '默认受红线保护：高危动作（对外发邮件、转账、删库、破坏性操作）仍会被自动拦截并转人工审批。';
+
+function clampMaxAutoRunsPerDay(val) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n) || n <= 0) return 10;
+  return Math.min(50, Math.max(1, n));
+}
+
+const HALF_HOUR_TIMES = Array.from({ length: 48 }, (_, i) => {
+  const h = String(Math.floor(i / 2)).padStart(2, '0');
+  const m = i % 2 === 0 ? '00' : '30';
+  return `${h}:${m}`;
+});
+
+function renderHalfHourTimeOptionsHtml(currentVal) {
+  const cur = String(currentVal || '').trim();
+  const list = [...HALF_HOUR_TIMES];
+  if (isValidTimeHHMM(cur) && !list.includes(cur)) {
+    list.push(cur);
+    list.sort();
+  }
+  return list
+    .map((t) => `<option value="${esc(t)}"${cur === t ? ' selected' : ''}>${esc(t)}</option>`)
+    .join('');
+}
+
+function renderTriggerFrequencyChipsHtml(currentVal, { actionName }) {
+  const cur = snapToUnifiedFrequency(currentVal);
+  return `
+    <div class="kp-chip-group kp-freq-chip-group" role="radiogroup" aria-label="触发频率">
+      ${TRIGGER_FREQUENCY_OPTIONS
+        .map(
+          (opt) => `
+        <button
+          type="button"
+          class="kp-chip-toggle${cur === opt.value ? ' is-selected' : ''}"
+          role="radio"
+          aria-checked="${cur === opt.value ? 'true' : 'false'}"
+          data-kp-action="${esc(actionName)}"
+          data-freq="${opt.value}"
+        >${esc(opt.label)}</button>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+function renderNotifyLevelChipsHtml(currentVal, { actionName, variant = 'pills' }) {
+  const cur = NOTIFY_MAP[currentVal] ? currentVal : 'proactive_chat';
+  if (variant === 'cards') {
+    return `
+      <div class="kp-perm-card-grid" role="radiogroup" aria-label="处理权限">
+        ${NOTIFY_LEVELS.map((n) => {
+          const selected = cur === n.key;
+          const isAuto = n.key === 'auto_execute';
+          return `
+            <button
+              type="button"
+              class="kp-perm-card${selected ? ' is-selected' : ''}${isAuto ? ' is-auto' : ''}"
+              role="radio"
+              aria-checked="${selected ? 'true' : 'false'}"
+              data-kp-action="${esc(actionName)}"
+              data-notify="${esc(n.key)}"
+            >
+              <span class="kp-perm-card-title">${esc(n.label)}</span>
+              <span class="kp-perm-card-desc">${esc(n.shortDesc)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+  return `
+    <div class="kp-chip-group kp-notify-chip-group" role="radiogroup" aria-label="处理权限">
+      ${NOTIFY_LEVELS.map((n) => {
+        const selected = cur === n.key;
+        const isAuto = n.key === 'auto_execute';
+        return `
+          <button
+            type="button"
+            class="kp-chip-toggle${selected ? ' is-selected' : ''}${isAuto ? ' is-auto' : ''}"
+            role="radio"
+            aria-checked="${selected ? 'true' : 'false'}"
+            data-kp-action="${esc(actionName)}"
+            data-notify="${esc(n.key)}"
+          >${esc(n.label)}</button>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
 
 const PRIORITIES = [
   { key: 'high', label: '高优', tone: 'danger' },
@@ -38,6 +141,72 @@ const PRIORITIES = [
   { key: 'low', label: '低优', tone: 'neutral' },
 ];
 const PRIORITY_MAP = Object.fromEntries(PRIORITIES.map((p) => [p.key, p]));
+
+const DEFAULT_CONCERN_SOURCES = ['gmail', 'infra', 'chat', 'notes', 'ledger'];
+
+const TRIGGER_FREQUENCY_OPTIONS = [
+  { value: 0, label: '由小黑自动决定', formLabel: '由小黑自动决定（推荐，随事件自动触发）' },
+  { value: 60, label: '每 1 小时' },
+  { value: 360, label: '每 6 小时' },
+  { value: 720, label: '每 12 小时' },
+  { value: 1440, label: '每天一次' },
+  { value: 10080, label: '每周一次' },
+];
+
+const UNIFIED_FREQ_PRESETS = [60, 360, 720, 1440, 10080];
+
+function snapToUnifiedFrequency(val) {
+  const n = Math.round(Number(val) || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (TRIGGER_FREQUENCY_OPTIONS.some((opt) => opt.value === n)) return n;
+  let best = UNIFIED_FREQ_PRESETS[0];
+  let bestDist = Math.abs(n - best);
+  for (const preset of UNIFIED_FREQ_PRESETS) {
+    const dist = Math.abs(n - preset);
+    if (dist < bestDist) {
+      best = preset;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+function isMemoryConcern(concern) {
+  return String(concern?.ruleType || '').trim().toLowerCase() === 'memory';
+}
+
+function isEventRuleConcern(concern) {
+  return !isMemoryConcern(concern);
+}
+
+function isScheduledConcern(concern) {
+  return !isMemoryConcern(concern) && Number(concern?.checkIntervalMinutes || 0) > 0;
+}
+
+function isAutonomousConcern(concern) {
+  return !isMemoryConcern(concern) && !isScheduledConcern(concern);
+}
+
+function formatTriggerFrequency(minutes) {
+  const n = Math.round(Number(minutes) || 0);
+  if (!Number.isFinite(n) || n <= 0) return '由小黑自动决定';
+  const preset = TRIGGER_FREQUENCY_OPTIONS.find((opt) => opt.value === n);
+  if (preset) return preset.label;
+  if (n >= 10080 && n % 10080 === 0) return n === 10080 ? '每周一次' : `每 ${n / 10080} 周`;
+  if (n >= 1440 && n % 1440 === 0) return n === 1440 ? '每天一次' : `每 ${n / 1440} 天`;
+  if (n >= 60 && n % 60 === 0) return `每 ${n / 60} 小时`;
+  return `每 ${n} 分钟`;
+}
+
+function renderTriggerFrequencyOptionsHtml(currentVal, { detailedAuto = false } = {}) {
+  const cur = snapToUnifiedFrequency(currentVal);
+  return TRIGGER_FREQUENCY_OPTIONS
+    .map((opt) => {
+      const text = detailedAuto && opt.formLabel ? opt.formLabel : opt.label;
+      return `<option value="${opt.value}"${cur === opt.value ? ' selected' : ''}>${esc(text)}</option>`;
+    })
+    .join('');
+}
 
 const TRIAGE_LEVELS = [
   { key: 'action_required', label: '必须处理', dot: '🔴', tone: 'danger', cls: 'action' },
@@ -112,28 +281,51 @@ const FOCUS_MEMO_PLACEHOLDER = [
 const FALLBACK_CONCERN_TEMPLATES = [
   {
     title: '域名与服务器续费账单',
-    criteria: '关注域名到期、VPS/云服务器续费通知、自动扣费预警以及超过 300 元的账单提醒。',
+    criteria: [
+      '### 关注信号',
+      '- 域名到期提醒、VPS / 云服务器续费通知',
+      '- 自动扣费预警或单笔超过 **300 元** 的账单与发票',
+      '### 处理要求',
+      '- 提炼到期日、金额与服务商，优先推送提醒避免停服',
+    ].join('\n'),
     sources: ['gmail', 'ledger'],
     notifyLevel: 'proactive_chat',
     priority: 'high',
   },
   {
     title: '重要邮件与待回复事项',
-    criteria: '识别需要人工回复的重要往来邮件、账单发票或紧急通知，必要时先准备好草稿提案。',
+    criteria: [
+      '### 关注信号',
+      '- 需要人工回复的重要往来邮件、账单发票或紧急通知',
+      '### 处理要求',
+      '- 总结核心诉求与截止时间，必要时先准备好 `回复草稿` 待批提案',
+    ].join('\n'),
     sources: ['gmail'],
     notifyLevel: 'proposal',
     priority: 'high',
   },
   {
     title: '家庭基础设施与安全告警',
-    criteria: '盯紧 PVE 节点离线、NAS 磁盘告警、VPS 不可达及 WAF 高危攻击事件，仅在状态变化时提醒。',
+    criteria: [
+      '### 关注信号',
+      '- **PVE** 节点离线、**NAS** 磁盘/SMART 告警、**VPS** 不可达',
+      '- **WAF** 高危拦截或持续 `502` / `503` 异常',
+      '### 静默边界',
+      '- 仅在状态发生变化时提醒，避免重复刷屏',
+    ].join('\n'),
     sources: ['infra'],
     notifyLevel: 'proactive_chat',
     priority: 'high',
   },
   {
     title: '长期个人项目推进',
-    criteria: '追踪对话和随手记中提到的长期项目里程碑、搁置超过 3 天的待办与后续跟进计划。',
+    criteria: [
+      '### 关注信号',
+      '- 对话与随手记中提到的长期项目里程碑',
+      '- 搁置超过 **3 天** 的待办与后续跟进计划',
+      '### 处理要求',
+      '- 静默归档到收件箱汇总，方便晚报统一回顾',
+    ].join('\n'),
     sources: ['chat', 'notes'],
     notifyLevel: 'digest_only',
     priority: 'normal',
@@ -180,6 +372,8 @@ function svgIcon(name, size = 14, extraClass = '') {
       return `<svg ${common}><path d="m6 9 6 6 6-6"/></svg>`;
     case 'arrow-up-right':
       return `<svg ${common}><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>`;
+    case 'arrow-left':
+      return `<svg ${common}><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`;
     case 'plus':
       return `<svg ${common}><path d="M12 5v14"/><path d="M5 12h14"/></svg>`;
     case 'check':
@@ -220,6 +414,8 @@ function svgIcon(name, size = 14, extraClass = '') {
       return `<svg ${common}><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>`;
     case 'archive':
       return `<svg ${common}><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`;
+    case 'shield':
+      return `<svg ${common}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
     default:
       return `<svg ${common}><circle cx="12" cy="12" r="9"/></svg>`;
   }
@@ -244,17 +440,38 @@ function parseMaybeJson(val, fallback) {
 
 function normalizeConcern(raw = {}) {
   const sourcesRaw = parseMaybeJson(raw.sources ?? raw.sources_json, []);
+  const rawFreq = Number(raw.checkIntervalMinutes ?? raw.check_interval_minutes ?? 0);
+  const checkIntervalMinutes = Number.isFinite(rawFreq) && rawFreq > 0 ? Math.round(rawFreq) : 0;
+  const notifyLevel = raw.notifyLevel || raw.notify_level || 'digest_only';
+  const maxAutoRunsPerDay = clampMaxAutoRunsPerDay(raw.maxAutoRunsPerDay ?? raw.max_auto_runs_per_day ?? 10);
+  const autoRunsToday = Math.max(0, Math.round(Number(raw.autoRunsToday ?? raw.auto_runs_today ?? 0) || 0));
+  const autonomyEnabled = Boolean(
+    raw.autonomyEnabled ||
+      raw.autonomy_enabled ||
+      notifyLevel === 'auto_execute'
+  );
+  const fullAutonomy = Boolean(raw.fullAutonomy ?? raw.full_autonomy);
+  const rawRuleType = String(raw.ruleType ?? raw.rule_type ?? '').trim().toLowerCase();
+  const ruleType = rawRuleType === 'memory' ? 'memory' : 'event';
   return {
     id: String(raw.id ?? ''),
     title: String(raw.title ?? '').trim(),
     criteria: String(raw.criteria ?? '').trim(),
     sources: Array.isArray(sourcesRaw) ? sourcesRaw.filter(Boolean) : [],
-    notifyLevel: raw.notifyLevel || raw.notify_level || 'digest_only',
+    notifyLevel,
     priority: raw.priority || 'normal',
     cooldownMinutes: Number(raw.cooldownMinutes ?? raw.cooldown_minutes ?? 360) || 360,
+    checkIntervalMinutes,
+    triggerMode: raw.triggerMode || raw.trigger_mode || (checkIntervalMinutes > 0 ? 'scheduled' : 'auto'),
+    ruleType,
+    lastCheckedAt: raw.lastCheckedAt ?? raw.last_checked_at ?? null,
     enabled: Boolean(raw.enabled !== undefined ? raw.enabled : true),
     lastHitAt: raw.lastHitAt ?? raw.last_hit_at ?? null,
     hitCount: Number(raw.hitCount ?? raw.hit_count ?? 0) || 0,
+    maxAutoRunsPerDay,
+    autoRunsToday,
+    autonomyEnabled,
+    fullAutonomy,
   };
 }
 
@@ -294,13 +511,19 @@ function normalizeMemoryProfile(raw, fallbackRoleId = '') {
 }
 
 function formatInlineMd(escapedText) {
-  return escapedText
-    .replace(/`([^`]+)`/g, '<code class="kp-md-code">$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  const codeSpans = [];
+  let out = String(escapedText ?? '').replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code class="kp-md-code">${code}</code>`);
+    return `\u0000KPCODE${idx}\u0000`;
+  });
+  out = out.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\u0000KPCODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || '');
+  return out;
 }
 
-function renderSummaryMarkdownHtml(md) {
-  const text = String(md || '').trim();
+function renderCriteriaMarkdownHtml(rawText) {
+  const text = String(rawText ?? '').trim();
   if (!text) return '';
   const lines = text.split(/\r?\n/);
   const parts = [];
@@ -349,7 +572,268 @@ function renderSummaryMarkdownHtml(md) {
     parts.push(`<p class="kp-md-p">${formatInlineMd(esc(line))}</p>`);
   }
   closeList();
-  return `<div class="kp-md-body">${parts.join('')}</div>`;
+  return parts.join('');
+}
+
+function stripCriteriaMdPlain(rawText) {
+  return String(rawText ?? '')
+    .replace(/^#{1,4}\s+/gm, '')
+    .replace(/^[-*•]\s+/gm, '')
+    .replace(/^\d+[.)]\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s*\n+\s*/g, ' · ')
+    .trim();
+}
+
+function renderSummaryMarkdownHtml(md) {
+  const inner = renderCriteriaMarkdownHtml(md);
+  if (!inner) return '';
+  return `<div class="kp-md-body">${inner}</div>`;
+}
+
+const QUICK_IDEA_CATEGORIES = [
+  { key: 'preference', label: '习惯偏好' },
+  { key: 'routine', label: '协作规则' },
+  { key: 'fact', label: '个人事实' },
+  { key: 'project', label: '长期目标' },
+];
+
+function openConsolidationDiffModal({ roleId, targetLabel, previewData, toast, onApplied } = {}) {
+  const notify = (msg, type = 'info') => {
+    try {
+      (toast || defaultToast)(msg, type);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const existing = document.body.querySelector('[data-kp-diff-modal-root="1"]');
+  if (existing) existing.remove();
+
+  const rawDiff = Array.isArray(previewData?.diffLines) ? previewData.diffLines : [];
+  const diffLines = rawDiff.map((line) => ({
+    type: line?.type === 'add' || line?.type === 'del' ? line.type : 'same',
+    text: String(line?.text ?? ''),
+  }));
+  const previousSummaryMd = String(previewData?.previousSummaryMd ?? '');
+  const proposedSummaryMd = String(previewData?.proposedSummaryMd ?? '');
+  const addedCount = Number.isFinite(Number(previewData?.addedCount))
+    ? Number(previewData.addedCount)
+    : diffLines.filter((l) => l.type === 'add').length;
+  const removedCount = Number.isFinite(Number(previewData?.removedCount))
+    ? Number(previewData.removedCount)
+    : diffLines.filter((l) => l.type === 'del').length;
+  const prevChars = Number.isFinite(Number(previewData?.prevChars))
+    ? Number(previewData.prevChars)
+    : previousSummaryMd.length;
+  const nextChars = Number.isFinite(Number(previewData?.nextChars))
+    ? Number(previewData.nextChars)
+    : proposedSummaryMd.length;
+  const hasChanges =
+    typeof previewData?.hasChanges === 'boolean'
+      ? previewData.hasChanges
+      : addedCount > 0 || removedCount > 0 || previousSummaryMd.trim() !== proposedSummaryMd.trim();
+  const isLocked = Boolean(previewData?.locked);
+  const label = String(targetLabel || roleId || '长期记忆').trim();
+
+  const host = document.createElement('div');
+  host.className = 'kp-root kp-modal-layer';
+  host.setAttribute('data-kp-diff-modal-root', '1');
+  document.body.appendChild(host);
+
+  let viewMode = 'diff'; // 'diff' | 'full'
+  let applying = false;
+  let closed = false;
+
+  function closeModal() {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKeyDown);
+    host.remove();
+  }
+
+  function renderModal() {
+    if (closed) return;
+
+    let bodyContentHtml = '';
+    if (viewMode === 'full') {
+      const fullMd = proposedSummaryMd || previousSummaryMd;
+      bodyContentHtml = `
+        <div class="kp-diff-full-preview">
+          ${
+            fullMd.trim()
+              ? renderSummaryMarkdownHtml(fullMd)
+              : `<p class="kp-summary-empty">（精简后的记忆摘要为空）</p>`
+          }
+        </div>
+      `;
+    } else if (!hasChanges) {
+      bodyContentHtml = `
+        <div class="kp-diff-nochange">
+          ${svgIcon('check', 15)}
+          <span>精简结果与当前记忆摘要完全一致，无需修改。</span>
+        </div>
+      `;
+    } else if (!diffLines.length) {
+      bodyContentHtml = `
+        <div class="kp-diff-full-preview">
+          ${
+            proposedSummaryMd.trim()
+              ? renderSummaryMarkdownHtml(proposedSummaryMd)
+              : `<p class="kp-summary-empty">（精简后的记忆摘要为空）</p>`
+          }
+        </div>
+      `;
+    } else {
+      bodyContentHtml = `
+        <div class="kp-diff-lines" role="region" aria-label="精炼记忆逐行差异">
+          ${diffLines
+            .map((line) => {
+              const cls = line.type === 'add' ? 'is-add' : line.type === 'del' ? 'is-del' : 'is-same';
+              const gutter = line.type === 'add' ? '+' : line.type === 'del' ? '-' : '·';
+              return `
+                <div class="kp-diff-line ${cls}">
+                  <span class="kp-diff-gutter" aria-hidden="true">${gutter}</span>
+                  <span class="kp-diff-text">${esc(line.text || ' ')}</span>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+
+    host.innerHTML = `
+      <div class="kp-modal-backdrop" data-kp-diff-backdrop="1" role="presentation">
+        <section class="kp-modal-dialog kp-diff-modal" role="dialog" aria-modal="true" aria-label="精炼记忆变更对比 · ${esc(label)}" data-kp-diff-dialog="1">
+          <header class="kp-modal-head">
+            <div class="kp-modal-head-left">
+              <div class="kp-modal-title-row">
+                <h3 class="kp-modal-title">精炼记忆变更对比 · ${esc(label)}</h3>
+              </div>
+              <p class="kp-modal-sub">请核对与原记忆摘要的差异，确认后才会更新</p>
+            </div>
+            <button type="button" class="kp-icon-btn kp-modal-close" data-kp-diff-action="close" aria-label="关闭" ${applying ? 'disabled' : ''}>
+              ${svgIcon('x', 15)}
+            </button>
+          </header>
+          <div class="kp-modal-body kp-diff-modal-body">
+            <div class="kp-diff-toolbar">
+              <div class="kp-diff-stats">
+                <span class="kp-pill is-sm is-ok">+${esc(addedCount)} 行新增</span>
+                <span class="kp-pill is-sm is-danger">-${esc(removedCount)} 行删减</span>
+                <span class="kp-pill is-sm is-neutral">${esc(prevChars)} 字 → ${esc(nextChars)} 字</span>
+              </div>
+              <div class="kp-diff-tabs" role="tablist" aria-label="对比视图切换">
+                <button type="button" role="tab" class="kp-diff-tab${viewMode === 'diff' ? ' is-active' : ''}" data-kp-diff-action="switch-mode" data-mode="diff" aria-selected="${viewMode === 'diff' ? 'true' : 'false'}">变更对比</button>
+                <button type="button" role="tab" class="kp-diff-tab${viewMode === 'full' ? ' is-active' : ''}" data-kp-diff-action="switch-mode" data-mode="full" aria-selected="${viewMode === 'full' ? 'true' : 'false'}">精简后全文</button>
+              </div>
+            </div>
+            ${
+              isLocked
+                ? `
+              <div class="kp-diff-lock-warn" role="alert">
+                ${svgIcon('alert', 14)}
+                <span>当前摘要已设为“手动锁定”，确认应用将覆盖当前版本。</span>
+              </div>
+            `
+                : ''
+            }
+            <div class="kp-diff-body">
+              ${bodyContentHtml}
+            </div>
+          </div>
+          <footer class="kp-modal-foot">
+            <div class="kp-modal-foot-left">
+              <span class="kp-diff-foot-hint">${
+                hasChanges ? '是否用精简后的内容替换原记忆摘要？' : '当前精炼记忆摘要已是最新状态'
+              }</span>
+            </div>
+            <div class="kp-modal-foot-right">
+              ${
+                hasChanges
+                  ? `
+                <button type="button" class="kp-btn is-sm" data-kp-diff-action="cancel" ${applying ? 'disabled' : ''}>取消 · 保留原记忆</button>
+                <button type="button" class="kp-btn is-sm is-primary" data-kp-diff-action="apply" ${applying ? 'disabled' : ''}>
+                  ${applying ? `${svgIcon('refresh', 12, 'kp-spin')} 应用中…` : `${svgIcon('check', 12)} 确认应用精简`}
+                </button>
+              `
+                  : `
+                <button type="button" class="kp-btn is-sm is-primary" data-kp-diff-action="close">知道了</button>
+              `
+              }
+            </div>
+          </footer>
+        </section>
+      </div>
+    `;
+  }
+
+  async function handleApply() {
+    if (applying || closed || !hasChanges) return;
+    applying = true;
+    renderModal();
+    try {
+      const res = await apiPost(
+        `/api/assistant/memory-profiles/${encodeURIComponent(roleId)}/consolidate`,
+        {
+          force: true,
+          dryRun: false,
+          approvedSummaryMd: proposedSummaryMd,
+        }
+      );
+      closeModal();
+      if (typeof onApplied === 'function') {
+        await onApplied(res);
+      }
+      notify('已更新精炼记忆摘要', 'ok');
+    } catch (err) {
+      if (closed) return;
+      applying = false;
+      renderModal();
+      notify(`应用精炼摘要失败：${err?.message || '请稍后重试'}`, 'danger');
+    }
+  }
+
+  function onClick(e) {
+    const backdrop = e.target.closest('[data-kp-diff-backdrop]');
+    if (backdrop && e.target === backdrop) {
+      if (!applying) closeModal();
+      return;
+    }
+    const btn = e.target.closest('[data-kp-diff-action]');
+    if (!btn || !host.contains(btn)) return;
+    const action = btn.getAttribute('data-kp-diff-action');
+    if (action === 'close' || action === 'cancel') {
+      if (!applying) closeModal();
+      return;
+    }
+    if (action === 'switch-mode') {
+      const nextMode = btn.getAttribute('data-mode') === 'full' ? 'full' : 'diff';
+      if (nextMode !== viewMode) {
+        viewMode = nextMode;
+        renderModal();
+      }
+      return;
+    }
+    if (action === 'apply') {
+      handleApply();
+    }
+  }
+
+  function onKeyDown(e) {
+    if (e.key === 'Escape' && !applying) {
+      e.preventDefault();
+      closeModal();
+    }
+  }
+
+  host.addEventListener('click', onClick);
+  document.addEventListener('keydown', onKeyDown);
+  renderModal();
+
+  return { close: closeModal };
 }
 
 function normalizeLoopTriageLevel(raw = {}, computedStatus = null) {
@@ -680,8 +1164,8 @@ function renderProposalCardHtml(proposal, { busy, editing, editDraft, editError,
             <input class="kp-input" type="text" data-kp-pe-field="title" value="${esc(draft.title || '')}" />
           </div>
           <div class="kp-field">
-            <label class="kp-label">关注规则</label>
-            <textarea class="kp-textarea" rows="2" data-kp-pe-field="criteria">${esc(draft.criteria || '')}</textarea>
+            <label class="kp-label"><span>关注规则</span><span class="kp-label-hint">支持 Markdown · 5–2500 字</span></label>
+            <textarea class="kp-textarea" rows="4" maxlength="2500" data-kp-pe-field="criteria">${esc(draft.criteria || '')}</textarea>
           </div>
           ${editError ? `<div class="kp-err-text">${esc(editError)}</div>` : ''}
           <div class="kp-form-actions">
@@ -771,7 +1255,7 @@ function validateEditedProposal(proposal, editedPayload) {
     const title = String(editedPayload.title || '').trim();
     const criteria = String(editedPayload.criteria || '').trim();
     if (title.length < 2 || title.length > 60) return '关注主题须为 2–60 字';
-    if (criteria.length < 5 || criteria.length > 500) return '关注规则须为 5–500 字';
+    if (criteria.length < 5 || criteria.length > 2500) return '关注规则须为 5–2500 字';
   }
   return '';
 }
@@ -1261,7 +1745,7 @@ export function mountHomeBriefingCard(containerEl, { onAskAssistant, onOpenBrain
 
 export function mountAssistantBrainPane(
   containerEl,
-  { roleId = 'chief', roleName = '小黑', toast, onCountChange, onOpenRoleMemories } = {}
+  { roleId = 'chief', roleName = '小黑', toast, onCountChange, onOpenRoleMemories, onOpenSchedules } = {}
 ) {
   if (!containerEl) return { refresh: async () => {}, setRole: () => {}, destroy: () => {} };
 
@@ -1274,6 +1758,8 @@ export function mountAssistantBrainPane(
   };
 
   let destroyed = false;
+  let concernRichEditor = null;
+  let brainModalLayerEl = null;
   const initRoleId = String(roleId || 'chief').trim() || 'chief';
   const initRoleName = String(roleName || '小黑').trim() || '小黑';
   const state = {
@@ -1281,7 +1767,7 @@ export function mountAssistantBrainPane(
     activeRoleName: initRoleName,
     loading: true,
     error: '',
-    activeTab: 'concerns', // 'concerns' | 'openLoops' | 'memories'
+    activeTab: 'memories', // 'memories' | 'concerns' | 'openLoops'
     concerns: [],
     templates: [...FALLBACK_CONCERN_TEMPLATES],
     openLoops: [],
@@ -1303,6 +1789,7 @@ export function mountAssistantBrainPane(
     editingConcernId: null,
     concernDraft: null,
     concernErrors: {},
+    concernSourceMode: false,
     savingConcern: false,
     confirmDeleteConcernId: null,
     busyConcernIds: new Set(),
@@ -1323,7 +1810,7 @@ export function mountAssistantBrainPane(
 
     // Memories sub-state
     memScopeFilter: 'combined', // 'combined' | 'role' | 'global'
-    summaryCollapsed: false,
+    summaryCollapsed: true,
     summaryCombinedTab: 'role', // 'role' | 'global'
     consolidatingTargets: new Set(),
     memQuery: '',
@@ -1341,13 +1828,15 @@ export function mountAssistantBrainPane(
 
   function emitCounts() {
     if (typeof onCountChange !== 'function') return;
-    const activeConcerns = state.concerns.filter((c) => c.enabled).length;
+    const autoConcerns = state.concerns.filter((c) => isAutonomousConcern(c) && c.enabled).length;
+    const scheduledConcerns = state.concerns.filter((c) => isScheduledConcern(c) && c.enabled).length;
     const openLoops = state.openLoops.filter((l) => l.status === 'open' || l.status === 'due').length;
     const dueOpenLoops = state.openLoops.filter((l) => l.status === 'due').length;
     const activeMemories = state.memories.filter((m) => m.status !== 'deleted' && m.status !== 'superseded').length;
     const pendingProposals = state.proposals.filter((p) => p.status === 'pending' || p.status === 'failed').length;
     onCountChange({
-      concerns: activeConcerns,
+      concerns: autoConcerns,
+      scheduledConcerns,
       openLoops,
       dueOpenLoops,
       memories: activeMemories,
@@ -1395,52 +1884,179 @@ export function mountAssistantBrainPane(
       state.loading = false;
       state.error = err?.message || '读取小黑记忆数据失败，请重试';
     }
+    if (silent && state.concernFormOpen && state.concernDraft) {
+      syncConcernDraftFromDom();
+    }
     render();
+  }
+
+  function getBrainFormRoot() {
+    return brainModalLayerEl && brainModalLayerEl.isConnected ? brainModalLayerEl : containerEl;
+  }
+
+  function hasOpenBrainModal() {
+    return Boolean(
+      (state.concernFormOpen && state.concernDraft) ||
+        state.loopFormOpen ||
+        state.memFormOpen ||
+        (state.editingMemId && state.editMemDraft)
+    );
+  }
+
+  function ensureBrainModalLayer() {
+    if (brainModalLayerEl && brainModalLayerEl.isConnected) return brainModalLayerEl;
+    brainModalLayerEl = document.createElement('div');
+    brainModalLayerEl.className = 'kp-root kp-modal-layer kp-brain-modal-layer';
+    brainModalLayerEl.addEventListener('click', onBrainModalClick);
+    brainModalLayerEl.addEventListener('change', onChange);
+    brainModalLayerEl.addEventListener('input', onInput);
+    brainModalLayerEl.addEventListener('submit', onBrainModalSubmit);
+    document.body.appendChild(brainModalLayerEl);
+    return brainModalLayerEl;
+  }
+
+  function removeBrainModalLayer() {
+    destroyConcernRichEditor();
+    if (!brainModalLayerEl) return;
+    brainModalLayerEl.removeEventListener('click', onBrainModalClick);
+    brainModalLayerEl.removeEventListener('change', onChange);
+    brainModalLayerEl.removeEventListener('input', onInput);
+    brainModalLayerEl.removeEventListener('submit', onBrainModalSubmit);
+    brainModalLayerEl.remove();
+    brainModalLayerEl = null;
+  }
+
+  function closeAllBrainModals({ force = false } = {}) {
+    if (!force && (state.savingConcern || state.savingLoop || state.savingMem || (state.editingMemId && state.busyMemIds.has(state.editingMemId)))) {
+      return false;
+    }
+    state.concernFormOpen = false;
+    state.editingConcernId = null;
+    state.concernDraft = null;
+    state.concernErrors = {};
+    state.concernSourceMode = false;
+    state.loopFormOpen = false;
+    state.loopError = '';
+    state.memFormOpen = false;
+    state.memError = '';
+    state.editingMemId = null;
+    state.editMemDraft = null;
+    state.editMemError = '';
+    removeBrainModalLayer();
+    return true;
+  }
+
+  function destroyConcernRichEditor() {
+    if (concernRichEditor) {
+      try {
+        concernRichEditor.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      concernRichEditor = null;
+    }
+  }
+
+  function updateConcernCharCount() {
+    const el = getBrainFormRoot().querySelector('[data-kp-cf-char-count]');
+    if (!el) return;
+    const len = String(state.concernDraft?.criteria || '').length;
+    el.textContent = `${len} / 2500 字`;
+    el.classList.toggle('is-over', len > 2500);
+  }
+
+  function mountConcernRichEditor() {
+    destroyConcernRichEditor();
+    if (
+      destroyed ||
+      state.loading ||
+      state.error ||
+      !state.concernFormOpen ||
+      !state.concernDraft
+    ) {
+      return;
+    }
+    const ta = getBrainFormRoot().querySelector('[data-kp-cf="criteria"]');
+    if (!ta) return;
+    concernRichEditor = mountFeishuMdEditor(ta, {
+      placeholder: '直接输入事件触发规则，支持飞书式实时排版（输入 ### / - / **加粗** / `代码` 或使用工具栏）…',
+      showToolbar: false,
+      minHeight: '260px',
+      maxHeight: '48vh',
+      onChange: (md) => {
+        if (state.concernDraft) {
+          state.concernDraft.criteria = String(md ?? '');
+        }
+        updateConcernCharCount();
+      },
+    });
+    updateConcernCharCount();
   }
 
   function openNewConcernForm(prefill = null) {
+    closeAllBrainModals({ force: true });
     state.concernFormOpen = true;
     state.editingConcernId = null;
     state.concernErrors = {};
+    state.concernSourceMode = false;
     state.concernDraft = {
       title: prefill?.title || '',
       criteria: prefill?.criteria || '',
-      sources: Array.isArray(prefill?.sources) && prefill.sources.length ? [...prefill.sources] : ['chat', 'gmail'],
-      notifyLevel: prefill?.notifyLevel || 'digest_only',
+      sources:
+        Array.isArray(prefill?.sources) && prefill.sources.length
+          ? [...prefill.sources]
+          : [...DEFAULT_CONCERN_SOURCES],
+      notifyLevel: prefill?.notifyLevel || 'proactive_chat',
       priority: prefill?.priority || 'normal',
       cooldownMinutes: Number(prefill?.cooldownMinutes) || 360,
+      checkIntervalMinutes: snapToUnifiedFrequency(prefill?.checkIntervalMinutes ?? 0),
+      maxAutoRunsPerDay: clampMaxAutoRunsPerDay(prefill?.maxAutoRunsPerDay ?? 10),
+      fullAutonomy: Boolean(prefill?.fullAutonomy),
     };
-    render();
+    renderBrainModalOverlay();
   }
 
   function openEditConcernForm(concern) {
+    closeAllBrainModals({ force: true });
     state.concernFormOpen = true;
     state.editingConcernId = concern.id;
     state.concernErrors = {};
+    state.concernSourceMode = false;
     state.concernDraft = {
       title: concern.title,
       criteria: concern.criteria,
-      sources: [...concern.sources],
+      sources: Array.isArray(concern.sources) && concern.sources.length ? [...concern.sources] : [...DEFAULT_CONCERN_SOURCES],
       notifyLevel: concern.notifyLevel,
       priority: concern.priority,
       cooldownMinutes: concern.cooldownMinutes,
+      checkIntervalMinutes: snapToUnifiedFrequency(concern.checkIntervalMinutes ?? 0),
+      maxAutoRunsPerDay: clampMaxAutoRunsPerDay(concern.maxAutoRunsPerDay ?? 10),
+      fullAutonomy: Boolean(concern.fullAutonomy),
     };
-    render();
+    renderBrainModalOverlay();
   }
 
   function syncConcernDraftFromDom() {
-    const form = containerEl.querySelector('[data-kp-concern-form]');
+    const form = getBrainFormRoot().querySelector('[data-kp-concern-form]');
     if (!form || !state.concernDraft) return;
     const titleEl = form.querySelector('[data-kp-cf="title"]');
     const criteriaEl = form.querySelector('[data-kp-cf="criteria"]');
+    const freqEl = form.querySelector('[data-kp-cf="checkIntervalMinutes"]');
     const notifyEl = form.querySelector('[data-kp-cf="notifyLevel"]');
     const prioEl = form.querySelector('[data-kp-cf="priority"]');
     const coolEl = form.querySelector('[data-kp-cf="cooldownMinutes"]');
+    const maxAutoEl = form.querySelector('[data-kp-cf="maxAutoRunsPerDay"]');
+    const fullAutoEl = form.querySelector('[data-kp-cf="fullAutonomy"]');
     if (titleEl) state.concernDraft.title = titleEl.value;
-    if (criteriaEl) state.concernDraft.criteria = criteriaEl.value;
+    if (criteriaEl) {
+      state.concernDraft.criteria = criteriaEl.value;
+    }
+    if (freqEl) state.concernDraft.checkIntervalMinutes = snapToUnifiedFrequency(freqEl.value);
     if (notifyEl) state.concernDraft.notifyLevel = notifyEl.value;
     if (prioEl) state.concernDraft.priority = prioEl.value;
     if (coolEl) state.concernDraft.cooldownMinutes = Number(coolEl.value);
+    if (maxAutoEl) state.concernDraft.maxAutoRunsPerDay = Number(maxAutoEl.value);
+    if (fullAutoEl) state.concernDraft.fullAutonomy = Boolean(fullAutoEl.checked);
   }
 
   async function saveConcernForm() {
@@ -1450,52 +2066,72 @@ export function mountAssistantBrainPane(
     const errors = {};
     const title = String(d.title || '').trim();
     const criteria = String(d.criteria || '').trim();
-    const sources = Array.isArray(d.sources) ? d.sources.filter(Boolean) : [];
+    const rawSources = Array.isArray(d.sources) ? d.sources.filter(Boolean) : [];
+    const sources = rawSources.length ? rawSources : [...DEFAULT_CONCERN_SOURCES];
     const cooldown = Number(d.cooldownMinutes);
+    const checkIntervalMinutes = snapToUnifiedFrequency(d.checkIntervalMinutes);
+    const notifyLevel = NOTIFY_MAP[d.notifyLevel] ? d.notifyLevel : 'digest_only';
+    const rawMaxAuto = Number(d.maxAutoRunsPerDay ?? 10);
 
-    if (title.length < 2 || title.length > 60) errors.title = '请输入 2–60 字的关注主题';
-    if (criteria.length < 5 || criteria.length > 500) errors.criteria = '请补充具体关注规则（5–500 字）';
-    if (!sources.length) errors.sources = '请至少选择一个关联数据源';
+    if (title.length < 2 || title.length > 60) errors.title = '请输入 2–60 字的规则主题';
+    if (criteria.length < 5 || criteria.length > 2500) errors.criteria = '请用自然语言描述行为规则（支持 Markdown · 5–2500 字）';
     if (!Number.isFinite(cooldown) || cooldown < 30 || cooldown > 10080) {
       errors.cooldownMinutes = '冷却时间须在 30 至 10080 分钟之间';
+    }
+    if (notifyLevel === 'auto_execute' && (!Number.isFinite(rawMaxAuto) || !Number.isInteger(rawMaxAuto) || rawMaxAuto < 1 || rawMaxAuto > 50)) {
+      errors.maxAutoRunsPerDay = '每日免审上限须为 1 至 50 的整数';
     }
 
     if (Object.keys(errors).length) {
       state.concernErrors = errors;
-      render();
+      renderBrainModalOverlay();
       return;
     }
 
     state.savingConcern = true;
     state.concernErrors = {};
-    render();
+    renderBrainModalOverlay();
     try {
       const payload = {
         title,
         criteria,
         sources,
-        notifyLevel: d.notifyLevel || 'digest_only',
+        notifyLevel,
         priority: d.priority || 'normal',
         cooldownMinutes: Math.round(cooldown),
+        checkIntervalMinutes: 0,
+        ruleType: d.ruleType || 'event',
+        maxAutoRunsPerDay: clampMaxAutoRunsPerDay(rawMaxAuto),
+        fullAutonomy: notifyLevel === 'auto_execute' ? Boolean(d.fullAutonomy) : false,
       };
       if (state.editingConcernId) {
         const res = await apiPatch(`/api/assistant/concerns/${encodeURIComponent(state.editingConcernId)}`, payload);
         if (destroyed) return;
         const updated = normalizeConcern(res?.concern || { ...payload, id: state.editingConcernId });
         state.concerns = state.concerns.map((c) => (c.id === state.editingConcernId ? updated : c));
-        notify(`已更新关注项「${updated.title}」`, 'ok');
+        if (isScheduledConcern(updated)) {
+          notify(`已更新「${updated.title}」并归入「定时任务 → 小黑周期巡检」`, 'ok');
+        } else {
+          notify(`已更新自主准则「${updated.title}」`, 'ok');
+        }
       } else {
         const res = await apiPost('/api/assistant/concerns', payload);
         if (destroyed) return;
         const created = normalizeConcern(res?.concern || res);
         state.concerns = [created, ...state.concerns];
-        notify(`已加入长期关注「${created.title}」`, 'ok');
+        if (isScheduledConcern(created)) {
+          notify(`已创建周期巡检「${created.title}」，已归入「定时任务 → 小黑周期巡检」`, 'ok');
+        } else {
+          notify(`已添加自主准则「${created.title}」`, 'ok');
+        }
       }
       state.concernFormOpen = false;
       state.editingConcernId = null;
       state.concernDraft = null;
+      state.concernSourceMode = false;
       state.showTemplates = false;
       emitCounts();
+      notifyProactiveUpdated('save-concern');
     } catch (err) {
       if (destroyed) return;
       if (err?.status === 409) {
@@ -1505,7 +2141,10 @@ export function mountAssistantBrainPane(
       }
     } finally {
       state.savingConcern = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderBrainModalOverlay();
+      }
     }
   }
 
@@ -1525,7 +2164,8 @@ export function mountAssistantBrainPane(
         const norm = normalizeConcern(res.concern);
         state.concerns = state.concerns.map((c) => (c.id === id ? norm : c));
       }
-      notify(enabled ? '已重新启用关注项' : '已暂停关注项', 'info');
+      notifyProactiveUpdated('toggle-concern');
+      notify(enabled ? '已重新启用自主准则' : '已暂停自主准则', 'info');
     } catch (err) {
       if (destroyed) return;
       // Rollback
@@ -1548,7 +2188,8 @@ export function mountAssistantBrainPane(
       state.concerns = state.concerns.filter((c) => c.id !== id);
       state.confirmDeleteConcernId = null;
       emitCounts();
-      notify('已删除关注项', 'info');
+      notifyProactiveUpdated('delete-concern');
+      notify('已删除自主准则', 'info');
     } catch (err) {
       if (destroyed) return;
       notify(`删除失败：${err?.message || '请重试'}`, 'danger');
@@ -1560,7 +2201,7 @@ export function mountAssistantBrainPane(
 
   // Open Loops operations
   function syncLoopDraftFromDom() {
-    const form = containerEl.querySelector('[data-kp-loop-form]');
+    const form = getBrainFormRoot().querySelector('[data-kp-loop-form]');
     if (!form) return;
     const titleEl = form.querySelector('[data-kp-lf="title"]');
     const detailEl = form.querySelector('[data-kp-lf="detail"]');
@@ -1580,7 +2221,7 @@ export function mountAssistantBrainPane(
     const title = state.loopDraft.title.trim();
     if (title.length < 2 || title.length > 300) {
       state.loopError = '请输入 2–300 字的待跟进事项';
-      render();
+      renderBrainModalOverlay();
       return;
     }
     let dueAtIso = null;
@@ -1588,7 +2229,7 @@ export function mountAssistantBrainPane(
       const dt = new Date(state.loopDraft.dueAt);
       if (Number.isNaN(dt.getTime())) {
         state.loopError = '请选择有效的提醒时间';
-        render();
+        renderBrainModalOverlay();
         return;
       }
       dueAtIso = dt.toISOString();
@@ -1601,7 +2242,7 @@ export function mountAssistantBrainPane(
         : 'alert';
     state.savingLoop = true;
     state.loopError = '';
-    render();
+    renderBrainModalOverlay();
     try {
       const payload = {
         title,
@@ -1624,7 +2265,10 @@ export function mountAssistantBrainPane(
       notify(`添加待跟进失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.savingLoop = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderBrainModalOverlay();
+      }
     }
   }
 
@@ -1736,7 +2380,7 @@ export function mountAssistantBrainPane(
 
   // Memory operations
   function syncMemDraftFromDom() {
-    const form = containerEl.querySelector('[data-kp-mem-form]');
+    const form = getBrainFormRoot().querySelector('[data-kp-mem-form]');
     if (!form) return;
     const catEl = form.querySelector('[data-kp-mf="category"]');
     const contentEl = form.querySelector('[data-kp-mf="content"]');
@@ -1747,7 +2391,7 @@ export function mountAssistantBrainPane(
   }
 
   function syncEditMemDraftFromDom(id) {
-    const card = containerEl.querySelector(`[data-kp-mem-edit="${CSS.escape(id)}"]`);
+    const card = getBrainFormRoot().querySelector(`[data-kp-mem-edit="${CSS.escape(id)}"]`);
     if (!card || !state.editMemDraft) return;
     const catEl = card.querySelector('[data-kp-mef="category"]');
     const contentEl = card.querySelector('[data-kp-mef="content"]');
@@ -1758,36 +2402,39 @@ export function mountAssistantBrainPane(
   async function consolidateProfile(targetId) {
     const key = targetId === 'global' ? 'global' : state.activeRoleId;
     if (state.consolidatingTargets.has(key) || destroyed) return;
-    const profile = key === 'global' ? state.globalProfile : state.roleProfile;
-    if (profile.locked) {
-      notify('该摘要已锁定，请先在「AI 设置 → 角色管理」解锁后再浓缩', 'warn');
-      return;
-    }
+    const targetLabel = key === 'global' ? '全局个人习惯' : state.activeRoleName;
     state.consolidatingTargets.add(key);
     render();
     try {
       const res = await apiPost(`/api/assistant/memory-profiles/${encodeURIComponent(key)}/consolidate`, {
         force: true,
+        dryRun: true,
       });
       if (destroyed) return;
-      if (res?.profile) {
-        if (key === 'global') {
-          state.globalProfile = normalizeMemoryProfile(res.profile, 'global');
-        } else if (key === state.activeRoleId) {
-          state.roleProfile = normalizeMemoryProfile(res.profile, state.activeRoleId);
-        }
-      }
       if (res?.skipped) {
         notify(res.reason || '当前暂无需要重新浓缩的新记忆', 'info');
-      } else {
-        notify(
-          key === 'global' ? '已更新全局个人习惯摘要' : `已更新「${state.activeRoleName}」精炼记忆摘要`,
-          'ok'
-        );
+        return;
       }
+      openConsolidationDiffModal({
+        roleId: key,
+        targetLabel,
+        previewData: res,
+        toast: notify,
+        onApplied: (appliedRes) => {
+          if (destroyed) return;
+          if (appliedRes?.profile) {
+            if (key === 'global') {
+              state.globalProfile = normalizeMemoryProfile(appliedRes.profile, 'global');
+            } else if (key === state.activeRoleId) {
+              state.roleProfile = normalizeMemoryProfile(appliedRes.profile, state.activeRoleId);
+            }
+          }
+          render();
+        },
+      });
     } catch (err) {
       if (destroyed) return;
-      notify(`浓缩摘要失败：${err?.message || '请稍后重试'}`, 'danger');
+      notify(`预览精简摘要失败：${err?.message || '请稍后重试'}`, 'danger');
     } finally {
       state.consolidatingTargets.delete(key);
       if (!destroyed) render();
@@ -1800,14 +2447,14 @@ export function mountAssistantBrainPane(
     const content = state.memDraft.content.trim();
     if (content.length < 2 || content.length > 300) {
       state.memError = '请输入 2–300 字的记忆内容';
-      render();
+      renderBrainModalOverlay();
       return;
     }
     const scope = state.memDraft.scope === 'global' ? 'global' : 'role';
     const payloadRoleId = scope === 'global' ? '' : state.activeRoleId;
     state.savingMem = true;
     state.memError = '';
-    render();
+    renderBrainModalOverlay();
     try {
       const res = await apiPost('/api/assistant/memories', {
         category: state.memDraft.category,
@@ -1840,7 +2487,10 @@ export function mountAssistantBrainPane(
       notify(`保存记忆失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.savingMem = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderBrainModalOverlay();
+      }
     }
   }
 
@@ -1854,12 +2504,12 @@ export function mountAssistantBrainPane(
     if (content.length < 2 || content.length > 300) {
       state.editMemDraft = { category, content, scope };
       state.editMemError = '请输入 2–300 字的记忆内容';
-      render();
+      renderBrainModalOverlay();
       return;
     }
     state.busyMemIds.add(id);
     state.editMemError = '';
-    render();
+    renderBrainModalOverlay();
     try {
       const res = await apiPatch(`/api/assistant/memories/${encodeURIComponent(id)}`, {
         category,
@@ -1888,7 +2538,10 @@ export function mountAssistantBrainPane(
       notify(`更新记忆失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.busyMemIds.delete(id);
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderBrainModalOverlay();
+      }
     }
   }
 
@@ -1909,7 +2562,10 @@ export function mountAssistantBrainPane(
       notify(`更新锁定状态失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.busyMemIds.delete(id);
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderBrainModalOverlay();
+      }
     }
   }
 
@@ -1929,7 +2585,10 @@ export function mountAssistantBrainPane(
       notify(`删除记忆失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.busyMemIds.delete(id);
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderBrainModalOverlay();
+      }
     }
   }
 
@@ -1976,72 +2635,16 @@ export function mountAssistantBrainPane(
   /* ---- Render sub-tabs ---- */
 
   function renderConcernsTab() {
-    const showTemplateBox = state.showTemplates || (state.concerns.length === 0 && !state.concernFormOpen);
-    const d = state.concernDraft;
-
-    const formHtml =
-      state.concernFormOpen && d
-        ? `
-      <div class="kp-inline-form" data-kp-concern-form="1">
-        <div class="kp-inline-form-title">
-          <span>${state.editingConcernId ? '编辑长期关注项' : '添加长期关注项'}</span>
-          <button type="button" class="kp-icon-btn" data-kp-action="close-concern-form" aria-label="关闭">${svgIcon('x', 13)}</button>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>关注主题</span><span class="kp-label-hint">2–60 字</span></label>
-          <input class="kp-input${state.concernErrors.title ? ' is-invalid' : ''}" type="text" data-kp-cf="title" value="${esc(d.title)}" placeholder="如：域名与服务器续费账单" maxlength="60" />
-          ${state.concernErrors.title ? `<span class="kp-err-text">${esc(state.concernErrors.title)}</span>` : ''}
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>关注规则</span><span class="kp-label-hint">信号/阈值/发件人</span></label>
-          <textarea class="kp-textarea${state.concernErrors.criteria ? ' is-invalid' : ''}" rows="3" data-kp-cf="criteria" placeholder="告诉小黑遇到什么信号时要盯紧或提醒你…" maxlength="500">${esc(d.criteria)}</textarea>
-          ${state.concernErrors.criteria ? `<span class="kp-err-text">${esc(state.concernErrors.criteria)}</span>` : ''}
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>关联数据源</span><span class="kp-label-hint">至少选 1 项</span></label>
-          <div class="kp-chip-group">
-            ${SOURCE_OPTIONS.map((s) => {
-              const selected = d.sources.includes(s.key);
-              return `<button type="button" class="kp-chip-toggle${selected ? ' is-selected' : ''}" data-kp-action="toggle-cf-source" data-source="${esc(s.key)}">${esc(s.label)}</button>`;
-            }).join('')}
-          </div>
-          ${state.concernErrors.sources ? `<span class="kp-err-text">${esc(state.concernErrors.sources)}</span>` : ''}
-        </div>
-        <div class="kp-form-row-2">
-          <div class="kp-field">
-            <label class="kp-label">触达方式</label>
-            <select class="kp-select" data-kp-cf="notifyLevel">
-              ${NOTIFY_LEVELS.map((n) => `<option value="${esc(n.key)}"${d.notifyLevel === n.key ? ' selected' : ''}>${esc(n.label)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="kp-field">
-            <label class="kp-label">优先级</label>
-            <select class="kp-select" data-kp-cf="priority">
-              ${PRIORITIES.map((p) => `<option value="${esc(p.key)}"${d.priority === p.key ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>防重冷却（分钟）</span><span class="kp-label-hint">30–10080</span></label>
-          <input class="kp-input${state.concernErrors.cooldownMinutes ? ' is-invalid' : ''}" type="number" min="30" max="10080" step="30" data-kp-cf="cooldownMinutes" value="${esc(d.cooldownMinutes)}" />
-          ${state.concernErrors.cooldownMinutes ? `<span class="kp-err-text">${esc(state.concernErrors.cooldownMinutes)}</span>` : ''}
-        </div>
-        <div class="kp-form-actions">
-          <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-concern-form" ${state.savingConcern ? 'disabled' : ''}>取消</button>
-          <button type="button" class="kp-btn is-sm is-primary" data-kp-action="save-concern" ${state.savingConcern ? 'disabled' : ''}>
-            ${state.savingConcern ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存`}
-          </button>
-        </div>
-      </div>
-    `
-        : '';
+    const autoConcerns = state.concerns.filter(isAutonomousConcern);
+    const scheduledCount = state.concerns.filter(isScheduledConcern).length;
+    const showTemplateBox = state.showTemplates || autoConcerns.length === 0;
 
     const templatesHtml = showTemplateBox
       ? `
       <div class="kp-template-box">
         <div class="kp-template-head">
-          <span>常用关注模板（点击一键预填）</span>
-          ${state.concerns.length > 0 ? `<button type="button" class="kp-btn is-xs is-ghost" data-kp-action="toggle-templates">收起</button>` : ''}
+          <span>常用准则模板（点击一键预填）</span>
+          ${autoConcerns.length > 0 ? `<button type="button" class="kp-btn is-xs is-ghost" data-kp-action="toggle-templates">收起</button>` : ''}
         </div>
         <div class="kp-template-grid">
           ${state.templates
@@ -2050,7 +2653,7 @@ export function mountAssistantBrainPane(
               (tpl, idx) => `
             <button type="button" class="kp-template-card" data-kp-action="apply-template" data-tpl-idx="${idx}">
               <span class="kp-template-title">+ ${esc(tpl.title)}</span>
-              <span class="kp-template-desc">${esc(tpl.criteria)}</span>
+              <span class="kp-template-desc">${esc(stripCriteriaMdPlain(tpl.criteria))}</span>
             </button>
           `
             )
@@ -2060,17 +2663,19 @@ export function mountAssistantBrainPane(
     `
       : '';
 
-    const listHtml = state.concerns.length
+    const listHtml = autoConcerns.length
       ? `
       <div class="kp-item-list">
-        ${state.concerns
+        ${autoConcerns
           .map((c) => {
             const busy = state.busyConcernIds.has(c.id);
             const notifyMeta = NOTIFY_MAP[c.notifyLevel] || NOTIFY_LEVELS[0];
+            const isAutoExecute = c.notifyLevel === 'auto_execute';
+            const isFullAuto = isAutoExecute && Boolean(c.fullAutonomy);
             const prioDot = c.priority === 'high' ? 'is-danger' : c.priority === 'low' ? '' : 'is-accent';
             const confirming = state.confirmDeleteConcernId === c.id;
             return `
-              <article class="kp-item-card${c.enabled ? '' : ' is-paused'}">
+              <article class="kp-item-card${c.enabled ? '' : ' is-paused'}${isAutoExecute ? ' is-auto-execute' : ''}${isFullAuto ? ' is-full-auto' : ''}">
                 <div class="kp-item-head">
                   <div class="kp-item-title-wrap">
                     <span class="kp-dot ${c.enabled ? prioDot : ''}"></span>
@@ -2081,10 +2686,19 @@ export function mountAssistantBrainPane(
                     <span class="kp-switch-track"></span>
                   </label>
                 </div>
-                <p class="kp-item-body is-clamp-2" title="${esc(c.criteria)}">${esc(c.criteria)}</p>
+                <div class="kp-item-body kp-md-body kp-item-md-clamp">
+                  ${c.criteria ? renderCriteriaMarkdownHtml(c.criteria) : '<p class="kp-md-p kp-md-empty">（未填写行为描述）</p>'}
+                </div>
                 <div class="kp-item-meta">
-                  ${c.sources.map((sk) => `<span class="kp-pill is-sm is-neutral">${esc(SOURCE_MAP[sk]?.label || sk)}</span>`).join('')}
-                  <span class="kp-pill is-sm is-${esc(notifyMeta.tone)}">${esc(notifyMeta.label)}</span>
+                  <span class="kp-pill is-sm is-accent" title="触发方式">${svgIcon('sparkles', 10)} ${esc(formatTriggerFrequency(c.checkIntervalMinutes))}</span>
+                  ${
+                    isFullAuto
+                      ? `<span class="kp-pill is-sm kp-skill-meta-pill is-auto-exec is-full-auto" title="最高权限自主处理今日执行额度">✦ 最高权限自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                      : isAutoExecute
+                        ? `<span class="kp-pill is-sm kp-skill-meta-pill is-auto-exec is-auto" title="自主免审今日执行额度">✦ 免审自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                        : `<span class="kp-pill is-sm is-${esc(notifyMeta.tone)}">${esc(notifyMeta.label)}</span>`
+                  }
+                  ${c.priority === 'high' ? `<span class="kp-pill is-sm is-danger">高优</span>` : c.priority === 'low' ? `<span class="kp-pill is-sm is-neutral">低优</span>` : ''}
                   ${!c.enabled ? `<span class="kp-pill is-sm">已暂停</span>` : ''}
                 </div>
                 <div class="kp-item-foot">
@@ -2092,15 +2706,15 @@ export function mountAssistantBrainPane(
                     命中 ${esc(c.hitCount)} 次${c.lastHitAt ? ` · ${esc(fmtRelative(c.lastHitAt))}` : ''}
                   </span>
                   <div class="kp-item-ops">
-                    <button type="button" class="kp-icon-btn" data-kp-action="edit-concern" data-id="${esc(c.id)}" title="编辑关注项" aria-label="编辑" ${busy ? 'disabled' : ''}>${svgIcon('edit', 13)}</button>
-                    <button type="button" class="kp-icon-btn is-danger" data-kp-action="ask-del-concern" data-id="${esc(c.id)}" title="删除关注项" aria-label="删除" ${busy ? 'disabled' : ''}>${svgIcon('trash', 13)}</button>
+                    <button type="button" class="kp-icon-btn" data-kp-action="edit-concern" data-id="${esc(c.id)}" title="编辑自主准则" aria-label="编辑" ${busy ? 'disabled' : ''}>${svgIcon('edit', 13)}</button>
+                    <button type="button" class="kp-icon-btn is-danger" data-kp-action="ask-del-concern" data-id="${esc(c.id)}" title="删除自主准则" aria-label="删除" ${busy ? 'disabled' : ''}>${svgIcon('trash', 13)}</button>
                   </div>
                 </div>
                 ${
                   confirming
                     ? `
                   <div class="kp-confirm-bar">
-                    <span>确认删除此关注项？</span>
+                    <span>确认删除此自主准则？</span>
                     <div class="kp-confirm-actions">
                       <button type="button" class="kp-btn is-xs" data-kp-action="cancel-del-concern" ${busy ? 'disabled' : ''}>取消</button>
                       <button type="button" class="kp-btn is-xs is-danger" data-kp-action="confirm-del-concern" data-id="${esc(c.id)}" ${busy ? 'disabled' : ''}>确认删除</button>
@@ -2115,15 +2729,31 @@ export function mountAssistantBrainPane(
           .join('')}
       </div>
     `
-      : !state.concernFormOpen
-        ? `<div class="kp-empty" style="padding:14px 12px;"><p class="kp-empty-desc">还没有配置长期关注项。点击上方模板快速预填，或手动添加你长期关心的事。</p></div>`
+      : `<div class="kp-empty" style="padding:14px 12px;"><p class="kp-empty-desc">还没有配置自主准则。点击上方模板快速预填，或手动添加由小黑自主判断的事件触发策略。</p></div>`;
+
+    const migratedHintHtml =
+      scheduledCount > 0
+        ? `
+      <div class="kp-brain-migrated-hint">
+        <div class="kp-brain-migrated-hint-txt">
+          ${svgIcon('calendar', 13, 'kp-brain-migrated-ico')}
+          <span>周期巡检任务（${esc(scheduledCount)} 项，如每周/每日巡检）已归入「定时任务 → 小黑周期巡检」</span>
+        </div>
+        ${
+          typeof onOpenSchedules === 'function'
+            ? `<button type="button" class="kp-btn is-xs is-ghost kp-brain-migrated-btn" data-kp-action="open-schedules">前往查看 ↗</button>`
+            : ''
+        }
+      </div>
+    `
         : '';
 
     return `
+      <div class="kp-brain-tab-hint">事件触发型响应规则，如邮件过滤、CI 失败排查；定期巡检已统一归入「定时任务」</div>
       <div class="kp-pane-toolbar">
         <div class="kp-pane-toolbar-left">
           <button type="button" class="kp-btn is-sm is-primary" data-kp-action="open-new-concern">
-            ${svgIcon('plus', 13)} 添加关注项
+            ${svgIcon('plus', 13)} 添加特定规则
           </button>
         </div>
         <div class="kp-pane-toolbar-right">
@@ -2132,9 +2762,9 @@ export function mountAssistantBrainPane(
           </button>
         </div>
       </div>
-      ${formHtml}
       ${templatesHtml}
       ${listHtml}
+      ${migratedHintHtml}
     `;
   }
 
@@ -2228,55 +2858,6 @@ export function mountAssistantBrainPane(
     const visible = tierFilter === 'all' ? scopedLoops : scopedLoops.filter((l) => l.triageLevel === tierFilter);
     const activeTierLabel = tierFilter === 'all' ? '全部' : TRIAGE_MAP[tierFilter]?.label || '全部';
 
-    const formHtml = state.loopFormOpen
-      ? `
-      <div class="kp-inline-form" data-kp-loop-form="1">
-        <div class="kp-inline-form-title">
-          <span>添加待跟进事项</span>
-          <button type="button" class="kp-icon-btn" data-kp-action="close-loop-form" aria-label="关闭">${svgIcon('x', 13)}</button>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label">事项标题</label>
-          <input class="kp-input${state.loopError ? ' is-invalid' : ''}" type="text" data-kp-lf="title" value="${esc(state.loopDraft.title)}" placeholder="如：确认周五域名续费是否扣款成功" maxlength="300" />
-        </div>
-        <div class="kp-field">
-          <label class="kp-label">事态级别</label>
-          <div class="kp-tier-picker" role="group" aria-label="选择事态级别">
-            ${TRIAGE_LEVELS.map(
-              (t) => `
-                <button
-                  type="button"
-                  class="kp-tier-pick-btn is-${esc(t.cls)}${(state.loopDraft.triageLevel || 'alert') === t.key ? ' is-active' : ''}"
-                  data-kp-action="set-lf-tier"
-                  data-tier="${esc(t.key)}"
-                >${t.dot} ${esc(t.label)}</button>
-              `
-            ).join('')}
-          </div>
-        </div>
-        <div class="kp-form-row-2">
-          <div class="kp-field">
-            <label class="kp-label">复查时间</label>
-            <input class="kp-input" type="datetime-local" data-kp-lf="dueAt" value="${esc(state.loopDraft.dueAt)}" />
-          </div>
-          <div class="kp-field">
-            <label class="kp-label">优先级</label>
-            <select class="kp-select" data-kp-lf="priority">
-              ${PRIORITIES.map((p) => `<option value="${esc(p.key)}"${state.loopDraft.priority === p.key ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        ${state.loopError ? `<span class="kp-err-text">${esc(state.loopError)}</span>` : ''}
-        <div class="kp-form-actions">
-          <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-loop-form" ${state.savingLoop ? 'disabled' : ''}>取消</button>
-          <button type="button" class="kp-btn is-sm is-primary" data-kp-action="save-loop" ${state.savingLoop ? 'disabled' : ''}>
-            ${state.savingLoop ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 添加`}
-          </button>
-        </div>
-      </div>
-    `
-      : '';
-
     const clearConfirmHtml =
       state.loopConfirmClear && visible.length > 0
         ? `
@@ -2367,7 +2948,6 @@ export function mountAssistantBrainPane(
         <button type="button" class="kp-tier-chip is-notice${tierFilter === 'notice' ? ' is-active' : ''}" data-kp-action="loop-tier-filter" data-tier="notice"><span class="kp-tier-dot" aria-hidden="true"></span>通知 <span>${esc(tierCounts.notice)}</span></button>
       </div>
       ${clearConfirmHtml}
-      ${formHtml}
       ${listHtml}
     `;
   }
@@ -2422,6 +3002,7 @@ export function mountAssistantBrainPane(
           <span class="kp-summary-head-left">
             ${svgIcon('book', 13)}
             <span class="kp-summary-title">精炼记忆摘要</span>
+            <span class="kp-readonly-pill">只读</span>
             ${activeProfile.locked ? `<span class="kp-pill is-sm is-indigo">${svgIcon('lock', 10)} 已锁定</span>` : ''}
           </span>
           <span class="kp-collapse-chevron">${svgIcon('chevron-down', 13)}</span>
@@ -2432,22 +3013,25 @@ export function mountAssistantBrainPane(
             ${
               hasSummary
                 ? renderSummaryMarkdownHtml(activeProfile.summaryMd)
-                : `<p class="kp-summary-empty">暂无浓缩摘要，随着对话积累或手动记下条目后，点击下方「立即浓缩」即可提炼。</p>`
+                : `<p class="kp-summary-empty">暂无浓缩摘要，随着对话积累或手动记下条目后，点击下方「预览精简」即可查看差异并确认更新。</p>`
             }
           </div>
           <div class="kp-summary-foot">
-            <span class="kp-item-stat" title="${activeProfile.lastConsolidatedAt ? esc(fmtDate(activeProfile.lastConsolidatedAt)) : ''}">
-              ${
-                activeProfile.lastConsolidatedAt
-                  ? `浓缩于 ${esc(fmtRelative(activeProfile.lastConsolidatedAt))}`
-                  : '尚未浓缩'
-              }
-            </span>
+            <div class="kp-summary-foot-meta">
+              <span class="kp-item-stat" title="${activeProfile.lastConsolidatedAt ? esc(fmtDate(activeProfile.lastConsolidatedAt)) : ''}">
+                ${
+                  activeProfile.lastConsolidatedAt
+                    ? `浓缩于 ${esc(fmtRelative(activeProfile.lastConsolidatedAt))}`
+                    : '尚未浓缩'
+                }
+              </span>
+              <span class="kp-summary-readonly-hint">只读预览 · 编辑请前往管家记忆配置</span>
+            </div>
             <button type="button" class="kp-btn is-xs is-soft" data-kp-action="consolidate-summary" data-target="${esc(targetId)}" ${isBusy ? 'disabled' : ''}>
               ${
                 isBusy
-                  ? `${svgIcon('refresh', 11, 'kp-spin')} 浓缩中…`
-                  : `${svgIcon('sparkles', 11)} 立即浓缩`
+                  ? `${svgIcon('refresh', 11, 'kp-spin')} 对比中…`
+                  : `${svgIcon('sparkles', 11)} 预览精简`
               }
             </button>
           </div>
@@ -2475,43 +3059,8 @@ export function mountAssistantBrainPane(
           .map((m) => {
             const busy = state.busyMemIds.has(m.id);
             const cat = MEMORY_CAT_MAP[m.category] || { label: m.category, tone: 'neutral' };
-            const isEditing = state.editingMemId === m.id;
             const confirming = state.confirmDeleteMemId === m.id;
             const isGlobal = m.scope === 'global';
-
-            if (isEditing) {
-              const draft = state.editMemDraft || { category: m.category, content: m.content, scope: m.scope };
-              return `
-                <article class="kp-inline-form" data-kp-mem-edit="${esc(m.id)}">
-                  <div class="kp-field">
-                    <label class="kp-label">归属范围</label>
-                    <div class="kp-scope-picker">
-                      <button type="button" class="kp-scope-pick-btn${draft.scope !== 'global' ? ' is-active is-role' : ''}" data-kp-action="set-mef-scope" data-id="${esc(m.id)}" data-scope="role">
-                        ${svgIcon('user', 11)} 仅 ${esc(state.activeRoleName)} 专属
-                      </button>
-                      <button type="button" class="kp-scope-pick-btn${draft.scope === 'global' ? ' is-active is-global' : ''}" data-kp-action="set-mef-scope" data-id="${esc(m.id)}" data-scope="global">
-                        ${svgIcon('globe', 11)} 全局习惯
-                      </button>
-                    </div>
-                  </div>
-                  <div class="kp-field">
-                    <label class="kp-label">分类</label>
-                    <select class="kp-select" data-kp-mef="category">
-                      ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${draft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
-                    </select>
-                  </div>
-                  <div class="kp-field">
-                    <label class="kp-label">记忆内容</label>
-                    <textarea class="kp-textarea${state.editMemError ? ' is-invalid' : ''}" rows="3" data-kp-mef="content" maxlength="300">${esc(draft.content)}</textarea>
-                    ${state.editMemError ? `<span class="kp-err-text">${esc(state.editMemError)}</span>` : ''}
-                  </div>
-                  <div class="kp-form-actions">
-                    <button type="button" class="kp-btn is-xs is-ghost" data-kp-action="cancel-edit-mem" ${busy ? 'disabled' : ''}>取消</button>
-                    <button type="button" class="kp-btn is-xs is-primary" data-kp-action="save-edit-mem" data-id="${esc(m.id)}" ${busy ? 'disabled' : ''}>保存并锁定</button>
-                  </div>
-                </article>
-              `;
-            }
 
             return `
               <article class="kp-item-card">
@@ -2559,50 +3108,6 @@ export function mountAssistantBrainPane(
   }
 
   function renderMemoriesTab() {
-    const draftScope = state.memDraft.scope === 'global' ? 'global' : 'role';
-    const formHtml = state.memFormOpen
-      ? `
-      <div class="kp-inline-form" data-kp-mem-form="1">
-        <div class="kp-inline-form-title">
-          <span>手动记一条</span>
-          <button type="button" class="kp-icon-btn" data-kp-action="close-mem-form" aria-label="关闭">${svgIcon('x', 13)}</button>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label">写入范围</label>
-          <div class="kp-scope-picker">
-            <button type="button" class="kp-scope-pick-btn${draftScope === 'role' ? ' is-active is-role' : ''}" data-kp-action="set-mf-scope" data-scope="role">
-              ${svgIcon('user', 11)} 仅 ${esc(state.activeRoleName)} 专属
-            </button>
-            <button type="button" class="kp-scope-pick-btn${draftScope === 'global' ? ' is-active is-global' : ''}" data-kp-action="set-mf-scope" data-scope="global">
-              ${svgIcon('globe', 11)} 全局习惯 (全角色共享)
-            </button>
-          </div>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label">分类</label>
-          <select class="kp-select" data-kp-mf="category">
-            ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${state.memDraft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
-          </select>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label">内容（2–300 字）</label>
-          <textarea class="kp-textarea${state.memError ? ' is-invalid' : ''}" rows="3" data-kp-mf="content" placeholder="如：更喜欢简洁结论先行，账单超 500 元立刻提醒…" maxlength="300">${esc(state.memDraft.content)}</textarea>
-          ${state.memError ? `<span class="kp-err-text">${esc(state.memError)}</span>` : ''}
-        </div>
-        <label class="kp-label" style="justify-content:flex-start;gap:7px;cursor:pointer;">
-          <input type="checkbox" data-kp-mf="pinned" ${state.memDraft.pinned ? 'checked' : ''} />
-          <span>锁定（后台自动提炼不会覆盖此条目）</span>
-        </label>
-        <div class="kp-form-actions">
-          <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-mem-form" ${state.savingMem ? 'disabled' : ''}>取消</button>
-          <button type="button" class="kp-btn is-sm is-primary" data-kp-action="save-mem" ${state.savingMem ? 'disabled' : ''}>
-            ${state.savingMem ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 记住`}
-          </button>
-        </div>
-      </div>
-    `
-      : '';
-
     return `
       <div class="kp-seg kp-scope-seg" role="tablist" aria-label="记忆作用范围">
         <button type="button" role="tab" class="kp-seg-btn${state.memScopeFilter === 'combined' ? ' is-active' : ''}" data-kp-action="mem-scope" data-scope="combined" aria-selected="${state.memScopeFilter === 'combined' ? 'true' : 'false'}" title="全部 (全局+${esc(state.activeRoleName)})">
@@ -2630,14 +3135,384 @@ export function mountAssistantBrainPane(
             `<button type="button" class="kp-filter-pill${state.memCategory === c.key ? ' is-active' : ''}" data-kp-action="mem-cat" data-cat="${esc(c.key)}">${esc(c.label)}</button>`
         ).join('')}
       </div>
-      ${formHtml}
       <div data-kp-mem-list-host="1">${renderMemoryListHtml()}</div>
     `;
   }
 
+  function renderBrainModalOverlay() {
+    if (destroyed) return;
+    if (state.loading || state.error || !hasOpenBrainModal()) {
+      removeBrainModalLayer();
+      return;
+    }
+
+    destroyConcernRichEditor();
+    const layer = ensureBrainModalLayer();
+
+    if (state.concernFormOpen && state.concernDraft) {
+      const d = state.concernDraft;
+      const isEdit = Boolean(state.editingConcernId);
+      const criteriaLen = String(d.criteria || '').length;
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-brain-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑特定规则' : '添加特定规则'}" data-kp-brain-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">${isEdit ? '编辑特定规则' : '添加特定规则'}</h3>
+                  <span class="kp-pill is-sm is-accent">事件触发</span>
+                </div>
+                <p class="kp-modal-sub">配置事件触发判断标准与执行权限，支持飞书式实时排版，保存后立即生效。</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-action="close-concern-form" aria-label="关闭弹窗" ${state.savingConcern ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-concern-form="1" data-kp-brain-form="concern" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <label class="kp-label"><span>规则主题</span><span class="kp-label-hint">2–60 字</span></label>
+                  <input class="kp-input${state.concernErrors.title ? ' is-invalid' : ''}" type="text" data-kp-cf="title" value="${esc(d.title)}" placeholder="如：Gmail 重要邮件通知、CI 失败自动排查" maxlength="60" />
+                  ${state.concernErrors.title ? `<span class="kp-err-text">${esc(state.concernErrors.title)}</span>` : ''}
+                </div>
+                <div class="kp-field">
+                  <div class="kp-label kp-label-md-head">
+                    <div class="kp-label-md-title">
+                      <span>特定规则内容</span>
+                      <span class="kp-md-char-count${criteriaLen > 2500 ? ' is-over' : ''}" data-kp-cf-char-count="1">${criteriaLen} / 2500 字</span>
+                    </div>
+                  </div>
+                  <textarea class="kp-textarea kp-criteria-textarea${state.concernErrors.criteria ? ' is-invalid' : ''}" rows="9" data-kp-cf="criteria" placeholder="描述遇到什么事件或信号时要盯紧或提醒你…" maxlength="2500">${esc(d.criteria)}</textarea>
+                  ${state.concernErrors.criteria ? `<span class="kp-err-text">${esc(state.concernErrors.criteria)}</span>` : ''}
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label"><span>处理权限</span><span class="kp-label-hint">点选事件触发后的执行权限</span></label>
+                  ${renderNotifyLevelChipsHtml(d.notifyLevel, { actionName: 'set-cf-notify', variant: 'pills' })}
+                </div>
+                <div class="kp-autonomy-extra" data-kp-cf-autonomy="1"${d.notifyLevel === 'auto_execute' ? '' : ' style="display:none;"'}>
+                  <div class="kp-autonomy-guardrail">
+                    ${svgIcon('shield', 13, 'kp-autonomy-guardrail-ico')}
+                    <span>${esc(AUTONOMY_GUARDRAIL_COPY)}</span>
+                  </div>
+                  <label class="kp-full-autonomy-toggle${d.fullAutonomy ? ' is-checked' : ''}" data-kp-cf-full-auto-card="1">
+                    <span class="kp-full-autonomy-head">
+                      <input
+                        type="checkbox"
+                        class="kp-full-autonomy-check"
+                        data-kp-cf="fullAutonomy"
+                        ${d.fullAutonomy ? 'checked' : ''}
+                      />
+                      <span class="kp-full-autonomy-title">${esc(FULL_AUTONOMY_LABEL)}</span>
+                    </span>
+                    <span class="kp-full-autonomy-hint" data-kp-cf-full-auto-hint="1">${esc(d.fullAutonomy ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF)}</span>
+                  </label>
+                  <div class="kp-field">
+                    <label class="kp-label"><span>每日免审上限</span><span class="kp-label-hint">1–50 次/天 · 熔断保护</span></label>
+                    <input class="kp-input${state.concernErrors.maxAutoRunsPerDay ? ' is-invalid' : ''}" type="number" min="1" max="50" step="1" data-kp-cf="maxAutoRunsPerDay" value="${esc(d.maxAutoRunsPerDay ?? 10)}" />
+                    ${state.concernErrors.maxAutoRunsPerDay ? `<span class="kp-err-text">${esc(state.concernErrors.maxAutoRunsPerDay)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="kp-form-row-2">
+                  <div class="kp-field">
+                    <label class="kp-label">优先级</label>
+                    <div class="kp-chip-group" role="radiogroup" aria-label="优先级">
+                      ${PRIORITIES.map(
+                        (p) => `
+                        <button
+                          type="button"
+                          class="kp-chip-toggle${(d.priority || 'normal') === p.key ? ' is-selected' : ''}"
+                          role="radio"
+                          aria-checked="${(d.priority || 'normal') === p.key ? 'true' : 'false'}"
+                          data-kp-action="set-cf-priority"
+                          data-priority="${esc(p.key)}"
+                        >${esc(p.label)}</button>
+                      `
+                      ).join('')}
+                    </div>
+                  </div>
+                  <div class="kp-field">
+                    <label class="kp-label"><span>防重冷却（分钟）</span><span class="kp-label-hint">30–10080</span></label>
+                    <input class="kp-input${state.concernErrors.cooldownMinutes ? ' is-invalid' : ''}" type="number" min="30" max="10080" step="30" data-kp-cf="cooldownMinutes" value="${esc(d.cooldownMinutes)}" />
+                    ${state.concernErrors.cooldownMinutes ? `<span class="kp-err-text">${esc(state.concernErrors.cooldownMinutes)}</span>` : ''}
+                  </div>
+                </div>
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left">
+                  <span class="kp-item-stat">事件触发型规则 · 命中事件时自动生效</span>
+                </div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-concern-form" ${state.savingConcern ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${state.savingConcern ? 'disabled' : ''}>
+                    ${state.savingConcern ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存规则`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      mountConcernRichEditor();
+      const titleInput = layer.querySelector('[data-kp-cf="title"]');
+      if (titleInput && !titleInput.value) {
+        try {
+          titleInput.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+
+    if (state.loopFormOpen) {
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-brain-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-compact-modal" role="dialog" aria-modal="true" aria-label="添加待跟进事项" data-kp-brain-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">添加待跟进事项</h3>
+                </div>
+                <p class="kp-modal-sub">记下一条需要小黑持续跟踪或到期提醒的事项。</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-action="close-loop-form" aria-label="关闭弹窗" ${state.savingLoop ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-loop-form="1" data-kp-brain-form="loop" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <label class="kp-label">事项标题</label>
+                  <input class="kp-input${state.loopError ? ' is-invalid' : ''}" type="text" data-kp-lf="title" value="${esc(state.loopDraft.title)}" placeholder="如：确认周五域名续费是否扣款成功" maxlength="300" />
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">事态级别</label>
+                  <div class="kp-tier-picker" role="group" aria-label="选择事态级别">
+                    ${TRIAGE_LEVELS.map(
+                      (t) => `
+                        <button
+                          type="button"
+                          class="kp-tier-pick-btn is-${esc(t.cls)}${(state.loopDraft.triageLevel || 'alert') === t.key ? ' is-active' : ''}"
+                          data-kp-action="set-lf-tier"
+                          data-tier="${esc(t.key)}"
+                        >${t.dot} ${esc(t.label)}</button>
+                      `
+                    ).join('')}
+                  </div>
+                </div>
+                <div class="kp-form-row-2">
+                  <div class="kp-field">
+                    <label class="kp-label">复查时间</label>
+                    <input class="kp-input" type="datetime-local" data-kp-lf="dueAt" value="${esc(state.loopDraft.dueAt)}" />
+                  </div>
+                  <div class="kp-field">
+                    <label class="kp-label">优先级</label>
+                    <select class="kp-select" data-kp-lf="priority">
+                      ${PRIORITIES.map((p) => `<option value="${esc(p.key)}"${state.loopDraft.priority === p.key ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}
+                    </select>
+                  </div>
+                </div>
+                ${state.loopError ? `<span class="kp-err-text">${esc(state.loopError)}</span>` : ''}
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left"></div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-loop-form" ${state.savingLoop ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${state.savingLoop ? 'disabled' : ''}>
+                    ${state.savingLoop ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 添加`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      const titleInput = layer.querySelector('[data-kp-lf="title"]');
+      if (titleInput && !titleInput.value) {
+        try {
+          titleInput.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+
+    if (state.memFormOpen) {
+      const draftScope = state.memDraft.scope === 'global' ? 'global' : 'role';
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-brain-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-compact-modal" role="dialog" aria-modal="true" aria-label="手动记一条长期记忆" data-kp-brain-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">手动记一条</h3>
+                </div>
+                <p class="kp-modal-sub">将偏好、事实或协作规则写入长期记忆，后续对话自动生效。</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-action="close-mem-form" aria-label="关闭弹窗" ${state.savingMem ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-mem-form="1" data-kp-brain-form="mem-add" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <label class="kp-label">写入范围</label>
+                  <div class="kp-scope-picker">
+                    <button type="button" class="kp-scope-pick-btn${draftScope === 'role' ? ' is-active is-role' : ''}" data-kp-action="set-mf-scope" data-scope="role">
+                      ${svgIcon('user', 11)} 仅 ${esc(state.activeRoleName)} 专属
+                    </button>
+                    <button type="button" class="kp-scope-pick-btn${draftScope === 'global' ? ' is-active is-global' : ''}" data-kp-action="set-mf-scope" data-scope="global">
+                      ${svgIcon('globe', 11)} 全局习惯 (全角色共享)
+                    </button>
+                  </div>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">分类</label>
+                  <select class="kp-select" data-kp-mf="category">
+                    ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${state.memDraft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">内容（2–300 字）</label>
+                  <textarea class="kp-textarea${state.memError ? ' is-invalid' : ''}" rows="4" data-kp-mf="content" placeholder="如：更喜欢简洁结论先行，账单超 500 元立刻提醒…" maxlength="300">${esc(state.memDraft.content)}</textarea>
+                  ${state.memError ? `<span class="kp-err-text">${esc(state.memError)}</span>` : ''}
+                </div>
+                <label class="kp-label" style="justify-content:flex-start;gap:7px;cursor:pointer;">
+                  <input type="checkbox" data-kp-mf="pinned" ${state.memDraft.pinned ? 'checked' : ''} />
+                  <span>锁定（后台自动提炼不会覆盖此条目）</span>
+                </label>
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left"></div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-mem-form" ${state.savingMem ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${state.savingMem ? 'disabled' : ''}>
+                    ${state.savingMem ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 记住`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      const contentEl = layer.querySelector('[data-kp-mf="content"]');
+      if (contentEl && !contentEl.value) {
+        try {
+          contentEl.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+
+    if (state.editingMemId && state.editMemDraft) {
+      const editId = state.editingMemId;
+      const busy = state.busyMemIds.has(editId);
+      const draft = state.editMemDraft;
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-brain-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-compact-modal" role="dialog" aria-modal="true" aria-label="编辑记忆条目" data-kp-brain-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">编辑记忆条目</h3>
+                </div>
+                <p class="kp-modal-sub">修改后将自动固定锁定，防止后台自动提炼覆盖。</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-action="cancel-edit-mem" aria-label="关闭弹窗" ${busy ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-mem-edit="${esc(editId)}" data-kp-brain-form="mem-edit" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <label class="kp-label">归属范围</label>
+                  <div class="kp-scope-picker">
+                    <button type="button" class="kp-scope-pick-btn${draft.scope !== 'global' ? ' is-active is-role' : ''}" data-kp-action="set-mef-scope" data-id="${esc(editId)}" data-scope="role">
+                      ${svgIcon('user', 11)} 仅 ${esc(state.activeRoleName)} 专属
+                    </button>
+                    <button type="button" class="kp-scope-pick-btn${draft.scope === 'global' ? ' is-active is-global' : ''}" data-kp-action="set-mef-scope" data-id="${esc(editId)}" data-scope="global">
+                      ${svgIcon('globe', 11)} 全局习惯
+                    </button>
+                  </div>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">分类</label>
+                  <select class="kp-select" data-kp-mef="category">
+                    ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${draft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">记忆内容（2–300 字）</label>
+                  <textarea class="kp-textarea${state.editMemError ? ' is-invalid' : ''}" rows="4" data-kp-mef="content" maxlength="300">${esc(draft.content)}</textarea>
+                  ${state.editMemError ? `<span class="kp-err-text">${esc(state.editMemError)}</span>` : ''}
+                </div>
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left"></div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="cancel-edit-mem" ${busy ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${busy ? 'disabled' : ''}>
+                    ${busy ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存并锁定`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      const contentEl = layer.querySelector('[data-kp-mef="content"]');
+      if (contentEl) {
+        try {
+          contentEl.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  function onBrainModalClick(e) {
+    const backdrop = e.target.closest('[data-kp-brain-backdrop]');
+    if (backdrop && e.target === backdrop) {
+      closeAllBrainModals();
+      return;
+    }
+    if (!e.target.closest('[data-kp-brain-dialog]')) return;
+    onClick(e);
+  }
+
+  function onBrainModalSubmit(e) {
+    const form = e.target.closest('[data-kp-brain-form]');
+    if (!form) return;
+    e.preventDefault();
+    const kind = form.getAttribute('data-kp-brain-form');
+    if (kind === 'concern') saveConcernForm();
+    else if (kind === 'loop') saveNewOpenLoop();
+    else if (kind === 'mem-add') saveNewMemory();
+    else if (kind === 'mem-edit' && state.editingMemId) saveEditMemory(state.editingMemId);
+  }
+
+  function onBrainKeyDown(e) {
+    if (e.key !== 'Escape' || !hasOpenBrainModal()) return;
+    if (e.defaultPrevented) return;
+    if (
+      state.concernFormOpen &&
+      document.querySelector(
+        '.kre-slash-menu.is-open, .kre-heading-menu.is-open, .kre-bubble-menu.is-link-editing'
+      )
+    ) {
+      return;
+    }
+    e.preventDefault();
+    closeAllBrainModals();
+  }
+
   function render() {
     if (destroyed) return;
-    const activeConcernsCount = state.concerns.filter((c) => c.enabled).length;
+    const autoConcernsCount = state.concerns.filter((c) => isAutonomousConcern(c) && c.enabled).length;
     const activeLoopsCount = state.openLoops.filter((l) => l.status === 'open' || l.status === 'due').length;
     const dueCount = state.openLoops.filter(
       (l) => (l.status === 'open' || l.status === 'due') && (l.status === 'due' || l.triageLevel === 'action_required')
@@ -2674,8 +3549,8 @@ export function mountAssistantBrainPane(
     `
       : '';
 
-    if (state.activeTab !== 'concerns' && state.activeTab !== 'openLoops' && state.activeTab !== 'memories') {
-      state.activeTab = 'concerns';
+    if (state.activeTab !== 'memories' && state.activeTab !== 'concerns' && state.activeTab !== 'openLoops') {
+      state.activeTab = 'memories';
     }
     let contentHtml = '';
     if (state.loading) {
@@ -2693,12 +3568,12 @@ export function mountAssistantBrainPane(
           <button type="button" class="kp-btn is-xs" data-kp-action="retry-brain">重试</button>
         </div>
       `;
+    } else if (state.activeTab === 'concerns') {
+      contentHtml = renderConcernsTab();
     } else if (state.activeTab === 'openLoops') {
       contentHtml = renderOpenLoopsTab();
-    } else if (state.activeTab === 'memories') {
-      contentHtml = renderMemoriesTab();
     } else {
-      contentHtml = renderConcernsTab();
+      contentHtml = renderMemoriesTab();
     }
 
     const memFooterHtml =
@@ -2712,21 +3587,21 @@ export function mountAssistantBrainPane(
         : '';
 
     containerEl.innerHTML = `
-      <div class="kp-root kp-brain" aria-label="小黑记忆与关注面板">
+      <div class="kp-root kp-brain" aria-label="小黑记忆与自主准则面板">
         <div class="kp-brain-top">
           ${propBannerHtml}
           <div class="kp-seg" role="tablist">
+            <button type="button" role="tab" class="kp-seg-btn${state.activeTab === 'memories' ? ' is-active' : ''}" data-kp-action="switch-tab" data-tab="memories" aria-selected="${state.activeTab === 'memories' ? 'true' : 'false'}">
+              <span>记忆</span>
+              <span class="kp-seg-count">${esc(activeMemCount)}</span>
+            </button>
             <button type="button" role="tab" class="kp-seg-btn${state.activeTab === 'concerns' ? ' is-active' : ''}" data-kp-action="switch-tab" data-tab="concerns" aria-selected="${state.activeTab === 'concerns' ? 'true' : 'false'}">
-              <span>长期关注</span>
-              <span class="kp-seg-count">${esc(activeConcernsCount)}</span>
+              <span>特定规则</span>
+              <span class="kp-seg-count">${esc(autoConcernsCount)}</span>
             </button>
             <button type="button" role="tab" class="kp-seg-btn${state.activeTab === 'openLoops' ? ' is-active' : ''}" data-kp-action="switch-tab" data-tab="openLoops" aria-selected="${state.activeTab === 'openLoops' ? 'true' : 'false'}">
               <span>待跟进</span>
               <span class="kp-seg-count${dueCount > 0 ? ' is-alert' : ''}">${esc(activeLoopsCount)}</span>
-            </button>
-            <button type="button" role="tab" class="kp-seg-btn${state.activeTab === 'memories' ? ' is-active' : ''}" data-kp-action="switch-tab" data-tab="memories" aria-selected="${state.activeTab === 'memories' ? 'true' : 'false'}">
-              <span>记忆</span>
-              <span class="kp-seg-count">${esc(activeMemCount)}</span>
             </button>
           </div>
         </div>
@@ -2740,7 +3615,9 @@ export function mountAssistantBrainPane(
 
   function onClick(e) {
     const btn = e.target.closest('[data-kp-action]');
-    if (!btn || !containerEl.contains(btn)) {
+    const inContainer = Boolean(btn && containerEl.contains(btn));
+    const inModal = Boolean(btn && brainModalLayerEl && brainModalLayerEl.contains(btn));
+    if (!btn || (!inContainer && !inModal)) {
       if (state.snoozeMenuLoopId && !e.target.closest('.kp-snooze-wrap')) {
         state.snoozeMenuLoopId = null;
         render();
@@ -2758,9 +3635,15 @@ export function mountAssistantBrainPane(
       case 'open-role-memories':
         onOpenRoleMemories?.(state.activeRoleId || 'chief');
         return;
+      case 'open-schedules':
+        onOpenSchedules?.();
+        return;
       case 'switch-tab': {
         const tab = btn.getAttribute('data-tab');
         if (tab && tab !== state.activeTab) {
+          if (state.activeTab === 'concerns' && state.concernFormOpen && state.concernDraft) {
+            syncConcernDraftFromDom();
+          }
           state.activeTab = tab;
           state.snoozeMenuLoopId = null;
           render();
@@ -2825,12 +3708,50 @@ export function mountAssistantBrainPane(
         return;
       }
       case 'close-concern-form':
-        state.concernFormOpen = false;
-        state.editingConcernId = null;
-        state.concernDraft = null;
-        state.concernErrors = {};
-        render();
+        closeAllBrainModals();
         return;
+      case 'set-cf-md-mode': {
+        if (!state.concernDraft) return;
+        syncConcernDraftFromDom();
+        const formRoot = getBrainFormRoot();
+        const nextMode = btn.getAttribute('data-mode') === 'source' ? 'source' : 'rich';
+        const isSource = nextMode === 'source';
+        state.concernSourceMode = isSource;
+        formRoot.querySelectorAll('[data-kp-action="set-cf-md-mode"]').forEach((el) => {
+          const active = el.getAttribute('data-mode') === nextMode;
+          el.classList.toggle('is-active', active);
+          el.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        const ta = formRoot.querySelector('[data-kp-cf="criteria"]');
+        const richHost = formRoot.querySelector('[data-kp-cf-rich-host]');
+        if (isSource) {
+          if (richHost) richHost.style.display = 'none';
+          if (ta) {
+            ta.value = state.concernDraft.criteria || '';
+            ta.style.display = '';
+            try {
+              ta.focus();
+            } catch {
+              /* ignore */
+            }
+          }
+        } else {
+          if (ta) ta.style.display = 'none';
+          if (richHost) richHost.style.display = '';
+          if (concernRichEditor) {
+            concernRichEditor.setMarkdown(state.concernDraft.criteria || '');
+          } else {
+            mountConcernRichEditor();
+          }
+          try {
+            concernRichEditor?.focus?.();
+          } catch {
+            /* ignore */
+          }
+        }
+        updateConcernCharCount();
+        return;
+      }
       case 'toggle-cf-source': {
         syncConcernDraftFromDom();
         const src = btn.getAttribute('data-source');
@@ -2839,8 +3760,49 @@ export function mountAssistantBrainPane(
           const pos = list.indexOf(src);
           if (pos >= 0) list.splice(pos, 1);
           else list.push(src);
-          render();
+          renderBrainModalOverlay();
         }
+        return;
+      }
+      case 'set-cf-freq': {
+        if (!state.concernDraft) return;
+        syncConcernDraftFromDom();
+        const nextFreq = snapToUnifiedFrequency(btn.getAttribute('data-freq'));
+        state.concernDraft.checkIntervalMinutes = nextFreq;
+        getBrainFormRoot().querySelectorAll('[data-kp-action="set-cf-freq"]').forEach((el) => {
+          const active = Math.round(Number(el.getAttribute('data-freq')) || 0) === nextFreq;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        return;
+      }
+      case 'set-cf-notify': {
+        if (!state.concernDraft) return;
+        syncConcernDraftFromDom();
+        const nextNotify = btn.getAttribute('data-notify');
+        if (!nextNotify || !NOTIFY_MAP[nextNotify]) return;
+        state.concernDraft.notifyLevel = nextNotify;
+        const formRoot = getBrainFormRoot();
+        formRoot.querySelectorAll('[data-kp-action="set-cf-notify"]').forEach((el) => {
+          const active = el.getAttribute('data-notify') === nextNotify;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        const box = formRoot.querySelector('[data-kp-cf-autonomy]');
+        if (box) box.style.display = nextNotify === 'auto_execute' ? '' : 'none';
+        return;
+      }
+      case 'set-cf-priority': {
+        if (!state.concernDraft) return;
+        syncConcernDraftFromDom();
+        const nextPrio = btn.getAttribute('data-priority');
+        if (!nextPrio || !PRIORITY_MAP[nextPrio]) return;
+        state.concernDraft.priority = nextPrio;
+        getBrainFormRoot().querySelectorAll('[data-kp-action="set-cf-priority"]').forEach((el) => {
+          const active = el.getAttribute('data-priority') === nextPrio;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
         return;
       }
       case 'save-concern':
@@ -2898,7 +3860,7 @@ export function mountAssistantBrainPane(
         const nextTier = btn.getAttribute('data-tier') || 'alert';
         state.loopDraft.triageLevel =
           nextTier === 'action_required' || nextTier === 'alert' || nextTier === 'notice' ? nextTier : 'alert';
-        render();
+        renderBrainModalOverlay();
         return;
       }
       case 'ask-clear-loops':
@@ -2914,14 +3876,13 @@ export function mountAssistantBrainPane(
         clearOpenLoops();
         return;
       case 'open-loop-form':
+        closeAllBrainModals({ force: true });
         state.loopFormOpen = true;
         state.loopError = '';
-        render();
+        renderBrainModalOverlay();
         return;
       case 'close-loop-form':
-        state.loopFormOpen = false;
-        state.loopError = '';
-        render();
+        closeAllBrainModals();
         return;
       case 'save-loop':
         saveNewOpenLoop();
@@ -2990,14 +3951,14 @@ export function mountAssistantBrainPane(
         syncMemDraftFromDom();
         const nextScope = btn.getAttribute('data-scope') === 'global' ? 'global' : 'role';
         state.memDraft.scope = nextScope;
-        render();
+        renderBrainModalOverlay();
         return;
       }
       case 'set-mef-scope': {
         if (id && state.editMemDraft) {
           syncEditMemDraftFromDom(id);
           state.editMemDraft.scope = btn.getAttribute('data-scope') === 'global' ? 'global' : 'role';
-          render();
+          renderBrainModalOverlay();
         }
         return;
       }
@@ -3006,15 +3967,14 @@ export function mountAssistantBrainPane(
         render();
         return;
       case 'open-mem-form':
+        closeAllBrainModals({ force: true });
         state.memFormOpen = true;
         state.memError = '';
         state.memDraft.scope = state.memScopeFilter === 'global' ? 'global' : 'role';
-        render();
+        renderBrainModalOverlay();
         return;
       case 'close-mem-form':
-        state.memFormOpen = false;
-        state.memError = '';
-        render();
+        closeAllBrainModals();
         return;
       case 'save-mem':
         saveNewMemory();
@@ -3025,18 +3985,16 @@ export function mountAssistantBrainPane(
       case 'edit-mem': {
         const m = state.memories.find((x) => x.id === id);
         if (m) {
+          closeAllBrainModals({ force: true });
           state.editingMemId = id;
           state.editMemDraft = { category: m.category, content: m.content, scope: m.scope };
           state.editMemError = '';
-          render();
+          renderBrainModalOverlay();
         }
         return;
       }
       case 'cancel-edit-mem':
-        state.editingMemId = null;
-        state.editMemDraft = null;
-        state.editMemError = '';
-        render();
+        closeAllBrainModals();
         return;
       case 'save-edit-mem':
         if (id) saveEditMemory(id);
@@ -3062,10 +4020,36 @@ export function mountAssistantBrainPane(
     if (toggle && containerEl.contains(toggle)) {
       const id = toggle.getAttribute('data-kp-toggle-concern');
       toggleConcernEnabled(id, Boolean(toggle.checked));
+      return;
+    }
+    if (e.target.matches('[data-kp-cf="notifyLevel"]')) {
+      syncConcernDraftFromDom();
+      const box = getBrainFormRoot().querySelector('[data-kp-cf-autonomy]');
+      if (box) {
+        box.style.display = e.target.value === 'auto_execute' ? '' : 'none';
+      }
+      return;
+    }
+    if (e.target.matches('[data-kp-cf="fullAutonomy"]')) {
+      syncConcernDraftFromDom();
+      const checked = Boolean(e.target.checked);
+      if (state.concernDraft) state.concernDraft.fullAutonomy = checked;
+      const formRoot = getBrainFormRoot();
+      const card = formRoot.querySelector('[data-kp-cf-full-auto-card]');
+      if (card) card.classList.toggle('is-checked', checked);
+      const hint = formRoot.querySelector('[data-kp-cf-full-auto-hint]');
+      if (hint) hint.textContent = checked ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF;
     }
   }
 
   function onInput(e) {
+    if (e.target.matches('[data-kp-cf="criteria"]')) {
+      if (state.concernDraft) {
+        state.concernDraft.criteria = String(e.target.value ?? '');
+      }
+      updateConcernCharCount();
+      return;
+    }
     const searchEl = e.target.closest('[data-kp-mem-search]');
     if (searchEl && containerEl.contains(searchEl)) {
       state.memQuery = searchEl.value || '';
@@ -3086,6 +4070,7 @@ export function mountAssistantBrainPane(
   containerEl.addEventListener('click', onClick);
   containerEl.addEventListener('change', onChange);
   containerEl.addEventListener('input', onInput);
+  document.addEventListener('keydown', onBrainKeyDown);
   window.addEventListener('homenet:proactive-updated', onExternalProactiveUpdated);
   loadOverview();
 
@@ -3105,13 +4090,17 @@ export function mountAssistantBrainPane(
         state.editMemError = '';
         state.confirmDeleteMemId = null;
         state.roleProfile = normalizeMemoryProfile(null, cleanId);
+        renderBrainModalOverlay();
         loadOverview({ silent: state.memories.length > 0 || state.concerns.length > 0 });
       } else if (nameChanged) {
         render();
+        renderBrainModalOverlay();
       }
     },
     destroy() {
       destroyed = true;
+      removeBrainModalLayer();
+      document.removeEventListener('keydown', onBrainKeyDown);
       containerEl.removeEventListener('click', onClick);
       containerEl.removeEventListener('change', onChange);
       containerEl.removeEventListener('input', onInput);
@@ -3137,6 +4126,140 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
   };
 
   let destroyed = false;
+  let modalLayerEl = null;
+  let miniConcernRichEditor = null;
+
+  function destroyMiniConcernRichEditor() {
+    if (miniConcernRichEditor) {
+      try {
+        miniConcernRichEditor.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      miniConcernRichEditor = null;
+    }
+  }
+
+  function updateMiniConcernCharCount() {
+    const root = getMiniConcernFormRoot();
+    const el = root.querySelector('[data-kp-mcf-char-count]');
+    if (!el) return;
+    const len = String(state.concernDraft?.criteria || '').length;
+    el.textContent = `${len} / 2500 字`;
+    el.classList.toggle('is-over', len > 2500);
+  }
+
+  function mountMiniConcernRichEditor() {
+    destroyMiniConcernRichEditor();
+    if (destroyed || !state.concernFormOpen || !state.concernDraft) return;
+    const root = getMiniConcernFormRoot();
+    const ta = root.querySelector('[data-kp-mcf="criteria"]');
+    if (!ta) return;
+    miniConcernRichEditor = mountFeishuMdEditor(ta, {
+      placeholder: '直接输入事件触发规则，支持飞书式实时排版（输入 ### / - / **加粗** / `代码` 或使用工具栏）…',
+      showToolbar: false,
+      minHeight: '260px',
+      maxHeight: '48vh',
+      onChange: (md) => {
+        if (state.concernDraft) {
+          state.concernDraft.criteria = String(md ?? '');
+        }
+        updateMiniConcernCharCount();
+      },
+    });
+    updateMiniConcernCharCount();
+  }
+
+  function onModalInput(e) {
+    if (e.target.matches('[data-kp-mcf="criteria"]')) {
+      if (state.concernDraft) {
+        state.concernDraft.criteria = String(e.target.value ?? '');
+      }
+      updateMiniConcernCharCount();
+    }
+  }
+
+  function ensureModalLayer() {
+    if (modalLayerEl && modalLayerEl.isConnected) return modalLayerEl;
+    modalLayerEl = document.createElement('div');
+    modalLayerEl.className = 'kp-root kp-rule-modal-layer';
+    modalLayerEl.addEventListener('click', onModalClick);
+    modalLayerEl.addEventListener('input', onModalInput);
+    modalLayerEl.addEventListener('change', onChange);
+    modalLayerEl.addEventListener('submit', onSubmit);
+    document.body.appendChild(modalLayerEl);
+    return modalLayerEl;
+  }
+
+  function removeModalLayer() {
+    destroyMiniConcernRichEditor();
+    if (!modalLayerEl) return;
+    modalLayerEl.removeEventListener('click', onModalClick);
+    modalLayerEl.removeEventListener('input', onModalInput);
+    modalLayerEl.removeEventListener('change', onChange);
+    modalLayerEl.removeEventListener('submit', onSubmit);
+    modalLayerEl.remove();
+    modalLayerEl = null;
+  }
+
+  function getMiniConcernFormRoot() {
+    return (modalLayerEl && modalLayerEl.isConnected ? modalLayerEl : containerEl);
+  }
+
+  function renderMiniConcernModalOverlay() {
+    if (!state.loading && !state.error && state.concernFormOpen && state.concernDraft) {
+      destroyMiniConcernRichEditor();
+      const layer = ensureModalLayer();
+      layer.innerHTML = renderMiniConcernEditorPage();
+      mountMiniConcernRichEditor();
+      const titleInput = layer.querySelector('[data-kp-mcf="title"]');
+      if (titleInput && !titleInput.value) {
+        try {
+          titleInput.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      destroyMiniConcernRichEditor();
+      removeModalLayer();
+    }
+  }
+
+  function onKeyDown(e) {
+    if (e.key === 'Escape' && state.concernFormOpen && !state.savingConcern) {
+      if (e.defaultPrevented) return;
+      if (
+        document.querySelector(
+          '.kre-slash-menu.is-open, .kre-heading-menu.is-open, .kre-bubble-menu.is-link-editing'
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+      state.concernFormOpen = false;
+      state.editingConcernId = null;
+      state.concernDraft = null;
+      state.concernErrors = {};
+      state.concernSourceMode = false;
+      renderMiniConcernModalOverlay();
+    }
+  }
+
+  function onModalClick(e) {
+    const backdrop = e.target.closest('[data-kp-rule-modal-backdrop]');
+    if (backdrop && e.target === backdrop && !state.savingConcern) {
+      state.concernFormOpen = false;
+      state.editingConcernId = null;
+      state.concernDraft = null;
+      state.concernErrors = {};
+      state.concernSourceMode = false;
+      renderMiniConcernModalOverlay();
+      return;
+    }
+    if (!e.target.closest('[data-kp-modal-dialog]')) return;
+    onClick(e);
+  }
   const state = {
     loading: true,
     error: '',
@@ -3149,17 +4272,22 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     folding: false,
     fieldErrors: {},
     advancedCollapsed: true,
+    focusMemoCollapsed: true,
 
-    // Optional collapsible structured concerns
+    // Primary per-item dynamic behavior & concern rules (always expanded by default)
     concerns: [],
-    concernsCollapsed: true,
+    concernsCollapsed: false,
+    concernSearch: '',
+    concernFilter: 'all', // 'all' | 'enabled' | 'paused'
     concernFormOpen: false,
     editingConcernId: null,
     concernDraft: null,
     concernErrors: {},
+    concernSourceMode: false,
     savingConcern: false,
     confirmDeleteConcernId: null,
     busyConcernIds: new Set(),
+    runningConcernIds: new Set(),
   };
 
   async function loadAll({ silent = false } = {}) {
@@ -3186,11 +4314,17 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
           ? concernsRes
           : [];
       state.concerns = rawConcerns.map(normalizeConcern);
+      if (String(normCfg.focusInstructions || '').trim()) {
+        state.focusMemoCollapsed = false;
+      }
       state.loading = false;
     } catch (err) {
       if (destroyed) return;
       state.loading = false;
       state.error = err?.message || '读取主动中枢配置失败，请重试';
+    }
+    if (silent && state.concernFormOpen && state.concernDraft) {
+      syncMiniConcernDraftFromDom();
     }
     render();
   }
@@ -3377,7 +4511,13 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
         gmailPollMinutes: Math.round(state.draft.gmailPollMinutes),
         ledgerAlertAmount: Number(state.draft.ledgerAlertAmount),
         maxProactivePerHour: Math.round(state.draft.maxProactivePerHour),
-        sources: { ...state.draft.sources },
+        sources: {
+          chat: true,
+          notes: true,
+          ledger: true,
+          gmail: true,
+          infra: true,
+        },
         assistantAutoFoldEnabled: Boolean(state.draft.assistantAutoFoldEnabled),
         assistantAutoFoldDays: Math.min(30, Math.max(1, Math.round(state.draft.assistantAutoFoldDays))),
       };
@@ -3509,7 +4649,7 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     }
   }
 
-  /* ---- Optional Structured Concerns CRUD (inside collapsible bar) ---- */
+  /* ---- Skill-Style Dynamic Behavior Rules Pool ---- */
 
   function openMiniConcernForm(concern = null) {
     readDraftFromDom();
@@ -3517,39 +4657,59 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     state.concernFormOpen = true;
     state.editingConcernId = concern ? concern.id : null;
     state.concernErrors = {};
+    state.concernSourceMode = false;
     state.concernDraft = concern
       ? {
           title: concern.title,
           criteria: concern.criteria,
-          sources: [...concern.sources],
-          notifyLevel: concern.notifyLevel,
-          priority: concern.priority,
-          cooldownMinutes: concern.cooldownMinutes,
+          sources:
+            Array.isArray(concern.sources) && concern.sources.length
+              ? [...concern.sources]
+              : [...DEFAULT_CONCERN_SOURCES],
+          notifyLevel: concern.notifyLevel || 'proactive_chat',
+          priority: concern.priority || 'normal',
+          cooldownMinutes: concern.cooldownMinutes || 360,
+          checkIntervalMinutes: 0,
+          ruleType: concern.ruleType || 'event',
+          maxAutoRunsPerDay: clampMaxAutoRunsPerDay(concern.maxAutoRunsPerDay ?? 10),
+          fullAutonomy: Boolean(concern.fullAutonomy),
         }
       : {
           title: '',
           criteria: '',
-          sources: ['gmail', 'infra'],
-          notifyLevel: 'digest_only',
+          sources: [...DEFAULT_CONCERN_SOURCES],
+          notifyLevel: 'proactive_chat',
           priority: 'normal',
           cooldownMinutes: 360,
+          checkIntervalMinutes: 0,
+          ruleType: 'event',
+          maxAutoRunsPerDay: 10,
+          fullAutonomy: false,
         };
     render();
   }
 
   function syncMiniConcernDraftFromDom() {
-    const form = containerEl.querySelector('[data-kp-mini-concern-form]');
+    const form = getMiniConcernFormRoot().querySelector('[data-kp-mini-concern-form]');
     if (!form || !state.concernDraft) return;
     const titleEl = form.querySelector('[data-kp-mcf="title"]');
     const criteriaEl = form.querySelector('[data-kp-mcf="criteria"]');
+    const freqEl = form.querySelector('[data-kp-mcf="checkIntervalMinutes"]');
     const notifyEl = form.querySelector('[data-kp-mcf="notifyLevel"]');
     const prioEl = form.querySelector('[data-kp-mcf="priority"]');
     const coolEl = form.querySelector('[data-kp-mcf="cooldownMinutes"]');
+    const maxAutoEl = form.querySelector('[data-kp-mcf="maxAutoRunsPerDay"]');
+    const fullAutoEl = form.querySelector('[data-kp-mcf="fullAutonomy"]');
     if (titleEl) state.concernDraft.title = titleEl.value;
-    if (criteriaEl) state.concernDraft.criteria = criteriaEl.value;
+    if (criteriaEl) {
+      state.concernDraft.criteria = criteriaEl.value;
+    }
+    if (freqEl) state.concernDraft.checkIntervalMinutes = snapToUnifiedFrequency(freqEl.value);
     if (notifyEl) state.concernDraft.notifyLevel = notifyEl.value;
     if (prioEl) state.concernDraft.priority = prioEl.value;
     if (coolEl) state.concernDraft.cooldownMinutes = Number(coolEl.value);
+    if (maxAutoEl) state.concernDraft.maxAutoRunsPerDay = Number(maxAutoEl.value);
+    if (fullAutoEl) state.concernDraft.fullAutonomy = Boolean(fullAutoEl.checked);
   }
 
   async function saveMiniConcern() {
@@ -3560,60 +4720,86 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     const errors = {};
     const title = String(d.title || '').trim();
     const criteria = String(d.criteria || '').trim();
-    const sources = Array.isArray(d.sources) ? d.sources.filter(Boolean) : [];
+    const rawSources = Array.isArray(d.sources) ? d.sources.filter(Boolean) : [];
+    const sources = rawSources.length ? rawSources : [...DEFAULT_CONCERN_SOURCES];
     const cooldown = Number(d.cooldownMinutes);
+    const checkIntervalMinutes = snapToUnifiedFrequency(d.checkIntervalMinutes);
+    const notifyLevel = NOTIFY_MAP[d.notifyLevel] ? d.notifyLevel : 'proactive_chat';
+    const rawMaxAuto = Number(d.maxAutoRunsPerDay ?? 10);
 
-    if (title.length < 2 || title.length > 60) errors.title = '请输入 2–60 字的关注主题';
-    if (criteria.length < 5 || criteria.length > 500) errors.criteria = '请补充具体关注规则（5–500 字）';
-    if (!sources.length) errors.sources = '请至少选择一个关联数据源';
+    if (title.length < 2 || title.length > 60) errors.title = '请输入 2–60 字的规则名称';
+    if (criteria.length < 5 || criteria.length > 2500) errors.criteria = '请用自然语言描述动态行为规则（支持 Markdown · 5–2500 字）';
     if (!Number.isFinite(cooldown) || cooldown < 30 || cooldown > 10080) {
-      errors.cooldownMinutes = '冷却时间须在 30 至 10080 分钟之间';
+      errors.cooldownMinutes = '防重复冷却须在 30 至 10080 分钟之间';
+    }
+    if (notifyLevel === 'auto_execute' && (!Number.isFinite(rawMaxAuto) || !Number.isInteger(rawMaxAuto) || rawMaxAuto < 1 || rawMaxAuto > 50)) {
+      errors.maxAutoRunsPerDay = '每日免审上限须为 1 至 50 的整数';
     }
 
     if (Object.keys(errors).length) {
       state.concernErrors = errors;
-      render();
+      renderMiniConcernModalOverlay();
       return;
     }
 
     state.savingConcern = true;
     state.concernErrors = {};
-    render();
+    renderMiniConcernModalOverlay();
     try {
       const payload = {
         title,
         criteria,
         sources,
-        notifyLevel: d.notifyLevel || 'digest_only',
+        notifyLevel,
         priority: d.priority || 'normal',
         cooldownMinutes: Math.round(cooldown),
+        checkIntervalMinutes: 0,
+        ruleType: d.ruleType || 'event',
+        maxAutoRunsPerDay: clampMaxAutoRunsPerDay(rawMaxAuto),
+        fullAutonomy: notifyLevel === 'auto_execute' ? Boolean(d.fullAutonomy) : false,
       };
       if (state.editingConcernId) {
         const res = await apiPatch(`/api/assistant/concerns/${encodeURIComponent(state.editingConcernId)}`, payload);
         if (destroyed) return;
         const updated = normalizeConcern(res?.concern || { ...payload, id: state.editingConcernId });
         state.concerns = state.concerns.map((c) => (c.id === state.editingConcernId ? updated : c));
-        notify(`已更新精细关注条目「${updated.title}」`, 'ok');
+        if (updated.notifyLevel === 'auto_execute' && updated.fullAutonomy) {
+          notify(`已更新「${updated.title}」并开启最高权限自主：可在每日上限内直接排查修复并推送`, 'ok');
+        } else if (updated.notifyLevel === 'auto_execute') {
+          notify(`已更新「${updated.title}」并开启免审自主：可逆操作自动执行，高危操作仍留红线确认`, 'ok');
+        } else {
+          notify(`已更新规则「${updated.title}」`, 'ok');
+        }
       } else {
         const res = await apiPost('/api/assistant/concerns', payload);
         if (destroyed) return;
         const created = normalizeConcern(res?.concern || res);
         state.concerns = [created, ...state.concerns];
-        notify(`已新增精细关注条目「${created.title}」`, 'ok');
+        if (created.notifyLevel === 'auto_execute' && created.fullAutonomy) {
+          notify(`已新增「${created.title}」并开启最高权限自主：可在每日上限内直接排查修复并推送`, 'ok');
+        } else if (created.notifyLevel === 'auto_execute') {
+          notify(`已新增「${created.title}」并开启免审自主：可逆操作自动执行，高危操作仍留红线确认`, 'ok');
+        } else {
+          notify(`已新增规则「${created.title}」`, 'ok');
+        }
       }
       state.concernFormOpen = false;
       state.editingConcernId = null;
       state.concernDraft = null;
+      state.concernSourceMode = false;
     } catch (err) {
       if (destroyed) return;
       if (err?.status === 409) {
-        state.concernErrors = { title: err.message || '已存在同名条目，请直接编辑原条目' };
+        state.concernErrors = { title: err.message || '已存在同名规则，请直接编辑原条目' };
       } else {
-        notify(`保存精细条目失败：${err?.message || '请稍后重试'}`, 'danger');
+        notify(`保存规则失败：${err?.message || '请稍后重试'}`, 'danger');
       }
     } finally {
       state.savingConcern = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderMiniConcernModalOverlay();
+      }
     }
   }
 
@@ -3632,7 +4818,7 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
         const norm = normalizeConcern(res.concern);
         state.concerns = state.concerns.map((c) => (c.id === id ? norm : c));
       }
-      notify(enabled ? '已启用该精细条目' : '已暂停该精细条目', 'info');
+      notify(enabled ? `已启用「${prev.title}」` : `已暂停「${prev.title}」`, 'info');
     } catch (err) {
       if (destroyed) return;
       state.concerns = state.concerns.map((c) => (c.id === id ? prev : c));
@@ -3657,8 +4843,9 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
         state.concernFormOpen = false;
         state.editingConcernId = null;
         state.concernDraft = null;
+        state.concernSourceMode = false;
       }
-      notify('已删除精细关注条目', 'info');
+      notify('已删除动态行为规则', 'info');
     } catch (err) {
       if (destroyed) return;
       notify(`删除失败：${err?.message || '请重试'}`, 'danger');
@@ -3668,101 +4855,150 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     }
   }
 
-  function renderMiniConcernsBar() {
-    const count = state.concerns.length;
-    const activeCount = state.concerns.filter((c) => c.enabled).length;
-    const d = state.concernDraft;
+  async function runSingleConcernNow(concernId) {
+    if (!concernId || state.runningConcernIds.has(concernId) || destroyed) return;
+    readDraftFromDom();
+    if (state.concernFormOpen && state.concernDraft) {
+      syncMiniConcernDraftFromDom();
+    }
+    const target = state.concerns.find((c) => c.id === concernId);
+    state.runningConcernIds.add(concernId);
+    render();
+    try {
+      const res = await apiPost(`/api/assistant/proactive/concerns/${encodeURIComponent(concernId)}/run`, {});
+      if (destroyed) return;
+      const title = res?.title || target?.title || '该规则';
+      const scanned = res?.scanned ?? res?.count ?? 0;
+      const digestCount = res?.digestCount ?? 0;
+      const notifiedCount = res?.notifiedCount ?? 0;
+      const proposalCount = res?.proposalCount ?? 0;
+      const autoExecutedCount = res?.autoExecutedCount ?? 0;
+      const extras = [];
+      if (digestCount > 0) extras.push(`纳入简报 ${digestCount} 项`);
+      if (notifiedCount > 0) extras.push(`主动提醒 ${notifiedCount} 项`);
+      if (proposalCount > 0) extras.push(`生成提案 ${proposalCount} 项`);
+      if (autoExecutedCount > 0) extras.push(`自主执行 ${autoExecutedCount} 项`);
+      notify(
+        res?.message || `「${title}」执行完成：扫描 ${scanned} 项${extras.length ? `，${extras.join('，')}` : '，暂无新异常'}`,
+        'ok'
+      );
+      try {
+        window.dispatchEvent(
+          new CustomEvent('homenet:proactive-updated', {
+            detail: { source: 'proactive-settings-section', action: 'run-single-concern', concernId },
+          })
+        );
+      } catch {
+        /* ignore */
+      }
+      await loadAll({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      notify(`立即执行失败：${err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.runningConcernIds.delete(concernId);
+      if (!destroyed) {
+        if (state.concernFormOpen && state.concernDraft) {
+          syncMiniConcernDraftFromDom();
+        }
+        render();
+      }
+    }
+  }
 
-    const formHtml =
-      state.concernFormOpen && d
-        ? `
-      <div class="kp-inline-form kp-mini-concern-form" data-kp-mini-concern-form="1">
-        <div class="kp-inline-form-title">
-          <span>${state.editingConcernId ? '编辑精细关注条目' : '新增精细关注条目'}</span>
-          <button type="button" class="kp-icon-btn" data-kp-action="close-mini-concern" aria-label="关闭">${svgIcon('x', 13)}</button>
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>关注主题</span><span class="kp-label-hint">2–60 字</span></label>
-          <input class="kp-input${state.concernErrors.title ? ' is-invalid' : ''}" type="text" data-kp-mcf="title" value="${esc(d.title)}" placeholder="如：域名与服务器续费账单" maxlength="60" />
-          ${state.concernErrors.title ? `<span class="kp-err-text">${esc(state.concernErrors.title)}</span>` : ''}
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>关注规则</span><span class="kp-label-hint">信号 / 阈值 / 发件人</span></label>
-          <textarea class="kp-textarea${state.concernErrors.criteria ? ' is-invalid' : ''}" rows="2" data-kp-mcf="criteria" placeholder="描述需要独立冷却或指定触达级别的规则…" maxlength="500">${esc(d.criteria)}</textarea>
-          ${state.concernErrors.criteria ? `<span class="kp-err-text">${esc(state.concernErrors.criteria)}</span>` : ''}
-        </div>
-        <div class="kp-field">
-          <label class="kp-label"><span>关联数据源</span><span class="kp-label-hint">至少选 1 项</span></label>
-          <div class="kp-chip-group">
-            ${SOURCE_OPTIONS.map((s) => {
-              const selected = d.sources.includes(s.key);
-              return `<button type="button" class="kp-chip-toggle${selected ? ' is-selected' : ''}" data-kp-action="toggle-mcf-source" data-source="${esc(s.key)}">${esc(s.label)}</button>`;
-            }).join('')}
-          </div>
-          ${state.concernErrors.sources ? `<span class="kp-err-text">${esc(state.concernErrors.sources)}</span>` : ''}
-        </div>
-        <div class="kp-grid-3">
-          <div class="kp-field">
-            <label class="kp-label">触达方式</label>
-            <select class="kp-select" data-kp-mcf="notifyLevel">
-              ${NOTIFY_LEVELS.map((n) => `<option value="${esc(n.key)}"${d.notifyLevel === n.key ? ' selected' : ''}>${esc(n.label)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="kp-field">
-            <label class="kp-label">优先级</label>
-            <select class="kp-select" data-kp-mcf="priority">
-              ${PRIORITIES.map((p) => `<option value="${esc(p.key)}"${d.priority === p.key ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="kp-field">
-            <label class="kp-label"><span>冷却（分钟）</span><span class="kp-label-hint">30–10080</span></label>
-            <input class="kp-input${state.concernErrors.cooldownMinutes ? ' is-invalid' : ''}" type="number" min="30" max="10080" step="30" data-kp-mcf="cooldownMinutes" value="${esc(d.cooldownMinutes)}" />
-            ${state.concernErrors.cooldownMinutes ? `<span class="kp-err-text">${esc(state.concernErrors.cooldownMinutes)}</span>` : ''}
-          </div>
-        </div>
-        <div class="kp-form-actions">
-          <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-mini-concern" ${state.savingConcern ? 'disabled' : ''}>取消</button>
-          <button type="button" class="kp-btn is-sm is-primary" data-kp-action="save-mini-concern" ${state.savingConcern ? 'disabled' : ''}>
-            ${state.savingConcern ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存条目`}
-          </button>
-        </div>
-      </div>
-    `
-        : '';
+  function getEventRuleConcerns() {
+    return state.concerns.filter((c) => c.ruleType !== 'memory');
+  }
 
-    const listHtml = state.concerns.length
-      ? `
-      <div class="kp-mini-concerns-list">
-        ${state.concerns
+  function getFilteredMiniConcerns() {
+    const kw = String(state.concernSearch || '').trim().toLowerCase();
+    return getEventRuleConcerns().filter((c) => {
+      if (state.concernFilter === 'enabled' && !c.enabled) return false;
+      if (state.concernFilter === 'paused' && c.enabled) return false;
+      if (kw) {
+        const haystack = `${c.title} ${c.criteria}`.toLowerCase();
+        if (!haystack.includes(kw)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderSkillRuleGridHtml() {
+    const eventConcerns = getEventRuleConcerns();
+    if (!eventConcerns.length) {
+      return `
+        <div class="kp-skill-rule-empty">
+          <p class="kp-mini-concerns-empty">暂无特定规则，点击右上角「+ 新增规则」，添加一条事件触发型响应规则。</p>
+        </div>
+      `;
+    }
+
+    const filtered = getFilteredMiniConcerns();
+    if (!filtered.length) {
+      return `
+        <div class="kp-skill-rule-empty">
+          <p class="kp-mini-concerns-empty">
+            没有匹配当前筛选条件的规则。
+            ${state.concernSearch || state.concernFilter !== 'all' ? `<button type="button" class="kp-btn is-xs is-ghost" data-kp-action="reset-rule-filters" style="margin-left:6px;">重置筛选</button>` : ''}
+          </p>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="kp-skill-rule-grid">
+        ${filtered
           .map((c) => {
-            const busy = state.busyConcernIds.has(c.id);
-            const notifyMeta = NOTIFY_MAP[c.notifyLevel] || { label: c.notifyLevel, tone: 'neutral' };
-            const prioMeta = PRIORITY_MAP[c.priority] || { label: c.priority, tone: 'neutral' };
+            const runningThis = state.runningConcernIds.has(c.id);
+            const busy = state.busyConcernIds.has(c.id) || runningThis;
             const confirmingDel = state.confirmDeleteConcernId === c.id;
+            const notifyMeta = NOTIFY_MAP[c.notifyLevel] || NOTIFY_LEVELS[0];
+            const isAutoExecute = c.notifyLevel === 'auto_execute';
+            const isFullAuto = isAutoExecute && Boolean(c.fullAutonomy);
+            const isHigh = c.priority === 'high';
+            const isLow = c.priority === 'low';
+            const isScheduled = c.checkIntervalMinutes > 0;
+
             return `
-              <div class="kp-mini-concern-row${c.enabled ? '' : ' is-paused'}">
-                <div class="kp-mini-concern-main">
-                  <div class="kp-mini-concern-top">
-                    <span class="kp-mini-concern-title">${esc(c.title)}</span>
-                    <span class="kp-pill is-sm is-${esc(notifyMeta.tone)}">${esc(notifyMeta.label)}</span>
-                    ${c.priority === 'high' ? `<span class="kp-pill is-sm is-${esc(prioMeta.tone)}">${esc(prioMeta.label)}</span>` : ''}
-                    <span class="kp-mini-concern-cool">冷却 ${esc(c.cooldownMinutes)}m</span>
+              <article class="kp-skill-rule-card${c.enabled ? '' : ' is-paused'}${isAutoExecute ? ' is-auto-execute' : ''}${isFullAuto ? ' is-full-auto' : ''}" data-kp-rule-card="${esc(c.id)}">
+                <div class="kp-skill-rule-head">
+                  <div class="kp-skill-rule-title-wrap">
+                    <span class="kp-dot ${c.enabled ? (isHigh ? 'is-danger' : 'is-live') : ''}"></span>
+                    <h4 class="kp-skill-rule-title" title="${esc(c.title)}">${esc(c.title)}</h4>
                   </div>
-                  ${c.criteria ? `<p class="kp-mini-concern-criteria">${esc(c.criteria)}</p>` : ''}
-                  ${
-                    c.sources.length
-                      ? `<div class="kp-mini-concern-tags">${c.sources.map((s) => `<span class="kp-pill is-sm is-neutral">${esc(SOURCE_MAP[s]?.label || s)}</span>`).join('')}</div>`
-                      : ''
-                  }
-                </div>
-                <div class="kp-mini-concern-ops">
-                  <label class="kp-switch" title="${c.enabled ? '暂停条目' : '启用条目'}">
+                  <label class="kp-switch" title="${c.enabled ? '生效中，点击暂停' : '已暂停，点击启用'}">
                     <input type="checkbox" data-kp-mini-toggle-concern="${esc(c.id)}" ${c.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''} />
                     <span class="kp-switch-track"></span>
                   </label>
-                  <button type="button" class="kp-icon-btn" data-kp-action="edit-mini-concern" data-id="${esc(c.id)}" title="编辑" ${busy ? 'disabled' : ''}>${svgIcon('edit', 13)}</button>
-                  <button type="button" class="kp-icon-btn is-danger" data-kp-action="ask-del-mini-concern" data-id="${esc(c.id)}" title="删除" ${busy ? 'disabled' : ''}>${svgIcon('trash', 13)}</button>
                 </div>
+
+                <div class="kp-skill-rule-desc kp-md-body">
+                  ${c.criteria ? renderCriteriaMarkdownHtml(c.criteria) : '<p class="kp-md-p kp-md-empty">（未填写行为描述）</p>'}
+                </div>
+
+                <div class="kp-skill-rule-foot">
+                  <div
+                    class="kp-skill-rule-meta is-clickable"
+                    data-kp-action="edit-mini-concern"
+                    data-id="${esc(c.id)}"
+                    title="点击编辑触发频率与处理权限"
+                  >
+                    <span class="kp-pill is-sm ${isScheduled ? 'is-teal' : 'is-accent'}">${svgIcon('clock', 10)} ${esc(formatTriggerFrequency(c.checkIntervalMinutes))}</span>
+                    ${
+                      isFullAuto
+                        ? `<span class="kp-pill is-sm kp-skill-meta-pill is-auto-exec is-full-auto" title="最高权限自主处理今日执行额度">✦ 最高权限自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                        : isAutoExecute
+                          ? `<span class="kp-pill is-sm kp-skill-meta-pill is-auto-exec is-auto" title="自主免审今日执行额度">✦ 免审自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                          : `<span class="kp-pill is-sm is-${esc(notifyMeta.tone)}">${esc(notifyMeta.pillLabel || notifyMeta.label)}</span>`
+                    }
+                    ${isHigh ? `<span class="kp-pill is-sm is-danger">高优</span>` : isLow ? `<span class="kp-pill is-sm is-neutral">低优</span>` : ''}
+                  </div>
+                  <div class="kp-skill-rule-ops">
+                    <button type="button" class="kp-icon-btn" data-kp-action="edit-mini-concern" data-id="${esc(c.id)}" title="编辑规则" aria-label="编辑规则" ${busy ? 'disabled' : ''}>${svgIcon('edit', 13)}</button>
+                    <button type="button" class="kp-icon-btn is-danger" data-kp-action="ask-del-mini-concern" data-id="${esc(c.id)}" title="删除规则" aria-label="删除规则" ${busy ? 'disabled' : ''}>${svgIcon('trash', 13)}</button>
+                  </div>
+                </div>
+
                 ${
                   confirmingDel
                     ? `
@@ -3776,36 +5012,236 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
                 `
                     : ''
                 }
-              </div>
+              </article>
             `;
           })
           .join('')}
       </div>
-    `
-      : `<p class="kp-mini-concerns-empty">暂无精细关注条目。大多数场景直接写上方「我的动态关注清单」即可；需要单独指定冷却时长或触达级别时可在此补充。</p>`;
+    `;
+  }
+
+  function patchSkillRuleGridInPlace() {
+    const host = containerEl.querySelector('[data-kp-rule-pool-list]');
+    if (host) {
+      host.innerHTML = renderSkillRuleGridHtml();
+    }
+    const clearBtn = containerEl.querySelector('[data-kp-action="clear-rule-search"]');
+    if (clearBtn) {
+      clearBtn.style.display = state.concernSearch ? '' : 'none';
+    }
+  }
+
+  function renderMiniConcernEditorPage() {
+    const d = state.concernDraft;
+    if (!d) return '';
+    const isEdit = Boolean(state.editingConcernId);
+    const runningEditing = isEdit && state.runningConcernIds.has(state.editingConcernId);
+    const isAuto = d.notifyLevel === 'auto_execute';
+    const curPrio = d.priority || 'normal';
+    const isSource = Boolean(state.concernSourceMode);
+    const criteriaLen = String(d.criteria || '').length;
 
     return `
-      <div class="kp-mini-concerns${state.concernsCollapsed ? ' is-collapsed' : ''}" data-kp-mini-concerns="1">
-        <button type="button" class="kp-mini-concerns-head" data-kp-action="toggle-mini-concerns" aria-expanded="${state.concernsCollapsed ? 'false' : 'true'}">
-          <span class="kp-mini-concerns-head-left">
-            ${svgIcon('layers', 13)}
-            <span class="kp-mini-concerns-title">精细关注条目 (${esc(count)} 条 · 可选)</span>
-            ${count > 0 && activeCount !== count ? `<span class="kp-pill is-sm is-neutral">启用 ${esc(activeCount)}</span>` : ''}
-            <span class="kp-mini-concerns-sub">可为单项配置独立冷却或触达级别</span>
-          </span>
-          <span class="kp-collapse-chevron">${svgIcon('chevron-down', 14)}</span>
-        </button>
-        <div class="kp-mini-concerns-body">
-          <div class="kp-mini-concerns-toolbar">
-            <span class="kp-mini-concerns-hint">与上方手写清单共同生效，改动即刻保存</span>
-            <button type="button" class="kp-btn is-xs is-soft" data-kp-action="open-mini-concern">
-              ${svgIcon('plus', 12)} 新增精细条目
+      <div class="kp-modal-backdrop kp-rule-modal-backdrop" data-kp-rule-modal-backdrop="1" data-kp-modal-backdrop="1" role="presentation">
+        <section class="kp-card kp-modal-dialog kp-rule-modal kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑特定规则' : '新建特定规则'}" data-kp-modal-dialog="1">
+          <header class="kp-modal-head kp-rule-modal-head">
+            <div class="kp-modal-head-left kp-rule-modal-head-left">
+              <div class="kp-modal-title-row kp-rule-modal-title-row">
+                <h3 class="kp-subpage-title kp-modal-title">${isEdit ? '编辑特定规则' : '新建特定规则'}</h3>
+                ${isEdit ? `<span class="kp-pill is-sm is-neutral">编辑模式</span>` : `<span class="kp-pill is-sm is-accent">新建规则</span>`}
+              </div>
+              <p class="kp-subpage-sub kp-modal-sub">事件触发型响应规则，支持飞书式实时排版，保存后立即生效。</p>
+            </div>
+            <button type="button" class="kp-icon-btn kp-modal-close kp-rule-modal-close" data-kp-action="close-mini-concern" aria-label="关闭弹窗" ${state.savingConcern ? 'disabled' : ''}>
+              ${svgIcon('x', 16)}
             </button>
-          </div>
-          ${formHtml}
-          ${listHtml}
-        </div>
+          </header>
+
+          <form class="kp-rule-editor-form kp-modal-form kp-rule-modal-form" data-kp-mini-concern-form="1" novalidate>
+            <div class="kp-modal-body kp-rule-modal-body">
+              <div class="kp-rule-editor-section">
+                <div class="kp-field">
+                  <label class="kp-label"><span>规则名称</span><span class="kp-label-hint">2–60 字</span></label>
+                  <input
+                    class="kp-input${state.concernErrors.title ? ' is-invalid' : ''}"
+                    type="text"
+                    data-kp-mcf="title"
+                    value="${esc(d.title)}"
+                    placeholder="如：Gmail 重要邮件与 GitLab CI 告警"
+                    maxlength="60"
+                  />
+                  ${state.concernErrors.title ? `<span class="kp-err-text">${esc(state.concernErrors.title)}</span>` : ''}
+                </div>
+
+                <div class="kp-field">
+                  <div class="kp-label kp-label-md-head">
+                    <div class="kp-label-md-title">
+                      <span>规则判断标准与处理说明</span>
+                      <span class="kp-md-char-count${criteriaLen > 2500 ? ' is-over' : ''}" data-kp-mcf-char-count="1">${criteriaLen} / 2500 字</span>
+                    </div>
+                  </div>
+                  <textarea
+                    class="kp-textarea kp-rule-editor-textarea kp-md-editor-textarea${state.concernErrors.criteria ? ' is-invalid' : ''}"
+                    rows="12"
+                    data-kp-mcf="criteria"
+                    placeholder="描述监控信号、过滤边界与处理要求…"
+                    maxlength="2500"
+                  >${esc(d.criteria)}</textarea>
+                  ${state.concernErrors.criteria ? `<span class="kp-err-text">${esc(state.concernErrors.criteria)}</span>` : ''}
+                </div>
+              </div>
+
+              <div class="kp-rule-editor-section">
+                <div class="kp-field">
+                  <label class="kp-label"><span>处理权限</span><span class="kp-label-hint">决定命中后是静默归档、提醒建议、待批提案还是免审自主执行</span></label>
+                  ${renderNotifyLevelChipsHtml(d.notifyLevel || 'proactive_chat', { actionName: 'set-mcf-notify', variant: 'cards' })}
+                </div>
+
+                <div class="kp-autonomy-extra" data-kp-mcf-autonomy="1"${isAuto ? '' : ' style="display:none;"'}>
+                  <div class="kp-autonomy-guardrail">
+                    ${svgIcon('shield', 14, 'kp-autonomy-guardrail-ico')}
+                    <span>${esc(AUTONOMY_GUARDRAIL_COPY)}</span>
+                  </div>
+                  <label class="kp-full-autonomy-toggle${d.fullAutonomy ? ' is-checked' : ''}" data-kp-mcf-full-auto-card="1">
+                    <span class="kp-full-autonomy-head">
+                      <input
+                        type="checkbox"
+                        class="kp-full-autonomy-check"
+                        data-kp-mcf="fullAutonomy"
+                        ${d.fullAutonomy ? 'checked' : ''}
+                      />
+                      <span class="kp-full-autonomy-title">${esc(FULL_AUTONOMY_LABEL)}</span>
+                    </span>
+                    <span class="kp-full-autonomy-hint" data-kp-mcf-full-auto-hint="1">${esc(d.fullAutonomy ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF)}</span>
+                  </label>
+                  <div class="kp-field kp-autonomy-limit-field">
+                    <label class="kp-label"><span>每日免审上限</span><span class="kp-label-hint">1–50 次/天 · 熔断保护</span></label>
+                    <input
+                      class="kp-input${state.concernErrors.maxAutoRunsPerDay ? ' is-invalid' : ''}"
+                      type="number"
+                      min="1"
+                      max="50"
+                      step="1"
+                      data-kp-mcf="maxAutoRunsPerDay"
+                      value="${esc(d.maxAutoRunsPerDay ?? 10)}"
+                    />
+                    ${state.concernErrors.maxAutoRunsPerDay ? `<span class="kp-err-text">${esc(state.concernErrors.maxAutoRunsPerDay)}</span>` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div class="kp-rule-editor-section">
+                <div class="kp-grid-2">
+                  <div class="kp-field">
+                    <label class="kp-label">优先级</label>
+                    <div class="kp-chip-group" role="radiogroup" aria-label="优先级">
+                      ${[
+                        { key: 'normal', label: '普通' },
+                        { key: 'high', label: '重要' },
+                        { key: 'low', label: '低优' },
+                      ]
+                        .map(
+                          (p) => `
+                        <button
+                          type="button"
+                          class="kp-chip-toggle${curPrio === p.key ? ' is-selected' : ''}"
+                          role="radio"
+                          aria-checked="${curPrio === p.key ? 'true' : 'false'}"
+                          data-kp-action="set-mcf-priority"
+                          data-priority="${esc(p.key)}"
+                        >${esc(p.label)}</button>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                  <div class="kp-field">
+                    <label class="kp-label"><span>防重复冷却（分钟）</span><span class="kp-label-hint">30–10080</span></label>
+                    <input
+                      class="kp-input${state.concernErrors.cooldownMinutes ? ' is-invalid' : ''}"
+                      type="number"
+                      min="30"
+                      max="10080"
+                      step="30"
+                      data-kp-mcf="cooldownMinutes"
+                      value="${esc(d.cooldownMinutes)}"
+                    />
+                    ${state.concernErrors.cooldownMinutes ? `<span class="kp-err-text">${esc(state.concernErrors.cooldownMinutes)}</span>` : ''}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <footer class="kp-modal-foot kp-rule-modal-footer">
+              <div class="kp-modal-foot-left">
+                <span class="kp-item-stat">事件触发型规则 · 命中事件时自动生效</span>
+              </div>
+              <div class="kp-modal-foot-right">
+                <button type="button" class="kp-btn is-ghost" data-kp-action="close-mini-concern" ${state.savingConcern ? 'disabled' : ''}>取消</button>
+                <button type="submit" class="kp-btn is-primary" ${state.savingConcern ? 'disabled' : ''}>
+                  ${state.savingConcern ? `${svgIcon('refresh', 13, 'kp-spin')} 保存中…` : `${svgIcon('check', 13)} 保存规则`}
+                </button>
+              </div>
+            </footer>
+          </form>
+        </section>
       </div>
+    `;
+  }
+
+  function renderMiniConcernsBar() {
+    const eventConcerns = getEventRuleConcerns();
+    const count = eventConcerns.length;
+    const activeCount = eventConcerns.filter((c) => c.enabled).length;
+    const pausedCount = count - activeCount;
+
+    return `
+      <section class="kp-card kp-mini-concerns-card is-standalone kp-skill-rule-pool" data-kp-mini-concerns="1" aria-label="特定规则">
+        <header class="kp-mini-concerns-standalone-head">
+          <div class="kp-mini-concerns-standalone-left">
+            <div class="kp-mini-concerns-title-row">
+              ${svgIcon('sparkles', 14)}
+              <h3 class="kp-mini-concerns-standalone-title">特定规则</h3>
+              <span class="kp-pill is-sm is-neutral">${esc(count)} 条</span>
+              ${count > 0 ? `<span class="kp-pill is-sm is-accent">已启用 ${esc(activeCount)}/${esc(count)}</span>` : ''}
+            </div>
+            <p class="kp-mini-concerns-standalone-sub">事件触发型响应规则，如邮件过滤、CI 失败排查；定期巡检已统一归入「定时任务」。</p>
+          </div>
+          <button type="button" class="kp-btn is-sm is-primary kp-skill-rule-add-btn" data-kp-action="open-mini-concern">
+            ${svgIcon('plus', 13)} 新增规则
+          </button>
+        </header>
+        <div class="kp-mini-concerns-standalone-body">
+          <div class="kp-skill-rule-toolbar">
+            <div class="kp-skill-rule-search">
+              ${svgIcon('search', 13, 'kp-skill-rule-search-ico')}
+              <input
+                type="text"
+                class="kp-input kp-skill-rule-search-input"
+                data-kp-rule-search="1"
+                value="${esc(state.concernSearch)}"
+                placeholder="搜索规则主题或描述…"
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                class="kp-skill-rule-search-clear"
+                data-kp-action="clear-rule-search"
+                aria-label="清空搜索"
+                style="${state.concernSearch ? '' : 'display:none;'}"
+              >${svgIcon('x', 12)}</button>
+            </div>
+            <div class="kp-skill-rule-filters" role="group" aria-label="规则状态筛选">
+              <button type="button" class="kp-skill-filter-pill${state.concernFilter === 'all' ? ' is-active' : ''}" data-kp-action="set-rule-filter" data-filter="all">全部<span>${esc(count)}</span></button>
+              <button type="button" class="kp-skill-filter-pill${state.concernFilter === 'enabled' ? ' is-active' : ''}" data-kp-action="set-rule-filter" data-filter="enabled">已启用<span>${esc(activeCount)}</span></button>
+              <button type="button" class="kp-skill-filter-pill${state.concernFilter === 'paused' ? ' is-active' : ''}" data-kp-action="set-rule-filter" data-filter="paused">已暂停<span>${esc(pausedCount)}</span></button>
+            </div>
+          </div>
+          <div data-kp-rule-pool-list="1">
+            ${renderSkillRuleGridHtml()}
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -3844,12 +5280,12 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
       `;
     } else {
       bodyHtml = `
-        <form class="kp-settings-form" data-kp-settings-form="1" novalidate>
-          <!-- 1. Compact Top Master-Enable Bar -->
-          <div class="kp-master-bar">
+        <form class="kp-settings-form kp-global-config-card" data-kp-settings-form="1" novalidate>
+          <!-- Row 1: 启用小黑主动中枢 -->
+          <div class="kp-cfg-row kp-cfg-master-row">
             <div class="kp-toggle-info">
               <span class="kp-toggle-title">启用小黑主动中枢</span>
-              <span class="kp-toggle-desc">开启后按下方关注清单低频巡检已授权数据源，并按节律推送早晚简报与主动提醒</span>
+              <span class="kp-toggle-desc">开启后按下方特定规则自动响应事件、过滤噪音并推送重要提醒</span>
             </div>
             <label class="kp-switch is-lg">
               <input type="checkbox" data-kp-sf="enabled" ${d.enabled ? 'checked' : ''} />
@@ -3857,70 +5293,9 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
             </label>
           </div>
 
-          <!-- 2. Hero Section: Freeform Handwritten Focus Memo -->
-          <div class="kp-group kp-focus-card">
-            <div class="kp-group-head kp-focus-head">
-              <div class="kp-focus-head-left">
-                ${svgIcon('sparkles', 14)}
-                <span>我的动态关注清单</span>
-                <span class="kp-pill is-sm is-accent">随时可改 · 保存即生效</span>
-              </div>
-              <span class="kp-focus-count${focusLen >= 3600 ? ' is-near-limit' : ''}" data-kp-focus-count="1">${esc(focusLen)} / 4000</span>
-            </div>
-            <div class="kp-group-body kp-focus-body">
-              <p class="kp-focus-intro">用大白话写下你想让小黑重点盯紧什么、直接忽略什么，以及近期关心的事；每次巡检初筛与简报整理都会优先遵循这份清单。</p>
-              <textarea
-                class="kp-textarea kp-focus-memo${errs.focusInstructions ? ' is-invalid' : ''}"
-                data-kp-sf="focusInstructions"
-                rows="6"
-                maxlength="4000"
-                placeholder="${esc(FOCUS_MEMO_PLACEHOLDER)}"
-              >${esc(d.focusInstructions || '')}</textarea>
-              ${errs.focusInstructions ? `<span class="kp-err-text">${esc(errs.focusInstructions)}</span>` : ''}
-              <div class="kp-focus-meta">
-                <span class="kp-focus-chips-label">快捷灵感（点击追加一行，不会覆盖已有内容）</span>
-                <div class="kp-focus-chips">
-                  ${FOCUS_INSPIRATION_CHIPS.map(
-                    (chip, idx) =>
-                      `<button type="button" class="kp-focus-chip" data-kp-action="append-focus-chip" data-chip-idx="${idx}">${esc(chip.label)}</button>`
-                  ).join('')}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Optional Collapsible Structured Concerns Bar -->
-          ${renderMiniConcernsBar()}
-
-          <!-- 3. Streamlined Data Source Permission Master Switches -->
-          <div class="kp-group kp-sources-card">
-            <div class="kp-group-head kp-sources-head">
-              <span>数据源权限总闸</span>
-              <span class="kp-group-head-sub">仅控制小黑有权读取哪些数据源；具体关注什么、忽略什么，由上方「我的动态关注清单」决定</span>
-            </div>
-            <div class="kp-group-body">
-              <div class="kp-source-grid">
-                ${SETTINGS_SOURCES.map(
-                  (src) => `
-                  <label class="kp-source-item">
-                    <div class="kp-source-item-info">
-                      <span class="kp-source-item-title">${esc(src.title)}</span>
-                      <span class="kp-source-item-hint">${esc(src.hint)}</span>
-                    </div>
-                    <span class="kp-switch">
-                      <input type="checkbox" data-kp-sf-src="${esc(src.key)}" ${d.sources[src.key] ? 'checked' : ''} />
-                      <span class="kp-switch-track"></span>
-                    </span>
-                  </label>
-                `
-                ).join('')}
-              </div>
-            </div>
-          </div>
-
-          <!-- 3b. Assistant Age-Based Auto-Fold (Dot Continuous Context Mode) -->
-          <div class="kp-group kp-autofold-card">
-            <div class="kp-group-head kp-autofold-head">
+          <!-- Row 2: 总助理超期消息自动折叠（Dot 连续模式） -->
+          <div class="kp-cfg-row kp-cfg-autofold-row">
+            <div class="kp-autofold-head">
               <div class="kp-autofold-head-left">
                 ${svgIcon('calendar', 14)}
                 <span>总助理超期消息自动折叠（Dot 连续模式）</span>
@@ -3931,77 +5306,114 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
                 <span class="kp-switch-track"></span>
               </label>
             </div>
-            <div class="kp-group-body kp-autofold-body">
-              <p class="kp-autofold-desc">仅对「主助理 · 小黑」生效，已取消 30 分钟静默硬切分，保持连续对话体验；每天凌晨自动将超过保留天数的旧消息按日期折叠，并在折叠前先提炼长期记忆，防止重要信息遗漏。</p>
-              <div class="kp-autofold-controls${d.assistantAutoFoldEnabled ? '' : ' is-disabled'}" data-kp-autofold-controls="1">
-                <div class="kp-autofold-days-row">
-                  <label class="kp-autofold-days-label" for="kpAutoFoldDaysInput">活跃窗口保留天数</label>
-                  <div class="kp-autofold-days-input-wrap">
-                    <input
-                      id="kpAutoFoldDaysInput"
-                      class="kp-input kp-autofold-days-input${errs.assistantAutoFoldDays ? ' is-invalid' : ''}"
-                      type="number"
-                      min="1"
-                      max="30"
-                      step="1"
-                      data-kp-sf="assistantAutoFoldDays"
-                      value="${esc(d.assistantAutoFoldDays)}"
-                    />
-                    <span class="kp-autofold-days-unit">天（1–30）</span>
-                  </div>
-                </div>
-                <div class="kp-chip-group kp-autofold-presets" role="group" aria-label="快捷保留天数">
-                  ${AUTO_FOLD_DAY_PRESETS.map(
-                    (days) =>
-                      `<button type="button" class="kp-chip-toggle kp-autofold-preset${Number(d.assistantAutoFoldDays) === days ? ' is-selected' : ''}" data-kp-action="set-autofold-days" data-days="${days}">${days} 天</button>`
-                  ).join('')}
+            <p class="kp-autofold-desc">仅对「主助理 · 小黑」生效，已取消 30 分钟静默硬切分，保持连续对话体验；每天凌晨自动将超过保留天数的旧消息按日期折叠，并在折叠前先提炼长期记忆，防止重要信息遗漏。</p>
+            <div class="kp-autofold-controls${d.assistantAutoFoldEnabled ? '' : ' is-disabled'}" data-kp-autofold-controls="1">
+              <div class="kp-autofold-days-row">
+                <label class="kp-autofold-days-label" for="kpAutoFoldDaysInput">活跃窗口保留天数</label>
+                <div class="kp-autofold-days-input-wrap">
+                  <input
+                    id="kpAutoFoldDaysInput"
+                    class="kp-input kp-autofold-days-input${errs.assistantAutoFoldDays ? ' is-invalid' : ''}"
+                    type="number"
+                    min="1"
+                    max="30"
+                    step="1"
+                    data-kp-sf="assistantAutoFoldDays"
+                    value="${esc(d.assistantAutoFoldDays)}"
+                  />
+                  <span class="kp-autofold-days-unit">天（1–30）</span>
                 </div>
               </div>
-              ${errs.assistantAutoFoldDays ? `<span class="kp-err-text">${esc(errs.assistantAutoFoldDays)}</span>` : ''}
-              <div class="kp-autofold-footer">
-                <span class="kp-autofold-status">
-                  ${svgIcon('clock', 12)}
-                  <span>${esc(formatAutoFoldStatusLine(state.config))}</span>
-                </span>
-                <button type="button" class="kp-btn is-sm is-soft" data-kp-action="manual-autofold" ${state.folding ? 'disabled' : ''}>
-                  ${svgIcon(state.folding ? 'refresh' : 'archive', 13, state.folding ? 'kp-spin' : '')}
-                  <span>${state.folding ? '检查折叠中…' : '立即检查折叠'}</span>
-                </button>
+              <div class="kp-chip-group kp-autofold-presets" role="group" aria-label="快捷保留天数">
+                ${AUTO_FOLD_DAY_PRESETS.map(
+                  (days) =>
+                    `<button type="button" class="kp-chip-toggle kp-autofold-preset${Number(d.assistantAutoFoldDays) === days ? ' is-selected' : ''}" data-kp-action="set-autofold-days" data-days="${days}">${days} 天</button>`
+                ).join('')}
+              </div>
+            </div>
+            ${errs.assistantAutoFoldDays ? `<span class="kp-err-text">${esc(errs.assistantAutoFoldDays)}</span>` : ''}
+            <div class="kp-autofold-footer">
+              <span class="kp-autofold-status">
+                ${svgIcon('clock', 12)}
+                <span>${esc(formatAutoFoldStatusLine(state.config))}</span>
+              </span>
+              <button type="button" class="kp-btn is-sm is-soft" data-kp-action="manual-autofold" ${state.folding ? 'disabled' : ''}>
+                ${svgIcon(state.folding ? 'refresh' : 'archive', 13, state.folding ? 'kp-spin' : '')}
+                <span>${state.folding ? '检查折叠中…' : '立即检查折叠'}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Inline Accordion 1: 全局补充说明（可选） -->
+          <div class="kp-cfg-accordion kp-advanced-card${state.focusMemoCollapsed ? ' is-collapsed' : ''}">
+            <button type="button" class="kp-advanced-head kp-cfg-accordion-head" data-kp-action="toggle-focus-memo" aria-expanded="${state.focusMemoCollapsed ? 'false' : 'true'}">
+              <div class="kp-advanced-head-left">
+                ${svgIcon('edit', 13)}
+                <span class="kp-advanced-title">全局补充说明（可选）</span>
+                <span class="kp-advanced-summary" data-kp-focus-count="1">${focusLen > 0 ? `已写 ${esc(focusLen)} / 4000 字` : '如有临时补充偏好可展开填写'}</span>
+              </div>
+              <span class="kp-collapse-chevron">${svgIcon('chevron-down', 14)}</span>
+            </button>
+            <div class="kp-advanced-body kp-focus-body kp-cfg-accordion-body">
+              <textarea
+                class="kp-textarea kp-focus-memo${errs.focusInstructions ? ' is-invalid' : ''}"
+                data-kp-sf="focusInstructions"
+                rows="4"
+                maxlength="4000"
+                placeholder="${esc(FOCUS_MEMO_PLACEHOLDER)}"
+              >${esc(d.focusInstructions || '')}</textarea>
+              ${errs.focusInstructions ? `<span class="kp-err-text">${esc(errs.focusInstructions)}</span>` : ''}
+              <div class="kp-focus-meta">
+                <span class="kp-focus-chips-label">快捷灵感（点击追加一行）</span>
+                <div class="kp-focus-chips">
+                  ${FOCUS_INSPIRATION_CHIPS.map(
+                    (chip, idx) =>
+                      `<button type="button" class="kp-focus-chip" data-kp-action="append-focus-chip" data-chip-idx="${idx}">${esc(chip.label)}</button>`
+                  ).join('')}
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- 4. Default-Collapsed Advanced Settings -->
-          <div class="kp-advanced-card${state.advancedCollapsed ? ' is-collapsed' : ''}">
-            <button type="button" class="kp-advanced-head" data-kp-action="toggle-advanced" aria-expanded="${state.advancedCollapsed ? 'false' : 'true'}">
+          <!-- Inline Accordion 2: 高级设置 -->
+          <div class="kp-cfg-accordion kp-advanced-card${state.advancedCollapsed ? ' is-collapsed' : ''}">
+            <button type="button" class="kp-advanced-head kp-cfg-accordion-head" data-kp-action="toggle-advanced" aria-expanded="${state.advancedCollapsed ? 'false' : 'true'}">
               <div class="kp-advanced-head-left">
                 <span class="kp-advanced-title">高级设置</span>
                 <span class="kp-advanced-summary" data-kp-advanced-summary="1">${esc(formatAdvancedSummary(d))}</span>
               </div>
               <span class="kp-collapse-chevron">${svgIcon('chevron-down', 14)}</span>
             </button>
-            <div class="kp-advanced-body">
+            <div class="kp-advanced-body kp-cfg-accordion-body">
               <div class="kp-advanced-section">
                 <div class="kp-advanced-sec-title">早晚报节律与夜间免打扰</div>
                 <div class="kp-grid-2">
                   <div class="kp-field">
                     <label class="kp-label">早报时间</label>
-                    <input class="kp-input${errs.morningBriefTime ? ' is-invalid' : ''}" type="time" data-kp-sf="morningBriefTime" value="${esc(d.morningBriefTime)}" />
+                    <select class="kp-select${errs.morningBriefTime ? ' is-invalid' : ''}" data-kp-sf="morningBriefTime">
+                      ${renderHalfHourTimeOptionsHtml(d.morningBriefTime)}
+                    </select>
                     ${errs.morningBriefTime ? `<span class="kp-err-text">${esc(errs.morningBriefTime)}</span>` : ''}
                   </div>
                   <div class="kp-field">
                     <label class="kp-label">晚报时间</label>
-                    <input class="kp-input${errs.eveningBriefTime ? ' is-invalid' : ''}" type="time" data-kp-sf="eveningBriefTime" value="${esc(d.eveningBriefTime)}" />
+                    <select class="kp-select${errs.eveningBriefTime ? ' is-invalid' : ''}" data-kp-sf="eveningBriefTime">
+                      ${renderHalfHourTimeOptionsHtml(d.eveningBriefTime)}
+                    </select>
                     ${errs.eveningBriefTime ? `<span class="kp-err-text">${esc(errs.eveningBriefTime)}</span>` : ''}
                   </div>
                   <div class="kp-field">
                     <label class="kp-label">免打扰开始</label>
-                    <input class="kp-input${errs.dndStart ? ' is-invalid' : ''}" type="time" data-kp-sf="dndStart" value="${esc(d.dndStart)}" />
+                    <select class="kp-select${errs.dndStart ? ' is-invalid' : ''}" data-kp-sf="dndStart">
+                      ${renderHalfHourTimeOptionsHtml(d.dndStart)}
+                    </select>
                     ${errs.dndStart ? `<span class="kp-err-text">${esc(errs.dndStart)}</span>` : ''}
                   </div>
                   <div class="kp-field">
                     <label class="kp-label">免打扰结束</label>
-                    <input class="kp-input${errs.dndEnd ? ' is-invalid' : ''}" type="time" data-kp-sf="dndEnd" value="${esc(d.dndEnd)}" />
+                    <select class="kp-select${errs.dndEnd ? ' is-invalid' : ''}" data-kp-sf="dndEnd">
+                      ${renderHalfHourTimeOptionsHtml(d.dndEnd)}
+                    </select>
                     ${errs.dndEnd ? `<span class="kp-err-text">${esc(errs.dndEnd)}</span>` : ''}
                   </div>
                 </div>
@@ -4049,8 +5461,8 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
             </div>
           </div>
 
-          <div class="kp-settings-footer">
-            <span class="kp-settings-status-note${state.dirty ? ' is-dirty' : ''}">${state.dirty ? '有未保存的更改' : '保存后立即生效，下次巡检与简报将按新清单执行'}</span>
+          <div class="kp-settings-footer kp-cfg-footer">
+            <span class="kp-settings-status-note${state.dirty ? ' is-dirty' : ''}">${state.dirty ? '有未保存的更改' : '保存后立即生效，所有巡检与提醒均按最新配置执行'}</span>
             <button type="submit" class="kp-btn is-primary" ${state.saving ? 'disabled' : ''}>
               ${state.saving ? `${svgIcon('refresh', 13, 'kp-spin')} 保存中…` : `${svgIcon('check', 13)} 保存设置`}
             </button>
@@ -4060,35 +5472,44 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     }
 
     containerEl.innerHTML = `
-      <section class="kp-root kp-card kp-settings" aria-label="小黑主动中枢设置">
-        <header class="kp-settings-head">
-          <div class="kp-settings-head-left">
-            <div class="kp-settings-title-row">
-              <span class="kp-dot ${badge.dot}"></span>
-              <h3 class="kp-settings-title">小黑主动中枢</h3>
-              <span class="kp-pill is-${esc(badge.pillTone)}">${esc(badge.text)}</span>
+      <div class="kp-root kp-settings-stack" aria-label="小黑主动中枢设置">
+        <!-- Block 1: 统一配置卡片（运行开关、自动折叠、全局补充说明、高级设置） -->
+        <section class="kp-card kp-settings kp-settings-unified-card">
+          <header class="kp-settings-head">
+            <div class="kp-settings-head-left">
+              <div class="kp-settings-title-row">
+                <span class="kp-dot ${badge.dot}"></span>
+                <h3 class="kp-settings-title">小黑主动中枢</h3>
+                <span class="kp-pill is-${esc(badge.pillTone)}">${esc(badge.text)}</span>
+              </div>
+              <p class="kp-settings-sub">统一管理运行总开关、超期自动折叠与全局节律配置。</p>
             </div>
-            <p class="kp-settings-sub">用自然语言随时调整小黑的关注重点与过滤偏好，遵循数据源授权与夜间免打扰。</p>
-          </div>
-          <div class="kp-settings-head-actions">
-            <button type="button" class="kp-btn is-sm" data-kp-action="manual-scan" ${state.scanning ? 'disabled' : ''}>
-              ${svgIcon('radar', 13, state.scanning ? 'kp-spin' : '')}
-              <span>${state.scanning ? '巡检中…' : '立即巡检'}</span>
-            </button>
-            <button type="button" class="kp-btn is-sm is-soft" data-kp-action="manual-briefing" ${state.generating ? 'disabled' : ''}>
-              ${svgIcon('sparkles', 13, state.generating ? 'kp-spin' : '')}
-              <span>${state.generating ? '生成中…' : '立即生成简报'}</span>
-            </button>
-          </div>
-        </header>
-        ${bodyHtml}
-      </section>
+            <div class="kp-settings-head-actions">
+              <button type="button" class="kp-btn is-sm" data-kp-action="manual-scan" ${state.scanning ? 'disabled' : ''}>
+                ${svgIcon('radar', 13, state.scanning ? 'kp-spin' : '')}
+                <span>${state.scanning ? '巡检中…' : '立即巡检'}</span>
+              </button>
+              <button type="button" class="kp-btn is-sm is-soft" data-kp-action="manual-briefing" ${state.generating ? 'disabled' : ''}>
+                ${svgIcon('sparkles', 13, state.generating ? 'kp-spin' : '')}
+                <span>${state.generating ? '生成中…' : '立即生成简报'}</span>
+              </button>
+            </div>
+          </header>
+          ${bodyHtml}
+        </section>
+
+        <!-- Block 2: 独立卡片「动态行为规则」 -->
+        ${!state.loading && !state.error ? renderMiniConcernsBar() : ''}
+      </div>
     `;
+    renderMiniConcernModalOverlay();
   }
 
   function onClick(e) {
     const btn = e.target.closest('[data-kp-action]');
-    if (!btn || !containerEl.contains(btn)) return;
+    const inContainer = btn && containerEl.contains(btn);
+    const inModal = btn && modalLayerEl && modalLayerEl.contains(btn);
+    if (!btn || (!inContainer && !inModal)) return;
     const action = btn.getAttribute('data-kp-action');
     const id = btn.getAttribute('data-id');
 
@@ -4132,11 +5553,44 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
         state.advancedCollapsed = !state.advancedCollapsed;
         render();
         return;
+      case 'toggle-focus-memo':
+        readDraftFromDom();
+        state.focusMemoCollapsed = !state.focusMemoCollapsed;
+        render();
+        return;
       case 'toggle-mini-concerns':
         readDraftFromDom();
         state.concernsCollapsed = !state.concernsCollapsed;
         render();
         return;
+      case 'set-rule-filter': {
+        const nextFilter = btn.getAttribute('data-filter');
+        if (nextFilter && ['all', 'enabled', 'paused'].includes(nextFilter) && nextFilter !== state.concernFilter) {
+          readDraftFromDom();
+          syncMiniConcernDraftFromDom();
+          state.concernFilter = nextFilter;
+          render();
+        }
+        return;
+      }
+      case 'clear-rule-search': {
+        state.concernSearch = '';
+        const searchEl = containerEl.querySelector('[data-kp-rule-search]');
+        if (searchEl) {
+          searchEl.value = '';
+          searchEl.focus();
+        }
+        patchSkillRuleGridInPlace();
+        return;
+      }
+      case 'reset-rule-filters': {
+        readDraftFromDom();
+        syncMiniConcernDraftFromDom();
+        state.concernSearch = '';
+        state.concernFilter = 'all';
+        render();
+        return;
+      }
       case 'open-mini-concern':
         openMiniConcernForm(null);
         return;
@@ -4146,8 +5600,51 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
         state.editingConcernId = null;
         state.concernDraft = null;
         state.concernErrors = {};
+        state.concernSourceMode = false;
         render();
         return;
+      case 'set-mcf-md-mode': {
+        if (!state.concernDraft) return;
+        syncMiniConcernDraftFromDom();
+        const nextMode = btn.getAttribute('data-mode') === 'source' ? 'source' : 'rich';
+        const isSource = nextMode === 'source';
+        state.concernSourceMode = isSource;
+        const root = getMiniConcernFormRoot();
+        root.querySelectorAll('[data-kp-action="set-mcf-md-mode"]').forEach((el) => {
+          const active = el.getAttribute('data-mode') === nextMode;
+          el.classList.toggle('is-active', active);
+          el.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        const ta = root.querySelector('[data-kp-mcf="criteria"]');
+        const richHost = root.querySelector('[data-kp-mcf-rich-host]');
+        if (isSource) {
+          if (richHost) richHost.style.display = 'none';
+          if (ta) {
+            ta.value = state.concernDraft.criteria || '';
+            ta.style.display = '';
+            try {
+              ta.focus();
+            } catch {
+              /* ignore */
+            }
+          }
+        } else {
+          if (ta) ta.style.display = 'none';
+          if (richHost) richHost.style.display = '';
+          if (miniConcernRichEditor) {
+            miniConcernRichEditor.setMarkdown(state.concernDraft.criteria || '');
+          } else {
+            mountMiniConcernRichEditor();
+          }
+          try {
+            miniConcernRichEditor?.focus?.();
+          } catch {
+            /* ignore */
+          }
+        }
+        updateMiniConcernCharCount();
+        return;
+      }
       case 'toggle-mcf-source': {
         readDraftFromDom();
         syncMiniConcernDraftFromDom();
@@ -4161,8 +5658,52 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
         }
         return;
       }
+      case 'set-mcf-freq': {
+        if (!state.concernDraft) return;
+        syncMiniConcernDraftFromDom();
+        const nextFreq = snapToUnifiedFrequency(btn.getAttribute('data-freq'));
+        state.concernDraft.checkIntervalMinutes = nextFreq;
+        getMiniConcernFormRoot().querySelectorAll('[data-kp-action="set-mcf-freq"]').forEach((el) => {
+          const active = Math.round(Number(el.getAttribute('data-freq')) || 0) === nextFreq;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        return;
+      }
+      case 'set-mcf-notify': {
+        if (!state.concernDraft) return;
+        syncMiniConcernDraftFromDom();
+        const nextNotify = btn.getAttribute('data-notify');
+        if (!nextNotify || !NOTIFY_MAP[nextNotify]) return;
+        state.concernDraft.notifyLevel = nextNotify;
+        const root = getMiniConcernFormRoot();
+        root.querySelectorAll('[data-kp-action="set-mcf-notify"]').forEach((el) => {
+          const active = el.getAttribute('data-notify') === nextNotify;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        const box = root.querySelector('[data-kp-mcf-autonomy]');
+        if (box) box.style.display = nextNotify === 'auto_execute' ? '' : 'none';
+        return;
+      }
+      case 'set-mcf-priority': {
+        if (!state.concernDraft) return;
+        syncMiniConcernDraftFromDom();
+        const nextPrio = btn.getAttribute('data-priority');
+        if (!nextPrio || !PRIORITY_MAP[nextPrio]) return;
+        state.concernDraft.priority = nextPrio;
+        getMiniConcernFormRoot().querySelectorAll('[data-kp-action="set-mcf-priority"]').forEach((el) => {
+          const active = el.getAttribute('data-priority') === nextPrio;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        return;
+      }
       case 'save-mini-concern':
         saveMiniConcern();
+        return;
+      case 'run-single-mini-concern':
+        if (id) runSingleConcernNow(id);
         return;
       case 'edit-mini-concern': {
         const c = state.concerns.find((x) => x.id === id);
@@ -4188,6 +5729,12 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
   }
 
   function onInput(e) {
+    if (e.target.matches('[data-kp-rule-search]')) {
+      state.concernSearch = String(e.target.value || '');
+      patchSkillRuleGridInPlace();
+      return;
+    }
+
     if (!e.target.closest('[data-kp-settings-form]')) return;
     if (e.target.closest('[data-kp-mini-concerns]')) return;
 
@@ -4206,6 +5753,18 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
   }
 
   function onChange(e) {
+    if (e.target.matches('[data-kp-mcf="fullAutonomy"]')) {
+      syncMiniConcernDraftFromDom();
+      const checked = Boolean(e.target.checked);
+      if (state.concernDraft) state.concernDraft.fullAutonomy = checked;
+      const root = getMiniConcernFormRoot();
+      const card = root.querySelector('[data-kp-mcf-full-auto-card]');
+      if (card) card.classList.toggle('is-checked', checked);
+      const hint = root.querySelector('[data-kp-mcf-full-auto-hint]');
+      if (hint) hint.textContent = checked ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF;
+      return;
+    }
+
     const miniToggle = e.target.closest('[data-kp-mini-toggle-concern]');
     if (miniToggle && containerEl.contains(miniToggle)) {
       const id = miniToggle.getAttribute('data-kp-mini-toggle-concern');
@@ -4229,6 +5788,11 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
   }
 
   function onSubmit(e) {
+    if (e.target.matches('[data-kp-mini-concern-form]')) {
+      e.preventDefault();
+      saveMiniConcern();
+      return;
+    }
     if (!e.target.matches('[data-kp-settings-form]')) return;
     e.preventDefault();
     saveSettings();
@@ -4238,12 +5802,16 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
   containerEl.addEventListener('input', onInput);
   containerEl.addEventListener('change', onChange);
   containerEl.addEventListener('submit', onSubmit);
+  document.addEventListener('keydown', onKeyDown);
   loadAll();
 
   return {
     refresh: () => loadAll({ silent: true }),
     destroy() {
       destroyed = true;
+      destroyMiniConcernRichEditor();
+      removeModalLayer();
+      document.removeEventListener('keydown', onKeyDown);
       containerEl.removeEventListener('click', onClick);
       containerEl.removeEventListener('input', onInput);
       containerEl.removeEventListener('change', onChange);
@@ -4269,8 +5837,46 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
   };
 
   let destroyed = false;
+  let summaryEditor = null;
+  let quickIdeaEditor = null;
+  let memRuleModalLayerEl = null;
+  let memRuleEditor = null;
+  let roleFormModalLayerEl = null;
   const activeRoleId = String(roleId || 'chief').trim() || 'chief';
   const activeRoleName = String(roleName || activeRoleId || '当前角色').trim();
+
+  function destroySummaryModalEditor() {
+    if (summaryEditor) {
+      try {
+        summaryEditor.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      summaryEditor = null;
+    }
+  }
+
+  function destroyRoleMemEditors() {
+    if (quickIdeaEditor) {
+      try {
+        quickIdeaEditor.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      quickIdeaEditor = null;
+    }
+  }
+
+  function destroyMemRuleEditor() {
+    if (memRuleEditor) {
+      try {
+        memRuleEditor.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      memRuleEditor = null;
+    }
+  }
 
   const state = {
     loading: true,
@@ -4280,6 +5886,7 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     globalProfile: normalizeMemoryProfile(null, 'global'),
     roleMemories: [],
     globalMemories: [],
+    memoryRules: [],
 
     // Summary editor & actions
     editingSummary: false,
@@ -4288,6 +5895,12 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     savingSummary: false,
     togglingLock: false,
     consolidating: false,
+
+    // Quick idea & one-click consolidate composer
+    quickIdeaContent: '',
+    quickIdeaCategory: 'preference',
+    quickIdeaError: '',
+    quickIdeaBusy: '', // '' | 'save' | 'consolidate'
 
     // Atomic memories CRUD
     addFormOpen: false,
@@ -4299,6 +5912,13 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     editMemError: '',
     confirmDeleteMemId: null,
     busyMemIds: new Set(),
+
+    // Memory extraction rules (ruleType === 'memory')
+    busyRuleIds: new Set(),
+    editingRuleId: null,
+    ruleDraft: null,
+    ruleErrors: {},
+    savingRule: false,
   };
 
   function getViewingId() {
@@ -4350,10 +5970,13 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     }
     state.error = '';
     try {
-      const [profRes, roleMemRes, globalMemRes] = await Promise.all([
+      const [profRes, roleMemRes, globalMemRes, memRulesRes] = await Promise.all([
         apiGet(`/api/assistant/memory-profiles?roleId=${encodeURIComponent(activeRoleId)}`),
         apiGet(`/api/assistant/memories?scope=role&roleId=${encodeURIComponent(activeRoleId)}`),
         apiGet('/api/assistant/memories?scope=global'),
+        apiGet('/api/assistant/concerns?ruleType=memory').catch(() =>
+          apiGet('/api/assistant/concerns').catch(() => ({ concerns: [] }))
+        ),
       ]);
       if (destroyed) return;
 
@@ -4365,6 +5988,12 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       state.globalProfile = normalizeMemoryProfile(profRes?.globalProfile || fallbackGlobalProf, 'global');
       state.roleMemories = extractMemoriesArray(roleMemRes, 'role');
       state.globalMemories = extractMemoriesArray(globalMemRes, 'global');
+      const rawRules = Array.isArray(memRulesRes?.concerns)
+        ? memRulesRes.concerns
+        : Array.isArray(memRulesRes)
+          ? memRulesRes
+          : [];
+      state.memoryRules = rawRules.map(normalizeConcern).filter((c) => c.ruleType === 'memory');
       state.loading = false;
     } catch (err) {
       if (destroyed) return;
@@ -4377,40 +6006,135 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
   async function handleConsolidate() {
     if (state.consolidating || destroyed) return;
     const viewingId = getViewingId();
-    const profile = getActiveProfile();
-    if (profile.locked) {
-      notify('当前摘要已锁定，请先关闭「已锁定」开关后再重新浓缩整理', 'warn');
-      return;
-    }
+    const targetLabel = viewingId === 'global' ? '全局个人习惯' : activeRoleName;
     state.consolidating = true;
     render();
     try {
       const res = await apiPost(`/api/assistant/memory-profiles/${encodeURIComponent(viewingId)}/consolidate`, {
         force: true,
+        dryRun: true,
       });
       if (destroyed) return;
-      if (res?.profile) {
-        if (viewingId === 'global') {
-          state.globalProfile = normalizeMemoryProfile(res.profile, 'global');
-        } else {
-          state.roleProfile = normalizeMemoryProfile(res.profile, activeRoleId);
-        }
-      }
       if (res?.skipped) {
         notify(res.reason || '当前暂无新记忆需要重新浓缩', 'info');
-      } else {
-        notify(
-          viewingId === 'global'
-            ? '已完成「全局个人习惯」浓缩整理'
-            : `已完成「${activeRoleName}」长期记忆浓缩整理`,
-          'ok'
-        );
+        return;
       }
+      openConsolidationDiffModal({
+        roleId: viewingId,
+        targetLabel,
+        previewData: res,
+        toast: notify,
+        onApplied: (appliedRes) => {
+          if (destroyed) return;
+          if (appliedRes?.profile) {
+            if (viewingId === 'global') {
+              state.globalProfile = normalizeMemoryProfile(appliedRes.profile, 'global');
+            } else {
+              state.roleProfile = normalizeMemoryProfile(appliedRes.profile, activeRoleId);
+            }
+          }
+          render();
+        },
+      });
     } catch (err) {
       if (destroyed) return;
-      notify(`浓缩整理失败：${err?.message || '请稍后重试'}`, 'danger');
+      notify(`预览精简整理失败：${err?.message || '请稍后重试'}`, 'danger');
     } finally {
       state.consolidating = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleQuickIdeaSubmit({ autoConsolidate = false } = {}) {
+    if (state.quickIdeaBusy || state.consolidating || destroyed) return;
+    const ta = containerEl.querySelector('[data-kp-rm-quick-input]');
+    const catSel = containerEl.querySelector('[data-kp-rm-quick-cat]');
+    if (ta) state.quickIdeaContent = String(ta.value || '');
+    if (catSel) state.quickIdeaCategory = catSel.value || 'preference';
+
+    const content = state.quickIdeaContent.trim();
+    if (content.length < 2 || content.length > 300) {
+      state.quickIdeaError = '请输入 2–300 字的新想法、习惯或规则';
+      render();
+      return;
+    }
+
+    const isGlobal = state.viewingScope === 'global';
+    const scope = isGlobal ? 'global' : 'role';
+    const payloadRoleId = isGlobal ? '' : activeRoleId;
+    const viewingId = getViewingId();
+    const targetLabel = isGlobal ? '全局个人习惯' : activeRoleName;
+
+    state.quickIdeaBusy = autoConsolidate ? 'consolidate' : 'save';
+    state.quickIdeaError = '';
+    render();
+    try {
+      const res = await apiPost('/api/assistant/memories', {
+        category: state.quickIdeaCategory,
+        content,
+        scope,
+        roleId: payloadRoleId,
+        pinned: true,
+        sourceType: 'manual',
+      });
+      if (destroyed) return;
+      const created = normalizeMemory({
+        scope,
+        roleId: payloadRoleId,
+        ...(res?.memory || res || {}),
+      });
+      if (isGlobal) {
+        state.globalMemories = [created, ...state.globalMemories];
+      } else {
+        state.roleMemories = [created, ...state.roleMemories];
+      }
+      state.quickIdeaContent = '';
+
+      if (!autoConsolidate) {
+        notify(isGlobal ? '已保存为全局习惯记忆' : `已保存为「${activeRoleName}」专属记忆`, 'ok');
+        return;
+      }
+
+      render();
+      const previewRes = await apiPost(
+        `/api/assistant/memory-profiles/${encodeURIComponent(viewingId)}/consolidate`,
+        {
+          force: true,
+          dryRun: true,
+        }
+      );
+      if (destroyed) return;
+      if (previewRes?.skipped) {
+        notify(previewRes.reason || '已保存记忆，当前暂无需要更新的摘要差异', 'info');
+        return;
+      }
+      openConsolidationDiffModal({
+        roleId: viewingId,
+        targetLabel,
+        previewData: previewRes,
+        toast: notify,
+        onApplied: (appliedRes) => {
+          if (destroyed) return;
+          if (appliedRes?.profile) {
+            if (viewingId === 'global') {
+              state.globalProfile = normalizeMemoryProfile(appliedRes.profile, 'global');
+            } else {
+              state.roleProfile = normalizeMemoryProfile(appliedRes.profile, activeRoleId);
+            }
+          }
+          render();
+        },
+      });
+    } catch (err) {
+      if (destroyed) return;
+      notify(
+        autoConsolidate
+          ? `添加并预览精简失败：${err?.message || '请稍后重试'}`
+          : `保存记忆失败：${err?.message || '请稍后重试'}`,
+        'danger'
+      );
+    } finally {
+      state.quickIdeaBusy = '';
       if (!destroyed) render();
     }
   }
@@ -4448,16 +6172,66 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     }
   }
 
+  function getRoleFormRoot() {
+    return roleFormModalLayerEl && roleFormModalLayerEl.isConnected ? roleFormModalLayerEl : containerEl;
+  }
+
+  function hasOpenRoleFormModal() {
+    return Boolean(state.editingSummary || state.addFormOpen || (state.editingMemId && state.editMemDraft));
+  }
+
+  function ensureRoleFormModalLayer() {
+    if (roleFormModalLayerEl && roleFormModalLayerEl.isConnected) return roleFormModalLayerEl;
+    roleFormModalLayerEl = document.createElement('div');
+    roleFormModalLayerEl.className = 'kp-root kp-modal-layer kp-role-form-modal-layer';
+    roleFormModalLayerEl.addEventListener('click', onRoleFormModalClick);
+    roleFormModalLayerEl.addEventListener('input', onRoleFormModalInput);
+    roleFormModalLayerEl.addEventListener('submit', onRoleFormModalSubmit);
+    document.body.appendChild(roleFormModalLayerEl);
+    return roleFormModalLayerEl;
+  }
+
+  function removeRoleFormModalLayer() {
+    destroySummaryModalEditor();
+    if (!roleFormModalLayerEl) return;
+    roleFormModalLayerEl.removeEventListener('click', onRoleFormModalClick);
+    roleFormModalLayerEl.removeEventListener('input', onRoleFormModalInput);
+    roleFormModalLayerEl.removeEventListener('submit', onRoleFormModalSubmit);
+    roleFormModalLayerEl.remove();
+    roleFormModalLayerEl = null;
+  }
+
+  function closeAllRoleFormModals({ force = false } = {}) {
+    if (
+      !force &&
+      (state.savingSummary ||
+        state.savingAdd ||
+        (state.editingMemId && state.busyMemIds.has(state.editingMemId)))
+    ) {
+      return false;
+    }
+    state.editingSummary = false;
+    state.summaryDraft = '';
+    state.addFormOpen = false;
+    state.addError = '';
+    state.editingMemId = null;
+    state.editMemDraft = null;
+    state.editMemError = '';
+    removeRoleFormModalLayer();
+    return true;
+  }
+
   async function handleSaveSummary() {
     if (state.savingSummary || destroyed) return;
-    const ta = containerEl.querySelector('[data-kp-rm-summary-input]');
-    const lockCb = containerEl.querySelector('[data-kp-rm-summary-lock]');
+    const formRoot = getRoleFormRoot();
+    const ta = formRoot.querySelector('[data-kp-rm-summary-input]');
+    const lockCb = formRoot.querySelector('[data-kp-rm-summary-lock]');
     const summaryMd = String(ta ? ta.value : state.summaryDraft || '').slice(0, 4000);
     const locked = lockCb ? Boolean(lockCb.checked) : state.summaryDraftLocked;
     const viewingId = getViewingId();
 
     state.savingSummary = true;
-    render();
+    renderRoleFormModalOverlay();
     try {
       const res = await apiPut(`/api/assistant/memory-profiles/${encodeURIComponent(viewingId)}`, {
         summaryMd,
@@ -4478,13 +6252,16 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       notify(`保存摘要失败：${err?.message || '请稍后重试'}`, 'danger');
     } finally {
       state.savingSummary = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderRoleFormModalOverlay();
+      }
     }
   }
 
   async function handleSaveNewMemory() {
     if (state.savingAdd || destroyed) return;
-    const form = containerEl.querySelector('[data-kp-rm-add-form]');
+    const form = getRoleFormRoot().querySelector('[data-kp-rm-add-form]');
     if (form) {
       state.addDraft.category = form.querySelector('[data-kp-rm-af="category"]')?.value || 'preference';
       state.addDraft.content = form.querySelector('[data-kp-rm-af="content"]')?.value || '';
@@ -4493,7 +6270,7 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     const content = state.addDraft.content.trim();
     if (content.length < 2 || content.length > 300) {
       state.addError = '请输入 2–300 字的记忆内容';
-      render();
+      renderRoleFormModalOverlay();
       return;
     }
 
@@ -4503,7 +6280,7 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
 
     state.savingAdd = true;
     state.addError = '';
-    render();
+    renderRoleFormModalOverlay();
     try {
       const res = await apiPost('/api/assistant/memories', {
         category: state.addDraft.category,
@@ -4531,7 +6308,10 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       notify(`添加记忆失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.savingAdd = false;
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderRoleFormModalOverlay();
+      }
     }
   }
 
@@ -4559,18 +6339,18 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
 
   async function handleSaveEditMemory(id) {
     if (!id || state.busyMemIds.has(id) || destroyed) return;
-    const card = containerEl.querySelector(`[data-kp-rm-mem-edit="${CSS.escape(id)}"]`);
+    const card = getRoleFormRoot().querySelector(`[data-kp-rm-mem-edit="${CSS.escape(id)}"]`);
     const category = card?.querySelector('[data-kp-rm-ef="category"]')?.value || state.editMemDraft?.category || 'fact';
     const content = String(card?.querySelector('[data-kp-rm-ef="content"]')?.value || '').trim();
     if (content.length < 2 || content.length > 300) {
       state.editMemDraft = { category, content };
       state.editMemError = '请输入 2–300 字的记忆内容';
-      render();
+      renderRoleFormModalOverlay();
       return;
     }
     state.busyMemIds.add(id);
     state.editMemError = '';
-    render();
+    renderRoleFormModalOverlay();
     try {
       const res = await apiPatch(`/api/assistant/memories/${encodeURIComponent(id)}`, {
         category,
@@ -4591,7 +6371,10 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       notify(`更新记忆失败：${err?.message || '请重试'}`, 'danger');
     } finally {
       state.busyMemIds.delete(id);
-      if (!destroyed) render();
+      if (!destroyed) {
+        render();
+        renderRoleFormModalOverlay();
+      }
     }
   }
 
@@ -4618,44 +6401,6 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     const isGlobal = state.viewingScope === 'global';
     const profile = getActiveProfile();
     const hasSummary = Boolean(profile.summaryMd && profile.summaryMd.trim());
-    const draftLen = String(state.summaryDraft || '').length;
-
-    if (state.editingSummary) {
-      return `
-        <div class="kp-role-summary-card is-editing">
-          <div class="kp-role-summary-head">
-            <div class="kp-role-summary-title-wrap">
-              ${svgIcon(isGlobal ? 'globe' : 'book', 13)}
-              <span class="kp-role-summary-title">${
-                isGlobal ? '编辑全局个人习惯摘要' : `编辑「${esc(activeRoleName)}」精炼摘要`
-              }</span>
-            </div>
-            <span class="kp-focus-count${draftLen >= 3600 ? ' is-near-limit' : ''}" data-kp-rm-summary-count="1">${esc(draftLen)} / 4000</span>
-          </div>
-          <div class="kp-role-summary-body">
-            <textarea
-              class="kp-textarea kp-role-summary-textarea"
-              data-kp-rm-summary-input="1"
-              rows="7"
-              maxlength="4000"
-              placeholder="用简明条目记录长期记忆与个人习惯（支持 # 标题、- 列表与 **加粗**）…"
-            >${esc(state.summaryDraft)}</textarea>
-            <div class="kp-role-summary-edit-foot">
-              <label class="kp-label" style="justify-content:flex-start;gap:6px;cursor:pointer;">
-                <input type="checkbox" data-kp-rm-summary-lock="1" ${state.summaryDraftLocked ? 'checked' : ''} />
-                <span>保存后锁定摘要（防止后台自动浓缩覆盖）</span>
-              </label>
-              <div class="kp-form-actions" style="padding-top:0;">
-                <button type="button" class="kp-btn is-sm is-ghost" data-kp-rm-action="cancel-edit-summary" ${state.savingSummary ? 'disabled' : ''}>取消</button>
-                <button type="button" class="kp-btn is-sm is-primary" data-kp-rm-action="save-summary" ${state.savingSummary ? 'disabled' : ''}>
-                  ${state.savingSummary ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存摘要`}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-    }
 
     return `
       <div class="kp-role-summary-card${profile.locked ? ' is-locked' : ''}">
@@ -4698,47 +6443,64 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
     `;
   }
 
+  function renderQuickIdeaSection() {
+    const isGlobal = state.viewingScope === 'global';
+    const busy = Boolean(state.quickIdeaBusy || state.consolidating);
+    return `
+      <div class="kp-quick-idea-card" data-kp-rm-quick-card="1">
+        <div class="kp-quick-idea-head">
+          <div class="kp-quick-idea-title-wrap">
+            ${svgIcon('sparkles', 13)}
+            <span class="kp-quick-idea-title">添加新想法并一键浓缩</span>
+          </div>
+          ${
+            isGlobal
+              ? `<span class="kp-pill is-sm is-indigo">${svgIcon('globe', 10)} 写入全局个人习惯</span>`
+              : `<span class="kp-pill is-sm is-teal">${svgIcon('user', 10)} 写入 ${esc(activeRoleName)} 专属</span>`
+          }
+        </div>
+        <textarea
+          class="kp-textarea kp-quick-idea-input${state.quickIdeaError ? ' is-invalid' : ''}"
+          data-kp-rm-quick-input="1"
+          rows="2"
+          maxlength="300"
+          placeholder="输入一条新的习惯、偏好、规则或长期想法（例如：以后部署前先跑一遍核心单测）…"
+          ${busy ? 'disabled' : ''}
+        >${esc(state.quickIdeaContent)}</textarea>
+        ${state.quickIdeaError ? `<span class="kp-err-text">${esc(state.quickIdeaError)}</span>` : ''}
+        <div class="kp-quick-idea-foot">
+          <div class="kp-quick-idea-meta">
+            <select class="kp-select kp-quick-idea-select" data-kp-rm-quick-cat="1" aria-label="记忆分类" ${busy ? 'disabled' : ''}>
+              ${QUICK_IDEA_CATEGORIES.map(
+                (c) => `<option value="${esc(c.key)}"${state.quickIdeaCategory === c.key ? ' selected' : ''}>${esc(c.label)}</option>`
+              ).join('')}
+            </select>
+            <span class="kp-item-stat">${esc(state.quickIdeaContent.length)} / 300</span>
+          </div>
+          <div class="kp-quick-idea-actions">
+            <button type="button" class="kp-btn is-sm" data-kp-rm-action="quick-idea-save" ${busy ? 'disabled' : ''}>
+              ${
+                state.quickIdeaBusy === 'save'
+                  ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…`
+                  : `${svgIcon('check', 12)} 仅保存为记忆`
+              }
+            </button>
+            <button type="button" class="kp-btn is-sm is-primary" data-kp-rm-action="quick-idea-consolidate" ${busy ? 'disabled' : ''}>
+              ${
+                state.quickIdeaBusy === 'consolidate'
+                  ? `${svgIcon('refresh', 12, 'kp-spin')} 对比中…`
+                  : `${svgIcon('sparkles', 12)} 添加并一键浓缩`
+              }
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderMemoriesSection() {
     const isGlobal = state.viewingScope === 'global';
     const list = getActiveMemories();
-
-    const addFormHtml = state.addFormOpen
-      ? `
-        <div class="kp-inline-form kp-role-add-form" data-kp-rm-add-form="1">
-          <div class="kp-inline-form-title">
-            <span>${isGlobal ? '添加一条全局习惯（全角色共享）' : `添加一条「${esc(activeRoleName)}」专属记忆`}</span>
-            <button type="button" class="kp-icon-btn" data-kp-rm-action="close-add-mem" aria-label="关闭">${svgIcon('x', 13)}</button>
-          </div>
-          <div class="kp-role-add-grid">
-            <div class="kp-field">
-              <label class="kp-label">分类</label>
-              <select class="kp-select" data-kp-rm-af="category">
-                ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${state.addDraft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="kp-field">
-              <label class="kp-label">记忆内容（2–300 字）</label>
-              <input class="kp-input${state.addError ? ' is-invalid' : ''}" type="text" data-kp-rm-af="content" value="${esc(state.addDraft.content)}" placeholder="${
-                isGlobal ? '如：回复尽量结论先行，不要冗长寒暄…' : '如：分析项目时优先给出风险与回滚方案…'
-              }" maxlength="300" />
-              ${state.addError ? `<span class="kp-err-text">${esc(state.addError)}</span>` : ''}
-            </div>
-          </div>
-          <div class="kp-role-add-foot">
-            <label class="kp-label" style="justify-content:flex-start;gap:6px;cursor:pointer;">
-              <input type="checkbox" data-kp-rm-af="pinned" ${state.addDraft.pinned ? 'checked' : ''} />
-              <span>固定锁定（后台自动提炼不会覆盖）</span>
-            </label>
-            <div class="kp-form-actions" style="padding-top:0;">
-              <button type="button" class="kp-btn is-xs is-ghost" data-kp-rm-action="close-add-mem" ${state.savingAdd ? 'disabled' : ''}>取消</button>
-              <button type="button" class="kp-btn is-xs is-primary" data-kp-rm-action="save-add-mem" ${state.savingAdd ? 'disabled' : ''}>
-                ${state.savingAdd ? `${svgIcon('refresh', 11, 'kp-spin')} 保存中…` : `${svgIcon('check', 11)} 保存`}
-              </button>
-            </div>
-          </div>
-        </div>
-      `
-      : '';
 
     const listHtml = list.length
       ? `
@@ -4747,33 +6509,7 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
             .map((m) => {
               const busy = state.busyMemIds.has(m.id);
               const cat = MEMORY_CAT_MAP[m.category] || { label: m.category, tone: 'neutral' };
-              const isEditing = state.editingMemId === m.id;
               const confirming = state.confirmDeleteMemId === m.id;
-
-              if (isEditing) {
-                const draft = state.editMemDraft || { category: m.category, content: m.content };
-                return `
-                  <div class="kp-inline-form kp-role-mem-edit" data-kp-rm-mem-edit="${esc(m.id)}">
-                    <div class="kp-role-add-grid">
-                      <div class="kp-field">
-                        <label class="kp-label">分类</label>
-                        <select class="kp-select" data-kp-rm-ef="category">
-                          ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${draft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
-                        </select>
-                      </div>
-                      <div class="kp-field">
-                        <label class="kp-label">记忆内容</label>
-                        <input class="kp-input${state.editMemError ? ' is-invalid' : ''}" type="text" data-kp-rm-ef="content" value="${esc(draft.content)}" maxlength="300" />
-                        ${state.editMemError ? `<span class="kp-err-text">${esc(state.editMemError)}</span>` : ''}
-                      </div>
-                    </div>
-                    <div class="kp-form-actions" style="padding-top:0;">
-                      <button type="button" class="kp-btn is-xs is-ghost" data-kp-rm-action="cancel-edit-mem" ${busy ? 'disabled' : ''}>取消</button>
-                      <button type="button" class="kp-btn is-xs is-primary" data-kp-rm-action="save-edit-mem" data-id="${esc(m.id)}" ${busy ? 'disabled' : ''}>保存并锁定</button>
-                    </div>
-                  </div>
-                `;
-              }
 
               return `
                 <div class="kp-role-mem-row">
@@ -4834,8 +6570,545 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
             ${svgIcon('plus', 11)} 添加一条记忆
           </button>
         </div>
-        ${addFormHtml}
         ${listHtml}
+      </div>
+    `;
+  }
+
+  function renderRoleFormModalOverlay() {
+    if (destroyed) return;
+    if (state.loading || state.error || !hasOpenRoleFormModal()) {
+      removeRoleFormModalLayer();
+      return;
+    }
+
+    destroySummaryModalEditor();
+    const layer = ensureRoleFormModalLayer();
+    const isGlobal = state.viewingScope === 'global';
+
+    if (state.editingSummary) {
+      const draftLen = String(state.summaryDraft || '').length;
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-rm-modal-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isGlobal ? '编辑全局个人习惯摘要' : `编辑「${esc(activeRoleName)}」精炼摘要`}" data-kp-rm-modal-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">${isGlobal ? '编辑全局个人习惯摘要' : `编辑「${esc(activeRoleName)}」精炼摘要`}</h3>
+                  <span class="kp-pill is-sm ${isGlobal ? 'is-indigo' : 'is-teal'}">${isGlobal ? '全角色共享' : `${esc(activeRoleName)} 专属`}</span>
+                </div>
+                <p class="kp-modal-sub">支持飞书式实时排版，保存后即时生效。</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-rm-action="cancel-edit-summary" aria-label="关闭弹窗" ${state.savingSummary ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-rm-modal-form="summary" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <div class="kp-label">
+                    <span>精炼记忆摘要内容</span>
+                    <span class="kp-focus-count${draftLen >= 3600 ? ' is-near-limit' : ''}" data-kp-rm-summary-count="1">${esc(draftLen)} / 4000</span>
+                  </div>
+                  <textarea
+                    class="kp-textarea kp-role-summary-textarea"
+                    data-kp-rm-summary-input="1"
+                    rows="9"
+                    maxlength="4000"
+                    placeholder="用简明条目记录长期记忆与个人习惯（支持 # 标题、- 列表与 **加粗**）…"
+                  >${esc(state.summaryDraft)}</textarea>
+                </div>
+                <label class="kp-label" style="justify-content:flex-start;gap:6px;cursor:pointer;">
+                  <input type="checkbox" data-kp-rm-summary-lock="1" ${state.summaryDraftLocked ? 'checked' : ''} />
+                  <span>保存后锁定摘要（防止后台自动浓缩覆盖）</span>
+                </label>
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left"></div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-rm-action="cancel-edit-summary" ${state.savingSummary ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${state.savingSummary ? 'disabled' : ''}>
+                    ${state.savingSummary ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存摘要`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      const summaryTa = layer.querySelector('[data-kp-rm-summary-input]');
+      if (summaryTa) {
+        summaryEditor = mountFeishuMdEditor(summaryTa, {
+          placeholder: '用简明条目记录长期记忆与个人习惯…',
+          showToolbar: false,
+          minHeight: '220px',
+          maxHeight: '48vh',
+          onChange: (md) => {
+            const val = String(md ?? '').slice(0, 4000);
+            state.summaryDraft = val;
+            const counter = layer.querySelector('[data-kp-rm-summary-count]');
+            if (counter) {
+              counter.textContent = `${val.length} / 4000`;
+              counter.classList.toggle('is-near-limit', val.length >= 3600);
+            }
+          },
+        });
+      }
+      return;
+    }
+
+    if (state.addFormOpen) {
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-rm-modal-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-compact-modal" role="dialog" aria-modal="true" aria-label="${isGlobal ? '添加一条全局习惯' : `添加一条「${esc(activeRoleName)}」专属记忆`}" data-kp-rm-modal-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">${isGlobal ? '添加全局习惯条目' : `添加「${esc(activeRoleName)}」专属记忆`}</h3>
+                </div>
+                <p class="kp-modal-sub">${isGlobal ? '全角色共享的长期习惯与偏好，保存后立即生效。' : `仅注入「${esc(activeRoleName)}」对话上下文的专属长期记忆。`}</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-rm-action="close-add-mem" aria-label="关闭弹窗" ${state.savingAdd ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-rm-add-form="1" data-kp-rm-modal-form="add-mem" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <label class="kp-label">分类</label>
+                  <select class="kp-select" data-kp-rm-af="category">
+                    ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${state.addDraft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">记忆内容（2–300 字）</label>
+                  <textarea class="kp-textarea${state.addError ? ' is-invalid' : ''}" rows="4" data-kp-rm-af="content" placeholder="${
+                    isGlobal ? '如：回复尽量结论先行，不要冗长寒暄…' : '如：分析项目时优先给出风险与回滚方案…'
+                  }" maxlength="300">${esc(state.addDraft.content)}</textarea>
+                  ${state.addError ? `<span class="kp-err-text">${esc(state.addError)}</span>` : ''}
+                </div>
+                <label class="kp-label" style="justify-content:flex-start;gap:6px;cursor:pointer;">
+                  <input type="checkbox" data-kp-rm-af="pinned" ${state.addDraft.pinned ? 'checked' : ''} />
+                  <span>固定锁定（后台自动提炼不会覆盖）</span>
+                </label>
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left"></div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-rm-action="close-add-mem" ${state.savingAdd ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${state.savingAdd ? 'disabled' : ''}>
+                    ${state.savingAdd ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      const contentEl = layer.querySelector('[data-kp-rm-af="content"]');
+      if (contentEl && !contentEl.value) {
+        try {
+          contentEl.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+
+    if (state.editingMemId && state.editMemDraft) {
+      const editId = state.editingMemId;
+      const busy = state.busyMemIds.has(editId);
+      const draft = state.editMemDraft;
+      layer.innerHTML = `
+        <div class="kp-modal-backdrop" data-kp-rm-modal-backdrop="1" role="presentation">
+          <section class="kp-card kp-modal-dialog kp-compact-modal" role="dialog" aria-modal="true" aria-label="编辑记忆条目" data-kp-rm-modal-dialog="1">
+            <header class="kp-modal-head">
+              <div class="kp-modal-head-left">
+                <div class="kp-modal-title-row">
+                  <h3 class="kp-modal-title">编辑记忆条目</h3>
+                </div>
+                <p class="kp-modal-sub">修改后将自动固定锁定，避免被后台自动提炼覆盖。</p>
+              </div>
+              <button type="button" class="kp-icon-btn kp-modal-close" data-kp-rm-action="cancel-edit-mem" aria-label="关闭弹窗" ${busy ? 'disabled' : ''}>
+                ${svgIcon('x', 15)}
+              </button>
+            </header>
+            <form class="kp-modal-form" data-kp-rm-mem-edit="${esc(editId)}" data-kp-rm-modal-form="edit-mem" novalidate>
+              <div class="kp-modal-body">
+                <div class="kp-field">
+                  <label class="kp-label">分类</label>
+                  <select class="kp-select" data-kp-rm-ef="category">
+                    ${MEMORY_CATEGORIES.map((c) => `<option value="${esc(c.key)}"${draft.category === c.key ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label">记忆内容（2–300 字）</label>
+                  <textarea class="kp-textarea${state.editMemError ? ' is-invalid' : ''}" rows="4" data-kp-rm-ef="content" maxlength="300">${esc(draft.content)}</textarea>
+                  ${state.editMemError ? `<span class="kp-err-text">${esc(state.editMemError)}</span>` : ''}
+                </div>
+              </div>
+              <footer class="kp-modal-foot">
+                <div class="kp-modal-foot-left"></div>
+                <div class="kp-modal-foot-right">
+                  <button type="button" class="kp-btn is-sm is-ghost" data-kp-rm-action="cancel-edit-mem" ${busy ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="kp-btn is-sm is-primary" ${busy ? 'disabled' : ''}>
+                    ${busy ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存并锁定`}
+                  </button>
+                </div>
+              </footer>
+            </form>
+          </section>
+        </div>
+      `;
+      const contentEl = layer.querySelector('[data-kp-rm-ef="content"]');
+      if (contentEl) {
+        try {
+          contentEl.focus();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  function onRoleFormModalClick(e) {
+    const backdrop = e.target.closest('[data-kp-rm-modal-backdrop]');
+    if (backdrop && e.target === backdrop) {
+      closeAllRoleFormModals();
+      return;
+    }
+    if (!e.target.closest('[data-kp-rm-modal-dialog]')) return;
+    onClick(e);
+  }
+
+  function onRoleFormModalInput(e) {
+    const ta = e.target.closest('[data-kp-rm-summary-input]');
+    if (ta) {
+      const val = String(ta.value || '').slice(0, 4000);
+      state.summaryDraft = val;
+      const counter = getRoleFormRoot().querySelector('[data-kp-rm-summary-count]');
+      if (counter) {
+        counter.textContent = `${val.length} / 4000`;
+        counter.classList.toggle('is-near-limit', val.length >= 3600);
+      }
+    }
+  }
+
+  function onRoleFormModalSubmit(e) {
+    const form = e.target.closest('[data-kp-rm-modal-form]');
+    if (!form) return;
+    e.preventDefault();
+    const kind = form.getAttribute('data-kp-rm-modal-form');
+    if (kind === 'summary') handleSaveSummary();
+    else if (kind === 'add-mem') handleSaveNewMemory();
+    else if (kind === 'edit-mem' && state.editingMemId) handleSaveEditMemory(state.editingMemId);
+  }
+
+  function onRoleFormKeyDown(e) {
+    if (e.key !== 'Escape' || !hasOpenRoleFormModal()) return;
+    if (e.defaultPrevented) return;
+    if (
+      state.editingSummary &&
+      document.querySelector(
+        '.kre-slash-menu.is-open, .kre-heading-menu.is-open, .kre-bubble-menu.is-link-editing'
+      )
+    ) {
+      return;
+    }
+    e.preventDefault();
+    closeAllRoleFormModals();
+  }
+
+  /* ---- Memory Extraction Rules (ruleType === 'memory') ---- */
+
+  function ensureMemRuleModalLayer() {
+    if (memRuleModalLayerEl && memRuleModalLayerEl.isConnected) return memRuleModalLayerEl;
+    memRuleModalLayerEl = document.createElement('div');
+    memRuleModalLayerEl.className = 'kp-root kp-modal-layer kp-rule-modal-layer';
+    memRuleModalLayerEl.addEventListener('click', onMemRuleModalClick);
+    memRuleModalLayerEl.addEventListener('input', onMemRuleModalInput);
+    memRuleModalLayerEl.addEventListener('submit', onMemRuleModalSubmit);
+    document.body.appendChild(memRuleModalLayerEl);
+    return memRuleModalLayerEl;
+  }
+
+  function removeMemRuleModalLayer() {
+    destroyMemRuleEditor();
+    if (!memRuleModalLayerEl) return;
+    memRuleModalLayerEl.removeEventListener('click', onMemRuleModalClick);
+    memRuleModalLayerEl.removeEventListener('input', onMemRuleModalInput);
+    memRuleModalLayerEl.removeEventListener('submit', onMemRuleModalSubmit);
+    memRuleModalLayerEl.remove();
+    memRuleModalLayerEl = null;
+  }
+
+  function closeMemRuleModal() {
+    if (state.savingRule) return;
+    state.editingRuleId = null;
+    state.ruleDraft = null;
+    state.ruleErrors = {};
+    removeMemRuleModalLayer();
+  }
+
+  function openMemRuleModal(rule) {
+    if (!rule) return;
+    state.editingRuleId = rule.id;
+    state.ruleErrors = {};
+    state.ruleDraft = {
+      title: rule.title,
+      criteria: rule.criteria,
+      sources: Array.isArray(rule.sources) && rule.sources.length ? [...rule.sources] : ['chat'],
+      notifyLevel: rule.notifyLevel || 'digest_only',
+      priority: rule.priority || 'normal',
+      cooldownMinutes: rule.cooldownMinutes || 360,
+      checkIntervalMinutes: 0,
+      ruleType: 'memory',
+    };
+    renderMemRuleModalOverlay();
+  }
+
+  async function toggleMemoryRuleEnabled(id, enabled) {
+    if (!id || state.busyRuleIds.has(id) || destroyed) return;
+    const prev = state.memoryRules.find((c) => c.id === id);
+    if (!prev) return;
+    state.busyRuleIds.add(id);
+    state.memoryRules = state.memoryRules.map((c) => (c.id === id ? { ...c, enabled } : c));
+    render();
+    try {
+      const res = await apiPatch(`/api/assistant/concerns/${encodeURIComponent(id)}`, {
+        enabled,
+        ruleType: 'memory',
+      });
+      if (destroyed) return;
+      if (res?.concern) {
+        const norm = normalizeConcern(res.concern);
+        state.memoryRules = state.memoryRules.map((c) => (c.id === id ? norm : c));
+      }
+      notify(enabled ? `已启用记忆规则「${prev.title}」` : `已暂停记忆规则「${prev.title}」`, 'info');
+    } catch (err) {
+      if (destroyed) return;
+      state.memoryRules = state.memoryRules.map((c) => (c.id === id ? prev : c));
+      notify(`切换记忆规则状态失败：${err?.message || '请重试'}`, 'danger');
+    } finally {
+      state.busyRuleIds.delete(id);
+      if (!destroyed) render();
+    }
+  }
+
+  async function saveMemRuleModal() {
+    if (state.savingRule || !state.editingRuleId || !state.ruleDraft || destroyed) return;
+    const layer = memRuleModalLayerEl;
+    const titleEl = layer?.querySelector('[data-kp-mr-field="title"]');
+    const criteriaEl = layer?.querySelector('[data-kp-mr-field="criteria"]');
+    if (titleEl) state.ruleDraft.title = titleEl.value;
+    if (criteriaEl) state.ruleDraft.criteria = criteriaEl.value;
+
+    const title = String(state.ruleDraft.title || '').trim();
+    const criteria = String(state.ruleDraft.criteria || '').trim();
+    const errors = {};
+    if (title.length < 2 || title.length > 60) errors.title = '请输入 2–60 字的规则名称';
+    if (criteria.length < 5 || criteria.length > 2500) errors.criteria = '请描述记忆提炼判断标准（5–2500 字）';
+    if (Object.keys(errors).length) {
+      state.ruleErrors = errors;
+      renderMemRuleModalOverlay();
+      return;
+    }
+
+    state.savingRule = true;
+    state.ruleErrors = {};
+    renderMemRuleModalOverlay();
+    try {
+      const payload = {
+        title,
+        criteria,
+        sources: state.ruleDraft.sources,
+        notifyLevel: state.ruleDraft.notifyLevel || 'digest_only',
+        priority: state.ruleDraft.priority || 'normal',
+        cooldownMinutes: Number(state.ruleDraft.cooldownMinutes) || 360,
+        checkIntervalMinutes: 0,
+        ruleType: 'memory',
+      };
+      const res = await apiPatch(`/api/assistant/concerns/${encodeURIComponent(state.editingRuleId)}`, payload);
+      if (destroyed) return;
+      const updated = normalizeConcern(res?.concern || { ...payload, id: state.editingRuleId, ruleType: 'memory' });
+      state.memoryRules = state.memoryRules.map((c) => (c.id === state.editingRuleId ? updated : c));
+      state.editingRuleId = null;
+      state.ruleDraft = null;
+      removeMemRuleModalLayer();
+      notify(`已更新记忆提炼规则「${updated.title}」`, 'ok');
+      render();
+    } catch (err) {
+      if (destroyed) return;
+      notify(`保存记忆规则失败：${err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.savingRule = false;
+      if (!destroyed && state.editingRuleId) renderMemRuleModalOverlay();
+    }
+  }
+
+  function renderMemRuleModalOverlay() {
+    if (destroyed) return;
+    if (!state.editingRuleId || !state.ruleDraft) {
+      removeMemRuleModalLayer();
+      return;
+    }
+    destroyMemRuleEditor();
+    const d = state.ruleDraft;
+    const criteriaLen = String(d.criteria || '').length;
+    const layer = ensureMemRuleModalLayer();
+    layer.innerHTML = `
+      <div class="kp-modal-backdrop kp-rule-modal-backdrop" data-kp-mr-backdrop="1" role="presentation">
+        <section class="kp-card kp-modal-dialog kp-rule-modal kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="编辑记忆自动提炼规则" data-kp-mr-dialog="1">
+          <header class="kp-modal-head kp-rule-modal-head">
+            <div class="kp-modal-head-left kp-rule-modal-head-left">
+              <div class="kp-modal-title-row kp-rule-modal-title-row">
+                <h3 class="kp-subpage-title kp-modal-title">编辑记忆自动提炼规则</h3>
+                <span class="kp-pill is-sm is-indigo">记忆规则</span>
+              </div>
+              <p class="kp-subpage-sub kp-modal-sub">定义对话后如何自动提炼与归档长期记忆，支持飞书式实时排版。</p>
+            </div>
+            <button type="button" class="kp-icon-btn kp-modal-close" data-kp-mr-action="close" aria-label="关闭弹窗" ${state.savingRule ? 'disabled' : ''}>
+              ${svgIcon('x', 16)}
+            </button>
+          </header>
+          <form class="kp-modal-form kp-rule-modal-form" data-kp-mr-form="1" novalidate>
+            <div class="kp-modal-body kp-rule-modal-body">
+              <div class="kp-field">
+                <label class="kp-label"><span>规则名称</span><span class="kp-label-hint">2–60 字</span></label>
+                <input class="kp-input${state.ruleErrors.title ? ' is-invalid' : ''}" type="text" data-kp-mr-field="title" value="${esc(d.title)}" maxlength="60" />
+                ${state.ruleErrors.title ? `<span class="kp-err-text">${esc(state.ruleErrors.title)}</span>` : ''}
+              </div>
+              <div class="kp-field">
+                <div class="kp-label kp-label-md-head">
+                  <div class="kp-label-md-title">
+                    <span>提炼标准与范围说明</span>
+                    <span class="kp-md-char-count${criteriaLen > 2500 ? ' is-over' : ''}" data-kp-mr-char-count="1">${criteriaLen} / 2500 字</span>
+                  </div>
+                </div>
+                <textarea class="kp-textarea${state.ruleErrors.criteria ? ' is-invalid' : ''}" rows="10" data-kp-mr-field="criteria" placeholder="描述什么类型的对话信息应被自动沉淀为长期记忆，以及应忽略哪些临时上下文…" maxlength="2500">${esc(d.criteria)}</textarea>
+                ${state.ruleErrors.criteria ? `<span class="kp-err-text">${esc(state.ruleErrors.criteria)}</span>` : ''}
+              </div>
+            </div>
+            <footer class="kp-modal-foot">
+              <div class="kp-modal-foot-left">
+                <span class="kp-item-stat">记忆自动提炼规则 · 对话静默后后台自动生效</span>
+              </div>
+              <div class="kp-modal-foot-right">
+                <button type="button" class="kp-btn is-sm is-ghost" data-kp-mr-action="close" ${state.savingRule ? 'disabled' : ''}>取消</button>
+                <button type="submit" class="kp-btn is-sm is-primary" ${state.savingRule ? 'disabled' : ''}>
+                  ${state.savingRule ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存规则`}
+                </button>
+              </div>
+            </footer>
+          </form>
+        </section>
+      </div>
+    `;
+    const ta = layer.querySelector('[data-kp-mr-field="criteria"]');
+    if (ta) {
+      memRuleEditor = mountFeishuMdEditor(ta, {
+        placeholder: '描述什么类型的对话信息应被自动沉淀为长期记忆，以及应忽略哪些临时上下文…',
+        showToolbar: false,
+        minHeight: '260px',
+        maxHeight: '48vh',
+        onChange: (md) => {
+          if (state.ruleDraft) state.ruleDraft.criteria = String(md ?? '');
+          const counter = layer.querySelector('[data-kp-mr-char-count]');
+          if (counter) {
+            const len = String(md ?? '').length;
+            counter.textContent = `${len} / 2500 字`;
+            counter.classList.toggle('is-over', len > 2500);
+          }
+        },
+      });
+    }
+  }
+
+  function onMemRuleModalClick(e) {
+    const backdrop = e.target.closest('[data-kp-mr-backdrop]');
+    if (backdrop && e.target === backdrop) {
+      closeMemRuleModal();
+      return;
+    }
+    const btn = e.target.closest('[data-kp-mr-action]');
+    if (!btn) return;
+    if (btn.getAttribute('data-kp-mr-action') === 'close') {
+      closeMemRuleModal();
+    }
+  }
+
+  function onMemRuleModalInput(e) {
+    if (e.target.matches('[data-kp-mr-field="title"]') && state.ruleDraft) {
+      state.ruleDraft.title = e.target.value;
+    }
+  }
+
+  function onMemRuleModalSubmit(e) {
+    if (!e.target.matches('[data-kp-mr-form]')) return;
+    e.preventDefault();
+    saveMemRuleModal();
+  }
+
+  function onMemRuleKeyDown(e) {
+    if (e.key === 'Escape' && state.editingRuleId && !state.savingRule) {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      closeMemRuleModal();
+    }
+  }
+
+  function renderMemoryRulesSection() {
+    const rules = state.memoryRules;
+    const enabledCount = rules.filter((r) => r.enabled).length;
+    return `
+      <div class="kp-mem-rules-section" data-kp-rm-rules="1">
+        <div class="kp-mem-rules-head">
+          <div class="kp-mem-rules-head-left">
+            <span class="kp-mem-rules-title">
+              ${svgIcon('sparkles', 13)}
+              <span>记忆自动提炼规则</span>
+              <span class="kp-pill is-sm ${enabledCount > 0 ? 'is-indigo' : 'is-neutral'}">${esc(enabledCount)} / ${esc(rules.length)} 生效</span>
+            </span>
+            <p class="kp-mem-rules-sub">控制对话结束后自动提炼与归档长期记忆的判断标准（无需手动执行）。</p>
+          </div>
+        </div>
+        ${
+          rules.length
+            ? `
+          <div class="kp-mem-rules-list">
+            ${rules
+              .map((c) => {
+                const busy = state.busyRuleIds.has(c.id);
+                return `
+                  <article class="kp-mem-rule-card${c.enabled ? '' : ' is-paused'}" data-kp-mem-rule-id="${esc(c.id)}">
+                    <div class="kp-mem-rule-head">
+                      <div class="kp-mem-rule-title-wrap">
+                        <span class="kp-dot ${c.enabled ? 'is-live' : ''}"></span>
+                        <h5 class="kp-mem-rule-title">${esc(c.title)}</h5>
+                      </div>
+                      <label class="kp-switch" title="${c.enabled ? '生效中，点击暂停' : '已暂停，点击启用'}">
+                        <input type="checkbox" data-kp-rm-rule-toggle="${esc(c.id)}" ${c.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''} />
+                        <span class="kp-switch-track"></span>
+                      </label>
+                    </div>
+                    <div class="kp-mem-rule-body kp-md-body">
+                      ${c.criteria ? renderCriteriaMarkdownHtml(c.criteria) : '<p class="kp-md-p kp-md-empty">（未填写提炼规则描述）</p>'}
+                    </div>
+                    <div class="kp-mem-rule-foot">
+                      <span class="kp-item-stat">${c.enabled ? '自动生效中' : '已暂停'}${c.lastHitAt ? ` · 最近提炼 ${esc(fmtRelative(c.lastHitAt))}` : ''}</span>
+                      <button type="button" class="kp-btn is-xs" data-kp-rm-action="edit-mem-rule" data-id="${esc(c.id)}" ${busy ? 'disabled' : ''}>
+                        ${svgIcon('edit', 11)} 编辑规则
+                      </button>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+            : `<div class="kp-mem-rules-empty">暂无记忆自动提炼规则。</div>`
+        }
       </div>
     `;
   }
@@ -4870,10 +7143,13 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
             : ''
         }
         ${renderSummarySection()}
+        ${renderQuickIdeaSection()}
         ${renderMemoriesSection()}
+        ${renderMemoryRulesSection()}
       `;
     }
 
+    destroyRoleMemEditors();
     containerEl.innerHTML = `
       <section class="kp-root kp-role-mem-panel" aria-label="${esc(activeRoleName)} 长期记忆与习惯摘要">
         <header class="kp-role-mem-head">
@@ -4896,10 +7172,10 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
                   : `${svgIcon('globe', 12)} 编辑全局习惯`
               }
             </button>
-            <button type="button" class="kp-btn is-sm is-primary" data-kp-rm-action="consolidate" ${state.consolidating || state.loading ? 'disabled' : ''}>
+            <button type="button" class="kp-btn is-sm is-primary" data-kp-rm-action="consolidate" ${state.consolidating || state.loading || Boolean(state.quickIdeaBusy) ? 'disabled' : ''}>
               ${
                 state.consolidating
-                  ? `${svgIcon('refresh', 12, 'kp-spin')} 浓缩整理中…`
+                  ? `${svgIcon('refresh', 12, 'kp-spin')} 对比中…`
                   : `${svgIcon('sparkles', 12)} 立即浓缩整理`
               }
             </button>
@@ -4908,11 +7184,33 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
         ${bodyHtml}
       </section>
     `;
+
+    if (!state.loading && !state.error) {
+      const quickTa = containerEl.querySelector('[data-kp-rm-quick-input]');
+      if (quickTa) {
+        quickIdeaEditor = mountFeishuMdEditor(quickTa, {
+          placeholder: '输入一条新的习惯、偏好、规则或长期想法（例如：以后部署前先跑一遍核心单测）…',
+          showToolbar: false,
+          variant: 'compact',
+          minHeight: '96px',
+          maxHeight: '240px',
+          onChange: (md) => {
+            const val = String(md ?? '').slice(0, 300);
+            state.quickIdeaContent = val;
+            if (state.quickIdeaError) state.quickIdeaError = '';
+            const countEl = containerEl.querySelector('.kp-quick-idea-meta .kp-item-stat');
+            if (countEl) countEl.textContent = `${val.length} / 300`;
+          },
+        });
+      }
+    }
   }
 
   function onClick(e) {
     const btn = e.target.closest('[data-kp-rm-action]');
-    if (!btn || !containerEl.contains(btn)) return;
+    const inContainer = Boolean(btn && containerEl.contains(btn));
+    const inModal = Boolean(btn && roleFormModalLayerEl && roleFormModalLayerEl.contains(btn));
+    if (!btn || (!inContainer && !inModal)) return;
     const action = btn.getAttribute('data-kp-rm-action');
     const id = btn.getAttribute('data-id');
 
@@ -4923,43 +7221,42 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       case 'consolidate':
         handleConsolidate();
         return;
+      case 'quick-idea-save':
+        handleQuickIdeaSubmit({ autoConsolidate: false });
+        return;
+      case 'quick-idea-consolidate':
+        handleQuickIdeaSubmit({ autoConsolidate: true });
+        return;
       case 'toggle-scope':
         state.viewingScope = state.viewingScope === 'global' ? 'role' : 'global';
-        state.editingSummary = false;
-        state.summaryDraft = '';
-        state.addFormOpen = false;
-        state.addError = '';
-        state.editingMemId = null;
-        state.editMemDraft = null;
-        state.editMemError = '';
+        state.quickIdeaError = '';
         state.confirmDeleteMemId = null;
+        closeAllRoleFormModals({ force: true });
         render();
         return;
       case 'start-edit-summary': {
         const prof = getActiveProfile();
+        closeAllRoleFormModals({ force: true });
         state.editingSummary = true;
         state.summaryDraft = prof.summaryMd || '';
         state.summaryDraftLocked = prof.summaryMd ? prof.locked : true;
-        render();
+        renderRoleFormModalOverlay();
         return;
       }
       case 'cancel-edit-summary':
-        state.editingSummary = false;
-        state.summaryDraft = '';
-        render();
+        closeAllRoleFormModals();
         return;
       case 'save-summary':
         handleSaveSummary();
         return;
       case 'open-add-mem':
+        closeAllRoleFormModals({ force: true });
         state.addFormOpen = true;
         state.addError = '';
-        render();
+        renderRoleFormModalOverlay();
         return;
       case 'close-add-mem':
-        state.addFormOpen = false;
-        state.addError = '';
-        render();
+        closeAllRoleFormModals();
         return;
       case 'save-add-mem':
         handleSaveNewMemory();
@@ -4970,18 +7267,16 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       case 'edit-mem': {
         const m = getActiveMemories().find((x) => x.id === id);
         if (m) {
+          closeAllRoleFormModals({ force: true });
           state.editingMemId = id;
           state.editMemDraft = { category: m.category, content: m.content };
           state.editMemError = '';
-          render();
+          renderRoleFormModalOverlay();
         }
         return;
       }
       case 'cancel-edit-mem':
-        state.editingMemId = null;
-        state.editMemDraft = null;
-        state.editMemError = '';
-        render();
+        closeAllRoleFormModals();
         return;
       case 'save-edit-mem':
         if (id) handleSaveEditMemory(id);
@@ -4997,15 +7292,31 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
       case 'confirm-del-mem':
         if (id) handleDeleteMemory(id);
         return;
+      case 'edit-mem-rule': {
+        const r = state.memoryRules.find((x) => x.id === id);
+        if (r) openMemRuleModal(r);
+        return;
+      }
       default:
         break;
     }
   }
 
   function onChange(e) {
+    const ruleToggle = e.target.closest('[data-kp-rm-rule-toggle]');
+    if (ruleToggle && containerEl.contains(ruleToggle)) {
+      const ruleId = ruleToggle.getAttribute('data-kp-rm-rule-toggle');
+      toggleMemoryRuleEnabled(ruleId, Boolean(ruleToggle.checked));
+      return;
+    }
     const lockToggle = e.target.closest('[data-kp-rm-lock]');
     if (lockToggle && containerEl.contains(lockToggle)) {
       handleToggleLock(Boolean(lockToggle.checked));
+      return;
+    }
+    const quickCat = e.target.closest('[data-kp-rm-quick-cat]');
+    if (quickCat && containerEl.contains(quickCat)) {
+      state.quickIdeaCategory = quickCat.value || 'preference';
     }
   }
 
@@ -5019,21 +7330,939 @@ export function mountRoleMemoryPanel(containerEl, { roleId, roleName, toast } = 
         counter.textContent = `${val.length} / 4000`;
         counter.classList.toggle('is-near-limit', val.length >= 3600);
       }
+      return;
+    }
+    const quickInput = e.target.closest('[data-kp-rm-quick-input]');
+    if (quickInput && containerEl.contains(quickInput)) {
+      const val = String(quickInput.value || '').slice(0, 300);
+      state.quickIdeaContent = val;
+      if (state.quickIdeaError) state.quickIdeaError = '';
+      const countEl = containerEl.querySelector('.kp-quick-idea-meta .kp-item-stat');
+      if (countEl) countEl.textContent = `${val.length} / 300`;
     }
   }
 
   containerEl.addEventListener('click', onClick);
   containerEl.addEventListener('change', onChange);
   containerEl.addEventListener('input', onInput);
+  document.addEventListener('keydown', onMemRuleKeyDown);
+  document.addEventListener('keydown', onRoleFormKeyDown);
   loadData();
 
   return {
     refresh: () => loadData({ silent: true }),
     destroy() {
       destroyed = true;
+      destroyRoleMemEditors();
+      removeRoleFormModalLayer();
+      removeMemRuleModalLayer();
+      document.removeEventListener('keydown', onMemRuleKeyDown);
+      document.removeEventListener('keydown', onRoleFormKeyDown);
       containerEl.removeEventListener('click', onClick);
       containerEl.removeEventListener('change', onChange);
       containerEl.removeEventListener('input', onInput);
+      containerEl.innerHTML = '';
+    },
+  };
+}
+
+/* ============================================================================
+ * 6. Export 5: mountScheduledConcernsPanel (Schedules Page Periodic Patrols)
+ * ============================================================================ */
+
+const SCHEDULED_PANEL_FREQ_CHOICES = [
+  { value: 360, label: '每 6 小时' },
+  { value: 1440, label: '每天一次' },
+  { value: 10080, label: '每周一次' },
+  { value: 0, label: '转为由小黑自动决定（移回自主准则）', isMoveBack: true },
+];
+
+export function mountScheduledConcernsPanel(containerEl, { toast, onCountChange } = {}) {
+  if (!containerEl) return { refresh: async () => {}, destroy: () => {} };
+
+  const notify = (msg, type = 'info') => {
+    try {
+      (toast || defaultToast)(msg, type);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  let destroyed = false;
+  let modalLayerEl = null;
+  let schedCriteriaEditor = null;
+  const state = {
+    loading: true,
+    error: '',
+    concerns: [],
+    scanning: false,
+    formOpen: false,
+    editingId: null,
+    draft: null,
+    errors: {},
+    saving: false,
+    confirmDeleteId: null,
+    busyIds: new Set(),
+    runningConcernIds: new Set(),
+  };
+
+  function getFormRoot() {
+    return modalLayerEl && modalLayerEl.isConnected ? modalLayerEl : containerEl;
+  }
+
+  function ensureModalLayer() {
+    if (modalLayerEl && modalLayerEl.isConnected) return modalLayerEl;
+    modalLayerEl = document.createElement('div');
+    modalLayerEl.className = 'kp-root kp-modal-layer kp-sched-modal-layer';
+    modalLayerEl.addEventListener('click', onModalClick);
+    modalLayerEl.addEventListener('change', onChange);
+    modalLayerEl.addEventListener('input', onInput);
+    modalLayerEl.addEventListener('submit', onSubmit);
+    document.body.appendChild(modalLayerEl);
+    return modalLayerEl;
+  }
+
+  function destroySchedCriteriaEditor() {
+    if (schedCriteriaEditor) {
+      try {
+        schedCriteriaEditor.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      schedCriteriaEditor = null;
+    }
+  }
+
+  function removeModalLayer() {
+    destroySchedCriteriaEditor();
+    if (!modalLayerEl) return;
+    modalLayerEl.removeEventListener('click', onModalClick);
+    modalLayerEl.removeEventListener('change', onChange);
+    modalLayerEl.removeEventListener('input', onInput);
+    modalLayerEl.removeEventListener('submit', onSubmit);
+    modalLayerEl.remove();
+    modalLayerEl = null;
+  }
+
+  function closeForm() {
+    if (state.saving) return;
+    state.formOpen = false;
+    state.editingId = null;
+    state.draft = null;
+    state.errors = {};
+    renderModalOverlay();
+  }
+
+  function onKeyDown(e) {
+    if (e.key === 'Escape' && state.formOpen && !state.saving) {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      closeForm();
+    }
+  }
+
+  function onModalClick(e) {
+    const backdrop = e.target.closest('[data-kp-modal-backdrop]');
+    if (backdrop && e.target === backdrop && !state.saving) {
+      closeForm();
+      return;
+    }
+    const dialog = e.target.closest('[data-kp-modal-dialog]');
+    if (!dialog) return;
+    const btn = e.target.closest('[data-kp-action]');
+    if (!btn || !dialog.contains(btn)) return;
+    onClick(e);
+  }
+
+  function onSubmit(e) {
+    if (!e.target.matches('[data-kp-sched-form]')) return;
+    e.preventDefault();
+    saveForm();
+  }
+
+  function getScheduledConcerns() {
+    return state.concerns.filter(isScheduledConcern);
+  }
+
+  function emitCounts() {
+    if (typeof onCountChange !== 'function') return;
+    const scheduled = getScheduledConcerns();
+    const enabled = scheduled.filter((c) => c.enabled).length;
+    onCountChange({
+      total: scheduled.length,
+      enabled,
+      paused: Math.max(0, scheduled.length - enabled),
+    });
+  }
+
+  function notifyProactiveUpdated(actionName) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('homenet:proactive-updated', {
+          detail: { source: 'scheduled-concerns-panel', action: actionName },
+        })
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function loadConcerns({ silent = false } = {}) {
+    if (destroyed) return;
+    if (!silent) {
+      state.loading = true;
+      render();
+    }
+    state.error = '';
+    try {
+      const data = await apiGet('/api/assistant/concerns');
+      if (destroyed) return;
+      const raw = Array.isArray(data?.concerns) ? data.concerns : Array.isArray(data) ? data : [];
+      state.concerns = raw.map(normalizeConcern);
+      state.loading = false;
+      emitCounts();
+    } catch (err) {
+      if (destroyed) return;
+      state.loading = false;
+      state.error = err?.message || '读取小黑周期巡检任务失败，请重试';
+    }
+    if (silent && state.formOpen && state.draft) {
+      syncDraftFromDom();
+    }
+    render();
+  }
+
+  function openNewForm() {
+    state.formOpen = true;
+    state.editingId = null;
+    state.errors = {};
+    state.draft = {
+      title: '',
+      criteria: '',
+      sources: [...DEFAULT_CONCERN_SOURCES],
+      notifyLevel: 'proactive_chat',
+      priority: 'normal',
+      cooldownMinutes: 360,
+      checkIntervalMinutes: 10080,
+      maxAutoRunsPerDay: 10,
+      fullAutonomy: false,
+    };
+    renderModalOverlay();
+    const titleInput = getFormRoot().querySelector('[data-kp-scf="title"]');
+    if (titleInput) {
+      try {
+        titleInput.focus();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function openEditForm(concern) {
+    state.formOpen = true;
+    state.editingId = concern.id;
+    state.errors = {};
+    state.draft = {
+      title: concern.title,
+      criteria: concern.criteria,
+      sources:
+        Array.isArray(concern.sources) && concern.sources.length
+          ? [...concern.sources]
+          : [...DEFAULT_CONCERN_SOURCES],
+      notifyLevel: concern.notifyLevel || 'proactive_chat',
+      priority: concern.priority || 'normal',
+      cooldownMinutes: Number(concern.cooldownMinutes) || 360,
+      checkIntervalMinutes: snapToUnifiedFrequency(concern.checkIntervalMinutes ?? 10080),
+      maxAutoRunsPerDay: clampMaxAutoRunsPerDay(concern.maxAutoRunsPerDay ?? 10),
+      fullAutonomy: Boolean(concern.fullAutonomy),
+    };
+    renderModalOverlay();
+  }
+
+  function syncDraftFromDom() {
+    const form = getFormRoot().querySelector('[data-kp-sched-form]');
+    if (!form || !state.draft) return;
+    const titleEl = form.querySelector('[data-kp-scf="title"]');
+    const criteriaEl = form.querySelector('[data-kp-scf="criteria"]');
+    const coolEl = form.querySelector('[data-kp-scf="cooldownMinutes"]');
+    const maxAutoEl = form.querySelector('[data-kp-scf="maxAutoRunsPerDay"]');
+    const fullAutoEl = form.querySelector('[data-kp-scf="fullAutonomy"]');
+    if (titleEl) state.draft.title = titleEl.value;
+    if (criteriaEl) state.draft.criteria = criteriaEl.value;
+    if (coolEl) state.draft.cooldownMinutes = Number(coolEl.value);
+    if (maxAutoEl) state.draft.maxAutoRunsPerDay = Number(maxAutoEl.value);
+    if (fullAutoEl) state.draft.fullAutonomy = Boolean(fullAutoEl.checked);
+  }
+
+  function updateCharCount() {
+    const el = getFormRoot().querySelector('[data-kp-scf-char-count]');
+    if (!el) return;
+    const len = String(state.draft?.criteria || '').length;
+    el.textContent = `${len} / 2500 字`;
+    el.classList.toggle('is-over', len > 2500);
+  }
+
+  async function saveForm() {
+    if (state.saving || !state.draft || destroyed) return;
+    syncDraftFromDom();
+    const d = state.draft;
+    const errors = {};
+    const title = String(d.title || '').trim();
+    const criteria = String(d.criteria || '').trim();
+    const rawSources = Array.isArray(d.sources) ? d.sources.filter(Boolean) : [];
+    const sources = rawSources.length ? rawSources : [...DEFAULT_CONCERN_SOURCES];
+    const cooldown = Number(d.cooldownMinutes);
+    const checkIntervalMinutes = snapToUnifiedFrequency(d.checkIntervalMinutes);
+    const notifyLevel = NOTIFY_MAP[d.notifyLevel] ? d.notifyLevel : 'proactive_chat';
+    const rawMaxAuto = Number(d.maxAutoRunsPerDay ?? 10);
+
+    if (title.length < 2 || title.length > 60) errors.title = '请输入 2–60 字的巡检任务名称';
+    if (criteria.length < 5 || criteria.length > 2500) {
+      errors.criteria = '请用自然语言描述周期巡检目标与判断标准（支持 Markdown · 5–2500 字）';
+    }
+    if (!Number.isFinite(cooldown) || cooldown < 30 || cooldown > 10080) {
+      errors.cooldownMinutes = '防重冷却须在 30 至 10080 分钟之间';
+    }
+    if (
+      notifyLevel === 'auto_execute' &&
+      (!Number.isFinite(rawMaxAuto) || !Number.isInteger(rawMaxAuto) || rawMaxAuto < 1 || rawMaxAuto > 50)
+    ) {
+      errors.maxAutoRunsPerDay = '每日免审上限须为 1 至 50 的整数';
+    }
+
+    if (Object.keys(errors).length) {
+      state.errors = errors;
+      render();
+      return;
+    }
+
+    state.saving = true;
+    state.errors = {};
+    render();
+    try {
+      const payload = {
+        title,
+        criteria,
+        sources,
+        notifyLevel,
+        priority: d.priority || 'normal',
+        cooldownMinutes: Math.round(cooldown),
+        checkIntervalMinutes: 0,
+        ruleType: d.ruleType || 'event',
+        maxAutoRunsPerDay: clampMaxAutoRunsPerDay(rawMaxAuto),
+        fullAutonomy: notifyLevel === 'auto_execute' ? Boolean(d.fullAutonomy) : false,
+      };
+      if (state.editingId) {
+        const res = await apiPatch(`/api/assistant/concerns/${encodeURIComponent(state.editingId)}`, payload);
+        if (destroyed) return;
+        const updated = normalizeConcern(res?.concern || { ...payload, id: state.editingId });
+        state.concerns = state.concerns.map((c) => (c.id === state.editingId ? updated : c));
+        if (isScheduledConcern(updated)) {
+          notify(`已更新周期巡检「${updated.title}」`, 'ok');
+        } else {
+          notify(`已将「${updated.title}」转为由小黑自动决定，并移回「记忆 → 自主准则」`, 'ok');
+        }
+      } else {
+        const res = await apiPost('/api/assistant/concerns', payload);
+        if (destroyed) return;
+        const created = normalizeConcern(res?.concern || res);
+        state.concerns = [created, ...state.concerns];
+        if (isScheduledConcern(created)) {
+          notify(`已新建周期巡检「${created.title}」`, 'ok');
+        } else {
+          notify(`已创建「${created.title}」并归入「记忆 → 自主准则」`, 'ok');
+        }
+      }
+      state.formOpen = false;
+      state.editingId = null;
+      state.draft = null;
+      emitCounts();
+      notifyProactiveUpdated('save-scheduled-concern');
+    } catch (err) {
+      if (destroyed) return;
+      if (err?.status === 409) {
+        state.errors = { title: err.message || '已存在同名任务，请直接编辑原条目' };
+      } else {
+        notify(`保存周期巡检失败：${err?.message || '请稍后重试'}`, 'danger');
+      }
+    } finally {
+      state.saving = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function toggleEnabled(id, enabled) {
+    if (!id || state.busyIds.has(id) || destroyed) return;
+    const prev = state.concerns.find((c) => c.id === id);
+    if (!prev) return;
+    state.busyIds.add(id);
+    state.concerns = state.concerns.map((c) => (c.id === id ? { ...c, enabled } : c));
+    emitCounts();
+    render();
+    try {
+      const res = await apiPatch(`/api/assistant/concerns/${encodeURIComponent(id)}`, { enabled });
+      if (destroyed) return;
+      if (res?.concern) {
+        const norm = normalizeConcern(res.concern);
+        state.concerns = state.concerns.map((c) => (c.id === id ? norm : c));
+      }
+      notifyProactiveUpdated('toggle-scheduled-concern');
+      notify(enabled ? `已启用周期巡检「${prev.title}」` : `已暂停周期巡检「${prev.title}」`, 'info');
+    } catch (err) {
+      if (destroyed) return;
+      state.concerns = state.concerns.map((c) => (c.id === id ? prev : c));
+      emitCounts();
+      notify(`切换状态失败：${err?.message || '请重试'}`, 'danger');
+    } finally {
+      state.busyIds.delete(id);
+      if (!destroyed) render();
+    }
+  }
+
+  async function deleteScheduledConcern(id) {
+    if (!id || state.busyIds.has(id) || destroyed) return;
+    state.busyIds.add(id);
+    render();
+    try {
+      await apiDelete(`/api/assistant/concerns/${encodeURIComponent(id)}`);
+      if (destroyed) return;
+      state.concerns = state.concerns.filter((c) => c.id !== id);
+      state.confirmDeleteId = null;
+      if (state.editingId === id) {
+        state.formOpen = false;
+        state.editingId = null;
+        state.draft = null;
+      }
+      emitCounts();
+      notifyProactiveUpdated('delete-scheduled-concern');
+      notify('已删除周期巡检任务', 'info');
+    } catch (err) {
+      if (destroyed) return;
+      notify(`删除失败：${err?.message || '请重试'}`, 'danger');
+    } finally {
+      state.busyIds.delete(id);
+      if (!destroyed) render();
+    }
+  }
+
+  async function runScanNow() {
+    if (state.scanning || destroyed) return;
+    state.scanning = true;
+    render();
+    try {
+      const res = await apiPost('/api/assistant/proactive/scan', {});
+      if (destroyed) return;
+      const scanned = res?.scanned ?? res?.count ?? 0;
+      const digestCount = res?.digestCount ?? res?.queued ?? 0;
+      const notifiedCount = res?.notifiedCount ?? res?.proposalCount ?? 0;
+      notify(
+        res?.message || `周期巡检完成：扫描 ${scanned} 项，纳入简报 ${digestCount} 项，主动提醒 ${notifiedCount} 项`,
+        'ok'
+      );
+      notifyProactiveUpdated('manual-scan');
+      await loadConcerns({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      notify(`立即巡检失败：${err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.scanning = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function runSingleConcernNow(concernId) {
+    if (!concernId || state.runningConcernIds.has(concernId) || destroyed) return;
+    if (state.formOpen && state.draft) {
+      syncDraftFromDom();
+    }
+    const target = state.concerns.find((c) => c.id === concernId);
+    state.runningConcernIds.add(concernId);
+    render();
+    try {
+      const res = await apiPost(`/api/assistant/proactive/concerns/${encodeURIComponent(concernId)}/run`, {});
+      if (destroyed) return;
+      const title = res?.title || target?.title || '该巡检任务';
+      const scanned = res?.scanned ?? res?.count ?? 0;
+      const digestCount = res?.digestCount ?? 0;
+      const notifiedCount = res?.notifiedCount ?? 0;
+      const proposalCount = res?.proposalCount ?? 0;
+      const autoExecutedCount = res?.autoExecutedCount ?? 0;
+      const extras = [];
+      if (digestCount > 0) extras.push(`纳入简报 ${digestCount} 项`);
+      if (notifiedCount > 0) extras.push(`主动提醒 ${notifiedCount} 项`);
+      if (proposalCount > 0) extras.push(`生成提案 ${proposalCount} 项`);
+      if (autoExecutedCount > 0) extras.push(`自主执行 ${autoExecutedCount} 项`);
+      notify(
+        res?.message || `「${title}」执行完成：扫描 ${scanned} 项${extras.length ? `，${extras.join('，')}` : '，暂无新异常'}`,
+        'ok'
+      );
+      notifyProactiveUpdated('run-single-scheduled-concern');
+      await loadConcerns({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      notify(`立即执行失败：${err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.runningConcernIds.delete(concernId);
+      if (!destroyed) {
+        if (state.formOpen && state.draft) {
+          syncDraftFromDom();
+        }
+        render();
+      }
+    }
+  }
+
+  function renderFreqChipsHtml(currentVal) {
+    const cur = snapToUnifiedFrequency(currentVal);
+    const options = [...SCHEDULED_PANEL_FREQ_CHOICES];
+    if (cur > 0 && !options.some((opt) => opt.value === cur)) {
+      options.unshift({ value: cur, label: formatTriggerFrequency(cur) });
+    }
+    return `
+      <div class="kp-chip-group kp-freq-chip-group" role="radiogroup" aria-label="巡检频率">
+        ${options
+          .map(
+            (opt) => `
+          <button
+            type="button"
+            class="kp-chip-toggle${cur === opt.value ? ' is-selected' : ''}${opt.isMoveBack ? ' is-moveback' : ''}"
+            role="radio"
+            aria-checked="${cur === opt.value ? 'true' : 'false'}"
+            data-kp-action="set-scf-freq"
+            data-freq="${opt.value}"
+          >${esc(opt.label)}</button>
+        `
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderFormHtml() {
+    if (!state.formOpen || !state.draft) return '';
+    const d = state.draft;
+    const isEdit = Boolean(state.editingId);
+    const runningEditing = isEdit && state.runningConcernIds.has(state.editingId);
+    const criteriaLen = String(d.criteria || '').length;
+    return `
+      <div class="kp-modal-backdrop" data-kp-modal-backdrop="1" data-kp-action="close-scf-form" role="presentation">
+        <section class="kp-modal-dialog kp-sched-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑周期巡检' : '新建周期巡检'}" data-kp-modal-dialog="1">
+          <header class="kp-modal-head">
+            <div class="kp-modal-head-left">
+              <div class="kp-modal-title-row">
+                <h3 class="kp-modal-title">${isEdit ? '编辑周期巡检' : '新建周期巡检'}</h3>
+                ${isEdit ? `<span class="kp-pill is-sm is-neutral">编辑模式</span>` : `<span class="kp-pill is-sm is-teal">新建任务</span>`}
+              </div>
+              <p class="kp-modal-sub">配置周期巡检范围、判断标准、执行频率与处理权限，保存后立即生效。</p>
+            </div>
+            <button type="button" class="kp-icon-btn kp-modal-close" data-kp-action="close-scf-form" aria-label="关闭弹窗" ${state.saving ? 'disabled' : ''}>
+              ${svgIcon('x', 16)}
+            </button>
+          </header>
+
+          <form class="kp-modal-form" data-kp-sched-form="1" novalidate>
+            <div class="kp-modal-body">
+              <div class="kp-field">
+                <label class="kp-label"><span>任务名称</span><span class="kp-label-hint">2–60 字</span></label>
+                <input class="kp-input${state.errors.title ? ' is-invalid' : ''}" type="text" data-kp-scf="title" value="${esc(d.title)}" placeholder="如：家里重要服务版本周检与兼容性评估、开源标杆周报" maxlength="60" />
+                ${state.errors.title ? `<span class="kp-err-text">${esc(state.errors.title)}</span>` : ''}
+              </div>
+              <div class="kp-field">
+                <label class="kp-label">
+                  <span>巡检内容与判断标准（Markdown）</span>
+                  <span class="kp-md-char-count${criteriaLen > 2500 ? ' is-over' : ''}" data-kp-scf-char-count="1">${criteriaLen} / 2500 字</span>
+                </label>
+                <textarea class="kp-textarea${state.errors.criteria ? ' is-invalid' : ''}" rows="6" data-kp-scf="criteria" placeholder="描述每次巡检要检查的范围、对比基线、输出摘要格式与异常提醒条件…" maxlength="2500">${esc(d.criteria)}</textarea>
+                ${state.errors.criteria ? `<span class="kp-err-text">${esc(state.errors.criteria)}</span>` : ''}
+              </div>
+              <div class="kp-field">
+                <label class="kp-label"><span>巡检周期</span><span class="kp-label-hint">默认每周一次；也可改为事件驱动移回自主准则</span></label>
+                ${renderFreqChipsHtml(d.checkIntervalMinutes)}
+              </div>
+              <div class="kp-field">
+                <label class="kp-label"><span>处理权限</span><span class="kp-label-hint">巡检命中后的执行策略</span></label>
+                ${renderNotifyLevelChipsHtml(d.notifyLevel, { actionName: 'set-scf-notify', variant: 'pills' })}
+              </div>
+              <div class="kp-autonomy-extra" data-kp-scf-autonomy="1"${d.notifyLevel === 'auto_execute' ? '' : ' style="display:none;"'}>
+                <div class="kp-autonomy-guardrail">
+                  ${svgIcon('shield', 13, 'kp-autonomy-guardrail-ico')}
+                  <span>${esc(AUTONOMY_GUARDRAIL_COPY)}</span>
+                </div>
+                <label class="kp-full-autonomy-toggle${d.fullAutonomy ? ' is-checked' : ''}" data-kp-scf-full-auto-card="1">
+                  <span class="kp-full-autonomy-head">
+                    <input
+                      type="checkbox"
+                      class="kp-full-autonomy-check"
+                      data-kp-scf="fullAutonomy"
+                      ${d.fullAutonomy ? 'checked' : ''}
+                    />
+                    <span class="kp-full-autonomy-title">${esc(FULL_AUTONOMY_LABEL)}</span>
+                  </span>
+                  <span class="kp-full-autonomy-hint" data-kp-scf-full-auto-hint="1">${esc(d.fullAutonomy ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF)}</span>
+                </label>
+                <div class="kp-field">
+                  <label class="kp-label"><span>每日免审上限</span><span class="kp-label-hint">1–50 次/天 · 熔断保护</span></label>
+                  <input class="kp-input${state.errors.maxAutoRunsPerDay ? ' is-invalid' : ''}" type="number" min="1" max="50" step="1" data-kp-scf="maxAutoRunsPerDay" value="${esc(d.maxAutoRunsPerDay ?? 10)}" />
+                  ${state.errors.maxAutoRunsPerDay ? `<span class="kp-err-text">${esc(state.errors.maxAutoRunsPerDay)}</span>` : ''}
+                </div>
+              </div>
+              <div class="kp-form-row-2">
+                <div class="kp-field">
+                  <label class="kp-label">优先级</label>
+                  <div class="kp-chip-group" role="radiogroup" aria-label="优先级">
+                    ${PRIORITIES.map(
+                      (p) => `
+                      <button
+                        type="button"
+                        class="kp-chip-toggle${(d.priority || 'normal') === p.key ? ' is-selected' : ''}"
+                        role="radio"
+                        aria-checked="${(d.priority || 'normal') === p.key ? 'true' : 'false'}"
+                        data-kp-action="set-scf-priority"
+                        data-priority="${esc(p.key)}"
+                      >${esc(p.label)}</button>
+                    `
+                    ).join('')}
+                  </div>
+                </div>
+                <div class="kp-field">
+                  <label class="kp-label"><span>防重冷却（分钟）</span><span class="kp-label-hint">30–10080</span></label>
+                  <input class="kp-input${state.errors.cooldownMinutes ? ' is-invalid' : ''}" type="number" min="30" max="10080" step="30" data-kp-scf="cooldownMinutes" value="${esc(d.cooldownMinutes)}" />
+                  ${state.errors.cooldownMinutes ? `<span class="kp-err-text">${esc(state.errors.cooldownMinutes)}</span>` : ''}
+                </div>
+              </div>
+            </div>
+
+            <footer class="kp-modal-foot">
+              <div class="kp-modal-foot-left">
+                ${
+                  isEdit
+                    ? `
+                  <button
+                    type="button"
+                    class="kp-btn is-sm is-soft kp-run-now-btn"
+                    data-kp-action="run-single-scf"
+                    data-id="${esc(state.editingId)}"
+                    title="立即执行此周期巡检"
+                    ${runningEditing || state.saving ? 'disabled' : ''}
+                  >
+                    ${runningEditing ? `${svgIcon('refresh', 12, 'kp-spin')} 执行中…` : `${svgIcon('radar', 12)} 立即执行`}
+                  </button>
+                `
+                    : ''
+                }
+              </div>
+              <div class="kp-modal-foot-right">
+                <button type="button" class="kp-btn is-sm is-ghost" data-kp-action="close-scf-form" ${state.saving ? 'disabled' : ''}>取消</button>
+                <button type="submit" class="kp-btn is-sm is-primary" ${state.saving ? 'disabled' : ''}>
+                  ${state.saving ? `${svgIcon('refresh', 12, 'kp-spin')} 保存中…` : `${svgIcon('check', 12)} 保存`}
+                </button>
+              </div>
+            </footer>
+          </form>
+        </section>
+      </div>
+    `;
+  }
+
+  function renderModalOverlay() {
+    if (destroyed) return;
+    if (!state.loading && !state.error && state.formOpen && state.draft) {
+      destroySchedCriteriaEditor();
+      const layer = ensureModalLayer();
+      layer.innerHTML = renderFormHtml();
+      const ta = layer.querySelector('[data-kp-scf="criteria"]');
+      if (ta) {
+        schedCriteriaEditor = mountFeishuMdEditor(ta, {
+          placeholder: '描述每次巡检要检查的范围、对比基线、输出摘要格式与异常提醒条件…',
+          showToolbar: false,
+          minHeight: '260px',
+          maxHeight: '48vh',
+          onChange: (md) => {
+            if (state.draft) state.draft.criteria = String(md ?? '');
+            const counter = layer.querySelector('[data-kp-scf-char-count]');
+            if (counter) {
+              const len = String(md ?? '').length;
+              counter.textContent = `${len} / 2500 字`;
+              counter.classList.toggle('is-over', len > 2500);
+            }
+          },
+        });
+      }
+    } else {
+      removeModalLayer();
+    }
+  }
+
+  function render() {
+    if (destroyed) return;
+    const scheduled = getScheduledConcerns();
+    const enabledCount = scheduled.filter((c) => c.enabled).length;
+
+    let bodyHtml = '';
+    if (state.loading) {
+      bodyHtml = `
+        <div class="kp-skel-wrap">
+          <div class="kp-skel is-lg"></div>
+          <div class="kp-skel is-md"></div>
+        </div>
+      `;
+    } else if (state.error) {
+      bodyHtml = `
+        <div class="kp-error-bar">
+          <span>${esc(state.error)}</span>
+          <button type="button" class="kp-btn is-xs" data-kp-action="retry-sched">重试</button>
+        </div>
+      `;
+    } else if (!scheduled.length) {
+      bodyHtml = `
+        <div class="kp-empty kp-sched-empty">
+          <p class="kp-empty-desc">暂无周期巡检任务（如每天 / 每周主动巡检）。点击「+ 新建周期巡检」添加，或将已有自主准则调整为周期执行。</p>
+          <button type="button" class="kp-btn is-sm is-primary" data-kp-action="open-new-scf" style="margin-top:8px;">
+            ${svgIcon('plus', 12)} 新建周期巡检
+          </button>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="kp-sched-grid">
+          ${scheduled
+            .map((c) => {
+              const runningThis = state.runningConcernIds.has(c.id);
+              const busy = state.busyIds.has(c.id) || runningThis;
+              const confirming = state.confirmDeleteId === c.id;
+              const notifyMeta = NOTIFY_MAP[c.notifyLevel] || NOTIFY_LEVELS[0];
+              const isAutoExecute = c.notifyLevel === 'auto_execute';
+              const isFullAuto = isAutoExecute && Boolean(c.fullAutonomy);
+              const prioMeta = PRIORITY_MAP[c.priority] || PRIORITY_MAP.normal;
+              const prioDot = c.priority === 'high' ? 'is-danger' : c.priority === 'low' ? '' : 'is-live';
+              const timeText = c.lastHitAt
+                ? ` · 上次触发 ${fmtRelative(c.lastHitAt)}`
+                : c.lastCheckedAt
+                  ? ` · 上次巡检 ${fmtRelative(c.lastCheckedAt)}`
+                  : ' · 尚未触发';
+
+              return `
+                <article class="kp-item-card kp-sched-card${c.enabled ? '' : ' is-paused'}${isAutoExecute ? ' is-auto-execute' : ''}${isFullAuto ? ' is-full-auto' : ''}">
+                  <div class="kp-item-head">
+                    <div class="kp-item-title-wrap">
+                      <span class="kp-dot ${c.enabled ? prioDot : ''}"></span>
+                      <h4 class="kp-item-title" title="${esc(c.title)}">${esc(c.title)}</h4>
+                    </div>
+                    <label class="kp-switch" title="${c.enabled ? '启用中，点击暂停' : '已暂停，点击启用'}">
+                      <input type="checkbox" data-kp-sched-toggle="${esc(c.id)}" ${c.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''} />
+                      <span class="kp-switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="kp-item-meta">
+                    <span class="kp-pill is-sm is-teal" title="巡检频率">${svgIcon('clock', 10)} ${esc(formatTriggerFrequency(c.checkIntervalMinutes))}</span>
+                    ${
+                      isFullAuto
+                        ? `<span class="kp-pill is-sm kp-skill-meta-pill is-auto-exec is-full-auto" title="最高权限自主处理今日执行额度">✦ 最高权限自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                        : isAutoExecute
+                          ? `<span class="kp-pill is-sm kp-skill-meta-pill is-auto-exec is-auto" title="自主免审今日执行额度">✦ 免审自主 · 今日 ${esc(c.autoRunsToday)}/${esc(c.maxAutoRunsPerDay)}</span>`
+                          : `<span class="kp-pill is-sm is-${esc(notifyMeta.tone)}">${esc(notifyMeta.pillLabel || notifyMeta.label)}</span>`
+                    }
+                    <span class="kp-pill is-sm is-${esc(prioMeta.tone)}">${esc(prioMeta.label)}</span>
+                    ${!c.enabled ? `<span class="kp-pill is-sm">已暂停</span>` : ''}
+                  </div>
+                  <div class="kp-item-body kp-md-body kp-sched-card-body">
+                    ${c.criteria ? renderCriteriaMarkdownHtml(c.criteria) : '<p class="kp-md-p kp-md-empty">（未填写巡检说明）</p>'}
+                  </div>
+                  <div class="kp-item-foot">
+                    <span class="kp-item-stat">命中 ${esc(c.hitCount)} 次${esc(timeText)}</span>
+                    <div class="kp-item-ops">
+                      <button type="button" class="kp-btn is-xs is-primary kp-run-now-btn" data-kp-action="run-single-scf" data-id="${esc(c.id)}" title="立即执行此周期巡检" ${busy ? 'disabled' : ''}>${runningThis ? `${svgIcon('refresh', 11, 'kp-spin')} 执行中` : `${svgIcon('radar', 11)} 立即执行`}</button>
+                      <button type="button" class="kp-icon-btn" data-kp-action="edit-scf" data-id="${esc(c.id)}" title="编辑周期巡检" aria-label="编辑" ${busy ? 'disabled' : ''}>${svgIcon('edit', 13)}</button>
+                      <button type="button" class="kp-icon-btn is-danger" data-kp-action="ask-del-scf" data-id="${esc(c.id)}" title="删除周期巡检" aria-label="删除" ${busy ? 'disabled' : ''}>${svgIcon('trash', 13)}</button>
+                    </div>
+                  </div>
+                  ${
+                    confirming
+                      ? `
+                    <div class="kp-confirm-bar">
+                      <span>确认删除「${esc(c.title)}」？</span>
+                      <div class="kp-confirm-actions">
+                        <button type="button" class="kp-btn is-xs" data-kp-action="cancel-del-scf" ${busy ? 'disabled' : ''}>取消</button>
+                        <button type="button" class="kp-btn is-xs is-danger" data-kp-action="confirm-del-scf" data-id="${esc(c.id)}" ${busy ? 'disabled' : ''}>确认删除</button>
+                      </div>
+                    </div>
+                  `
+                      : ''
+                  }
+                </article>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+
+    containerEl.innerHTML = `
+      <div class="kp-root kp-sched-panel" aria-label="小黑周期巡检任务">
+        <div class="kp-sched-head">
+          <div class="kp-sched-head-left">
+            <div class="kp-sched-title-row">
+              <span class="kp-sched-icon">${svgIcon('radar', 14)}</span>
+              <h3 class="kp-sched-title">小黑周期巡检</h3>
+              <span class="kp-pill is-sm ${enabledCount > 0 ? 'is-teal' : 'is-neutral'}">启用 ${esc(enabledCount)} / 共 ${esc(scheduled.length)}</span>
+            </div>
+            <p class="kp-sched-sub">周期性主动巡检任务（每天 / 每周），与 Cron 定时计划统一管理</p>
+          </div>
+          <div class="kp-sched-head-actions">
+            <button type="button" class="kp-btn is-sm" data-kp-action="run-sched-scan" ${state.scanning ? 'disabled' : ''}>
+              ${state.scanning ? `${svgIcon('refresh', 12, 'kp-spin')} 巡检中…` : `${svgIcon('radar', 12)} 立即巡检一次`}
+            </button>
+            <button type="button" class="kp-btn is-sm is-primary" data-kp-action="open-new-scf">
+              ${svgIcon('plus', 12)} 新建周期巡检
+            </button>
+          </div>
+        </div>
+        ${bodyHtml}
+      </div>
+    `;
+    renderModalOverlay();
+  }
+
+  function onClick(e) {
+    const btn = e.target.closest('[data-kp-action]');
+    const inContainer = btn && containerEl.contains(btn);
+    const inModal = btn && modalLayerEl && modalLayerEl.contains(btn);
+    if (!btn || (!inContainer && !inModal)) return;
+    const action = btn.getAttribute('data-kp-action');
+    const id = btn.getAttribute('data-id');
+
+    switch (action) {
+      case 'retry-sched':
+        loadConcerns();
+        return;
+      case 'run-sched-scan':
+        runScanNow();
+        return;
+      case 'run-single-scf':
+        if (id) runSingleConcernNow(id);
+        return;
+      case 'open-new-scf':
+        openNewForm();
+        return;
+      case 'close-scf-form':
+        closeForm();
+        return;
+      case 'set-scf-freq': {
+        if (!state.draft) return;
+        syncDraftFromDom();
+        const nextFreq = snapToUnifiedFrequency(btn.getAttribute('data-freq'));
+        state.draft.checkIntervalMinutes = nextFreq;
+        getFormRoot().querySelectorAll('[data-kp-action="set-scf-freq"]').forEach((el) => {
+          const active = Math.round(Number(el.getAttribute('data-freq')) || 0) === nextFreq;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        return;
+      }
+      case 'set-scf-notify': {
+        if (!state.draft) return;
+        syncDraftFromDom();
+        const nextNotify = btn.getAttribute('data-notify');
+        if (!nextNotify || !NOTIFY_MAP[nextNotify]) return;
+        state.draft.notifyLevel = nextNotify;
+        const root = getFormRoot();
+        root.querySelectorAll('[data-kp-action="set-scf-notify"]').forEach((el) => {
+          const active = el.getAttribute('data-notify') === nextNotify;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        const box = root.querySelector('[data-kp-scf-autonomy]');
+        if (box) box.style.display = nextNotify === 'auto_execute' ? '' : 'none';
+        return;
+      }
+      case 'set-scf-priority': {
+        if (!state.draft) return;
+        syncDraftFromDom();
+        const nextPrio = btn.getAttribute('data-priority');
+        if (!nextPrio || !PRIORITY_MAP[nextPrio]) return;
+        state.draft.priority = nextPrio;
+        getFormRoot().querySelectorAll('[data-kp-action="set-scf-priority"]').forEach((el) => {
+          const active = el.getAttribute('data-priority') === nextPrio;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+        return;
+      }
+      case 'save-scf':
+        saveForm();
+        return;
+      case 'edit-scf': {
+        const c = state.concerns.find((x) => x.id === id);
+        if (c) openEditForm(c);
+        return;
+      }
+      case 'ask-del-scf':
+        state.confirmDeleteId = state.confirmDeleteId === id ? null : id;
+        render();
+        return;
+      case 'cancel-del-scf':
+        state.confirmDeleteId = null;
+        render();
+        return;
+      case 'confirm-del-scf':
+        if (id) deleteScheduledConcern(id);
+        return;
+      default:
+        break;
+    }
+  }
+
+  function onChange(e) {
+    const toggle = e.target.closest('[data-kp-sched-toggle]');
+    if (toggle && containerEl.contains(toggle)) {
+      const id = toggle.getAttribute('data-kp-sched-toggle');
+      toggleEnabled(id, Boolean(toggle.checked));
+      return;
+    }
+    if (e.target.matches('[data-kp-scf="fullAutonomy"]')) {
+      syncDraftFromDom();
+      const checked = Boolean(e.target.checked);
+      if (state.draft) state.draft.fullAutonomy = checked;
+      const root = getFormRoot();
+      const card = root.querySelector('[data-kp-scf-full-auto-card]');
+      if (card) card.classList.toggle('is-checked', checked);
+      const hint = root.querySelector('[data-kp-scf-full-auto-hint]');
+      if (hint) hint.textContent = checked ? FULL_AUTONOMY_HINT_ON : FULL_AUTONOMY_HINT_OFF;
+    }
+  }
+
+  function onInput(e) {
+    if (e.target.matches('[data-kp-scf="criteria"]')) {
+      if (state.draft) {
+        state.draft.criteria = String(e.target.value ?? '');
+      }
+      updateCharCount();
+    }
+  }
+
+  function onExternalProactiveUpdated(e) {
+    if (destroyed) return;
+    if (e?.detail?.source === 'scheduled-concerns-panel') return;
+    loadConcerns({ silent: true });
+  }
+
+  containerEl.addEventListener('click', onClick);
+  containerEl.addEventListener('change', onChange);
+  containerEl.addEventListener('input', onInput);
+  document.addEventListener('keydown', onKeyDown);
+  window.addEventListener('homenet:proactive-updated', onExternalProactiveUpdated);
+  loadConcerns();
+
+  return {
+    refresh: () => loadConcerns({ silent: true }),
+    destroy() {
+      destroyed = true;
+      removeModalLayer();
+      document.removeEventListener('keydown', onKeyDown);
+      containerEl.removeEventListener('click', onClick);
+      containerEl.removeEventListener('change', onChange);
+      containerEl.removeEventListener('input', onInput);
+      window.removeEventListener('homenet:proactive-updated', onExternalProactiveUpdated);
       containerEl.innerHTML = '';
     },
   };

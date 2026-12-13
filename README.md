@@ -1,12 +1,64 @@
 # Kuro Hub
 
-> 零外部依赖的 Node.js 24 + 原生 SQLite 自托管 HomeLab 网络基础设施控制平面。
-> 基于 **Apple HIG Liquid Glass × Google Material 3 Expressive** 明暗双主题 Bento 卡片设计语言，统一管理 **VPS 节点与 Clash Verge 订阅流量引擎**、**Tailscale / Headscale 私有组网**、**OpenLucky 反向代理与 ModSecurity WAF 联动**、**SSL 证书自动续订守护**、**Proxmox VE (PVE) 五标签全控运维平面（含零依赖安全 VNC 与原生 Web 终端）** 以及 **统一异常与安全日志中心**。
+> 零外部依赖的 Node.js 24 + 原生 SQLite 自托管 **微内核全插件 AI 协同与 HomeLab 控制平面**。
+> 采用 **极简微内核 (`core/`) + 一切能力皆插件 (`plugins/<id>/`) + 单插件独立数据库隔离 (`data/plugins/<id>/`)** 架构：内置固定 5 协议模型网关（支持动态添加 OpenAI / DeepSeek / Anthropic / Gemini / Ollama / LiteLLM / OpenRouter 等 17+ 预设 Provider 与自适应额度面板）、AES-256-GCM 密钥库插件、全插件自动继承 MCP 能力、自定义 Agent 主动感知插件，以及明暗双主题 **Apple Liquid Glass** 4 插槽 Bento 首页。
 
-[![Node.js](https://img.shields.io/badge/Node.js-24%2B%20(Zero%20Deps)-339933)](#快速开始5-分钟部署)
-[![SQLite](https://img.shields.io/badge/Database-node%3Asqlite%20WAL-003B57)](#核心特性)
-[![Security](https://img.shields.io/badge/Security-Hardened%20CSP%20%26%20CSRF-0A84FF)](#安全加固与红队防线清单)
+[![Node.js](https://img.shields.io/badge/Node.js-24%2B%20(Zero%20Deps)-339933)](#一键部署)
+[![SQLite](https://img.shields.io/badge/Database-Per--Plugin%20Isolated%20SQLite-003B57)](#微内核与插件目录)
+[![Security](https://img.shields.io/badge/Security-Vault%20AES--256--GCM%20%26%20CSRF-0A84FF)](#安全加固与红队防线清单)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+
+---
+
+## 一键部署
+
+### Linux / macOS / NAS（自动检测 Docker Compose 或 Node.js 24 零依赖启动）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jackhe-bot/kuro-hub/main/scripts/install.sh | bash
+```
+
+国内服务器可选加速镜像与自定义端口：
+
+```bash
+KURO_PORT=8787 KURO_APK_MIRROR=mirrors.aliyun.com \
+  curl -fsSL https://raw.githubusercontent.com/jackhe-bot/kuro-hub/main/scripts/install.sh | bash
+```
+
+### Windows（PowerShell 7 / 5.1）
+
+```powershell
+irm https://raw.githubusercontent.com/jackhe-bot/kuro-hub/main/scripts/install.ps1 | iex
+```
+
+> 安装脚本会自动克隆仓库、生成随机 `WEBHOOK_SECRET` 的 `.env`、初始化 `./data` 与 `./extensions` 挂载目录（自动规避 Linux 非 root 权限问题），启动后轮询 `/livez` 探针确认就绪，默认访问地址为 `http://127.0.0.1:8787`。
+
+---
+
+## 微内核与插件目录
+
+所有核心与业务能力均按独立插件目录组织，每个插件均包含独立的 `manifest.mjs` 与标准化中文 `README.md`，运行数据默认物理隔离于 `data/plugins/<plugin-id>/<plugin-id>.sqlite`（支持 `PLUGIN_DB_STORAGE_MODE=plugin-dir` 落盘至插件自身部署目录），启用后自动继承至 `McpHub` 与角色权限矩阵：
+
+| 插件目录 | 分类 | 默认启用 | 说明与文档 |
+|---|---|:---:|---|
+| `plugins/vault/` | 安全底座 | ✅ | AES-256-GCM 密钥库、租约签发与 Brokered HTTP · [README](plugins/vault/README.md) |
+| `plugins/model-gateway/` | AI 底座 | ✅ | 固定 5 协议模型网关、17+ 动态 Provider 预设、5 槽位路由与自适应额度面板 · [README](plugins/model-gateway/README.md) |
+| `plugins/agent-chat/` | AI 协同 | ✅ | 多角色对话、收件箱、定时任务、产物库与主动管家 · [README](plugins/agent-chat/README.md) |
+| `plugins/portal/` | 工作台 | ✅ | 门户服务导航与在线探活 · [README](plugins/portal/README.md) |
+| `plugins/iconhub/` | 工作台 | ✅ | 自托管图标库（内置 + 可选外部引擎） · [README](plugins/iconhub/README.md) |
+| `plugins/personal-notes/` | 个人空间 | ✅ | 随手记与 Markdown 导出 · [README](plugins/personal-notes/README.md) |
+| `plugins/logs/` | 观测 | ✅ | 统一异常、审计与安全日志中心 · [README](plugins/logs/README.md) |
+| `plugins/backup/` | 运维 | ✅ | 声明式快照备份与恢复 · [README](plugins/backup/README.md) |
+| `plugins/personal-ledger/` | 个人空间 | 按需 | 往来账本（二级 PIN 锁保护） · [README](plugins/personal-ledger/README.md) |
+| `plugins/pve/` | 基础设施 | 按需 | Proxmox VE 集群运维与零依赖 VNC / Web 终端 · [README](plugins/pve/README.md) |
+| `plugins/vps-sub/` | 基础设施 | 按需 | VPS 探针、Clash Verge 订阅分发与规则工坊 · [README](plugins/vps-sub/README.md) |
+| `plugins/mesh/` | 基础设施 | 按需 | Headscale / Tailscale 组网与 Split DNS · [README](plugins/mesh/README.md) |
+| `plugins/openlucky/` | 基础设施 | 按需 | OpenLucky 反代、写前备份与 SSL 自动续订 · [README](plugins/openlucky/README.md) |
+| `plugins/waf/` | 基础设施 | 按需 | ModSecurity WAF 联动与攻击异常主动感知 · [README](plugins/waf/README.md) |
+| `plugins/gateway/` | 基础设施 | 按需 | Host 级透明鉴权反代网关 · [README](plugins/gateway/README.md) |
+| `extensions/` | 外部扩展 | 按需 | 卷挂载自定义 / 私有插件（支持 5 种协议与可定制 Agent 主动感知源） · [接入指南](extensions/README.md) |
+
+新插件开发模板：[标准插件脚手架](plugins/_template/README.md) · [Agent 可介入主动感知插件模板](plugins/_template-agent-source/README.md)
 
 ---
 
@@ -153,7 +205,7 @@ docker compose up -d --build
 4. 查看健康状态并打开浏览器访问 `http://127.0.0.1:8787`：
 
 ```bash
-curl http://127.0.0.1:8787/healthz
+curl http://127.0.0.1:8787/livez
 ```
 
 ### 方式二：Node.js 24 本地直接启动

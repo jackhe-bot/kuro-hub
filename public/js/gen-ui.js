@@ -3,8 +3,9 @@
  * Apple macOS Sonoma / Linear Glass Aesthetic · Light & Dark Theme Adaptive
  *
  * Exports:
- *   - renderGenUiBlocksHtml(uiBlocks, { compact = false } = {})
- *   - bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy } = {})
+ *   - hasInteractiveGenUiBlocks(uiBlocks)
+ *   - renderGenUiBlocksHtml(uiBlocks, { compact = false, acted = false, stale = false, msgId = '' } = {})
+ *   - bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy, onClientAction, onFillComposer, onInteractiveActed } = {})
  *
  * Strictly CSP-safe (0 inline event handlers), 0 external chart libraries, 0 Emoji.
  */
@@ -16,6 +17,8 @@ const ICONS = {
     '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>',
   copy:
     '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  edit:
+    '<svg class="gui-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   check:
     '<svg class="gui-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
   x:
@@ -184,7 +187,7 @@ function normalizeAction(raw) {
   }
 
   const view = String(raw.view || raw.target || raw.route || '').trim();
-  const prompt = String(raw.prompt || raw.message || raw.query || '').trim();
+  const prompt = String(raw.prompt ?? raw.message ?? raw.query ?? '').trim();
   const value = String(raw.value ?? raw.copy ?? raw.textToCopy ?? '').trim();
 
   let actionType = kindRaw;
@@ -196,14 +199,19 @@ function normalizeAction(raw) {
   }
   if (actionType === 'nav' || actionType === 'route' || actionType === 'open') actionType = 'navigate';
   if (actionType === 'ask' || actionType === 'send' || actionType === 'followup') actionType = 'prompt';
+  if (actionType === 'edit' || actionType === 'compose' || actionType === 'prefill' || actionType === 'input') {
+    actionType = 'fill';
+  }
+
+  const defaultVariant = actionType === 'fill' ? 'ghost' : raw.primary ? 'primary' : 'tonal';
 
   return {
     label,
     type: actionType,
     view,
-    prompt: prompt || (actionType === 'prompt' ? label : ''),
+    prompt: actionType === 'fill' ? prompt || value : prompt || (actionType === 'prompt' ? label : ''),
     value: value || (actionType === 'copy' ? label : ''),
-    variant: String(raw.variant || raw.style || raw.tone || (raw.primary ? 'primary' : 'tonal')).toLowerCase(),
+    variant: String(raw.variant || raw.style || raw.tone || defaultVariant).toLowerCase(),
   };
 }
 
@@ -215,8 +223,11 @@ function clientActionIcon(actionId) {
   return ICONS.sparkles;
 }
 
-function renderActionButtonHtml(rawAction, { small = false } = {}) {
-  const act = normalizeAction(rawAction);
+function inactiveStatusText({ acted = false } = {}) {
+  return acted ? '已操作' : '已响应';
+}
+
+function renderNormalizedActionButtonHtml(act, { small = false, disabled = false } = {}) {
   if (!act) return '';
   const variantCls =
     act.variant === 'primary' || act.variant === 'accent' || act.variant === 'blue'
@@ -253,6 +264,19 @@ function renderActionButtonHtml(rawAction, { small = false } = {}) {
     return `<button ${attrs.join(' ')}>${clientActionIcon(act.actionId)}<span class="gui-action-label">${esc(act.label)}</span>${riskBadge}</button>`;
   }
 
+  if (act.type === 'fill') {
+    const fillPrompt = act.prompt || act.value || '';
+    const attrs = [
+      'type="button"',
+      `class="gui-action-btn ${variantCls}${small ? ' is-sm' : ''} is-fill"`,
+      'data-genui-action="fill"',
+      `data-genui-label="${esc(act.label)}"`,
+      `data-genui-prompt="${esc(fillPrompt)}"`,
+    ];
+    if (disabled) attrs.push('disabled', 'aria-disabled="true"');
+    return `<button ${attrs.join(' ')}>${ICONS.edit}<span class="gui-action-label">${esc(act.label)}</span></button>`;
+  }
+
   const icon =
     act.type === 'navigate'
       ? ICONS.arrowUpRight
@@ -260,8 +284,9 @@ function renderActionButtonHtml(rawAction, { small = false } = {}) {
         ? ICONS.copy
         : ICONS.sparkles;
 
+  const isDisabled = Boolean(disabled && act.type === 'prompt');
   const attrs = [
-    `type="button"`,
+    'type="button"',
     `class="gui-action-btn ${variantCls}${small ? ' is-sm' : ''}"`,
     `data-genui-action="${esc(act.type)}"`,
     `data-genui-label="${esc(act.label)}"`,
@@ -269,16 +294,30 @@ function renderActionButtonHtml(rawAction, { small = false } = {}) {
   if (act.view) attrs.push(`data-genui-view="${esc(act.view)}"`);
   if (act.prompt) attrs.push(`data-genui-prompt="${esc(act.prompt)}"`);
   if (act.value) attrs.push(`data-genui-value="${esc(act.value)}"`);
+  if (isDisabled) attrs.push('disabled', 'aria-disabled="true"');
 
   return `<button ${attrs.join(' ')}>${icon}<span class="gui-action-label">${esc(act.label)}</span></button>`;
 }
 
-function renderBlockHeaderHtml(block) {
+function renderActionButtonHtml(rawAction, opts = {}) {
+  const act = normalizeAction(rawAction);
+  return renderNormalizedActionButtonHtml(act, opts);
+}
+
+function renderBlockHeaderHtml(block, { statusBadge = '' } = {}) {
   const title = String(block.title || block.heading || '').trim();
   const badge = String(block.badge || block.tag || '').trim();
   const badgeTone = normTone(block.badgeTone || block.tone, 'accent');
   const headerAction = normalizeAction(block.action || block.headerAction);
-  if (!title && !badge && !headerAction) return '';
+  if (!title && !badge && !headerAction && !statusBadge) return '';
+
+  const rightParts = [];
+  if (statusBadge) {
+    rightParts.push(`<span class="gui-acted-badge" data-genui-acted-badge="1">${esc(statusBadge)}</span>`);
+  }
+  if (headerAction) {
+    rightParts.push(renderNormalizedActionButtonHtml(headerAction, { small: true }));
+  }
 
   return `
     <header class="gui-head">
@@ -286,7 +325,7 @@ function renderBlockHeaderHtml(block) {
         ${title ? `<h4 class="gui-title">${renderInlineHashLabels(title)}</h4>` : ''}
         ${badge ? `<span class="gui-pill tone-${badgeTone}">${esc(badge)}</span>` : ''}
       </div>
-      ${headerAction ? `<div class="gui-head-right">${renderActionButtonHtml(headerAction, { small: true })}</div>` : ''}
+      ${rightParts.length ? `<div class="gui-head-right">${rightParts.join('')}</div>` : ''}
     </header>
   `;
 }
@@ -748,20 +787,51 @@ function renderTableBlock(block) {
     return cols.map((_, idx) => (idx === 0 ? row : ''));
   });
 
+  const extractCellText = (cellVal) => {
+    if (cellVal && typeof cellVal === 'object') {
+      return String(cellVal.text ?? cellVal.label ?? cellVal.value ?? '');
+    }
+    return String(cellVal ?? '');
+  };
+
   // Infer numeric right-alignment when not explicitly specified
   const colAligns = cols.map((col, cIdx) => {
     if (col.align === 'right' || col.align === 'center' || col.align === 'left') return col.align;
-    const sample = normalizedRows.slice(0, 6).map((r) => String(r[cIdx] ?? '').trim()).filter(Boolean);
+    const sample = normalizedRows.slice(0, 6).map((r) => extractCellText(r[cIdx]).trim()).filter(Boolean);
     if (sample.length && sample.every((v) => /^[+-]?[\d,.]+\s*(%|ms|s|MB|GB|GiB|TiB|KB|B|Mbps|次|条|个|台|元)?$/i.test(v))) {
       return 'right';
     }
     return 'left';
   });
 
+  // Classify compact vs wide columns so short codes/badges stay tight while long descriptions get breathing room
+  const colSizeClasses = cols.map((col, cIdx) => {
+    const headerText = String(col.label ?? '').trim();
+    const cellTexts = normalizedRows
+      .map((r) => extractCellText(r[cIdx]).trim())
+      .filter(Boolean);
+    const maxCellLen = cellTexts.reduce((maxLen, txt) => Math.max(maxLen, txt.length), 0);
+    const hasNewline = /[\r\n]/.test(headerText) || cellTexts.some((txt) => /[\r\n]/.test(txt));
+    const shortCount = cellTexts.filter((txt) => txt.length <= 12).length;
+    const isCompact =
+      !hasNewline &&
+      headerText.length <= 10 &&
+      (cellTexts.length === 0 ||
+        maxCellLen <= 14 ||
+        (maxCellLen <= 16 && shortCount / cellTexts.length >= 0.8));
+    if (isCompact) return 'is-compact';
+    const isWide = maxCellLen >= 26;
+    if (isWide) return 'is-wide';
+    return '';
+  });
+
   const searchable = block.searchable === true || (block.searchable !== false && normalizedRows.length >= 4);
 
   const theadHtml = cols
-    .map((c, i) => `<th class="align-${colAligns[i]}">${esc(c.label)}</th>`)
+    .map((c, i) => {
+      const sizeCls = colSizeClasses[i] ? ` ${colSizeClasses[i]}` : '';
+      return `<th class="align-${colAligns[i]}${sizeCls}">${esc(c.label)}</th>`;
+    })
     .join('');
 
   const tbodyHtml = normalizedRows
@@ -771,6 +841,7 @@ function renderTableBlock(block) {
         .map((cellVal, cIdx) => {
           const col = cols[cIdx];
           const align = colAligns[cIdx];
+          const sizeCls = colSizeClasses[cIdx] ? ` ${colSizeClasses[cIdx]}` : '';
           let text = '';
           let explicitTone = '';
           if (cellVal && typeof cellVal === 'object') {
@@ -789,7 +860,7 @@ function renderTableBlock(block) {
             inner = renderInlineHashLabels(text || '—');
           }
           const isMono = col.mono || align === 'right';
-          return `<td class="align-${align}${isMono ? ' is-mono' : ''}">${inner}</td>`;
+          return `<td class="align-${align}${isMono ? ' is-mono' : ''}${sizeCls}">${inner}</td>`;
         })
         .join('');
       return `<tr data-genui-row="${esc(searchText)}">${tds}</tr>`;
@@ -822,9 +893,13 @@ function renderTableBlock(block) {
 }
 
 /* ============================================================================
- * 4. Comparison Block (2–3 Column Decision Cards)
+ * 4. Comparison Block (2–3 Column Interactive Decision Cards)
  * ============================================================================ */
-function renderComparisonBlock(block, compact) {
+function renderComparisonBlock(block, renderOpts = {}) {
+  const compact = Boolean(renderOpts?.compact);
+  const isInactive = Boolean(renderOpts?.isInactive);
+  const badgeText = isInactive ? inactiveStatusText(renderOpts) : '';
+
   const rawOptions = Array.isArray(block.options)
     ? block.options
     : Array.isArray(block.plans)
@@ -851,6 +926,29 @@ function renderComparisonBlock(block, compact) {
       const pros = Array.isArray(opt.pros) ? opt.pros : [];
       const cons = Array.isArray(opt.cons) ? opt.cons : [];
       const act = normalizeAction(opt.action);
+
+      const pickLabel =
+        (act && act.type === 'prompt' && act.label) ||
+        String(opt.pickLabel || opt.cta || '').trim() ||
+        (rec ? '采用推荐方案' : '选择此方案');
+      const pickPrompt =
+        String(opt.prompt || '').trim() ||
+        (act && act.type === 'prompt' && act.prompt) ||
+        (name ? `选择「${name}」` : '选择此方案');
+      const extraActionHtml =
+        act && act.type !== 'prompt'
+          ? renderNormalizedActionButtonHtml(act, { small: true, disabled: isInactive && act.type === 'fill' })
+          : '';
+      const pickBtnHtml = `
+        <button
+          type="button"
+          class="gui-action-btn ${rec ? 'is-primary' : 'is-tonal'} is-sm gui-cmp-pick-btn"
+          data-genui-action="comparison-pick"
+          data-genui-prompt="${esc(pickPrompt)}"
+          data-genui-label="${esc(name || pickLabel)}"
+          ${isInactive ? 'disabled aria-disabled="true"' : ''}
+        >${ICONS.check}<span class="gui-action-label">${esc(pickLabel)}</span></button>
+      `;
 
       return `
         <article class="gui-cmp-card${rec ? ' is-recommended' : ''}">
@@ -885,7 +983,10 @@ function renderComparisonBlock(block, compact) {
               : ''
           }
 
-          ${act ? `<div class="gui-cmp-foot">${renderActionButtonHtml(act, { small: true })}</div>` : ''}
+          <div class="gui-cmp-foot">
+            ${extraActionHtml}
+            ${pickBtnHtml}
+          </div>
         </article>
       `;
     })
@@ -893,10 +994,31 @@ function renderComparisonBlock(block, compact) {
     .join('');
 
   if (!cardsHtml) return '';
+  const hasHeader = Boolean(
+    String(block.title || block.heading || '').trim() ||
+    String(block.badge || block.tag || '').trim() ||
+    normalizeAction(block.action || block.headerAction)
+  );
+  const fillPrompt = String(block.fillPrompt || '关于以上方案补充说明：');
+
   return `
-    <section class="gui-block gui-block-comparison" data-genui-type="comparison">
-      ${renderBlockHeaderHtml(block)}
+    <section class="gui-block gui-block-comparison${isInactive ? ' is-acted' : ''}" data-genui-type="comparison">
+      ${renderBlockHeaderHtml(block, { statusBadge: hasHeader ? badgeText : '' })}
       <div class="gui-cmp-grid" data-cols="${cols}">${cardsHtml}</div>
+      <footer class="gui-cmp-block-foot">
+        <span class="gui-cmp-foot-hint">点击方案直接发送，或补充偏好说明</span>
+        <div class="gui-cmp-foot-actions">
+          ${!hasHeader && badgeText ? `<span class="gui-acted-badge" data-genui-acted-badge="1">${esc(badgeText)}</span>` : ''}
+          <button
+            type="button"
+            class="gui-action-btn is-ghost is-sm is-fill"
+            data-genui-action="fill"
+            data-genui-label="补充说明"
+            data-genui-prompt="${esc(fillPrompt)}"
+            ${isInactive ? 'disabled aria-disabled="true"' : ''}
+          >${ICONS.edit}<span class="gui-action-label">补充说明</span></button>
+        </div>
+      </footer>
     </section>
   `;
 }
@@ -1032,7 +1154,7 @@ function renderKvBlock(block, compact) {
 /* ============================================================================
  * 7. Actions Block (One-Click Linked Action Strip)
  * ============================================================================ */
-function renderActionsBlock(block) {
+function renderActionsBlock(block, renderOpts = {}) {
   const raw = Array.isArray(block.actions)
     ? block.actions
     : Array.isArray(block.buttons)
@@ -1040,22 +1162,856 @@ function renderActionsBlock(block) {
       : Array.isArray(block.items)
         ? block.items
         : [];
-  const btnsHtml = raw.map((a) => renderActionButtonHtml(a)).filter(Boolean).join('');
+  const items = raw.map((a) => normalizeAction(a)).filter(Boolean);
+  if (!items.length) return '';
+
+  const hasPrompt = items.some((a) => a.type === 'prompt');
+  const hasFillOrCustom = items.some(
+    (a) => a.type === 'fill' || /补充说明|自定义|编辑|改字/.test(a.label)
+  );
+  if (hasPrompt && !hasFillOrCustom) {
+    items.push({
+      label: '补充说明',
+      type: 'fill',
+      view: '',
+      prompt: String(block.fillPrompt || ''),
+      value: '',
+      variant: 'ghost',
+    });
+  }
+
+  const hasDecisionControls = items.some((a) => a.type === 'prompt' || a.type === 'fill');
+  const isInactive = Boolean(renderOpts?.isInactive && hasDecisionControls);
+  const badgeText = isInactive ? inactiveStatusText(renderOpts) : '';
+
+  const btnsHtml = items
+    .map((act) =>
+      renderNormalizedActionButtonHtml(act, {
+        disabled: isInactive && (act.type === 'prompt' || act.type === 'fill'),
+      })
+    )
+    .filter(Boolean)
+    .join('');
   if (!btnsHtml) return '';
 
+  const hasHeader = Boolean(
+    String(block.title || block.heading || '').trim() ||
+    String(block.badge || block.tag || '').trim() ||
+    normalizeAction(block.action || block.headerAction)
+  );
+
   return `
-    <section class="gui-block gui-block-actions" data-genui-type="actions">
-      ${renderBlockHeaderHtml(block)}
-      <div class="gui-actions-row">${btnsHtml}</div>
+    <section class="gui-block gui-block-actions${isInactive ? ' is-acted' : ''}" data-genui-type="actions">
+      ${renderBlockHeaderHtml(block, { statusBadge: hasHeader ? badgeText : '' })}
+      <div class="gui-actions-row">
+        ${btnsHtml}
+        ${!hasHeader && badgeText ? `<span class="gui-acted-badge" data-genui-acted-badge="1">${esc(badgeText)}</span>` : ''}
+      </div>
     </section>
   `;
 }
 
 /* ============================================================================
- * Public API: renderGenUiBlocksHtml & bindGenUiInteractions
+ * 7b. Choices Block (Single-Click Quick Choice & Multi-Question Interactive Form)
  * ============================================================================ */
-function renderSingleBlock(block, compact) {
+function normalizeChoiceOptions(rawOptions) {
+  if (!Array.isArray(rawOptions)) return [];
+  const out = [];
+  rawOptions.forEach((opt, idx) => {
+    if (typeof opt === 'string') {
+      const label = opt.trim();
+      if (!label) return;
+      out.push({
+        id: `opt-${idx + 1}`,
+        label,
+        description: '',
+        value: label,
+        prompt: '',
+        recommended: false,
+        selected: false,
+        badge: '',
+        tone: '',
+      });
+      return;
+    }
+    if (!opt || typeof opt !== 'object' || Array.isArray(opt)) return;
+    const label = String(opt.label || opt.name || opt.title || opt.text || opt.value || '').trim();
+    if (!label) return;
+    out.push({
+      id: String(opt.id || `opt-${idx + 1}`).trim(),
+      label,
+      description: String(opt.description || opt.desc || opt.detail || opt.subtitle || opt.hint || '').trim(),
+      value: String(opt.value || label).trim(),
+      prompt: String(opt.prompt || opt.message || '').trim(),
+      recommended: Boolean(opt.recommended || opt.recommend || opt.highlight || opt.featured || opt.default),
+      selected: Boolean(opt.selected || opt.checked),
+      badge: String(opt.badge || opt.tag || '').trim(),
+      tone: String(opt.tone || opt.variant || '').trim().toLowerCase(),
+    });
+  });
+  return out;
+}
+
+function normalizeChoicesQuestions(block) {
+  if (!block || typeof block !== 'object') return [];
+  const rawQuestions = Array.isArray(block.questions) ? block.questions : null;
+  if (rawQuestions && rawQuestions.length > 0) {
+    const out = [];
+    rawQuestions.forEach((q, qIdx) => {
+      if (!q || typeof q !== 'object' || Array.isArray(q)) return;
+      const options = normalizeChoiceOptions(q.options || q.choices || q.items);
+      if (!options.length) return;
+      const modeStr = String(q.mode || q.selection || q.type || '').trim().toLowerCase();
+      const multi = Boolean(q.multi ?? q.multiple ?? (modeStr.includes('multi') || modeStr === 'checkbox'));
+      out.push({
+        id: String(q.id || `q-${qIdx + 1}`).trim(),
+        question: String(q.question || q.title || q.label || q.text || '').trim(),
+        multi,
+        options,
+      });
+    });
+    return out;
+  }
+
+  const flatOptions = normalizeChoiceOptions(block.options || block.choices || block.items);
+  if (!flatOptions.length) return [];
+  const modeStr = String(block.mode || block.selection || '').trim().toLowerCase();
+  const multi = Boolean(block.multi ?? block.multiple ?? (modeStr.includes('multi') || modeStr === 'checkbox'));
+  return [
+    {
+      id: String(block.id || 'q-1').trim(),
+      question: String(block.question || block.prompt || '').trim(),
+      multi,
+      options: flatOptions,
+    },
+  ];
+}
+
+function formatChoicesSummaryText(totalQuestions, answeredQuestions, selectedCount, isSingleMulti) {
+  if (isSingleMulti) {
+    return `已选 ${selectedCount} 项`;
+  }
+  return `已选 ${answeredQuestions} / ${totalQuestions} 题`;
+}
+
+function renderChoicesBlock(block, renderOpts = {}) {
+  const questions = normalizeChoicesQuestions(block);
+  if (!questions.length) return '';
+
+  const isInactive = Boolean(renderOpts?.isInactive);
+  const badgeText = isInactive ? inactiveStatusText(renderOpts) : '';
+  const blockTitle = String(block.title || block.heading || '').trim();
+  const subtitle = String(block.subtitle || block.description || block.desc || '').trim();
+  const hasHeader = Boolean(
+    blockTitle ||
+    String(block.badge || block.tag || '').trim() ||
+    normalizeAction(block.action || block.headerAction)
+  );
+  const promptPrefix = String(block.promptPrefix || '').trim();
+  const isInstant = questions.length === 1 && !questions[0].multi;
+
+  if (isInstant) {
+    const q = questions[0];
+    const showQText = Boolean(q.question && q.question !== blockTitle);
+    const fillPrompt = String(block.fillPrompt || '');
+
+    const optionsHtml = q.options
+      .map((opt) => {
+        const instantPrompt = opt.prompt || (q.question ? `${q.question}：${opt.label}` : opt.label);
+        const recPill = opt.recommended ? '<span class="gui-pill tone-accent">推荐</span>' : '';
+        const extraBadge =
+          opt.badge && opt.badge !== '推荐'
+            ? `<span class="gui-pill tone-${normTone(opt.tone, 'neutral')}">${esc(opt.badge)}</span>`
+            : '';
+        return `
+          <button
+            type="button"
+            class="gui-choice-opt is-instant${opt.recommended ? ' is-recommended' : ''}${opt.tone === 'danger' ? ' is-danger' : ''}"
+            data-genui-choice-instant="1"
+            data-genui-prompt="${esc(instantPrompt)}"
+            data-genui-label="${esc(opt.label)}"
+            aria-pressed="false"
+            ${isInactive ? 'disabled aria-disabled="true"' : ''}
+          >
+            <span class="gui-choice-indicator is-radio" aria-hidden="true"></span>
+            <span class="gui-choice-opt-main">
+              <span class="gui-choice-opt-head">
+                <span class="gui-choice-opt-label">${renderInlineHashLabels(opt.label)}</span>
+                ${recPill}${extraBadge}
+              </span>
+              ${opt.description ? `<span class="gui-choice-opt-desc">${renderInlineHashLabels(opt.description)}</span>` : ''}
+            </span>
+          </button>
+        `;
+      })
+      .join('');
+
+    return `
+      <section
+        class="gui-block gui-block-choices is-instant-mode${isInactive ? ' is-acted' : ''}"
+        data-genui-type="choices"
+        data-genui-choices-mode="instant"
+      >
+        ${renderBlockHeaderHtml(block, { statusBadge: hasHeader ? badgeText : '' })}
+        ${subtitle ? `<p class="gui-choice-subtitle">${renderInlineHashLabels(subtitle)}</p>` : ''}
+        ${showQText ? `<div class="gui-choice-q-title is-solo">${renderInlineHashLabels(q.question)}</div>` : ''}
+        <div class="gui-choice-options is-instant">${optionsHtml}</div>
+        <footer class="gui-choice-footer is-instant">
+          <span class="gui-choice-foot-hint">点击选项直接发送</span>
+          <div class="gui-choice-footer-actions">
+            ${!hasHeader && badgeText ? `<span class="gui-acted-badge" data-genui-acted-badge="1">${esc(badgeText)}</span>` : ''}
+            <button
+              type="button"
+              class="gui-action-btn is-ghost is-sm is-fill"
+              data-genui-action="fill"
+              data-genui-label="补充说明"
+              data-genui-prompt="${esc(fillPrompt)}"
+              ${isInactive ? 'disabled aria-disabled="true"' : ''}
+            >${ICONS.edit}<span class="gui-action-label">补充说明</span></button>
+          </div>
+        </footer>
+      </section>
+    `;
+  }
+
+  // Multi-question OR multi-select interactive card
+  const isSingleMulti = questions.length === 1 && questions[0].multi;
+  const allowNote = block.allowNote !== false;
+  const submitLabel = String(block.submitLabel || block.actionLabel || '确认提交').trim();
+  const notePlaceholder = String(block.notePlaceholder || '补充说明（可选）').trim();
+
+  let answeredQuestions = 0;
+  let totalSelected = 0;
+
+  const questionsHtml = questions
+    .map((q, qIdx) => {
+      const selectedOpts = q.options.filter((o) => o.selected);
+      if (selectedOpts.length > 0) {
+        answeredQuestions += 1;
+        totalSelected += selectedOpts.length;
+      }
+      const qDisplayText = q.question || (questions.length > 1 ? `问题 ${qIdx + 1}` : blockTitle);
+      const showQHead = questions.length > 1 || Boolean(q.question && q.question !== blockTitle) || q.multi;
+
+      const optionsHtml = q.options
+        .map((opt) => {
+          const recPill = opt.recommended ? '<span class="gui-pill tone-accent">推荐</span>' : '';
+          const extraBadge =
+            opt.badge && opt.badge !== '推荐'
+              ? `<span class="gui-pill tone-${normTone(opt.tone, 'neutral')}">${esc(opt.badge)}</span>`
+              : '';
+          return `
+            <button
+              type="button"
+              class="gui-choice-opt${opt.recommended ? ' is-recommended' : ''}${opt.selected ? ' is-selected' : ''}${opt.tone === 'danger' ? ' is-danger' : ''}"
+              data-genui-choice-opt="1"
+              data-opt-id="${esc(opt.id)}"
+              data-opt-label="${esc(opt.label)}"
+              data-opt-value="${esc(opt.value || opt.label)}"
+              aria-pressed="${opt.selected ? 'true' : 'false'}"
+              ${isInactive ? 'disabled aria-disabled="true"' : ''}
+            >
+              <span class="gui-choice-indicator ${q.multi ? 'is-checkbox' : 'is-radio'}" aria-hidden="true">${q.multi ? ICONS.check : ''}</span>
+              <span class="gui-choice-opt-main">
+                <span class="gui-choice-opt-head">
+                  <span class="gui-choice-opt-label">${renderInlineHashLabels(opt.label)}</span>
+                  ${recPill}${extraBadge}
+                </span>
+                ${opt.description ? `<span class="gui-choice-opt-desc">${renderInlineHashLabels(opt.description)}</span>` : ''}
+              </span>
+            </button>
+          `;
+        })
+        .join('');
+
+      return `
+        <div
+          class="gui-choice-q"
+          data-genui-choice-q="1"
+          data-q-id="${esc(q.id)}"
+          data-q-text="${esc(qDisplayText)}"
+          data-q-multi="${q.multi ? '1' : '0'}"
+        >
+          ${
+            showQHead
+              ? `<div class="gui-choice-q-head">
+                  <div class="gui-choice-q-head-left">
+                    ${questions.length > 1 ? `<span class="gui-choice-q-num">${qIdx + 1}.</span>` : ''}
+                    ${qDisplayText && (questions.length > 1 || qDisplayText !== blockTitle) ? `<span class="gui-choice-q-title">${renderInlineHashLabels(qDisplayText)}</span>` : ''}
+                  </div>
+                  <span class="gui-choice-mode-pill">${q.multi ? '多选' : '单选'}</span>
+                </div>`
+              : ''
+          }
+          <div class="gui-choice-options">${optionsHtml}</div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const summaryText = formatChoicesSummaryText(questions.length, answeredQuestions, totalSelected, isSingleMulti);
+  const submitDisabled = isInactive || totalSelected === 0;
+
+  return `
+    <section
+      class="gui-block gui-block-choices is-form-mode${isInactive ? ' is-acted' : ''}"
+      data-genui-type="choices"
+      data-genui-choices-mode="form"
+      data-genui-choices-total="${questions.length}"
+      data-genui-choices-single-multi="${isSingleMulti ? '1' : '0'}"
+      data-genui-choices-prompt-prefix="${esc(promptPrefix)}"
+    >
+      ${renderBlockHeaderHtml(block, { statusBadge: hasHeader ? badgeText : '' })}
+      ${subtitle ? `<p class="gui-choice-subtitle">${renderInlineHashLabels(subtitle)}</p>` : ''}
+      <div class="gui-choice-questions">${questionsHtml}</div>
+      ${
+        allowNote
+          ? `<div class="gui-choice-note-wrap">
+              <input
+                type="text"
+                class="gui-choice-note-input"
+                data-genui-choice-note="1"
+                placeholder="${esc(notePlaceholder)}"
+                autocomplete="off"
+                aria-label="补充说明"
+                ${isInactive ? 'disabled aria-disabled="true"' : ''}
+              />
+            </div>`
+          : ''
+      }
+      <footer class="gui-choice-footer">
+        <span class="gui-choice-summary${totalSelected > 0 ? ' has-selection' : ''}" data-genui-choice-summary="1">${esc(summaryText)}</span>
+        <div class="gui-choice-footer-actions">
+          ${!hasHeader && badgeText ? `<span class="gui-acted-badge" data-genui-acted-badge="1">${esc(badgeText)}</span>` : ''}
+          <button
+            type="button"
+            class="gui-action-btn is-ghost is-sm is-fill"
+            data-genui-choice-fill="1"
+            data-genui-label="填入输入框"
+            ${isInactive ? 'disabled aria-disabled="true"' : ''}
+          >${ICONS.edit}<span class="gui-action-label">填入输入框</span></button>
+          <button
+            type="button"
+            class="gui-action-btn is-primary is-sm gui-choice-submit-btn"
+            data-genui-choice-submit="1"
+            data-genui-label="${esc(submitLabel)}"
+            ${submitDisabled ? 'disabled' : ''}
+          >${ICONS.check}<span class="gui-action-label">${esc(submitLabel)}</span></button>
+        </div>
+      </footer>
+    </section>
+  `;
+}
+
+function buildChoicesPrompt(block) {
+  const prefix = String(block.getAttribute('data-genui-choices-prompt-prefix') || '').trim();
+  const qEls = Array.from(block.querySelectorAll('[data-genui-choice-q]'));
+  const lines = [];
+  let answeredQuestions = 0;
+  let selectedCount = 0;
+
+  for (const qEl of qEls) {
+    const selectedBtns = Array.from(qEl.querySelectorAll('[data-genui-choice-opt].is-selected'));
+    if (!selectedBtns.length) continue;
+    answeredQuestions += 1;
+    selectedCount += selectedBtns.length;
+    const labels = selectedBtns
+      .map((btn) => String(btn.getAttribute('data-opt-label') || btn.getAttribute('data-opt-value') || '').trim())
+      .filter(Boolean);
+    if (!labels.length) continue;
+    const qText = String(qEl.getAttribute('data-q-text') || '').trim();
+    if (qText) {
+      lines.push(`- ${qText}：${labels.join('、')}`);
+    } else {
+      lines.push(`- 已选择：${labels.join('、')}`);
+    }
+  }
+
+  const noteInput = block.querySelector('[data-genui-choice-note]');
+  const note = String(noteInput?.value || '').trim();
+  if (note) {
+    lines.push(`补充说明：${note}`);
+  }
+
+  const body = lines.join('\n');
+  const prompt = body ? (prefix ? `${prefix}\n${body}` : body) : '';
+  return { prompt, answeredQuestions, selectedCount, note };
+}
+
+function syncChoicesBlockState(block) {
+  if (!block || block.classList.contains('is-acted')) return;
+  const qEls = Array.from(block.querySelectorAll('[data-genui-choice-q]'));
+  const isSingleMulti = block.getAttribute('data-genui-choices-single-multi') === '1';
+  let answeredQuestions = 0;
+  let selectedCount = 0;
+
+  for (const qEl of qEls) {
+    const selectedBtns = qEl.querySelectorAll('[data-genui-choice-opt].is-selected');
+    if (selectedBtns.length > 0) {
+      answeredQuestions += 1;
+      selectedCount += selectedBtns.length;
+    }
+  }
+
+  const noteInput = block.querySelector('[data-genui-choice-note]');
+  const hasNote = Boolean(String(noteInput?.value || '').trim());
+
+  const summaryEl = block.querySelector('[data-genui-choice-summary]');
+  if (summaryEl) {
+    summaryEl.textContent = formatChoicesSummaryText(qEls.length, answeredQuestions, selectedCount, isSingleMulti);
+    summaryEl.classList.toggle('has-selection', selectedCount > 0 || hasNote);
+  }
+
+  const submitBtn = block.querySelector('[data-genui-choice-submit]');
+  if (submitBtn) {
+    submitBtn.disabled = selectedCount === 0 && !hasNote;
+  }
+}
+
+/* ============================================================================
+ * 8. Checklist Block (Grouped Multi-Select Confirmation & Agent Dispatch)
+ * ============================================================================ */
+function formatChecklistSummaryText(total, checkedTotal, safeChecked, riskyChecked) {
+  if (riskyChecked > 0) {
+    if (safeChecked > 0) {
+      return `已选 ${checkedTotal} / ${total} 项（常规 ${safeChecked} 项 · 含风险 ${riskyChecked} 项）`;
+    }
+    return `已选 ${checkedTotal} / ${total} 项（含风险 ${riskyChecked} 项）`;
+  }
+  return `已选 ${checkedTotal} / ${total} 项`;
+}
+
+function normalizeChecklistGroups(block) {
+  let rawGroups = [];
+  if (Array.isArray(block.groups) && block.groups.length > 0) {
+    rawGroups = block.groups;
+  } else if (Array.isArray(block.items) && block.items.length > 0) {
+    rawGroups = [
+      {
+        id: 'default',
+        title: block.groupTitle || '',
+        tone: block.groupTone ?? block.tone,
+        layout: block.layout,
+        allowSelectAll: block.allowSelectAll,
+        items: block.items,
+      },
+    ];
+  } else {
+    return [];
+  }
+
+  const groups = [];
+  rawGroups.forEach((g, gIdx) => {
+    if (!g || typeof g !== 'object' || Array.isArray(g)) return;
+    const rawItems = Array.isArray(g.items) ? g.items : [];
+    const hasExplicitGroupTone = g.tone !== undefined && g.tone !== null && String(g.tone).trim() !== '';
+    const explicitGroupTone = hasExplicitGroupTone ? normTone(g.tone, 'neutral') : '';
+
+    const items = [];
+    rawItems.forEach((it, iIdx) => {
+      if (!it || typeof it !== 'object' || Array.isArray(it)) return;
+      const label = String(it.label || it.name || it.title || '').trim();
+      if (!label) return;
+      const id = String(it.id || `item-${gIdx + 1}-${iIdx + 1}`).trim();
+      const meta = String(it.meta || it.version || it.diff || '').trim();
+      const description = String(it.description || it.desc || it.detail || it.summary || '').trim();
+      const risk = String(it.risk || it.riskNote || it.warning || '').trim();
+      const badge = String(it.badge || it.tag || '').trim();
+      const defaultTone = risk ? 'warn' : explicitGroupTone || 'neutral';
+      const tone = normTone(it.tone || it.status, defaultTone);
+      const checked = Boolean(it.checked ?? it.selected);
+      const value = String(it.value || '').trim() || `${label}${meta ? ` (${meta})` : ''}`;
+      const isRisky = Boolean(risk) || tone === 'warn' || tone === 'danger';
+      items.push({ id, label, meta, description, risk, badge, tone, checked, value, isRisky });
+    });
+
+    if (!items.length) return;
+
+    const hasRiskyItem = items.some((it) => it.isRisky);
+    const tone = explicitGroupTone || (hasRiskyItem ? 'warn' : 'neutral');
+    const isRiskyGroup = tone === 'warn' || tone === 'danger' || hasRiskyItem;
+    const rawLayout = String(g.layout || '').trim().toLowerCase();
+    const layout =
+      rawLayout === 'cards' || rawLayout === 'compact'
+        ? rawLayout
+        : isRiskyGroup
+          ? 'cards'
+          : 'compact';
+    const allowSelectAll =
+      g.allowSelectAll !== undefined && g.allowSelectAll !== null
+        ? Boolean(g.allowSelectAll)
+        : !(tone === 'warn' || tone === 'danger' || layout === 'cards');
+
+    groups.push({
+      id: String(g.id || `group-${groups.length + 1}`).trim(),
+      title: String(g.title || g.label || g.name || '').trim(),
+      tone,
+      layout,
+      allowSelectAll,
+      isRiskyGroup,
+      items,
+    });
+  });
+
+  return groups;
+}
+
+function renderChecklistCheckboxHtml(item, group, disabled = false) {
+  return `
+    <input
+      type="checkbox"
+      class="gui-checklist-input"
+      data-genui-checklist-item="1"
+      data-item-id="${esc(item.id)}"
+      data-item-label="${esc(item.label)}"
+      data-item-meta="${esc(item.meta)}"
+      data-item-value="${esc(item.value)}"
+      data-item-risk="${esc(item.risk)}"
+      data-item-risky="${item.isRisky ? '1' : '0'}"
+      data-group-id="${esc(group.id)}"
+      data-group-title="${esc(group.title)}"
+      ${item.checked ? 'checked' : ''}
+      ${disabled ? 'disabled aria-disabled="true"' : ''}
+    />
+    <span class="gui-checklist-box tone-${item.tone}" aria-hidden="true">${ICONS.check}</span>
+  `;
+}
+
+function renderChecklistCardItemHtml(item, group, disabled = false) {
+  const riskTone = item.tone === 'danger' ? 'danger' : 'warn';
+  return `
+    <label class="gui-checklist-card tone-${item.tone}${item.isRisky ? ' is-risky' : ''}${item.checked ? ' is-checked' : ''}" data-genui-checklist-item-wrap="1">
+      <div class="gui-checklist-card-top">
+        ${renderChecklistCheckboxHtml(item, group, disabled)}
+        <div class="gui-checklist-item-main">
+          <div class="gui-checklist-item-head">
+            <span class="gui-checklist-item-name">${renderInlineHashLabels(item.label)}</span>
+            ${item.meta ? `<span class="gui-checklist-meta-pill">${esc(item.meta)}</span>` : ''}
+            ${item.badge ? `<span class="gui-pill tone-${item.tone}">${esc(item.badge)}</span>` : ''}
+          </div>
+          ${item.description ? `<div class="gui-checklist-item-desc">${renderInlineHashLabels(item.description)}</div>` : ''}
+        </div>
+      </div>
+      ${
+        item.risk
+          ? `<div class="gui-checklist-risk-callout tone-${riskTone}">
+              <span class="gui-checklist-risk-ic" aria-hidden="true">${ICONS.alert}</span>
+              <span class="gui-checklist-risk-text">${renderInlineHashLabels(item.risk)}</span>
+            </div>`
+          : ''
+      }
+    </label>
+  `;
+}
+
+function renderChecklistCompactRowHtml(item, group, disabled = false) {
+  return `
+    <label class="gui-checklist-row tone-${item.tone}${item.checked ? ' is-checked' : ''}" data-genui-checklist-item-wrap="1">
+      ${renderChecklistCheckboxHtml(item, group, disabled)}
+      <div class="gui-checklist-item-main">
+        <div class="gui-checklist-item-head">
+          <span class="gui-checklist-item-name">${renderInlineHashLabels(item.label)}</span>
+          ${item.meta ? `<span class="gui-checklist-meta-pill">${esc(item.meta)}</span>` : ''}
+          ${item.badge ? `<span class="gui-pill tone-${item.tone}">${esc(item.badge)}</span>` : ''}
+        </div>
+        ${item.description ? `<div class="gui-checklist-item-desc">${renderInlineHashLabels(item.description)}</div>` : ''}
+      </div>
+    </label>
+  `;
+}
+
+const DEFAULT_UPGRADE_REVIEW_PROMPT_PREFIX =
+  '请由运维/开发 Agent 协助升级我勾选的以下服务（严格执行安全升级 SOP：1. 升级前先做好完整备份/快照并记录原版本镜像；2. 逐项执行升级，未勾选的服务保持原版本不变；3. 升级后必须执行真实可用性自测，含健康检查与核心功能验证；4. 若自测不通过或服务异常，立即自动回滚到升级前版本并验证恢复可用）：';
+
+function renderChecklistBlock(block, renderOpts = {}) {
+  const groups = normalizeChecklistGroups(block);
+  if (!groups.length) return '';
+
+  const isInactive = Boolean(renderOpts?.isInactive);
+  const badgeText = isInactive ? inactiveStatusText(renderOpts) : '';
+
+  const rawType = String(block.type || block.kind || '').trim().toLowerCase();
+  const subtitle = String(block.subtitle || block.description || block.desc || '').trim();
+  const submitLabel = String(
+    block.submitLabel || block.actionLabel || (rawType === 'upgrade_review' ? '交由 Agent 升级已选服务' : '交由 Agent 执行已选项')
+  ).trim();
+  const promptPrefix =
+    String(block.promptPrefix || '').trim() ||
+    (rawType === 'upgrade_review' ? DEFAULT_UPGRADE_REVIEW_PROMPT_PREFIX : '');
+
+  let totalItems = 0;
+  let checkedTotal = 0;
+  let safeChecked = 0;
+  let riskyChecked = 0;
+
+  const groupsHtml = groups
+    .map((group) => {
+      const gTotal = group.items.length;
+      const gChecked = group.items.filter((it) => it.checked).length;
+      const allSelected = gTotal > 0 && gChecked === gTotal;
+
+      for (const it of group.items) {
+        totalItems += 1;
+        if (it.checked) {
+          checkedTotal += 1;
+          if (it.isRisky) riskyChecked += 1;
+          else safeChecked += 1;
+        }
+      }
+
+      let bodyHtml = '';
+      if (group.layout === 'cards') {
+        bodyHtml = `<div class="gui-checklist-cards">${group.items.map((it) => renderChecklistCardItemHtml(it, group, isInactive)).join('')}</div>`;
+      } else {
+        // Keep safe items grouped in a unified compact list; any risky item stands out as an individual risk card.
+        const chunks = [];
+        let compactBuf = [];
+        const flushCompact = () => {
+          if (!compactBuf.length) return;
+          chunks.push(
+            `<div class="gui-checklist-list">${compactBuf.map((it) => renderChecklistCompactRowHtml(it, group, isInactive)).join('')}</div>`
+          );
+          compactBuf = [];
+        };
+        for (const it of group.items) {
+          if (it.isRisky) {
+            flushCompact();
+            chunks.push(`<div class="gui-checklist-cards">${renderChecklistCardItemHtml(it, group, isInactive)}</div>`);
+          } else {
+            compactBuf.push(it);
+          }
+        }
+        flushCompact();
+        bodyHtml = chunks.join('');
+      }
+
+      const showGroupHead = Boolean(group.title) || group.allowSelectAll || groups.length > 1;
+      const headHtml = showGroupHead
+        ? `
+          <div class="gui-checklist-group-head">
+            <div class="gui-checklist-group-meta">
+              <span class="gui-checklist-group-dot tone-${group.tone}" aria-hidden="true"></span>
+              ${group.title ? `<h5 class="gui-checklist-group-title">${renderInlineHashLabels(group.title)}</h5>` : ''}
+              <span class="gui-checklist-group-count" data-genui-checklist-group-count="1">${gChecked}/${gTotal}</span>
+            </div>
+            ${
+              group.allowSelectAll
+                ? `<button type="button" class="gui-checklist-select-btn${allSelected ? ' is-all-selected' : ''}" data-genui-checklist-select-group="${esc(group.id)}" aria-pressed="${allSelected ? 'true' : 'false'}"${isInactive ? ' disabled aria-disabled="true"' : ''}>${allSelected ? '取消全选' : '全选本组'}</button>`
+                : ''
+            }
+          </div>
+        `
+        : '';
+
+      return `
+        <div
+          class="gui-checklist-group tone-${group.tone} layout-${group.layout}"
+          data-genui-checklist-group="${esc(group.id)}"
+          data-genui-checklist-group-title="${esc(group.title)}"
+          data-genui-checklist-group-risky="${group.isRiskyGroup ? '1' : '0'}"
+        >
+          ${headHtml}
+          ${bodyHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  const summaryText = formatChecklistSummaryText(totalItems, checkedTotal, safeChecked, riskyChecked);
+  const hasHeader = Boolean(
+    String(block.title || block.heading || '').trim() ||
+    String(block.badge || block.tag || '').trim() ||
+    normalizeAction(block.action || block.headerAction)
+  );
+
+  return `
+    <section
+      class="gui-block gui-block-checklist${isInactive ? ' is-acted' : ''}"
+      data-genui-type="checklist"
+      data-genui-checklist-submit-label="${esc(submitLabel)}"
+      data-genui-checklist-prompt-prefix="${esc(promptPrefix)}"
+    >
+      ${renderBlockHeaderHtml(block, { statusBadge: hasHeader ? badgeText : '' })}
+      ${subtitle ? `<p class="gui-checklist-subtitle">${renderInlineHashLabels(subtitle)}</p>` : ''}
+      <div class="gui-checklist-groups">${groupsHtml}</div>
+      <footer class="gui-checklist-footer">
+        <div class="gui-checklist-summary${checkedTotal > 0 ? ' has-selection' : ''}${riskyChecked > 0 ? ' has-risky' : ''}" data-genui-checklist-summary="1">${esc(summaryText)}</div>
+        <div class="gui-checklist-footer-actions">
+          ${!hasHeader && badgeText ? `<span class="gui-acted-badge" data-genui-acted-badge="1">${esc(badgeText)}</span>` : ''}
+          <button
+            type="button"
+            class="gui-action-btn is-primary gui-checklist-submit-btn"
+            data-genui-checklist-submit="1"
+            data-genui-label="${esc(submitLabel)}"
+            ${isInactive || checkedTotal === 0 ? 'disabled' : ''}
+          >
+            ${ICONS.sparkles}
+            <span class="gui-action-label">${esc(submitLabel)} (${checkedTotal})</span>
+          </button>
+        </div>
+      </footer>
+    </section>
+  `;
+}
+
+function buildChecklistPrompt(block) {
+  const prefix =
+    String(block.getAttribute('data-genui-checklist-prompt-prefix') || '').trim() ||
+    '请由 Agent 协助处理我勾选的以下项目：';
+
+  const groupEls = Array.from(block.querySelectorAll('[data-genui-checklist-group]'));
+  const sections = [];
+  let checkedCount = 0;
+
+  for (const groupEl of groupEls) {
+    const inputs = Array.from(groupEl.querySelectorAll('input[data-genui-checklist-item]')).filter(
+      (inp) => Boolean(inp.checked)
+    );
+    if (!inputs.length) continue;
+
+    const groupTitle = String(groupEl.getAttribute('data-genui-checklist-group-title') || '').trim();
+    const lines = inputs.map((inp) => {
+      checkedCount += 1;
+      const val =
+        String(inp.getAttribute('data-item-value') || '').trim() ||
+        String(inp.getAttribute('data-item-label') || '').trim();
+      const risk = String(inp.getAttribute('data-item-risk') || '').trim();
+      const isRisky = inp.getAttribute('data-item-risky') === '1';
+      if (isRisky) {
+        return `- ${val}【用户已确认风险并授权升级${risk ? `；已知风险：${risk}` : ''}】`;
+      }
+      return `- ${val}`;
+    });
+
+    if (groupTitle) {
+      sections.push(`${groupTitle}：\n${lines.join('\n')}`);
+    } else {
+      sections.push(lines.join('\n'));
+    }
+  }
+
+  return {
+    checkedCount,
+    prompt: sections.length ? `${prefix}\n\n${sections.join('\n\n')}` : '',
+  };
+}
+
+const checklistSubmitTimers = new WeakMap();
+
+function clearChecklistSubmitTimer(btn) {
+  if (!btn) return;
+  const prev = checklistSubmitTimers.get(btn);
+  if (prev) {
+    clearTimeout(prev);
+    checklistSubmitTimers.delete(btn);
+  }
+}
+
+function syncChecklistBlockState(block) {
+  if (!block) return;
+  const groupEls = Array.from(block.querySelectorAll('[data-genui-checklist-group]'));
+  let total = 0;
+  let checkedTotal = 0;
+  let safeChecked = 0;
+  let riskyChecked = 0;
+
+  for (const groupEl of groupEls) {
+    const inputs = Array.from(groupEl.querySelectorAll('input[data-genui-checklist-item]'));
+    let gChecked = 0;
+    for (const inp of inputs) {
+      total += 1;
+      const isChecked = Boolean(inp.checked);
+      const wrap = inp.closest?.('[data-genui-checklist-item-wrap]');
+      if (wrap) wrap.classList.toggle('is-checked', isChecked);
+      if (isChecked) {
+        gChecked += 1;
+        checkedTotal += 1;
+        if (inp.getAttribute('data-item-risky') === '1') riskyChecked += 1;
+        else safeChecked += 1;
+      }
+    }
+
+    const gCountEl = groupEl.querySelector('[data-genui-checklist-group-count]');
+    if (gCountEl) gCountEl.textContent = `${gChecked}/${inputs.length}`;
+
+    const selectBtn = groupEl.querySelector('[data-genui-checklist-select-group]');
+    if (selectBtn) {
+      const allSelected = inputs.length > 0 && gChecked === inputs.length;
+      selectBtn.textContent = allSelected ? '取消全选' : '全选本组';
+      selectBtn.setAttribute('aria-pressed', allSelected ? 'true' : 'false');
+      selectBtn.classList.toggle('is-all-selected', allSelected);
+    }
+  }
+
+  const summaryEl = block.querySelector('[data-genui-checklist-summary]');
+  if (summaryEl) {
+    summaryEl.textContent = formatChecklistSummaryText(total, checkedTotal, safeChecked, riskyChecked);
+    summaryEl.classList.toggle('has-selection', checkedTotal > 0);
+    summaryEl.classList.toggle('has-risky', riskyChecked > 0);
+  }
+
+  const submitBtn = block.querySelector('[data-genui-checklist-submit]');
+  if (submitBtn) {
+    clearChecklistSubmitTimer(submitBtn);
+    submitBtn.classList.remove('is-submitted');
+    submitBtn.disabled = checkedTotal === 0;
+    const baseLabel =
+      submitBtn.getAttribute('data-genui-label') ||
+      block.getAttribute('data-genui-checklist-submit-label') ||
+      '交由 Agent 执行已选项';
+    const lblEl = submitBtn.querySelector('.gui-action-label');
+    if (lblEl) lblEl.textContent = `${baseLabel} (${checkedTotal})`;
+  }
+}
+
+/* ============================================================================
+ * Public API: hasInteractiveGenUiBlocks, renderGenUiBlocksHtml & bindGenUiInteractions
+ * ============================================================================ */
+export function hasInteractiveGenUiBlocks(uiBlocks) {
+  const list = Array.isArray(uiBlocks) ? uiBlocks : uiBlocks && typeof uiBlocks === 'object' ? [uiBlocks] : [];
+  for (const block of list) {
+    if (!block || typeof block !== 'object') continue;
+    const type = String(block.type || block.kind || '').trim().toLowerCase();
+    if (type === 'choices' || type === 'choice' || type === 'poll' || type === 'questions' || type === 'decision') {
+      if (normalizeChoicesQuestions(block).length > 0) return true;
+      continue;
+    }
+    if (type === 'checklist' || type === 'multi_select' || type === 'upgrade_review') {
+      if (normalizeChecklistGroups(block).length > 0) return true;
+      continue;
+    }
+    if (type === 'comparison' || type === 'compare' || type === 'options') {
+      const rawOptions = Array.isArray(block.options)
+        ? block.options
+        : Array.isArray(block.plans)
+          ? block.plans
+          : Array.isArray(block.items)
+            ? block.items
+            : [];
+      if (rawOptions.some((o) => o && typeof o === 'object')) return true;
+      continue;
+    }
+    if (type === 'actions' || type === 'buttons') {
+      const raw = Array.isArray(block.actions)
+        ? block.actions
+        : Array.isArray(block.buttons)
+          ? block.buttons
+          : Array.isArray(block.items)
+            ? block.items
+            : [];
+      const hasInteractiveAction = raw.some((item) => {
+        const act = normalizeAction(item);
+        return Boolean(act && (act.type === 'prompt' || act.type === 'fill' || act.type === 'client_action'));
+      });
+      if (hasInteractiveAction) return true;
+    }
+  }
+  return false;
+}
+
+function renderSingleBlock(block, renderOpts = {}) {
   if (!block || typeof block !== 'object') return '';
+  const compact = Boolean(renderOpts?.compact);
   const type = String(block.type || block.kind || '').trim().toLowerCase();
   if (type === 'metrics' || type === 'kpi' || type === 'stats') return renderMetricsBlock(block, compact);
   if (type === 'chart' || type === 'bar' || type === 'line' || type === 'donut') {
@@ -1063,20 +2019,98 @@ function renderSingleBlock(block, compact) {
     return renderChartBlock(normalized, compact);
   }
   if (type === 'table' || type === 'grid') return renderTableBlock(block);
-  if (type === 'comparison' || type === 'compare' || type === 'options') return renderComparisonBlock(block, compact);
+  if (type === 'comparison' || type === 'compare' || type === 'options') return renderComparisonBlock(block, renderOpts);
   if (type === 'steps' || type === 'timeline' || type === 'roadmap') return renderStepsBlock(block);
   if (type === 'kv' || type === 'properties' || type === 'details') return renderKvBlock(block, compact);
-  if (type === 'actions' || type === 'buttons') return renderActionsBlock(block);
+  if (type === 'actions' || type === 'buttons') return renderActionsBlock(block, renderOpts);
+  if (type === 'choices' || type === 'choice' || type === 'poll' || type === 'questions' || type === 'decision') {
+    return renderChoicesBlock(block, renderOpts);
+  }
+  if (type === 'checklist' || type === 'multi_select' || type === 'upgrade_review') {
+    return renderChecklistBlock(block, renderOpts);
+  }
   return '';
 }
 
-export function renderGenUiBlocksHtml(uiBlocks, { compact = false } = {}) {
+export function renderGenUiBlocksHtml(uiBlocks, opts = {}) {
+  const { compact = false, acted = false, stale = false, msgId = '' } = opts || {};
   const list = Array.isArray(uiBlocks) ? uiBlocks : uiBlocks && typeof uiBlocks === 'object' ? [uiBlocks] : [];
   if (!list.length) return '';
 
-  const html = list.map((b) => renderSingleBlock(b, compact)).filter(Boolean).join('');
+  const cleanMsgId = String(msgId || '').trim();
+  const renderOpts = {
+    compact: Boolean(compact),
+    isInactive: Boolean(acted || stale),
+    acted: Boolean(acted),
+    stale: Boolean(stale),
+    msgId: cleanMsgId,
+  };
+
+  const html = list.map((b) => renderSingleBlock(b, renderOpts)).filter(Boolean).join('');
   if (!html) return '';
-  return `<div class="gui-stack${compact ? ' is-compact' : ''}" data-genui-root="1">${html}</div>`;
+  const msgIdAttr = cleanMsgId ? ` data-genui-msg-id="${esc(cleanMsgId)}"` : '';
+  return `<div class="gui-stack gui-blocks${compact ? ' is-compact' : ''}" data-genui-root="1"${msgIdAttr}>${html}</div>`;
+}
+
+function getGenUiMsgId(el) {
+  return (
+    el?.closest?.('[data-genui-msg-id]')?.getAttribute('data-genui-msg-id') ||
+    el?.closest?.('.gui-blocks, .gui-stack')?.dataset?.genuiMsgId ||
+    el?.closest?.('[data-msg-id]')?.getAttribute('data-msg-id') ||
+    ''
+  );
+}
+
+function markBlockActed(block, badgeText = '已操作') {
+  if (!block) return;
+  block.classList.add('is-acted');
+
+  const disableSelectors = [
+    'button[data-genui-action="prompt"]',
+    'button[data-genui-action="fill"]',
+    'button[data-genui-action="comparison-pick"]',
+    'button[data-genui-choice-instant]',
+    'button[data-genui-choice-opt]',
+    'button[data-genui-choice-submit]',
+    'button[data-genui-choice-fill]',
+    'input[data-genui-choice-note]',
+  ].join(', ');
+
+  for (const ctrl of block.querySelectorAll(disableSelectors)) {
+    ctrl.disabled = true;
+    ctrl.setAttribute('aria-disabled', 'true');
+  }
+
+  const existingBadge = block.querySelector('[data-genui-acted-badge]');
+  if (existingBadge) {
+    existingBadge.textContent = badgeText;
+    return;
+  }
+
+  const badgeEl = document.createElement('span');
+  badgeEl.className = 'gui-acted-badge';
+  badgeEl.setAttribute('data-genui-acted-badge', '1');
+  badgeEl.textContent = badgeText;
+
+  const head = block.querySelector(':scope > .gui-head');
+  if (head) {
+    let right = head.querySelector('.gui-head-right');
+    if (!right) {
+      right = document.createElement('div');
+      right.className = 'gui-head-right';
+      head.appendChild(right);
+    }
+    right.prepend(badgeEl);
+    return;
+  }
+
+  const targetContainer =
+    block.querySelector('.gui-cmp-foot-actions') ||
+    block.querySelector('.gui-choice-footer-actions') ||
+    block.querySelector('.gui-checklist-footer-actions') ||
+    block.querySelector('.gui-actions-row') ||
+    block;
+  targetContainer.appendChild(badgeEl);
 }
 
 async function copyTextSafe(value) {
@@ -1109,32 +2143,183 @@ async function copyTextSafe(value) {
 
 const boundRoots = new WeakMap();
 
-export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy, onClientAction } = {}) {
+export function bindGenUiInteractions(
+  rootEl,
+  { onNavigate, onSendPrompt, onCopy, onClientAction, onFillComposer, onInteractiveActed } = {}
+) {
   if (!rootEl || typeof rootEl.addEventListener !== 'function') return () => {};
 
+  const nextHandlers = { onNavigate, onSendPrompt, onCopy, onClientAction, onFillComposer, onInteractiveActed };
   const existing = boundRoots.get(rootEl);
   if (existing) {
-    existing.handlers = { onNavigate, onSendPrompt, onCopy, onClientAction };
+    existing.handlers = nextHandlers;
     return existing.cleanup;
   }
 
   const record = {
-    handlers: { onNavigate, onSendPrompt, onCopy, onClientAction },
+    handlers: nextHandlers,
     cleanup: () => {},
   };
 
   const handleClick = async (event) => {
-    const btn = event.target?.closest?.('[data-genui-action]');
-    if (!btn || !rootEl.contains(btn)) return;
-
-    const action = String(btn.getAttribute('data-genui-action') || '').trim().toLowerCase();
-    const label = btn.getAttribute('data-genui-label') || '';
     const {
       onNavigate: navCb,
       onSendPrompt: promptCb,
       onCopy: copyCb,
       onClientAction: clientActionCb,
+      onFillComposer: fillCb,
+      onInteractiveActed: actedCb,
     } = record.handlers;
+
+    // 1. Choices: instant single-select click
+    const instantChoiceBtn = event.target?.closest?.('[data-genui-choice-instant]');
+    if (instantChoiceBtn && rootEl.contains(instantChoiceBtn)) {
+      if (instantChoiceBtn.disabled) return;
+      const block = instantChoiceBtn.closest('.gui-block[data-genui-type="choices"]');
+      if (!block || block.classList.contains('is-acted')) return;
+
+      const label = instantChoiceBtn.getAttribute('data-genui-label') || '';
+      const prompt = instantChoiceBtn.getAttribute('data-genui-prompt') || label;
+      if (!prompt) return;
+
+      instantChoiceBtn.classList.add('is-selected');
+      instantChoiceBtn.setAttribute('aria-pressed', 'true');
+      markBlockActed(block, label ? `已选择：${label}` : '已选择');
+
+      if (typeof promptCb === 'function') {
+        promptCb(prompt, { label, el: instantChoiceBtn, type: 'choices' });
+      }
+      if (typeof actedCb === 'function') {
+        actedCb(getGenUiMsgId(block), { type: 'choices', label, prompt, block });
+      }
+      return;
+    }
+
+    // 2. Choices: multi-question / multi-select option toggle
+    const choiceOptBtn = event.target?.closest?.('[data-genui-choice-opt]');
+    if (choiceOptBtn && rootEl.contains(choiceOptBtn)) {
+      if (choiceOptBtn.disabled) return;
+      const block = choiceOptBtn.closest('.gui-block[data-genui-type="choices"]');
+      const qEl = choiceOptBtn.closest('[data-genui-choice-q]');
+      if (!block || !qEl || block.classList.contains('is-acted')) return;
+
+      const isMulti = qEl.getAttribute('data-q-multi') === '1';
+      if (isMulti) {
+        const nextSelected = !choiceOptBtn.classList.contains('is-selected');
+        choiceOptBtn.classList.toggle('is-selected', nextSelected);
+        choiceOptBtn.setAttribute('aria-pressed', nextSelected ? 'true' : 'false');
+      } else {
+        for (const sibling of qEl.querySelectorAll('[data-genui-choice-opt]')) {
+          const isTarget = sibling === choiceOptBtn;
+          sibling.classList.toggle('is-selected', isTarget);
+          sibling.setAttribute('aria-pressed', isTarget ? 'true' : 'false');
+        }
+      }
+      syncChoicesBlockState(block);
+      return;
+    }
+
+    // 3. Choices: multi-question / multi-select submit
+    const choiceSubmitBtn = event.target?.closest?.('[data-genui-choice-submit]');
+    if (choiceSubmitBtn && rootEl.contains(choiceSubmitBtn)) {
+      if (choiceSubmitBtn.disabled) return;
+      const block = choiceSubmitBtn.closest('.gui-block[data-genui-type="choices"]');
+      if (!block || block.classList.contains('is-acted')) return;
+
+      const { prompt, answeredQuestions, selectedCount } = buildChoicesPrompt(block);
+      if (!prompt) return;
+
+      const label = choiceSubmitBtn.getAttribute('data-genui-label') || '确认提交';
+      choiceSubmitBtn.classList.add('is-submitted');
+      const lblEl = choiceSubmitBtn.querySelector('.gui-action-label');
+      if (lblEl) lblEl.textContent = '已提交';
+      markBlockActed(block, '已提交');
+
+      if (typeof promptCb === 'function') {
+        promptCb(prompt, { label, el: choiceSubmitBtn, type: 'choices', answeredQuestions, selectedCount });
+      }
+      if (typeof actedCb === 'function') {
+        actedCb(getGenUiMsgId(block), { type: 'choices', label, prompt, block, answeredQuestions, selectedCount });
+      }
+      return;
+    }
+
+    // 4. Choices: fill composer with selected options + note
+    const choiceFillBtn = event.target?.closest?.('[data-genui-choice-fill]');
+    if (choiceFillBtn && rootEl.contains(choiceFillBtn)) {
+      if (choiceFillBtn.disabled) return;
+      const block = choiceFillBtn.closest('.gui-block[data-genui-type="choices"]');
+      if (!block || block.classList.contains('is-acted')) return;
+
+      const { prompt } = buildChoicesPrompt(block);
+      if (typeof fillCb === 'function') {
+        fillCb(prompt, { label: '填入输入框', block, el: choiceFillBtn });
+      }
+      return;
+    }
+
+    // 5. Checklist: select/deselect group
+    const selectGroupBtn = event.target?.closest?.('[data-genui-checklist-select-group]');
+    if (selectGroupBtn && rootEl.contains(selectGroupBtn)) {
+      if (selectGroupBtn.disabled) return;
+      const groupEl = selectGroupBtn.closest('[data-genui-checklist-group]');
+      const block = selectGroupBtn.closest('.gui-block[data-genui-type="checklist"]');
+      if (groupEl && block && !block.classList.contains('is-acted')) {
+        const inputs = Array.from(groupEl.querySelectorAll('input[data-genui-checklist-item]'));
+        const allChecked = inputs.length > 0 && inputs.every((inp) => Boolean(inp.checked));
+        const nextChecked = !allChecked;
+        for (const inp of inputs) {
+          inp.checked = nextChecked;
+        }
+        syncChecklistBlockState(block);
+      }
+      return;
+    }
+
+    // 6. Checklist: submit selected items
+    const submitChecklistBtn = event.target?.closest?.('[data-genui-checklist-submit]');
+    if (submitChecklistBtn && rootEl.contains(submitChecklistBtn)) {
+      if (submitChecklistBtn.disabled) return;
+      const block = submitChecklistBtn.closest('.gui-block[data-genui-type="checklist"]');
+      if (!block) return;
+      const { checkedCount, prompt } = buildChecklistPrompt(block);
+      if (checkedCount === 0 || !prompt) return;
+
+      const label =
+        submitChecklistBtn.getAttribute('data-genui-label') ||
+        block.getAttribute('data-genui-checklist-submit-label') ||
+        '交由 Agent 执行已选项';
+      if (typeof promptCb === 'function') {
+        promptCb(prompt, { label, el: submitChecklistBtn, type: 'checklist' });
+      }
+      if (typeof actedCb === 'function') {
+        actedCb(getGenUiMsgId(block), { type: 'checklist', label, prompt, checkedCount, block });
+      }
+
+      clearChecklistSubmitTimer(submitChecklistBtn);
+      submitChecklistBtn.classList.add('is-submitted');
+      const lblEl = submitChecklistBtn.querySelector('.gui-action-label');
+      if (lblEl) lblEl.textContent = `已提交给 Agent 执行 (${checkedCount} 项)`;
+      const timer = setTimeout(() => {
+        checklistSubmitTimers.delete(submitChecklistBtn);
+        submitChecklistBtn.classList.remove('is-submitted');
+        const currentCount = Array.from(block.querySelectorAll('input[data-genui-checklist-item]')).filter(
+          (inp) => Boolean(inp.checked)
+        ).length;
+        submitChecklistBtn.disabled = block.classList.contains('is-acted') || currentCount === 0;
+        if (lblEl) lblEl.textContent = `${label} (${currentCount})`;
+      }, 2400);
+      if (typeof timer?.unref === 'function') timer.unref();
+      checklistSubmitTimers.set(submitChecklistBtn, timer);
+      return;
+    }
+
+    // 7. Standard actions (client_action, navigate, fill, comparison-pick, prompt, copy)
+    const btn = event.target?.closest?.('[data-genui-action]');
+    if (!btn || !rootEl.contains(btn)) return;
+
+    const action = String(btn.getAttribute('data-genui-action') || '').trim().toLowerCase();
+    const label = btn.getAttribute('data-genui-label') || '';
 
     if (action === 'client_action') {
       if (btn.dataset.clientActionBusy === '1') return;
@@ -1146,7 +2331,7 @@ export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy
         parsed = null;
       }
       if (!parsed || typeof parsed !== 'object') return;
-      const messageId = btn.closest?.('[data-msg-id]')?.getAttribute('data-msg-id') || '';
+      const messageId = getGenUiMsgId(btn);
       if (typeof clientActionCb === 'function') {
         await clientActionCb(parsed, { label, el: btn, messageId });
         return;
@@ -1193,10 +2378,60 @@ export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy
       return;
     }
 
+    if (action === 'fill') {
+      if (btn.disabled) return;
+      const prompt = btn.getAttribute('data-genui-prompt') || '';
+      const block = btn.closest('.gui-block');
+      if (typeof fillCb === 'function') {
+        fillCb(prompt, { label, block, el: btn });
+      }
+      return;
+    }
+
+    if (action === 'comparison-pick') {
+      if (btn.disabled) return;
+      const block = btn.closest('.gui-block[data-genui-type="comparison"]');
+      if (block && block.classList.contains('is-acted')) return;
+      const prompt = btn.getAttribute('data-genui-prompt') || (label ? `选择「${label}」` : '选择此方案');
+      if (!prompt) return;
+
+      const card = btn.closest('.gui-cmp-card');
+      if (card) card.classList.add('is-selected');
+      if (block) {
+        markBlockActed(block, label ? `已选择：${label}` : '已选择');
+      }
+      if (typeof promptCb === 'function') {
+        promptCb(prompt, { label, el: btn, type: 'comparison' });
+      }
+      if (typeof actedCb === 'function') {
+        actedCb(getGenUiMsgId(block || btn), { type: 'comparison', label, prompt, block });
+      }
+      return;
+    }
+
     if (action === 'prompt') {
+      if (btn.disabled) return;
+      const block = btn.closest('.gui-block');
+      const isActionsBlock = block?.getAttribute('data-genui-type') === 'actions';
+      if (isActionsBlock && block.classList.contains('is-acted')) return;
+
       const prompt = btn.getAttribute('data-genui-prompt') || label;
-      if (prompt && typeof promptCb === 'function') {
-        promptCb(prompt, { label, el: btn });
+      if (!prompt) return;
+
+      if (isActionsBlock) {
+        btn.classList.add('is-selected');
+        markBlockActed(block, '已发送');
+      }
+      if (typeof promptCb === 'function') {
+        promptCb(prompt, { label, el: btn, type: block?.getAttribute('data-genui-type') || 'actions' });
+      }
+      if (typeof actedCb === 'function') {
+        actedCb(getGenUiMsgId(block || btn), {
+          type: block?.getAttribute('data-genui-type') || 'actions',
+          label,
+          prompt,
+          block,
+        });
       }
       return;
     }
@@ -1222,6 +2457,13 @@ export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy
   };
 
   const handleInput = (event) => {
+    const noteInput = event.target?.closest?.('[data-genui-choice-note]');
+    if (noteInput && rootEl.contains(noteInput)) {
+      const block = noteInput.closest('.gui-block[data-genui-type="choices"]');
+      if (block) syncChoicesBlockState(block);
+      return;
+    }
+
     const input = event.target?.closest?.('[data-genui-table-filter]');
     if (!input || !rootEl.contains(input)) return;
     const block = input.closest('.gui-block[data-genui-type="table"]');
@@ -1246,12 +2488,37 @@ export function bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy
     }
   };
 
+  const handleKeydown = (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return;
+    const noteInput = event.target?.closest?.('[data-genui-choice-note]');
+    if (!noteInput || !rootEl.contains(noteInput)) return;
+    const block = noteInput.closest('.gui-block[data-genui-type="choices"]');
+    if (!block || block.classList.contains('is-acted')) return;
+    const submitBtn = block.querySelector('[data-genui-choice-submit]');
+    if (submitBtn && !submitBtn.disabled) {
+      event.preventDefault();
+      submitBtn.click();
+    }
+  };
+
+  const handleChange = (event) => {
+    const checkbox = event.target?.closest?.('input[data-genui-checklist-item]');
+    if (!checkbox || !rootEl.contains(checkbox)) return;
+    const block = checkbox.closest('.gui-block[data-genui-type="checklist"]');
+    if (!block || block.classList.contains('is-acted')) return;
+    syncChecklistBlockState(block);
+  };
+
   rootEl.addEventListener('click', handleClick);
   rootEl.addEventListener('input', handleInput);
+  rootEl.addEventListener('keydown', handleKeydown);
+  rootEl.addEventListener('change', handleChange);
 
   record.cleanup = () => {
     rootEl.removeEventListener('click', handleClick);
     rootEl.removeEventListener('input', handleInput);
+    rootEl.removeEventListener('keydown', handleKeydown);
+    rootEl.removeEventListener('change', handleChange);
     boundRoots.delete(rootEl);
   };
 

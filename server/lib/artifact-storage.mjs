@@ -45,10 +45,11 @@ export const DEFAULT_ARTIFACT_RULES = Object.freeze({
 });
 
 export const VALID_PROTOCOLS = new Set(['local', 'smb', 'webdav', 'openlist', 's3', 'http']);
-export const VALID_ARTIFACT_CATEGORIES = new Set(['image', 'file', 'report', 'code', 'config', 'html']);
+export const VALID_ARTIFACT_CATEGORIES = new Set(['image', 'video', 'audio', 'file', 'report', 'code', 'config', 'html']);
 export const VALID_ARTIFACT_SOURCES = new Set(['upload', 'generated']);
 export const VALID_RETENTION_DELETE_MODES = new Set(['file_and_record', 'file_only']);
 export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024; // 12 MB
+export const MAX_MEDIA_UPLOAD_BYTES = 48 * 1024 * 1024; // 48 MB
 export const MAX_MULTIMODAL_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
 export const MAX_TEXT_EXCERPT_CHARS = 8000;
 
@@ -158,6 +159,12 @@ export function extractExtFromFilename(filename = '') {
   return sanitizeExt(base.slice(idx + 1), '');
 }
 
+export function extractShortRoomId(roomId = '') {
+  const clean = String(roomId || '').trim();
+  if (!clean || clean.toLowerCase() === 'global') return '';
+  return crypto.createHash('sha256').update(clean).digest('hex').slice(0, 6);
+}
+
 export function renderArtifactPath(
   template = DEFAULT_ARTIFACT_RULES.pathTemplate,
   {
@@ -165,6 +172,7 @@ export function renderArtifactPath(
     roleName = '',
     roleId = '',
     room = 'global',
+    roomId = '',
     type = 'file',
     category = '',
     title = 'artifact',
@@ -180,7 +188,15 @@ export function renderArtifactPath(
   const ymd = `${yyyy}-${mm}-${dd}`;
   const rawRole = String(role || roleName || roleId || '').trim();
   const safeRole = sanitizePathSegment(rawRole, 'general', 28);
-  const safeRoom = sanitizePathSegment(room, 'global', 36);
+  const safeRoomBase = sanitizePathSegment(room, 'global', 28);
+  const roomUid = extractShortRoomId(roomId);
+  const safeRoom =
+    roomUid && !safeRoomBase.endsWith(`-${roomUid}`) && safeRoomBase !== 'global'
+      ? `${safeRoomBase}-${roomUid}`
+      : roomUid && safeRoomBase === 'global'
+        ? `ch-${roomUid}`
+        : safeRoomBase;
+  const safeRoomId = sanitizePathSegment(roomId || safeRoom, 'global', 32);
   const safeType = sanitizePathSegment(category || type, 'file', 24).toLowerCase();
   const safeTitle = sanitizePathSegment(title, 'artifact', 48);
   const safeShortId = sanitizePathSegment(
@@ -194,6 +210,7 @@ export function renderArtifactPath(
   const replaced = tpl
     .replace(/\{role\}/gi, safeRole)
     .replace(/\{room\}/gi, safeRoom)
+    .replace(/\{roomId\}/gi, safeRoomId)
     .replace(/\{type\}/gi, safeType)
     .replace(/\{category\}/gi, safeType)
     .replace(/\{YYYY-MM-DD\}/g, ymd)
@@ -235,6 +252,7 @@ export function previewArtifactPathTemplate(template = DEFAULT_ARTIFACT_RULES.pa
   return renderArtifactPath(template, {
     role: sample.role || sample.roleName || sample.roleId || '开发员',
     room: sample.room || '家庭网络中枢协作室',
+    roomId: sample.roomId || 'room-demo-01',
     type: sample.type || 'report',
     title: sample.title || '巡检分析报告',
     shortId: sample.shortId || 'a1b2c3d4',
@@ -333,7 +351,9 @@ export function extractTextExcerpt(buffer, maxChars = MAX_TEXT_EXCERPT_CHARS) {
 export function inferArtifactCategory({ mimeType = '', ext = '', source = 'upload' } = {}) {
   const lowerMime = String(mimeType || '').trim().toLowerCase().split(';')[0];
   const lowerExt = sanitizeExt(ext, '');
-  if (lowerMime.startsWith('image/')) return 'image';
+  if (lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(lowerExt)) return 'image';
+  if (lowerMime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(lowerExt)) return 'video';
+  if (lowerMime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(lowerExt)) return 'audio';
   if (lowerExt === 'html' || lowerExt === 'htm' || lowerMime === 'text/html') return 'html';
   if (CONFIG_EXTENSIONS.has(lowerExt) || lowerMime === 'application/json') return 'config';
   if (CODE_EXTENSIONS.has(lowerExt)) return 'code';
@@ -351,6 +371,17 @@ export function inferMimeFromExt(ext = '') {
     jpeg: 'image/jpeg',
     gif: 'image/gif',
     webp: 'image/webp',
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    m4v: 'video/x-m4v',
+    mkv: 'video/x-matroska',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    m4a: 'audio/mp4',
+    flac: 'audio/flac',
+    aac: 'audio/aac',
     md: 'text/markdown; charset=utf-8',
     markdown: 'text/markdown; charset=utf-8',
     txt: 'text/plain; charset=utf-8',

@@ -1,0 +1,524 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createApp } from '../server/index.mjs';
+
+function makeTmpDir(prefix = 'kuro-phase2-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function startServer(server) {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve(`http://127.0.0.1:${addr.port}`);
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+async function reqJson(baseUrl, pathname, { method = 'GET', token = '', headers: extraHeaders = {}, body } = {}) {
+  const headers = { ...extraHeaders };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${pathname}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json, text };
+}
+
+test('Phase 2 Zero-Core-Edit Proof: drop-in self-contained plugin runs isolated DB, API route, static assets, jobs, health, MCP & webhook with ZERO core edits', async () => {
+  const tmpDataDir = makeTmpDir('kuro-p2-data-');
+  const tmpExtRoot = makeTmpDir('kuro-p2-ext-');
+  const pluginDir = path.join(tmpExtRoot, 'demo-zero-core');
+  fs.mkdirSync(path.join(pluginDir, 'public'), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(pluginDir, 'README.md'),
+    '# Demo Zero Core\n\n## 1. 简介与协议类型\n零主框架改动证明插件。\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(pluginDir, 'public', 'view.js'),
+    'export async function renderView(host) { host.textContent = "Zero-Core View"; }\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(pluginDir, 'public', 'style.css'),
+    '.demo-zero-core { color: #0a84ff; }\n',
+    'utf8'
+  );
+  fs.writeFileSync(path.join(pluginDir, 'public', '.secret'), 'SHOULD_NEVER_BE_SERVED', 'utf8');
+
+  fs.writeFileSync(
+    path.join(pluginDir, 'manifest.mjs'),
+    `
+export default {
+  id: 'demo-zero-core',
+  version: '1.0.0',
+  protocol: 'native-fullstack',
+  name: '零侵入验证插件',
+  description: '用于证明不改主框架即可独立拥有隔离库、路由、资产、任务、健康、MCP与Webhook',
+  category: 'extension',
+  defaultEnabled: true,
+  provides: ['demo.zero-core'],
+  storage: { mode: 'plugin-dir' },
+  migrations: [
+    {
+      version: 1,
+      name: 'init_demo_items',
+      sql: 'CREATE TABLE IF NOT EXISTS demo_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL);'
+    }
+  ],
+  routePrefixes: ['/api/demo-zero-core'],
+  async handleRoute(ctx) {
+    const { pathname, req, res, pluginCtx } = ctx;
+    if (pathname === '/api/demo-zero-core/ping' && req.method === 'GET') {
+      pluginCtx.pluginDb.prepare('INSERT INTO demo_items (title) VALUES (?)').run('ping-ok');
+      const row = pluginCtx.pluginDb.prepare('SELECT COUNT(*) AS cnt FROM demo_items').get();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, count: Number(row.cnt), dbPath: pluginCtx.storage.dbPath }));
+      return true;
+    }
+    return false;
+  },
+  jobs: [
+    {
+      id: 'boot-probe',
+      intervalMs: 600000,
+      runOnBoot: true,
+      async run(pluginCtx) {
+        pluginCtx.pluginDb.prepare('INSERT INTO demo_items (title) VALUES (?)').run('boot-job');
+      }
+    }
+  ],
+  async healthCheck(pluginCtx) {
+    const row = pluginCtx.pluginDb.prepare('SELECT COUNT(*) AS cnt FROM demo_items').get();
+    return { status: 'healthy', detail: 'items=' + row.cnt };
+  },
+  nav: {
+    zone: 'panel-group',
+    group: { id: 'tools', title: '效率工具', tone: 'teal', order: 40 },
+    items: [
+      {
+        viewId: 'demo-zero-core',
+        name: '零侵入插件',
+        shortName: '零侵入',
+        order: 5,
+        icon: { type: 'emoji', value: '🧩', tone: 'teal' },
+        render: {
+          mode: 'native-esm',
+          entry: '/plugin-assets/demo-zero-core/view.js',
+          styles: ['/plugin-assets/demo-zero-core/style.css'],
+        },
+      },
+    ],
+  },
+  homeWidgets: [
+    {
+      id: 'demo-kpi',
+      title: '零侵入指标',
+      defaultEnabled: true,
+      slot: 'hero-kpi',
+      order: 99,
+      size: 'sm',
+      renderMode: 'template-card',
+      template: 'stat-kpi',
+    },
+  ],
+  mcp: {
+    enabledByDefault: true,
+    mode: 'in-process',
+    namespace: 'demo_zero_core',
+    systemHint: '测试零侵入插件 MCP 能力',
+    policy: { scopeKey: 'plugin:demo-zero-core', defaultRoles: ['chief'] },
+    tools: [
+      {
+        name: 'echo_note',
+        title: '写入并统计隔离库记录',
+        description: 'Write a record to isolated plugin DB and return count',
+        riskLevel: 'read',
+        approvalMode: 'auto',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+        async execute(args, pluginCtx) {
+          pluginCtx.pluginDb.prepare('INSERT INTO demo_items (title) VALUES (?)').run(String(args?.text || 'mcp'));
+          const row = pluginCtx.pluginDb.prepare('SELECT COUNT(*) AS cnt FROM demo_items').get();
+          return { ok: true, echoed: String(args?.text || 'mcp'), totalRows: Number(row.cnt) };
+        }
+      }
+    ]
+  },
+  agent: {
+    proactiveSource: {
+      enabled: true,
+      sourceId: 'demo_zero_core_hook',
+      label: '零侵入告警源',
+      triggerMode: 'webhook',
+      defaultAutonomy: 'propose',
+    }
+  }
+};
+`,
+    'utf8'
+  );
+
+  const token = 'phase2-admin-token';
+  const app = createApp({
+    DATA_DIR: tmpDataDir,
+    EXTENSIONS_DIR: tmpExtRoot,
+    DEMO_MODE: 'false',
+    ENABLE_SCHEDULER: 'true',
+    ADMIN_TOKEN: token,
+    DSH_URL: '',
+    MODEL_GATEWAY_URL: '',
+  });
+  await app.pluginHostReady;
+  const baseUrl = await startServer(app.server);
+
+  try {
+    // 1. All 15 built-in plugins + 1 drop-in extension loaded
+    const listRes = await reqJson(baseUrl, '/api/plugins', { token });
+    assert.equal(listRes.status, 200);
+    const plugins = listRes.json.plugins || [];
+    assert.ok(plugins.length >= 16, `expected >=16 plugins, got ${plugins.length}`);
+    for (const builtinId of ['vault', 'model-gateway', 'agent-chat', 'portal', 'iconhub', 'personal-notes', 'pve', 'logs', 'backup']) {
+      assert.ok(plugins.some((p) => p.id === builtinId), `missing built-in plugin ${builtinId}`);
+    }
+    const demoMeta = plugins.find((p) => p.id === 'demo-zero-core');
+    assert.ok(demoMeta, 'drop-in extension plugin must be auto-discovered');
+    assert.equal(demoMeta.storage?.storageMode, 'plugin-dir');
+
+    // 2. README API returns plugin's own README.md
+    const readmeRes = await reqJson(baseUrl, '/api/plugins/demo-zero-core/readme', { token });
+    assert.equal(readmeRes.status, 200);
+    assert.ok(String(readmeRes.json.content || '').includes('零主框架改动证明插件'));
+    const vaultReadme = await reqJson(baseUrl, '/api/plugins/vault/readme', { token });
+    assert.equal(vaultReadme.status, 200);
+    assert.ok(String(vaultReadme.json.content || '').length > 100);
+
+    // 3. Custom backend route works & writes ONLY to plugin's own isolated SQLite file in pluginDir/data/
+    const pingRes = await reqJson(baseUrl, '/api/demo-zero-core/ping', { token });
+    assert.equal(pingRes.status, 200);
+    assert.equal(pingRes.json.ok, true);
+    assert.ok(pingRes.json.count >= 1);
+    const expectedDbPath = path.join(pluginDir, 'data', 'demo-zero-core.sqlite');
+    assert.equal(path.resolve(pingRes.json.dbPath), path.resolve(expectedDbPath));
+    assert.ok(fs.existsSync(expectedDbPath), 'isolated plugin sqlite file must exist in plugin deploy dir');
+
+    // Verify Core DB does NOT contain demo_items table (100% physically isolated!)
+    const coreTable = app.db.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'demo_items'")
+      .get();
+    assert.equal(coreTable, undefined, 'plugin table must NEVER pollute Core SQLite');
+
+    // 4. Plugin-hosted static assets served cleanly; dotfiles blocked
+    const assetJs = await fetch(`${baseUrl}/plugin-assets/demo-zero-core/view.js`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(assetJs.status, 200);
+    assert.ok((await assetJs.text()).includes('Zero-Core View'));
+
+    const dotRes = await fetch(`${baseUrl}/plugin-assets/demo-zero-core/.secret`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.ok([400, 403, 404].includes(dotRes.status), `dotfile must be blocked, got ${dotRes.status}`);
+
+    // 5. Bootstrap delivers dynamic view, styles & home widget
+    const bootRes = await reqJson(baseUrl, '/api/plugins/bootstrap', { token });
+    assert.equal(bootRes.status, 200);
+    assert.ok(bootRes.json.views.some((v) => v.viewId === 'demo-zero-core' && v.render.entry === '/plugin-assets/demo-zero-core/view.js'));
+    assert.ok(bootRes.json.homeWidgets.some((w) => w.pluginId === 'demo-zero-core' && w.slot === 'hero-kpi'));
+
+    // 6. Health check dynamically collects plugin health
+    const healthRes = await reqJson(baseUrl, '/api/plugins/health', { token });
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.json.byId?.['demo-zero-core']?.status, 'healthy');
+
+    // 7. MCP Server automatically inherits plugin tool & executes it!
+    const createTok = await reqJson(baseUrl, '/api/mcp-admin/tokens', {
+      method: 'POST',
+      token,
+      body: { name: 'phase2-mcp-test', scopes: ['read', 'write', 'plugin:demo-zero-core'] },
+    });
+    assert.ok([200, 201].includes(createTok.status), `token create failed: ${createTok.text}`);
+    const mcpBearer = createTok.json.rawToken || createTok.json.plainToken || createTok.json.token;
+
+    const mcpList = await reqJson(baseUrl, '/api/mcp', {
+      method: 'POST',
+      token: mcpBearer,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+    });
+    assert.equal(mcpList.status, 200);
+    const tools = mcpList.json?.result?.tools || [];
+    assert.ok(tools.some((t) => t.name === 'demo_zero_core__echo_note'), 'MCP must inherit plugin tool');
+
+    const mcpCall = await reqJson(baseUrl, '/api/mcp', {
+      method: 'POST',
+      token: mcpBearer,
+      body: {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'demo_zero_core__echo_note', arguments: { text: 'hello-from-mcp' } },
+      },
+    });
+    assert.equal(mcpCall.status, 200);
+    const mcpText = mcpCall.json?.result?.content?.[0]?.text || '';
+    assert.ok(mcpText.includes('hello-from-mcp'), `expected echoed text, got ${mcpText}`);
+
+    // 8. Proactive webhook requires auth/secret (401 without) and ingests into assistant_events with secret
+    const whUnauth = await reqJson(baseUrl, '/api/plugins/demo-zero-core/webhook', {
+      method: 'POST',
+      body: { id: 'evt-000', title: 'unauth' },
+    });
+    assert.equal(whUnauth.status, 401);
+
+    const whRes = await reqJson(baseUrl, '/api/plugins/demo-zero-core/webhook', {
+      method: 'POST',
+      token,
+      body: { id: 'evt-001', title: '测试自定义主动告警', summary: '来自零侵入插件的实时事件', severity: 'warn' },
+    });
+    assert.equal(whRes.status, 200);
+    const evRow = app.db.db
+      .prepare("SELECT * FROM assistant_events WHERE source = 'demo_zero_core_hook' LIMIT 1")
+      .get();
+    assert.ok(evRow, 'proactive webhook must ingest into assistant_events');
+
+    // 9. Disable plugin -> MCP tool revoked, route disabled, storage purge guarded while enabled & works after disable
+    const purgeBlocked = await reqJson(baseUrl, '/api/plugins/demo-zero-core/storage', {
+      method: 'DELETE',
+      token,
+    });
+    assert.equal(purgeBlocked.status, 409);
+
+    const disableRes = await reqJson(baseUrl, '/api/plugins/demo-zero-core/toggle', {
+      method: 'POST',
+      token,
+      body: { enabled: false },
+    });
+    assert.equal(disableRes.status, 200);
+
+    const mcpListAfter = await reqJson(baseUrl, '/api/mcp', {
+      method: 'POST',
+      token: mcpBearer,
+      body: { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} },
+    });
+    assert.ok(
+      !(mcpListAfter.json?.result?.tools || []).some((t) => t.name === 'demo_zero_core__echo_note'),
+      'disabling plugin must instantaneously revoke its MCP tool'
+    );
+
+    const purgeOk = await reqJson(baseUrl, '/api/plugins/demo-zero-core/storage', {
+      method: 'DELETE',
+      token,
+    });
+    assert.equal(purgeOk.status, 200);
+    assert.equal(fs.existsSync(expectedDbPath), false, 'purged plugin isolated DB should be removed');
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpExtRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2 E2E: Custom Agent-Interactive Plugin (http-action-bridge -> MCP + Vault), Tab UI Override & Home Bento Resize/Drag Layout', async () => {
+  const mockApi = http.createServer((req, res) => {
+    if (req.url === '/messages/unread') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          unreadCount: 3,
+          authHeaderSeen: req.headers.authorization || '',
+          items: [{ id: 'm1', subject: 'Invoice #2026' }],
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const mockUrl = await startServer(mockApi);
+  const tmpDataDir = makeTmpDir('kuro-p2-custom-');
+  const token = 'phase2-custom-token';
+  const app = createApp({
+    DATA_DIR: tmpDataDir,
+    DEMO_MODE: 'false',
+    ENABLE_SCHEDULER: 'false',
+    ADMIN_TOKEN: token,
+    DSH_URL: '',
+    MODEL_GATEWAY_URL: '',
+  });
+  await app.pluginHostReady;
+  const baseUrl = await startServer(app.server);
+
+  try {
+    // 1. Create a customizable Agent-Interactive Mail plugin via Web API (http-action-bridge)
+    const createCustom = await reqJson(baseUrl, '/api/plugins/custom', {
+      method: 'POST',
+      token,
+      body: {
+        secretValue: 'mail-bridge-secret-8888',
+        manifest: {
+          id: 'custom-mail-agent',
+          protocol: 'http-service',
+          name: '自定制邮箱管家',
+          description: '通过 HTTP Bridge 将自定义邮件接口自动转为 MCP 工具与首页卡片',
+          category: 'extension',
+          defaultEnabled: true,
+          nav: {
+            zone: 'panel-group',
+            group: { id: 'tools', title: '效率工具', tone: 'indigo', order: 50 },
+            items: [
+              {
+                viewId: 'custom-mail-agent',
+                name: '邮箱管家',
+                shortName: '邮箱',
+                order: 1,
+                icon: { type: 'emoji', value: '📬', tone: 'indigo' },
+                render: { mode: 'declarative-page' },
+              },
+            ],
+          },
+          homeWidgets: [
+            {
+              id: 'mail-unread-kpi',
+              title: '未读邮件',
+              defaultEnabled: true,
+              slot: 'hero-kpi',
+              order: 15,
+              size: 'sm',
+              renderMode: 'template-card',
+              template: 'stat-kpi',
+              dataEndpoint: `${mockUrl}/messages/unread`,
+              dataMapping: { valuePath: '$.unreadCount', label: '封未读' },
+            },
+          ],
+          mcp: {
+            enabledByDefault: true,
+            mode: 'http-action-bridge',
+            namespace: 'custom_mail',
+            baseUrl: mockUrl,
+            policy: { scopeKey: 'plugin:custom-mail-agent', defaultRoles: ['chief', 'office'] },
+            actions: [
+              {
+                name: 'list_unread',
+                title: '查看未读邮件',
+                description: 'Fetch unread mail count',
+                method: 'GET',
+                path: '/messages/unread',
+                riskLevel: 'read',
+                approvalMode: 'auto',
+                inputSchema: { type: 'object', properties: {} },
+              },
+            ],
+          },
+          agent: {
+            proactiveSource: {
+              enabled: true,
+              sourceId: 'custom_mail_agent',
+              label: '自定义邮箱',
+              triggerMode: 'poll',
+              intervalSec: 300,
+              triagePromptHint: '重点关注账单与验证码邮件',
+              defaultAutonomy: 'propose',
+              redlines: ['delete_permanent'],
+            },
+            inboxActions: [
+              { id: 'check', label: '拉取未读', mcpTool: 'custom_mail__list_unread', riskLevel: 'read' },
+            ],
+          },
+        },
+      },
+    });
+    assert.ok([200, 201].includes(createCustom.status), `custom plugin create failed: ${createCustom.text}`);
+
+    // Verify secret stored in Vault, NOT plaintext in custom_plugins
+    const row = app.db.db.prepare('SELECT manifest_json, secret_ref FROM custom_plugins WHERE id = ?').get('custom-mail-agent');
+    assert.ok(row.secret_ref.startsWith('vault://'));
+    assert.ok(!row.manifest_json.includes('mail-bridge-secret-8888'));
+
+    // Execute auto-bridged MCP tool via /api/plugins/:id/mcp/test & verify secret redaction
+    const mcpTest = await reqJson(baseUrl, '/api/plugins/custom-mail-agent/mcp/test', {
+      method: 'POST',
+      token,
+      body: { toolName: 'custom_mail__list_unread', args: {} },
+    });
+    assert.equal(mcpTest.status, 200, `mcp test failed: ${mcpTest.text}`);
+    const outStr = JSON.stringify(mcpTest.json);
+    assert.ok(outStr.includes('Invoice #2026'));
+    assert.ok(!outStr.includes('mail-bridge-secret-8888'), 'Vault secret must be redacted from tool output');
+
+    // 2. Tab UI Override persistence + reset
+    const ovPut = await reqJson(baseUrl, '/api/plugins/portal/ui-override', {
+      method: 'PUT',
+      token,
+      body: {
+        customName: '我的导航首页',
+        customShortName: '导航',
+        customOrder: 1,
+        customIcon: { type: 'emoji', value: '🧭', tone: 'blue' },
+      },
+    });
+    assert.equal(ovPut.status, 200);
+    const boot1 = await reqJson(baseUrl, '/api/plugins/bootstrap', { token });
+    const portalView = boot1.json.views.find((v) => v.viewId === 'homepage');
+    assert.equal(portalView?.name, '我的导航首页');
+
+    const ovDel = await reqJson(baseUrl, '/api/plugins/portal/ui-override', { method: 'DELETE', token });
+    assert.equal(ovDel.status, 200);
+
+    // 3. Home Bento Resize & Drag Layout + Card Visibility Selection persistence
+    const layoutPut = await reqJson(baseUrl, '/api/home-layout', {
+      method: 'PUT',
+      token,
+      body: {
+        layout: {
+          version: 2,
+          cards: {
+            'portal:portal-quick-links': { slot: 'main-left', order: 1, size: 'lg', colSpan: 8, rowSpan: 2, hidden: false },
+            'personal-notes:quick-notes': { slot: 'main-right', order: 1, size: 'md', colSpan: 4, rowSpan: 1, hidden: true },
+          },
+        },
+      },
+    });
+    assert.equal(layoutPut.status, 200);
+    const layoutGet = await reqJson(baseUrl, '/api/home-layout', { token });
+    assert.equal(layoutGet.status, 200);
+    assert.equal(layoutGet.json.layout.cards['portal:portal-quick-links'].colSpan, 8);
+    assert.equal(layoutGet.json.layout.cards['personal-notes:quick-notes'].hidden, true);
+  } finally {
+    await app.stop();
+    await closeServer(mockApi);
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2: One-click installer scripts & README homepage index exist', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const installSh = fs.readFileSync(path.join(root, 'scripts', 'install.sh'), 'utf8');
+  const installPs1 = fs.readFileSync(path.join(root, 'scripts', 'install.ps1'), 'utf8');
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+
+  assert.match(installSh, /\/livez/);
+  assert.match(installPs1, /\/livez/);
+  assert.match(readme, /scripts\/install\.sh/);
+  assert.match(readme, /scripts\/install\.ps1/);
+  assert.match(readme, /plugins\/vault\/README\.md/);
+  assert.match(readme, /plugins\/model-gateway\/README\.md/);
+});

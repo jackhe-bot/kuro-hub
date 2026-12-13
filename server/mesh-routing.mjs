@@ -61,7 +61,7 @@ export function normalizeRules(input) {
     if (!Array.isArray(row.domains) || row.domains.length > 12) throw fail('每条规则最多关联 12 个域名');
     const domains = [...new Set(row.domains.map((raw) => {
       const domain = String(raw).trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
-      if (domain.length > 253 || !domain.includes('.') || isIP(domain) || !domain.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) throw fail('域名请填写完整名称，例如 sailyond.com，不含协议或路径');
+      if (domain.length > 253 || !domain.includes('.') || isIP(domain) || !domain.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) throw fail('域名请填写完整名称，例如 corp.example.net，不含协议或路径');
       return domain;
     }))];
     const rawServers = row.nameservers === undefined ? DEFAULT_DOMAIN_DNS : row.nameservers;

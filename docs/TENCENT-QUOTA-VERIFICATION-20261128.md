@@ -4,8 +4,8 @@ Verified in the signed-in Tencent Cloud Lighthouse console.
 
 | Node | Instance | Monthly quota | Reset day | Next reset (Asia/Shanghai) | Console usage snapshot |
 |---|---|---:|---:|---|---:|
-| America | lhins-7eas9975 | 512 GB | 11 | 2026-12-11 21:52:02 | approximately 16.3 GB |
-| Japan | lhins-aogf53ph | 1024 GB | 23 | 2026-12-23 18:18:15 | approximately 70.2 GB |
+| America | lhins-example01 | 512 GB | 11 | 2026-12-11 21:52:02 | approximately 16.3 GB |
+| Japan | lhins-example02 | 1024 GB | 23 | 2026-12-23 18:18:15 | approximately 70.2 GB |
 
 Both quotaVerified flags are true. Outbound usage was manually calibrated from the rounded console display (0.1 GB precision); this is a dated snapshot, not an automatic Tencent collector. The current billing cycle marker remains 2026-11.
 

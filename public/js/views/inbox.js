@@ -8,7 +8,23 @@
  */
 
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '../api.js';
-import { esc, toast, fmtRelative, fmtDate, copyText } from '../components.js';
+import { esc, toast, fmtRelative, fmtDate, copyText, openModal, fmtBytes } from '../components.js';
+import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
+
+const COMPOSER_DIRECTIVES = [
+  { cmd: '/fast ', label: '/fast', desc: '极速回答（低延迟快响应）' },
+  { cmd: '/deep ', label: '/deep', desc: '深度排查（高质量深度分析）' },
+  { cmd: '/free ', label: '/free', desc: '免费池（优先免费额度模型）' },
+  { cmd: '/subagent ', label: '/subagent', desc: '派发子代理独立执行任务' },
+  { cmd: '/clear', label: '/clear', desc: '清空当前追踪会话上下文' },
+];
+
+const COMPOSER_ROLES = [
+  { mention: '@运维专员 ', label: '@运维专员', desc: '服务器、节点、网络与反代排查' },
+  { mention: '@开发员 ', label: '@开发员', desc: '代码定位、脚本修复与构建排查' },
+  { mention: '@调研员 ', label: '@调研员', desc: '资料检索、方案对比与背景调研' },
+  { mention: '@安全审计员 ', label: '@安全审计员', desc: '安全告警、权限审计与风险核查' },
+];
 
 /* ============================================================================
  * 0. Module-Level SWR Cache, Storage Keys & Constants
@@ -282,7 +298,7 @@ const CONCERN_QUICK_PRESETS = [
     cooldownMinutes: 180,
     criteria: [
       '### 关注信号',
-      '- `gitlab.jackhe.cn`、`kuro.jackhe.cn` 等核心域名出现 **WAF** 拦截',
+      '- `gitlab.lab.example.com`、`kuro.lab.example.com` 等核心域名出现 **WAF** 拦截',
       '- 持续 `502` / `503` / `403` 异常或节点离线',
     ].join('\n'),
   },
@@ -393,6 +409,20 @@ function ico(name, size = 14, extraCls = '') {
       return `<svg ${attrs}><rect width="6" height="6" x="3" y="4" rx="1.2"/><path d="m3 16 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>`;
     case 'alert':
       return `<svg ${attrs}><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
+    case 'paperclip':
+      return `<svg ${attrs}><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+    case 'zap':
+      return `<svg ${attrs}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+    case 'at':
+      return `<svg ${attrs}><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>`;
+    case 'square':
+      return `<svg ${attrs}><rect width="14" height="14" x="5" y="5" rx="2.5"/></svg>`;
+    case 'lock':
+      return `<svg ${attrs}><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+    case 'unlock':
+      return `<svg ${attrs}><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>`;
+    case 'download':
+      return `<svg ${attrs}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`;
     default:
       return `<svg ${attrs}><circle cx="12" cy="12" r="9"/></svg>`;
   }
@@ -1694,11 +1724,14 @@ function computeTabCounts(items) {
   };
   for (const it of items) {
     if (it.status === 'dismissed') continue;
+    if (it.status === 'done') {
+      counts.archived += 1;
+      continue;
+    }
     counts.all += 1;
     if (isUnreadItem(it)) counts.unread += 1;
     if (isMailItem(it)) counts.mail += 1;
     if (isInProgressTask(it)) counts.inProgress += 1;
-    if (it.status === 'done') counts.archived += 1;
   }
   return counts;
 }
@@ -1720,13 +1753,14 @@ function unreadDotClass(item) {
 
 function matchesViewTab(item, tab, { keptUnreadKey = '' } = {}) {
   if (!item || item.status === 'dismissed') return false;
+  if (tab === 'archived') return item.status === 'done';
+  if (item.status === 'done') return false;
   if (tab === 'all') return true;
   if (tab === 'unread') {
     return isUnreadItem(item) || (keptUnreadKey && item.key === keptUnreadKey && isActiveStatus(item));
   }
   if (tab === 'mail') return isMailItem(item);
   if (tab === 'in_progress') return isInProgressTask(item);
-  if (tab === 'archived') return item.status === 'done';
   return true;
 }
 
@@ -2037,16 +2071,29 @@ export function renderView(hostEl, ctx = {}) {
     optimisticAskPrompt: new Map(),
     askDrafts: new Map(),
     linkedRoomMessages: new Map(),
+    linkedRoomMeta: new Map(),
     linkedRoomFetchedAt: new Map(),
     linkedRoomErrors: new Map(),
     linkedRoomLoading: new Set(),
     sendingLinkedRoomKeys: new Set(),
+    stoppingRoomIds: new Set(),
+    permissionBusyRooms: new Set(),
     retryingRoomMsgIds: new Set(),
     optimisticRoomPrompt: new Map(),
+    optimisticRoomAttachments: new Map(),
+    optimisticRoomSteering: new Map(),
+    composerAttachments: new Map(),
+    uploadingAttachmentKeys: new Set(),
+    composerPopover: '',
     suggestCollapsedOverrides: new Map(),
     lastRenderedChatFootKey: null,
     lastRenderedChatFootAsking: false,
     lastRenderedChatFootHasLinkedRoom: false,
+    lastRenderedChatFootLive: false,
+    lastRenderedChatFootAttSig: '',
+    lastRenderedChatFootPopover: '',
+    lastRenderedChatFootUploading: false,
+    lastRenderedChatFootStopping: false,
     editingProposalId: null,
     proposalEditDraft: null,
     // Slide-over drawer state
@@ -2062,9 +2109,11 @@ export function renderView(hostEl, ctx = {}) {
     drawerSavingConcern: false,
     drawerAddDraft: createDefaultConcernDraft(),
     drawerAddError: '',
+    drawerAddSourceMode: false,
     drawerEditingConcernId: null,
     drawerEditDraft: null,
     drawerEditError: '',
+    drawerEditSourceMode: false,
     drawerSavingEditConcern: false,
   };
 
@@ -2337,10 +2386,13 @@ export function renderView(hostEl, ctx = {}) {
   function clearStaleLinkedSessionForRoom(cleanRoomId, targetItemKey = '') {
     if (cleanRoomId) {
       state.linkedRoomMessages.delete(cleanRoomId);
+      state.linkedRoomMeta.delete(cleanRoomId);
       state.linkedRoomFetchedAt.delete(cleanRoomId);
       state.linkedRoomErrors.delete(cleanRoomId);
       state.linkedRoomLoading.delete(cleanRoomId);
       state.optimisticRoomPrompt.delete(cleanRoomId);
+      state.optimisticRoomAttachments.delete(cleanRoomId);
+      state.optimisticRoomSteering.delete(cleanRoomId);
     }
     let changed = false;
     state.items = state.items.map((it) => {
@@ -2395,6 +2447,17 @@ export function renderView(hostEl, ctx = {}) {
 
       const messages = Array.isArray(res?.messages) ? res.messages : [];
       state.linkedRoomMessages.set(cleanRoomId, messages);
+      if (res?.room && typeof res.room === 'object') {
+        const prevMeta = state.linkedRoomMeta.get(cleanRoomId) || {};
+        state.linkedRoomMeta.set(cleanRoomId, {
+          ...prevMeta,
+          ...res.room,
+          permissionMode:
+            res.room.permissionMode === 'sandbox' || res.room.permission_mode === 'sandbox'
+              ? 'sandbox'
+              : 'full_access',
+        });
+      }
       state.linkedRoomFetchedAt.set(cleanRoomId, Date.now());
       state.linkedRoomErrors.delete(cleanRoomId);
       state.linkedRoomLoading.delete(cleanRoomId);
@@ -2448,16 +2511,13 @@ export function renderView(hostEl, ctx = {}) {
     if (!roomId) return;
     if (typeof ctx?.navigate === 'function') {
       ctx.navigate('agent-chat', { roomId });
+      return;
     }
-    const dispatchSelect = () => {
-      window.dispatchEvent(
-        new CustomEvent('homenet:select-channel', {
-          detail: { channelId: roomId, roomId },
-        })
-      );
-    };
-    dispatchSelect();
-    setTimeout(dispatchSelect, 80);
+    window.dispatchEvent(
+      new CustomEvent('homenet:select-channel', {
+        detail: { channelId: roomId, roomId },
+      })
+    );
   }
 
   function notifyGlobalInboxUpdated() {
@@ -2592,6 +2652,7 @@ export function renderView(hostEl, ctx = {}) {
     state.selectedKey = found.key;
     if (changedItem) {
       state.detailTab = 'detail';
+      state.composerPopover = '';
     }
     if (openMobile) state.mobileDetailOpen = true;
     state.editingProposalId = null;
@@ -2757,9 +2818,122 @@ export function renderView(hostEl, ctx = {}) {
     }
   }
 
+  function purgeDeletedRoomCaches(roomIds) {
+    const cleanIds = Array.isArray(roomIds)
+      ? [...new Set(roomIds.map((x) => String(x || '').trim()).filter(Boolean))]
+      : [];
+    for (const rid of cleanIds) {
+      state.linkedRoomMessages.delete(rid);
+      state.linkedRoomMeta.delete(rid);
+      state.linkedRoomErrors.delete(rid);
+      state.linkedRoomFetchedAt.delete(rid);
+      state.linkedRoomLoading.delete(rid);
+      state.optimisticRoomPrompt.delete(rid);
+      state.optimisticRoomAttachments.delete(rid);
+      state.optimisticRoomSteering.delete(rid);
+      state.stoppingRoomIds.delete(rid);
+      state.permissionBusyRooms.delete(rid);
+    }
+    return cleanIds;
+  }
+
+  function confirmIgnoreWithTaskCleanup(keys, action) {
+    const cleanKeys = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+    const totalCount = cleanKeys.length;
+    if (!totalCount) return Promise.resolve(false);
+
+    const keySet = new Set(cleanKeys);
+    const targetItems = state.items.filter((it) => keySet.has(it.key));
+    const mailCount = targetItems.filter((it) => isMailItem(it)).length;
+    const linkedTaskItems = targetItems.filter((it) =>
+      Boolean(
+        it.linkedSession?.roomId ||
+          it.linkedTodoId ||
+          (Array.isArray(it.investigations) && it.investigations.length > 0) ||
+          it.status === 'in_progress'
+      )
+    );
+    const busyTaskCount = linkedTaskItems.filter((it) =>
+      Boolean(
+        it.linkedSession?.isBusy ||
+          (it.linkedSession?.roomId && hasLinkedRoomInFlight(it.linkedSession.roomId, it))
+      )
+    ).length;
+
+    if (totalCount <= 1 && linkedTaskItems.length === 0) {
+      return Promise.resolve(true);
+    }
+
+    const title = totalCount > 1 ? '确认批量忽略并清理后台任务' : '确认忽略并删除后台任务';
+    const taskWarnText =
+      linkedTaskItems.length > 0
+        ? `后台关联的 <strong>${linkedTaskItems.length}</strong> 个追踪会话/任务与待办将一并终止并永久删除。`
+        : '若所选条目包含后台追踪任务或待办，也将一并终止并删除。';
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let onEsc = null;
+      const finish = (val, closeFn) => {
+        if (settled) return;
+        settled = true;
+        if (onEsc) {
+          window.removeEventListener('keydown', onEsc, true);
+          onEsc = null;
+        }
+        if (typeof closeFn === 'function') closeFn();
+        resolve(Boolean(val));
+      };
+
+      openModal({
+        title,
+        width: 460,
+        contentHtml: `
+          <div class="ibx-confirm-dialog">
+            <p class="ibx-confirm-lead">即将忽略/删除这 <strong>${totalCount}</strong> 条收件。</p>
+            <p class="ibx-confirm-desc">${taskWarnText}</p>
+            ${
+              busyTaskCount > 0
+                ? `<div class="ibx-confirm-warn-pill">${ico('alert', 14)}<span>其中有 ${busyTaskCount} 个后台任务正在运行，确认后将立即中断并删除</span></div>`
+                : ''
+            }
+            ${
+              mailCount > 0 && action === 'ignore_delete'
+                ? `<div class="ibx-confirm-info-pill">${ico('mail', 13)}<span>包含 ${mailCount} 封邮件，将同步忽略防重扫（并尝试移入 Gmail 回收站）</span></div>`
+                : ''
+            }
+            <div class="ibx-confirm-actions">
+              <button type="button" class="btn btn-tonal" id="ibxConfirmCancelBtn">取消</button>
+              <button type="button" class="btn btn-danger" id="ibxConfirmOkBtn">确认忽略并删除</button>
+            </div>
+          </div>
+        `,
+        onMount(bodyEl, { close }) {
+          bodyEl.querySelector('#ibxConfirmCancelBtn')?.addEventListener('click', () => finish(false, close));
+          bodyEl.querySelector('#ibxConfirmOkBtn')?.addEventListener('click', () => finish(true, close));
+          const backdrop = document.getElementById('activeModalBackdrop');
+          const closeBtn = document.getElementById('activeModalClose');
+          closeBtn?.addEventListener('click', () => finish(false));
+          backdrop?.addEventListener('click', (e) => {
+            if (e.target === backdrop) finish(false);
+          });
+          onEsc = (e) => {
+            if (e.key === 'Escape') finish(false);
+          };
+          window.addEventListener('keydown', onEsc, true);
+        },
+      });
+    });
+  }
+
   async function runItemAction(keys, action, extra = {}) {
     const cleanKeys = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
     if (!cleanKeys.length || destroyed) return;
+
+    const { skipConfirm = false, ...apiExtra } = extra && typeof extra === 'object' ? extra : {};
+    if ((action === 'ignore_delete' || action === 'dismissed') && skipConfirm !== true) {
+      const confirmed = await confirmIgnoreWithTaskCleanup(cleanKeys, action);
+      if (!confirmed || destroyed) return;
+    }
 
     const filteredBefore = getFilteredItems();
     const selIdxBefore = filteredBefore.findIndex((it) => it.key === state.selectedKey);
@@ -2772,13 +2946,14 @@ export function renderView(hostEl, ctx = {}) {
       const res = await apiPost('/api/inbox/items/action', {
         keys: cleanKeys,
         action,
-        ...extra,
+        ...apiExtra,
       });
       if (destroyed) return;
 
       const archivedRoomIds = Array.isArray(res?.archivedRoomIds)
         ? res.archivedRoomIds.filter(Boolean)
         : [];
+      const deletedRoomIds = purgeDeletedRoomCaches(res?.deletedRoomIds);
       const keySet = new Set(cleanKeys);
       const nowStr = new Date().toISOString();
       const nextStatus =
@@ -2802,7 +2977,9 @@ export function renderView(hostEl, ctx = {}) {
           const nextLinked =
             it.linkedSession && action === 'done' && archivedRoomIds.includes(it.linkedSession.roomId)
               ? { ...it.linkedSession, archived: true, isBusy: false }
-              : it.linkedSession;
+              : it.linkedSession && deletedRoomIds.includes(it.linkedSession.roomId)
+                ? null
+                : it.linkedSession;
           return {
             ...it,
             status: nextStatus,
@@ -2845,6 +3022,14 @@ export function renderView(hostEl, ctx = {}) {
 
       if (action === 'done' && archivedRoomIds.length > 0) {
         toast('任务已完成，对应的小黑追踪会话已自动归档', 'ok');
+      } else if (deletedRoomIds.length > 0 && (action === 'ignore_delete' || action === 'dismissed')) {
+        const prefix =
+          action === 'ignore_delete'
+            ? `已忽略并删除 ${cleanKeys.length} 项`
+            : cleanKeys.length > 1
+              ? `已忽略 ${cleanKeys.length} 项`
+              : '已忽略';
+        toast(`${prefix}，同步删除 ${deletedRoomIds.length} 个后台追踪任务`, 'info');
       } else {
         const labelMap = {
           done: cleanKeys.length > 1 ? `已归档 ${cleanKeys.length} 项` : '已标记完成并归档',
@@ -2860,6 +3045,7 @@ export function renderView(hostEl, ctx = {}) {
       }
 
       syncMobileDetailClass();
+      syncLinkedRoomPolling();
       renderAll({ forceChatFoot: true });
       notifyGlobalInboxUpdated();
       loadFeed({ silent: true });
@@ -2884,6 +3070,9 @@ export function renderView(hostEl, ctx = {}) {
   async function runMailDelete(itemKey) {
     if (!itemKey || state.busyKeys.has(itemKey) || destroyed) return;
 
+    const confirmed = await confirmIgnoreWithTaskCleanup([itemKey], 'ignore_delete');
+    if (!confirmed || destroyed) return;
+
     const filteredBefore = getFilteredItems();
     const selIdxBefore = filteredBefore.findIndex((it) => it.key === state.selectedKey);
 
@@ -2900,6 +3089,7 @@ export function renderView(hostEl, ctx = {}) {
       const archivedRoomIds = Array.isArray(res?.archivedRoomIds)
         ? res.archivedRoomIds.filter(Boolean)
         : [];
+      const deletedRoomIds = purgeDeletedRoomCaches(res?.deletedRoomIds);
 
       state.items = state.items.filter((it) => it.key !== itemKey);
       state.checkedKeys.delete(itemKey);
@@ -2920,22 +3110,28 @@ export function renderView(hostEl, ctx = {}) {
       const gs = res?.gmailSync && typeof res.gmailSync === 'object' ? res.gmailSync : null;
       const gsSynced = gs ? Boolean(gs.synced || gs.ok || gs.status === 'synced') : false;
       const gsDetail = gs ? String(gs.message || gs.reason || '').trim() : '';
-      const archiveSuffix = archivedRoomIds.length > 0 ? '，对应追踪会话已归档' : '';
+      const cleanupSuffix =
+        deletedRoomIds.length > 0
+          ? `，同步删除 ${deletedRoomIds.length} 个后台追踪任务`
+          : archivedRoomIds.length > 0
+            ? '，对应追踪会话已归档'
+            : '';
 
       if (gs) {
         if (gsSynced) {
-          toast(`已忽略并移入 Gmail 回收站${archiveSuffix}`, 'info');
+          toast(`已忽略并移入 Gmail 回收站${cleanupSuffix}`, 'info');
         } else {
           toast(
-            (gsDetail ? `已从收件箱移除并防重扫（${gsDetail}）` : '已从收件箱移除并永久防重扫') + archiveSuffix,
+            (gsDetail ? `已从收件箱移除并防重扫（${gsDetail}）` : '已从收件箱移除并永久防重扫') + cleanupSuffix,
             'info'
           );
         }
       } else {
-        toast((res?.message || '已忽略并删除，后续不再重扫') + archiveSuffix, 'info');
+        toast((res?.message || '已忽略并删除，后续不再重扫') + cleanupSuffix, 'info');
       }
 
       syncMobileDetailClass();
+      syncLinkedRoomPolling();
       renderAll({ forceChatFoot: true });
       notifyGlobalInboxUpdated();
       loadFeed({ silent: true });
@@ -3020,37 +3216,418 @@ export function renderView(hostEl, ctx = {}) {
     }
   }
 
-  async function sendToLinkedRoom(itemKey, roomId, rawPrompt) {
-    const prompt = String(rawPrompt || '').trim();
-    const cleanRoomId = String(roomId || '').trim();
-    if (!itemKey || !cleanRoomId || !prompt || state.sendingLinkedRoomKeys.has(itemKey) || destroyed) return;
+  function readFileAsBase64Local(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = String(reader.result || '');
+        const idx = raw.indexOf(',');
+        resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+      };
+      reader.onerror = () => reject(new Error(`读取文件失败：${file?.name || ''}`));
+      reader.readAsDataURL(file);
+    });
+  }
 
-    state.sendingLinkedRoomKeys.add(itemKey);
-    state.optimisticRoomPrompt.set(cleanRoomId, prompt);
-    state.askDrafts.set(itemKey, '');
-    if (state.selectedKey === itemKey) {
+  function openInboxLightbox(url, title = '图片预览') {
+    if (!url) return;
+    const dlUrl = `${url}${url.includes('?') ? '&' : '?'}download=1`;
+    openModal({
+      title,
+      width: 780,
+      contentHtml: `
+        <div class="ibx-lightbox-wrap">
+          <img class="ibx-lightbox-img" src="${esc(url)}" alt="${esc(title)}" />
+          <div class="ibx-lightbox-foot">
+            <a class="btn btn-primary btn-sm" href="${esc(dlUrl)}" download style="text-decoration:none;">⬇ 下载原图</a>
+            <button type="button" class="btn btn-tonal btn-sm" id="ibxLightboxClose">关闭</button>
+          </div>
+        </div>
+      `,
+      onMount(bodyEl, { close }) {
+        bodyEl.querySelector('#ibxLightboxClose')?.addEventListener('click', () => close());
+      },
+    });
+  }
+
+  function getRoomPermissionMode(roomId, item = null) {
+    const meta = roomId ? state.linkedRoomMeta.get(roomId) : null;
+    if (meta?.permissionMode === 'sandbox' || meta?.permission_mode === 'sandbox') return 'sandbox';
+    if (meta?.permissionMode === 'full_access' || meta?.permission_mode === 'full_access') return 'full_access';
+    if (item?.linkedSession?.permissionMode === 'sandbox') return 'sandbox';
+    return 'full_access';
+  }
+
+  async function toggleLinkedRoomPermissionMode(roomId) {
+    const cleanRoomId = String(roomId || '').trim();
+    if (!cleanRoomId || state.permissionBusyRooms.has(cleanRoomId) || destroyed) return;
+    const curItem = getSelectedItem();
+    const prevMode = getRoomPermissionMode(cleanRoomId, curItem);
+    const nextMode = prevMode === 'sandbox' ? 'full_access' : 'sandbox';
+
+    state.permissionBusyRooms.add(cleanRoomId);
+    const prevMeta = state.linkedRoomMeta.get(cleanRoomId) || {};
+    state.linkedRoomMeta.set(cleanRoomId, { ...prevMeta, permissionMode: nextMode });
+    renderDetail({ preserveChatFootInput: true });
+
+    try {
+      const res = await apiPatch(`/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}`, {
+        permissionMode: nextMode,
+      });
+      if (destroyed) return;
+      const finalMode =
+        res?.room?.permissionMode === 'sandbox' || res?.room?.permission_mode === 'sandbox'
+          ? 'sandbox'
+          : res?.room?.permissionMode === 'full_access' || res?.room?.permission_mode === 'full_access'
+            ? 'full_access'
+            : nextMode;
+      state.linkedRoomMeta.set(cleanRoomId, {
+        ...(state.linkedRoomMeta.get(cleanRoomId) || {}),
+        ...(res?.room || {}),
+        permissionMode: finalMode,
+      });
+      toast(
+        finalMode === 'sandbox' ? '已切换为沙箱只读模式' : '已切换为完全权限模式',
+        'ok',
+        2200
+      );
+    } catch (err) {
+      if (destroyed) return;
+      state.linkedRoomMeta.set(cleanRoomId, { ...prevMeta, permissionMode: prevMode });
+      toast(`切换权限模式失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.permissionBusyRooms.delete(cleanRoomId);
+      if (!destroyed) renderDetail({ preserveChatFootInput: true });
+    }
+  }
+
+  async function stopLinkedRoom(roomId) {
+    const cleanRoomId = String(roomId || '').trim();
+    if (!cleanRoomId || state.stoppingRoomIds.has(cleanRoomId) || destroyed) return;
+    state.stoppingRoomIds.add(cleanRoomId);
+    renderDetail({ preserveChatFootInput: true });
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}/stop`, {});
+      if (destroyed) return;
+      const cnt = Number(res?.cancelledCount || 0);
+      toast(
+        cnt > 0 ? `已中止当前追踪会话中 ${cnt} 个运行任务` : '当前会话没有正在运行的任务',
+        cnt > 0 ? 'ok' : 'info',
+        2400
+      );
+      await loadLinkedRoomMessages(cleanRoomId, { silent: true, force: true });
+      loadFeed({ silent: true });
+    } catch (err) {
+      if (destroyed) return;
+      toast(`停止失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
+    } finally {
+      state.stoppingRoomIds.delete(cleanRoomId);
+      if (!destroyed) {
+        renderDetail({ preserveChatFootInput: true });
+        syncLinkedRoomPolling();
+      }
+    }
+  }
+
+  async function uploadInboxComposerFiles(itemKey, fileList) {
+    const cleanKey = String(itemKey || '').trim();
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!cleanKey || !files.length || destroyed) return;
+
+    const curItem = state.items.find((it) => it.key === cleanKey);
+    const activeRoomId = curItem && hasActiveLinkedSession(curItem) ? curItem.linkedSession.roomId : '';
+
+    state.uploadingAttachmentKeys.add(cleanKey);
+    renderDetail({ forceChatFoot: true });
+
+    let okCount = 0;
+    try {
+      for (const file of files) {
+        if (file.size > 12 * 1024 * 1024) {
+          toast(`「${file.name || '文件'}」超过 12MB 限制，已跳过`, 'warn');
+          continue;
+        }
+        try {
+          const dataBase64 = await readFileAsBase64Local(file);
+          const mimeType = file.type || 'application/octet-stream';
+          const isImg = mimeType.startsWith('image/');
+          const localPreviewUrl = isImg ? `data:${mimeType};base64,${dataBase64}` : '';
+          const res = await apiPost('/api/agent-chat/artifacts/upload', {
+            filename: file.name || `clipboard-${Date.now()}.png`,
+            mimeType,
+            dataBase64,
+            roomId: activeRoomId,
+          });
+          if (destroyed) return;
+          const art = res?.artifact;
+          if (art && art.id) {
+            const list = state.composerAttachments.get(cleanKey) || [];
+            if (!list.some((x) => x.id === art.id)) {
+              const nextList = [
+                ...list,
+                {
+                  id: art.id,
+                  title: art.title || art.filename || file.name || '附件',
+                  filename: art.filename || file.name || '附件',
+                  mimeType: art.mimeType || mimeType,
+                  category: art.category || (isImg ? 'image' : 'file'),
+                  previewUrl:
+                    localPreviewUrl ||
+                    art.previewUrl ||
+                    `/api/agent-chat/artifacts/${encodeURIComponent(art.id)}/content`,
+                  sizeBytes: art.sizeBytes || file.size || 0,
+                },
+              ];
+              state.composerAttachments.set(cleanKey, nextList);
+            }
+            okCount += 1;
+          }
+        } catch (err) {
+          toast(err?.data?.error || err?.message || `上传 ${file.name || '文件'} 失败`, 'danger');
+        }
+      }
+      if (okCount > 0) {
+        toast(`已添加 ${okCount} 个附件`, 'ok', 2000);
+      }
+    } finally {
+      state.uploadingAttachmentKeys.delete(cleanKey);
+      if (!destroyed) {
+        renderDetail({ forceChatFoot: true });
+      }
+    }
+  }
+
+  async function ensureActiveLinkedRoomForItem(itemKey) {
+    const curItem = state.items.find((it) => it.key === itemKey);
+    if (curItem && hasActiveLinkedSession(curItem)) {
+      return curItem.linkedSession.roomId;
+    }
+    const forkRes = await apiPost(`/api/inbox/items/${encodeURIComponent(itemKey)}/fork`, {});
+    if (destroyed) return '';
+    const roomId = String(forkRes?.roomId || forkRes?.linkedSession?.roomId || forkRes?.room?.id || '').trim();
+    if (!roomId) {
+      throw new Error(forkRes?.message || '未能创建追踪会话');
+    }
+    if (forkRes?.room && typeof forkRes.room === 'object') {
+      state.linkedRoomMeta.set(roomId, {
+        ...forkRes.room,
+        permissionMode:
+          forkRes.room.permissionMode === 'sandbox' || forkRes.room.permission_mode === 'sandbox'
+            ? 'sandbox'
+            : 'full_access',
+      });
+    }
+    const nextLinked = forkRes?.linkedSession
+      ? {
+          roomId: String(forkRes.linkedSession.roomId || roomId),
+          exists: true,
+          archived: Boolean(forkRes.linkedSession.archived),
+          isBusy: Boolean(forkRes.linkedSession.isBusy),
+          canComplete:
+            forkRes.linkedSession.canComplete !== undefined
+              ? Boolean(forkRes.linkedSession.canComplete)
+              : !forkRes.linkedSession.isBusy,
+          blockReason: String(forkRes.linkedSession.blockReason || '').trim(),
+          permissionMode: getRoomPermissionMode(roomId),
+        }
+      : {
+          roomId,
+          exists: true,
+          archived: false,
+          isBusy: false,
+          canComplete: true,
+          blockReason: '',
+          permissionMode: getRoomPermissionMode(roomId),
+        };
+    state.items = state.items.map((it) =>
+      it.key === itemKey
+        ? {
+            ...it,
+            status: 'in_progress',
+            unread: false,
+            taskState: 'in_progress',
+            linkedSession: nextLinked,
+            canComplete: nextLinked.canComplete,
+            completeBlockReason: nextLinked.blockReason,
+          }
+        : it
+    );
+    persistSwrCache();
+    notifyGlobalInboxUpdated();
+    return roomId;
+  }
+
+  async function sendInboxChatMessage(itemKey, rawPrompt, { attachmentsOverride = null } = {}) {
+    const cleanKey = String(itemKey || '').trim();
+    const prompt = String(rawPrompt || '').trim();
+    const prevAttachments = Array.isArray(attachmentsOverride)
+      ? [...attachmentsOverride]
+      : [...(state.composerAttachments.get(cleanKey) || [])];
+    const attachmentIds = prevAttachments.map((a) => String(a?.id || '').trim()).filter(Boolean);
+    if (!cleanKey || (!prompt && !attachmentIds.length) || state.sendingLinkedRoomKeys.has(cleanKey) || destroyed) {
+      return;
+    }
+
+    const curItem = state.items.find((it) => it.key === cleanKey);
+    const existingRoomId = curItem && hasActiveLinkedSession(curItem) ? curItem.linkedSession.roomId : '';
+
+    // Handle built-in slash directives cleanly when no attachments
+    if (!attachmentIds.length && prompt.startsWith('/')) {
+      const slashMatch = prompt.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
+      if (slashMatch) {
+        const cmd = slashMatch[1].toLowerCase();
+        const cmdArg = String(slashMatch[2] || '').trim();
+        if (cmd === 'stop') {
+          state.askDrafts.set(cleanKey, '');
+          state.composerPopover = '';
+          renderDetail({ forceChatFoot: true });
+          if (existingRoomId) await stopLinkedRoom(existingRoomId);
+          else toast('当前条目尚无运行中的追踪会话', 'info');
+          return;
+        }
+        if (cmd === 'clear') {
+          state.askDrafts.set(cleanKey, '');
+          state.composerPopover = '';
+          renderDetail({ forceChatFoot: true });
+          if (!existingRoomId) {
+            toast('当前条目尚未产生可清空的追踪会话上下文', 'info');
+            return;
+          }
+          try {
+            const body = cmdArg ? { title: cmdArg, reason: cmdArg } : {};
+            await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(existingRoomId)}/clear`, body);
+            if (destroyed) return;
+            toast('已清空当前追踪会话上下文', 'ok', 2400);
+            await loadLinkedRoomMessages(existingRoomId, { silent: true, force: true, scrollToBottom: true });
+          } catch (err) {
+            if (!destroyed) toast(`清空上下文失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
+          }
+          return;
+        }
+        if (cmd === 'subagent') {
+          if (!cmdArg) {
+            toast('请在 /subagent 后输入具体任务内容，例如：/subagent 排查该报错日志', 'warn');
+            return;
+          }
+          state.sendingLinkedRoomKeys.add(cleanKey);
+          state.askDrafts.set(cleanKey, '');
+          state.composerPopover = '';
+          if (state.selectedKey === cleanKey) {
+            state.detailTab = 'chat';
+            state.suggestCollapsedOverrides.delete(`${cleanKey}:chat`);
+          }
+          renderDetail({ forceChatFoot: true, stickToBottom: true });
+          try {
+            const targetRoomId = existingRoomId || (await ensureActiveLinkedRoomForItem(cleanKey));
+            if (!targetRoomId || destroyed) return;
+            const subRes = await apiPost(
+              `/api/agent-chat/rooms/${encodeURIComponent(targetRoomId)}/subagents`,
+              { prompt: cmdArg, autoReuse: true }
+            );
+            if (destroyed) return;
+            toast(
+              subRes?.subagent?.name
+                ? `已派发子代理「${subRes.subagent.name}」执行任务`
+                : '已派发子代理执行任务',
+              'ok',
+              3000
+            );
+            await loadLinkedRoomMessages(targetRoomId, { silent: true, force: true, scrollToBottom: true });
+            syncLinkedRoomPolling();
+          } catch (err) {
+            if (!destroyed) {
+              state.askDrafts.set(cleanKey, prompt);
+              toast(`派发子代理失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
+            }
+          } finally {
+            state.sendingLinkedRoomKeys.delete(cleanKey);
+            if (!destroyed) {
+              renderQueue();
+              renderDetail({ forceChatFoot: true });
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    const displayPrompt = prompt || (prevAttachments.length ? '[附件]' : '');
+    const isMidFlight = Boolean(existingRoomId && hasLinkedRoomInFlight(existingRoomId, curItem));
+
+    state.sendingLinkedRoomKeys.add(cleanKey);
+    state.askDrafts.set(cleanKey, '');
+    state.composerAttachments.delete(cleanKey);
+    state.composerPopover = '';
+    if (state.selectedKey === cleanKey) {
       state.detailTab = 'chat';
-      state.suggestCollapsedOverrides.delete(`${itemKey}:chat`);
+      state.suggestCollapsedOverrides.delete(`${cleanKey}:chat`);
+    }
+
+    // 0ms instant optimistic user bubble (even before /fork finishes!)
+    if (existingRoomId) {
+      state.optimisticRoomPrompt.set(existingRoomId, displayPrompt);
+      state.optimisticRoomAttachments.set(existingRoomId, prevAttachments);
+      state.optimisticRoomSteering.set(existingRoomId, isMidFlight);
+    } else {
+      state.askingKeys.add(cleanKey);
+      state.optimisticAskPrompt.set(cleanKey, displayPrompt);
     }
     renderDetail({ forceChatFoot: true, stickToBottom: true });
     scrollChatToBottom();
 
-    let fellBackToAsk = false;
+    let resolvedRoomId = existingRoomId;
     try {
-      await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(cleanRoomId)}/messages`, {
+      if (!resolvedRoomId) {
+        resolvedRoomId = await ensureActiveLinkedRoomForItem(cleanKey);
+        if (destroyed || !resolvedRoomId) return;
+        state.askingKeys.delete(cleanKey);
+        state.optimisticAskPrompt.delete(cleanKey);
+        state.optimisticRoomPrompt.set(resolvedRoomId, displayPrompt);
+        state.optimisticRoomAttachments.set(resolvedRoomId, prevAttachments);
+        state.optimisticRoomSteering.set(resolvedRoomId, false);
+        renderQueue();
+        renderDetail({ preserveChatFootInput: true, stickToBottom: true });
+      }
+
+      const payload = {
         content: prompt,
+        ...(attachmentIds.length ? { attachmentIds } : {}),
         inFlightPolicy: 'auto',
-      });
+      };
+
+      try {
+        await apiPost(
+          `/api/agent-chat/rooms/${encodeURIComponent(resolvedRoomId)}/messages`,
+          payload
+        );
+      } catch (postErr) {
+        if (postErr?.status === 404 && !destroyed) {
+          clearStaleLinkedSessionForRoom(resolvedRoomId, cleanKey);
+          resolvedRoomId = await ensureActiveLinkedRoomForItem(cleanKey);
+          if (destroyed || !resolvedRoomId) return;
+          state.optimisticRoomPrompt.set(resolvedRoomId, displayPrompt);
+          state.optimisticRoomAttachments.set(resolvedRoomId, prevAttachments);
+          state.optimisticRoomSteering.set(resolvedRoomId, false);
+          await apiPost(
+            `/api/agent-chat/rooms/${encodeURIComponent(resolvedRoomId)}/messages`,
+            payload
+          );
+        } else {
+          throw postErr;
+        }
+      }
       if (destroyed) return;
 
       state.items = state.items.map((it) => {
-        if (it.key !== itemKey || !it.linkedSession) return it;
+        if (it.key !== cleanKey || !it.linkedSession) return it;
         return {
           ...it,
           status: 'in_progress',
+          unread: false,
           taskState: 'in_progress',
           linkedSession: {
             ...it.linkedSession,
+            roomId: resolvedRoomId,
             exists: true,
             archived: false,
             isBusy: true,
@@ -3066,32 +3643,42 @@ export function renderView(hostEl, ctx = {}) {
         };
       });
       persistSwrCache();
-      state.optimisticRoomPrompt.delete(cleanRoomId);
-      await loadLinkedRoomMessages(cleanRoomId, { silent: true, force: true, scrollToBottom: true });
+      state.optimisticRoomPrompt.delete(resolvedRoomId);
+      state.optimisticRoomAttachments.delete(resolvedRoomId);
+      state.optimisticRoomSteering.delete(resolvedRoomId);
+      if (isMidFlight) {
+        toast('已作为实时引导注入当前回答', 'ok', 2000);
+      }
+      await loadLinkedRoomMessages(resolvedRoomId, { silent: true, force: true, scrollToBottom: true });
       notifyGlobalInboxUpdated();
     } catch (err) {
       if (destroyed) return;
-      state.optimisticRoomPrompt.delete(cleanRoomId);
-      if (err?.status === 404) {
-        clearStaleLinkedSessionForRoom(cleanRoomId, itemKey);
-        state.sendingLinkedRoomKeys.delete(itemKey);
-        fellBackToAsk = true;
-        await askOnItem(itemKey, prompt);
-        return;
+      state.askingKeys.delete(cleanKey);
+      state.optimisticAskPrompt.delete(cleanKey);
+      if (resolvedRoomId) {
+        state.optimisticRoomPrompt.delete(resolvedRoomId);
+        state.optimisticRoomAttachments.delete(resolvedRoomId);
+        state.optimisticRoomSteering.delete(resolvedRoomId);
       }
-      state.askDrafts.set(itemKey, prompt);
+      state.askDrafts.set(cleanKey, prompt);
+      if (prevAttachments.length) state.composerAttachments.set(cleanKey, prevAttachments);
       toast(`发送失败：${err?.data?.error || err?.message || '请稍后重试'}`, 'danger');
     } finally {
-      state.sendingLinkedRoomKeys.delete(itemKey);
-      if (!destroyed && !fellBackToAsk) {
+      state.sendingLinkedRoomKeys.delete(cleanKey);
+      state.askingKeys.delete(cleanKey);
+      if (!destroyed) {
         renderQueue();
         renderDetail({ forceChatFoot: true });
         syncLinkedRoomPolling();
-        if (state.selectedKey === itemKey && state.detailTab === 'chat') {
+        if (state.selectedKey === cleanKey && state.detailTab === 'chat') {
           scrollChatToBottom();
         }
       }
     }
+  }
+
+  async function sendToLinkedRoom(itemKey, roomId, rawPrompt) {
+    return sendInboxChatMessage(itemKey, rawPrompt);
   }
 
   async function retryLinkedRoomMessage(roomId, msgId) {
@@ -3125,7 +3712,7 @@ export function renderView(hostEl, ctx = {}) {
   async function runSuggestedAction(itemKey, action) {
     if (!itemKey || !action || destroyed) return;
     if (action.mode === 'ask') {
-      await askOnItem(itemKey, action.prompt);
+      await sendInboxChatMessage(itemKey, action.prompt);
       return;
     }
 
@@ -3467,6 +4054,153 @@ export function renderView(hostEl, ctx = {}) {
 
   /* ---- Slide-Over Drawer: Data Sources, Concerns & DND ---- */
 
+  const CONCERN_CRITERIA_MAX_LEN = 2500;
+  const CONCERN_CRITERIA_PLACEHOLDER =
+    '支持 Markdown（### 标题、- 列表、**加粗**、`代码`），键入 / 插入标题、列表或代码块，说明要盯紧什么、忽略什么、遇到异常怎么提醒你…';
+
+  let drawerConcernEditors = { add: null, edit: null };
+
+  function destroyDrawerConcernEditor(mode) {
+    const key = mode === 'edit' ? 'edit' : 'add';
+    const handle = drawerConcernEditors[key];
+    drawerConcernEditors[key] = null;
+    if (handle) {
+      try {
+        handle.destroy?.();
+      } catch {
+        // ignore editor teardown error
+      }
+    }
+  }
+
+  function destroyDrawerConcernEditors() {
+    destroyDrawerConcernEditor('add');
+    destroyDrawerConcernEditor('edit');
+  }
+
+  function updateDrawerConcernCharCount(mode, rawText) {
+    if (!drawerHostEl) return;
+    const key = mode === 'edit' ? 'edit' : 'add';
+    const len = String(rawText ?? '').length;
+    const cntEl = drawerHostEl.querySelector(`[data-ibx-concern-char="${key}"]`);
+    if (cntEl) {
+      cntEl.textContent = `${len} / ${CONCERN_CRITERIA_MAX_LEN} 字`;
+      cntEl.classList.toggle('is-over', len > CONCERN_CRITERIA_MAX_LEN);
+    }
+  }
+
+  function mountDrawerConcernEditor(mode) {
+    if (destroyed || !drawerHostEl || !state.drawerOpen || state.drawerLoading) return;
+    const isEdit = mode === 'edit';
+    const key = isEdit ? 'edit' : 'add';
+    const isSource = isEdit ? Boolean(state.drawerEditSourceMode) : Boolean(state.drawerAddSourceMode);
+    destroyDrawerConcernEditor(key);
+    if (isSource) return;
+
+    const host = drawerHostEl.querySelector(`[data-ibx-concern-rich-host="${key}"]`);
+    if (!host) return;
+    const draft = isEdit ? state.drawerEditDraft : state.drawerAddDraft;
+    if (!draft) return;
+
+    const initialMd = String(draft.criteria || '');
+    try {
+      drawerConcernEditors[key] = createKuroRichEditor(host, {
+        initialMarkdown: initialMd,
+        placeholder: CONCERN_CRITERIA_PLACEHOLDER,
+        allowMedia: false,
+        allowHashtag: false,
+        onChange: (md) => {
+          const nextMd = String(md ?? '');
+          const curDraft = isEdit ? state.drawerEditDraft : state.drawerAddDraft;
+          if (curDraft) curDraft.criteria = nextMd;
+          const ta = drawerHostEl?.querySelector(isEdit ? '[data-ibx-ce="criteria"]' : '[data-ibx-ca="criteria"]');
+          if (ta && ta.value !== nextMd) ta.value = nextMd;
+          updateDrawerConcernCharCount(key, nextMd);
+        },
+      });
+      updateDrawerConcernCharCount(key, initialMd);
+    } catch (err) {
+      console.error('[inbox] createKuroRichEditor mount failed:', err);
+      if (isEdit) state.drawerEditSourceMode = true;
+      else state.drawerAddSourceMode = true;
+      host.style.display = 'none';
+      const ta = drawerHostEl.querySelector(isEdit ? '[data-ibx-ce="criteria"]' : '[data-ibx-ca="criteria"]');
+      if (ta) {
+        ta.style.display = '';
+        ta.value = initialMd;
+      }
+      drawerHostEl
+        .querySelectorAll(`[data-ibx-drawer-act="set-concern-md-mode"][data-mode="${key}"]`)
+        .forEach((el) => {
+          const active = el.getAttribute('data-md-mode') === 'source';
+          el.classList.toggle('is-active', active);
+          el.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+    }
+  }
+
+  function mountDrawerConcernEditors() {
+    if (destroyed || !state.drawerOpen || state.drawerLoading) return;
+    if (state.drawerAddOpen) mountDrawerConcernEditor('add');
+    if (state.drawerEditingConcernId && state.drawerEditDraft) mountDrawerConcernEditor('edit');
+  }
+
+  function setDrawerConcernMdMode(mode, mdMode) {
+    const isEdit = mode === 'edit';
+    const key = isEdit ? 'edit' : 'add';
+    const nextSource = mdMode === 'source';
+    const curSource = isEdit ? Boolean(state.drawerEditSourceMode) : Boolean(state.drawerAddSourceMode);
+    const draft = isEdit ? state.drawerEditDraft : state.drawerAddDraft;
+    if (!drawerHostEl || !draft || nextSource === curSource) return;
+
+    const host = drawerHostEl.querySelector(`[data-ibx-concern-rich-host="${key}"]`);
+    const ta = drawerHostEl.querySelector(isEdit ? '[data-ibx-ce="criteria"]' : '[data-ibx-ca="criteria"]');
+
+    let currentMd = String(draft.criteria || '');
+    if (!curSource && drawerConcernEditors[key]) {
+      currentMd = String(drawerConcernEditors[key].getMarkdown() ?? '');
+    } else if (ta) {
+      currentMd = String(ta.value ?? '');
+    }
+    draft.criteria = currentMd;
+
+    if (isEdit) state.drawerEditSourceMode = nextSource;
+    else state.drawerAddSourceMode = nextSource;
+
+    if (nextSource) {
+      destroyDrawerConcernEditor(key);
+      if (host) host.style.display = 'none';
+      if (ta) {
+        ta.value = currentMd;
+        ta.style.display = '';
+      }
+    } else {
+      if (ta) {
+        ta.value = currentMd;
+        ta.style.display = 'none';
+      }
+      if (host) host.style.display = '';
+      mountDrawerConcernEditor(key);
+    }
+
+    const effectiveSource = isEdit ? Boolean(state.drawerEditSourceMode) : Boolean(state.drawerAddSourceMode);
+    drawerHostEl
+      .querySelectorAll(`[data-ibx-drawer-act="set-concern-md-mode"][data-mode="${key}"]`)
+      .forEach((el) => {
+        const active = el.getAttribute('data-md-mode') === (effectiveSource ? 'source' : 'rich');
+        el.classList.toggle('is-active', active);
+        el.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+
+    updateDrawerConcernCharCount(key, currentMd);
+
+    if (effectiveSource) {
+      ta?.focus();
+    } else {
+      drawerConcernEditors[key]?.focus?.('end');
+    }
+  }
+
   async function openDrawer() {
     state.drawerOpen = true;
     state.drawerLoading = true;
@@ -3475,6 +4209,7 @@ export function renderView(hostEl, ctx = {}) {
     state.drawerEditingConcernId = null;
     state.drawerEditDraft = null;
     state.drawerEditError = '';
+    state.drawerEditSourceMode = false;
     renderDrawer({ preserveScroll: false });
 
     try {
@@ -3503,13 +4238,16 @@ export function renderView(hostEl, ctx = {}) {
 
   function closeDrawer() {
     if (!state.drawerOpen) return;
+    destroyDrawerConcernEditors();
     state.drawerOpen = false;
     state.drawerAddOpen = false;
     state.drawerAddError = '';
+    state.drawerAddSourceMode = false;
     state.drawerConfirmDelId = null;
     state.drawerEditingConcernId = null;
     state.drawerEditDraft = null;
     state.drawerEditError = '';
+    state.drawerEditSourceMode = false;
     renderDrawer({ preserveScroll: false });
   }
 
@@ -3581,7 +4319,11 @@ export function renderView(hostEl, ctx = {}) {
     const maxAutoEl = drawerHostEl.querySelector('[data-ibx-ca="maxAutoRunsPerDay"]');
     const fullAutoEl = drawerHostEl.querySelector('[data-ibx-ca="fullAutonomy"]');
     if (tEl) state.drawerAddDraft.title = tEl.value;
-    if (cEl) state.drawerAddDraft.criteria = cEl.value;
+    if (!state.drawerAddSourceMode && drawerConcernEditors.add) {
+      state.drawerAddDraft.criteria = drawerConcernEditors.add.getMarkdown();
+    } else if (cEl) {
+      state.drawerAddDraft.criteria = cEl.value;
+    }
     if (fEl) {
       state.drawerAddDraft.checkIntervalMinutes = snapToUnifiedFrequency(fEl.value);
     }
@@ -3609,7 +4351,11 @@ export function renderView(hostEl, ctx = {}) {
     const maxAutoEl = drawerHostEl.querySelector('[data-ibx-ce="maxAutoRunsPerDay"]');
     const fullAutoEl = drawerHostEl.querySelector('[data-ibx-ce="fullAutonomy"]');
     if (tEl) state.drawerEditDraft.title = tEl.value;
-    if (cEl) state.drawerEditDraft.criteria = cEl.value;
+    if (!state.drawerEditSourceMode && drawerConcernEditors.edit) {
+      state.drawerEditDraft.criteria = drawerConcernEditors.edit.getMarkdown();
+    } else if (cEl) {
+      state.drawerEditDraft.criteria = cEl.value;
+    }
     if (fEl) {
       state.drawerEditDraft.checkIntervalMinutes = snapToUnifiedFrequency(fEl.value);
     }
@@ -3804,6 +4550,7 @@ export function renderView(hostEl, ctx = {}) {
       state.drawerConcerns = [created, ...state.drawerConcerns];
       state.drawerAddOpen = false;
       state.drawerAddDraft = createDefaultConcernDraft();
+      state.drawerAddSourceMode = false;
       toast(`已新增关注规则「${created.title}」`, 'ok');
       loadFeed({ silent: true });
       notifyGlobalInboxUpdated();
@@ -3826,6 +4573,7 @@ export function renderView(hostEl, ctx = {}) {
     state.drawerConfirmDelId = null;
     state.drawerEditingConcernId = target.id;
     state.drawerEditError = '';
+    state.drawerEditSourceMode = false;
     state.drawerEditDraft = {
       title: target.title,
       criteria: target.criteria,
@@ -3853,6 +4601,7 @@ export function renderView(hostEl, ctx = {}) {
     state.drawerEditingConcernId = null;
     state.drawerEditDraft = null;
     state.drawerEditError = '';
+    state.drawerEditSourceMode = false;
     renderDrawer();
   }
 
@@ -3879,6 +4628,7 @@ export function renderView(hostEl, ctx = {}) {
       state.drawerEditingConcernId = null;
       state.drawerEditDraft = null;
       state.drawerEditError = '';
+      state.drawerEditSourceMode = false;
       toast('已更新关注规则', 'ok');
       loadFeed({ silent: true });
       notifyGlobalInboxUpdated();
@@ -4624,12 +5374,72 @@ export function renderView(hostEl, ctx = {}) {
     `;
   }
 
+  function renderInboxMessageAttachmentsHtml(m, overrideList = null) {
+    const rawList = Array.isArray(overrideList)
+      ? overrideList
+      : [
+          ...(Array.isArray(m?.meta?.attachments) ? m.meta.attachments : []),
+          ...(Array.isArray(m?.meta?.artifacts) ? m.meta.artifacts : []),
+          ...(Array.isArray(m?.attachments) ? m.attachments : []),
+        ];
+    if (!rawList.length) return '';
+    const seen = new Set();
+    const list = [];
+    for (const att of rawList) {
+      const aid = String(att?.id || att?.artifactId || '').trim();
+      if (!aid || seen.has(aid)) continue;
+      seen.add(aid);
+      list.push({ ...att, _aid: aid });
+    }
+    if (!list.length) return '';
+
+    return `
+      <div class="ibx-msg-attachments">
+        ${list
+          .map((att) => {
+            const aid = att._aid;
+            const isImg =
+              att.category === 'image' || String(att.mimeType || '').toLowerCase().startsWith('image/');
+            const url = att.previewUrl || `/api/agent-chat/artifacts/${encodeURIComponent(aid)}/content`;
+            const dlUrl = `${url}${url.includes('?') ? '&' : '?'}download=1`;
+            const title = att.title || att.filename || att.label || '附件';
+            const sizeLabel = att.sizeBytes ? fmtBytes(att.sizeBytes) : '';
+            if (isImg) {
+              return `
+                <button
+                  type="button"
+                  class="ibx-msg-att-img"
+                  data-ibx-lightbox-url="${esc(url)}"
+                  data-ibx-lightbox-title="${esc(title)}"
+                  title="点击查看大图：${esc(title)}"
+                >
+                  <img src="${esc(url)}" alt="${esc(title)}" loading="lazy" />
+                  <span class="ibx-msg-att-img-cap">${esc(title)}</span>
+                </button>
+              `;
+            }
+            return `
+              <a class="ibx-msg-att-file" href="${esc(dlUrl)}" download title="下载 ${esc(title)}">
+                ${ico('file', 12)}
+                <span class="ibx-msg-att-file-name">${esc(title)}</span>
+                ${sizeLabel ? `<span class="ibx-msg-att-file-sz">${esc(sizeLabel)}</span>` : ''}
+                ${ico('download', 11)}
+              </a>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
   function renderLinkedRoomMessagesHtml(item, roomId) {
     const rawMsgs = state.linkedRoomMessages.get(roomId);
     const hasLoaded = Array.isArray(rawMsgs);
     const isLoading = state.linkedRoomLoading.has(roomId);
     const loadErr = state.linkedRoomErrors.get(roomId) || '';
     const optimisticPrompt = state.optimisticRoomPrompt.get(roomId) || '';
+    const optimisticAttachments = state.optimisticRoomAttachments.get(roomId) || [];
+    const optimisticSteering = Boolean(state.optimisticRoomSteering.get(roomId));
     const hasBriefCard = hasLoaded && rawMsgs.some((m) => m?.routeMode === 'notification_brief');
     const visibleMsgs = hasLoaded
       ? rawMsgs.filter((m) => m && m.routeMode !== 'notification_brief' && m.senderType !== 'divider')
@@ -4714,15 +5524,42 @@ export function renderView(hostEl, ctx = {}) {
     const itemsHtml = orderedVisibleMsgs
       .map((m) => {
         const isUser = m.senderType === 'user' || m.role === 'user';
+        const msgAttHtml = renderInboxMessageAttachmentsHtml(m);
         if (isUser) {
+          const explicitTargetId = String(m.meta?.steeringTargetMsgId || '').trim();
+          const targetAgent =
+            (explicitTargetId ? orderedVisibleMsgs.find((x) => x && x.id === explicitTargetId) : null) ||
+            orderedVisibleMsgs.find(
+              (x) =>
+                x &&
+                (x.senderType === 'agent' || x.role === 'assistant') &&
+                Array.isArray(x.meta?.guided_notes) &&
+                x.meta.guided_notes.some((g) => g && g.userMsgId === m.id)
+            ) ||
+            null;
+          let userSteerPillHtml = '';
+          if (targetAgent || m.meta?.steeringState || m.meta?.steering) {
+            const isActivelyGuiding = targetAgent
+              ? targetAgent.status === 'running' || targetAgent.status === 'queued'
+              : m.meta?.steeringState === 'guiding' || Boolean(m.meta?.steering?.active);
+            userSteerPillHtml = isActivelyGuiding
+              ? `<span class="ibx-steer-pill is-active" title="已注入正在执行的思考中，将在本次回答中一并响应"><span class="ibx-micro-pulse" aria-hidden="true"></span><span>↳ 引导中</span></span>`
+              : `<span class="ibx-steer-pill is-applied" title="该条追问已作为引导融入本次回答"><span>↳ 已融入本次回答</span></span>`;
+          }
+          const userText = String(m.content || '').trim();
           return `
             <div class="ibx-msg is-user">
               <div class="ibx-msg-col">
                 <div class="ibx-msg-meta">
+                  ${userSteerPillHtml}
                   <span>杰</span>
                   ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
                 </div>
-                <div class="ibx-msg-bubble ibx-msg-user-text">${esc(m.content || '')}</div>
+                ${
+                  userText || msgAttHtml
+                    ? `<div class="ibx-msg-bubble ibx-msg-user-text">${userText ? esc(userText) : ''}${msgAttHtml}</div>`
+                    : ''
+                }
               </div>
             </div>
           `;
@@ -4737,6 +5574,23 @@ export function renderView(hostEl, ctx = {}) {
         const hasRealContent = !isPlaceholderRoomContent(m.content);
         const retrying = state.retryingRoomMsgIds.has(m.id);
         const isThinkingOnly = inFlight && !hasRealContent && !waitingApproval && !failed;
+        const guidedNotes = Array.isArray(m.meta?.guided_notes) ? m.meta.guided_notes : [];
+        const steeringMeta =
+          m.meta?.steering && typeof m.meta.steering === 'object' ? m.meta.steering : null;
+        const isSteerGuiding = inFlight && (guidedNotes.length > 0 || Boolean(steeringMeta?.active));
+        const isSteerApplied = !inFlight && (guidedNotes.length > 0 || Boolean(steeringMeta?.applied));
+        const steerBannerHtml = isSteerGuiding
+          ? `
+            <div class="ibx-steer-banner is-guiding">
+              <span class="ibx-micro-pulse" aria-hidden="true"></span>
+              <strong>↳ 引导中</strong>
+              <span>正在融合你追加的引导并调整回答…</span>
+            </div>
+          `
+          : '';
+        const steerAppliedBadgeHtml = isSteerApplied
+          ? `<span class="ibx-steer-pill is-applied">↳ 已融入本次回答</span>`
+          : '';
 
         const statusBadgeHtml =
           m.status === 'queued'
@@ -4754,6 +5608,7 @@ export function renderView(hostEl, ctx = {}) {
         let bodyHtml = '';
         if (inFlight) {
           bodyHtml = `
+            ${steerBannerHtml}
             ${renderInboxLiveThinkingHtml(m, { hasRealContent, compact: hasRealContent })}
             ${hasRealContent ? `<div class="ibx-msg-md-stream">${renderMarkdownLite(m.content)}</div>` : ''}
           `;
@@ -4830,10 +5685,12 @@ export function renderView(hostEl, ctx = {}) {
                 ${roleInfo.roleBadge && roleInfo.roleBadge !== roleInfo.name ? `<span class="ibx-msg-role-badge">${esc(roleInfo.roleBadge)}</span>` : ''}
                 ${modelTag ? `<span class="ibx-msg-model">${esc(modelTag)}</span>` : ''}
                 ${statusBadgeHtml}
+                ${steerAppliedBadgeHtml}
                 ${m.createdAt ? `<span>${esc(fmtRelative(m.createdAt))}</span>` : ''}
               </div>
               <div class="ibx-msg-bubble${isThinkingOnly ? ' is-thinking-only' : ''}">
                 ${bodyHtml}
+                ${msgAttHtml}
                 ${approvalNoticeHtml}
                 ${errorNoticeHtml}
                 ${spawnedHtml}
@@ -4844,14 +5701,26 @@ export function renderView(hostEl, ctx = {}) {
       })
       .join('');
 
+    const optAttHtml = renderInboxMessageAttachmentsHtml(null, optimisticAttachments);
     const optimisticHtml = optimisticPrompt
       ? `
         <div class="ibx-msg is-user">
           <div class="ibx-msg-col">
-            <div class="ibx-msg-meta"><span>杰</span><span>刚刚</span></div>
-            <div class="ibx-msg-bubble ibx-msg-user-text">${esc(optimisticPrompt)}</div>
+            <div class="ibx-msg-meta">
+              ${
+                optimisticSteering
+                  ? '<span class="ibx-steer-pill is-active"><span class="ibx-micro-pulse" aria-hidden="true"></span><span>↳ 引导中</span></span>'
+                  : ''
+              }
+              <span>杰</span><span>刚刚</span>
+            </div>
+            <div class="ibx-msg-bubble ibx-msg-user-text">${esc(optimisticPrompt)}${optAttHtml}</div>
           </div>
         </div>
+        ${
+          optimisticSteering
+            ? ''
+            : `
         <div class="ibx-msg is-assistant is-room-msg is-running">
           <div class="ibx-bot-avatar is-thinking" aria-hidden="true">黑</div>
           <div class="ibx-msg-col">
@@ -4869,6 +5738,8 @@ export function renderView(hostEl, ctx = {}) {
             </div>
           </div>
         </div>
+        `
+        }
       `
       : '';
 
@@ -5575,6 +6446,8 @@ export function renderView(hostEl, ctx = {}) {
             </div>
           `;
 
+      const curPermMode = hasLinkedRoom ? getRoomPermissionMode(linkedRoomId, item) : 'full_access';
+      const permBusy = hasLinkedRoom && state.permissionBusyRooms.has(linkedRoomId);
       const ctxStripRightHtml = hasLinkedRoom
         ? `
           <div class="ibx-chat-ctx-right">
@@ -5587,12 +6460,22 @@ export function renderView(hostEl, ctx = {}) {
                     : '追踪会话已同步'
               }
             </span>
+            <button
+              type="button"
+              class="ibx-perm-pill ${curPermMode === 'sandbox' ? 'is-sandbox' : 'is-full'}"
+              data-ibx-toggle-perm="${esc(linkedRoomId)}"
+              title="${curPermMode === 'sandbox' ? '当前为沙箱只读模式，点击切换为完全权限' : '当前为完全权限模式，点击切换为沙箱只读'}"
+              ${permBusy ? 'disabled' : ''}
+            >
+              ${ico(curPermMode === 'sandbox' ? 'lock' : 'unlock', 11)}
+              <span>${curPermMode === 'sandbox' ? '沙箱' : '完全权限'}</span>
+            </button>
             <button type="button" class="ibx-btn is-xs is-ghost" data-ibx-open-room="${esc(linkedRoomId)}">
               <span>全屏查看 ↗</span>
             </button>
           </div>
         `
-        : `<span class="ibx-chat-ctx-note">本区追问不污染主会话</span>`;
+        : `<span class="ibx-chat-ctx-note">独立收件追踪会话 · 不污染小黑主会话</span>`;
 
       groupBodyEl.innerHTML = `
         <div class="ibx-chat-pane-inner">
@@ -5719,40 +6602,221 @@ export function renderView(hostEl, ctx = {}) {
       }
     }
 
-    // 5. Pinned Bottom Composer Dock (preserve IME & focus!)
-    const composerBusy = hasActiveSession ? sendingToLinkedRoom || forking : asking;
-    if (
+    // 5. Pinned Bottom Composer Dock (preserve IME, focus & allow mid-flight steering!)
+    const composerSending = sendingToLinkedRoom || forking;
+    const composerLive = Boolean(hasActiveSession && (linkedRoomInFlight || sessionBusy));
+    const pendingAtts = state.composerAttachments.get(item.key) || [];
+    const attSig = pendingAtts.map((a) => a.id).join(',');
+    const uploadingAtts = state.uploadingAttachmentKeys.has(item.key);
+    const stoppingNow = Boolean(linkedRoomId && state.stoppingRoomIds.has(linkedRoomId));
+    const activePop = state.composerPopover || '';
+    const needFootRender =
       forceChatFoot ||
       state.lastRenderedChatFootKey !== item.key ||
-      state.lastRenderedChatFootAsking !== composerBusy ||
-      state.lastRenderedChatFootHasLinkedRoom !== hasActiveSession
-    ) {
+      state.lastRenderedChatFootAsking !== composerSending ||
+      state.lastRenderedChatFootHasLinkedRoom !== hasActiveSession ||
+      state.lastRenderedChatFootLive !== composerLive ||
+      state.lastRenderedChatFootAttSig !== attSig ||
+      state.lastRenderedChatFootPopover !== activePop ||
+      state.lastRenderedChatFootUploading !== uploadingAtts ||
+      state.lastRenderedChatFootStopping !== stoppingNow;
+
+    if (needFootRender) {
+      const prevEl = chatFootEl.querySelector('#ibxAskInput');
+      const prevSameItem = state.lastRenderedChatFootKey === item.key;
+      const wasFocused = Boolean(prevSameItem && prevEl && document.activeElement === prevEl);
+      const prevSelStart = wasFocused ? prevEl.selectionStart : null;
+      const prevSelEnd = wasFocused ? prevEl.selectionEnd : null;
+      if (prevSameItem && prevEl && !composerSending) {
+        const liveVal = prevEl.value || '';
+        if (liveVal && !state.askDrafts.get(item.key)) {
+          state.askDrafts.set(item.key, liveVal);
+        }
+      }
+
       state.lastRenderedChatFootKey = item.key;
-      state.lastRenderedChatFootAsking = composerBusy;
+      state.lastRenderedChatFootAsking = composerSending;
       state.lastRenderedChatFootHasLinkedRoom = hasActiveSession;
+      state.lastRenderedChatFootLive = composerLive;
+      state.lastRenderedChatFootAttSig = attSig;
+      state.lastRenderedChatFootPopover = activePop;
+      state.lastRenderedChatFootUploading = uploadingAtts;
+      state.lastRenderedChatFootStopping = stoppingNow;
       askImeComposing = false;
+
       const draft = state.askDrafts.get(item.key) || '';
-      const placeholder = hasActiveSession
-        ? '在当前追踪会话中继续发指令或补充信息…（Enter 发送）'
-        : '围绕这条收件向小黑追问…（Enter 发送）';
-      const busyLabel = hasActiveSession ? '发送中' : '思考中';
+      const placeholder = composerLive
+        ? '小黑正在执行中，可直接发送补充要求进行实时引导…（Enter 引导发送 / Shift+Enter 换行）'
+        : hasActiveSession
+          ? '继续发送指令、粘贴截图、拖拽文件或输入 /指令 @角色…（Enter 发送）'
+          : '围绕本条收件向小黑发指令（自动开启独立追踪会话，支持粘贴截图 / 附件 / @角色）…';
+
+      const attachTrayHtml = pendingAtts.length
+        ? `
+          <div class="ibx-composer-att-tray">
+            ${pendingAtts
+              .map((att) => {
+                const isImg =
+                  att.category === 'image' || String(att.mimeType || '').toLowerCase().startsWith('image/');
+                const name = att.title || att.filename || '附件';
+                return `
+                  <div class="ibx-composer-att-chip${isImg ? ' is-img' : ''}" title="${esc(name)}">
+                    ${
+                      isImg && att.previewUrl
+                        ? `<img class="ibx-composer-att-thumb" src="${esc(att.previewUrl)}" alt="${esc(name)}" />`
+                        : `<span class="ibx-composer-att-ico">${ico('file', 12)}</span>`
+                    }
+                    <span class="ibx-composer-att-name">${esc(name)}</span>
+                    <button
+                      type="button"
+                      class="ibx-composer-att-rm"
+                      data-ibx-remove-att="${esc(att.id)}"
+                      aria-label="移除附件"
+                      title="移除"
+                    >×</button>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
+      const popoverHtml =
+        activePop === 'directives'
+          ? `
+            <div class="ibx-composer-popover" role="menu" aria-label="快捷指令">
+              <div class="ibx-composer-pop-head">快捷指令</div>
+              ${COMPOSER_DIRECTIVES.map(
+                (d) => `
+                <button
+                  type="button"
+                  class="ibx-composer-pop-item"
+                  data-ibx-insert-text="${esc(d.cmd)}"
+                >
+                  <code class="ibx-composer-pop-cmd">${esc(d.label)}</code>
+                  <span class="ibx-composer-pop-desc">${esc(d.desc)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
+          `
+          : activePop === 'roles'
+            ? `
+              <div class="ibx-composer-popover" role="menu" aria-label="召唤专家角色">
+                <div class="ibx-composer-pop-head">召唤专家角色</div>
+                ${COMPOSER_ROLES.map(
+                  (r) => `
+                  <button
+                    type="button"
+                    class="ibx-composer-pop-item"
+                    data-ibx-insert-text="${esc(r.mention)}"
+                  >
+                    <span class="ibx-composer-pop-role">${esc(r.label)}</span>
+                    <span class="ibx-composer-pop-desc">${esc(r.desc)}</span>
+                  </button>
+                `
+                ).join('')}
+              </div>
+            `
+            : '';
+
       chatFootEl.innerHTML = `
         <form class="ibx-ask-form" id="ibxAskForm">
-          <input
-            type="text"
-            class="ibx-ask-input"
-            id="ibxAskInput"
-            value="${esc(draft)}"
-            placeholder="${esc(placeholder)}"
-            autocomplete="off"
-            ${composerBusy ? 'disabled' : ''}
-          />
-          <button type="submit" class="ibx-btn is-primary ibx-ask-send" ${composerBusy ? 'disabled' : ''}>
-            ${ico(composerBusy ? 'refresh' : 'send', 14, composerBusy ? 'ibx-spin' : '')}
-            <span>${composerBusy ? busyLabel : '发送'}</span>
-          </button>
+          ${popoverHtml}
+          <div class="ibx-composer-card${composerLive ? ' is-live' : ''}" id="ibxComposerCard">
+            ${attachTrayHtml}
+            <textarea
+              class="ibx-ask-textarea"
+              id="ibxAskInput"
+              rows="1"
+              placeholder="${esc(placeholder)}"
+              autocomplete="off"
+              spellcheck="false"
+            >${esc(draft)}</textarea>
+            <input type="file" id="ibxAskFileInput" multiple style="display:none;" />
+            <div class="ibx-composer-bar">
+              <div class="ibx-composer-tools">
+                <button
+                  type="button"
+                  class="ibx-composer-tool-btn${uploadingAtts ? ' is-busy' : ''}"
+                  data-ibx-composer-act="attach"
+                  title="上传附件或图片（也支持 Ctrl+V 粘贴截图或拖拽文件）"
+                  ${uploadingAtts ? 'disabled' : ''}
+                >
+                  ${ico(uploadingAtts ? 'refresh' : 'paperclip', 12, uploadingAtts ? 'ibx-spin' : '')}
+                  <span>${uploadingAtts ? '上传中…' : '附件'}</span>
+                </button>
+                <button
+                  type="button"
+                  class="ibx-composer-tool-btn${activePop === 'directives' ? ' is-active' : ''}"
+                  data-ibx-composer-act="toggle-directives"
+                  title="插入常用斜杠指令"
+                >
+                  ${ico('zap', 12)}
+                  <span>指令</span>
+                </button>
+                <button
+                  type="button"
+                  class="ibx-composer-tool-btn${activePop === 'roles' ? ' is-active' : ''}"
+                  data-ibx-composer-act="toggle-roles"
+                  title="点名召唤专家角色协助"
+                >
+                  ${ico('at', 12)}
+                  <span>角色</span>
+                </button>
+                ${
+                  composerLive
+                    ? '<span class="ibx-composer-steer-hint"><span class="ibx-micro-pulse" aria-hidden="true"></span><span>执行中 · 可实时引导</span></span>'
+                    : ''
+                }
+              </div>
+              <div class="ibx-composer-actions">
+                ${
+                  composerLive && linkedRoomId
+                    ? `
+                      <button
+                        type="button"
+                        class="ibx-btn is-danger ibx-ask-stop"
+                        data-ibx-composer-act="stop"
+                        data-ibx-room="${esc(linkedRoomId)}"
+                        title="立即中止正在运行的任务"
+                        ${stoppingNow ? 'disabled' : ''}
+                      >
+                        ${ico(stoppingNow ? 'refresh' : 'square', 11, stoppingNow ? 'ibx-spin' : '')}
+                        <span>${stoppingNow ? '停止中' : '停止'}</span>
+                      </button>
+                    `
+                    : ''
+                }
+                <button
+                  type="submit"
+                  class="ibx-btn is-primary ibx-ask-send${composerLive ? ' is-steer' : ''}"
+                  ${composerSending ? 'disabled' : ''}
+                >
+                  ${ico(composerSending ? 'refresh' : 'send', 13, composerSending ? 'ibx-spin' : '')}
+                  <span>${composerSending ? '发送中' : composerLive ? '引导发送' : '发送'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </form>
       `;
+
+      const nextEl = chatFootEl.querySelector('#ibxAskInput');
+      if (nextEl) {
+        autoResizeAskInput(nextEl);
+        if (wasFocused) {
+          nextEl.focus();
+          if (typeof prevSelStart === 'number' && typeof prevSelEnd === 'number') {
+            try {
+              nextEl.setSelectionRange(prevSelStart, prevSelEnd);
+            } catch {
+              // ignore selection errors
+            }
+          }
+        }
+      }
     }
   }
 
@@ -5796,7 +6860,12 @@ export function renderView(hostEl, ctx = {}) {
 
   function renderConcernFormHtml({ mode, draft, error = '', saving = false, concernId = '' }) {
     const isEdit = mode === 'edit';
+    const modeKey = isEdit ? 'edit' : 'add';
     const attrField = isEdit ? 'data-ibx-ce' : 'data-ibx-ca';
+    const isSource = isEdit ? Boolean(state.drawerEditSourceMode) : Boolean(state.drawerAddSourceMode);
+    const criteriaText = String(draft?.criteria || '');
+    const criteriaLen = criteriaText.length;
+    const isCriteriaOver = criteriaLen > CONCERN_CRITERIA_MAX_LEN;
     const curCooldown = Math.round(Number(draft?.cooldownMinutes ?? 360)) || 360;
     const hasCooldownPreset = CONCERN_COOLDOWN_OPTIONS.some((opt) => opt.value === curCooldown);
     const cooldownOptions = hasCooldownPreset
@@ -5821,17 +6890,40 @@ export function renderView(hostEl, ctx = {}) {
         </div>
 
         <div class="ibx-field">
-          <label class="ibx-label">
+          <div class="ibx-label ibx-label-md-head">
             <span>动态行为规则（Markdown）</span>
-            <span class="ibx-label-hint">支持 Markdown · 5–2500 字</span>
-          </label>
+            <div class="ibx-md-head-right">
+              <span class="ibx-md-char-count${isCriteriaOver ? ' is-over' : ''}" data-ibx-concern-char="${modeKey}">${criteriaLen} / ${CONCERN_CRITERIA_MAX_LEN} 字</span>
+              <div class="ibx-md-mode-tabs" role="tablist" aria-label="规则编辑模式">
+                <button
+                  type="button"
+                  class="ibx-md-mode-tab${!isSource ? ' is-active' : ''}"
+                  role="tab"
+                  aria-selected="${!isSource ? 'true' : 'false'}"
+                  data-ibx-drawer-act="set-concern-md-mode"
+                  data-mode="${modeKey}"
+                  data-md-mode="rich"
+                >富文本</button>
+                <button
+                  type="button"
+                  class="ibx-md-mode-tab${isSource ? ' is-active' : ''}"
+                  role="tab"
+                  aria-selected="${isSource ? 'true' : 'false'}"
+                  data-ibx-drawer-act="set-concern-md-mode"
+                  data-mode="${modeKey}"
+                  data-md-mode="source"
+                >源码</button>
+              </div>
+            </div>
+          </div>
+          <div class="ibx-rich-editor-host" data-ibx-concern-rich-host="${modeKey}"${isSource ? ' style="display:none;"' : ''}></div>
           <textarea
             class="ibx-textarea ibx-concern-criteria-textarea"
             rows="7"
             ${attrField}="criteria"
             placeholder="支持 Markdown（### 标题、- 列表、**加粗**、\`代码\`），用自然语言说明要盯紧什么、忽略什么、遇到异常怎么提醒你…"
-            maxlength="2500"
-          >${esc(draft?.criteria || '')}</textarea>
+            maxlength="2500"${isSource ? '' : ' style="display:none;"'}
+          >${esc(criteriaText)}</textarea>
         </div>
 
         <div class="ibx-field">
@@ -5968,6 +7060,7 @@ export function renderView(hostEl, ctx = {}) {
 
   function renderDrawer({ preserveScroll = true } = {}) {
     if (destroyed) return;
+    destroyDrawerConcernEditors();
     if (!state.drawerOpen) {
       drawerHostEl.innerHTML = '';
       return;
@@ -6251,6 +7344,8 @@ export function renderView(hostEl, ctx = {}) {
       </div>
     `;
 
+    mountDrawerConcernEditors();
+
     if (preserveScroll && prevScrollTop > 0) {
       const bodyEl = drawerHostEl.querySelector('.ibx-drawer-body');
       if (bodyEl) bodyEl.scrollTop = prevScrollTop;
@@ -6348,9 +7443,122 @@ export function renderView(hostEl, ctx = {}) {
   searchInputEl.addEventListener('input', onSearchInput);
   searchClearEl.addEventListener('click', onSearchClear);
 
+  function autoResizeAskInput(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxH = 140;
+    const nextH = Math.min(maxH, Math.max(36, el.scrollHeight || 36));
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = (el.scrollHeight || 0) > maxH ? 'auto' : 'hidden';
+  }
+
+  function insertTextAtAskCursor(text) {
+    if (!state.selectedKey || !text) return;
+    const input = chatFootEl?.querySelector('#ibxAskInput');
+    const curVal = input ? input.value || '' : state.askDrafts.get(state.selectedKey) || '';
+    let nextVal = curVal;
+    let nextPos = curVal.length + text.length;
+    if (input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      const before = curVal.slice(0, start);
+      const after = curVal.slice(end);
+      const needLeadSpace = before.length > 0 && !/\s$/.test(before) && !text.startsWith('/');
+      const insertStr = `${needLeadSpace ? ' ' : ''}${text}`;
+      nextVal = `${before}${insertStr}${after}`;
+      nextPos = before.length + insertStr.length;
+    } else {
+      const needLeadSpace = curVal.length > 0 && !/\s$/.test(curVal) && !text.startsWith('/');
+      nextVal = `${curVal}${needLeadSpace ? ' ' : ''}${text}`;
+      nextPos = nextVal.length;
+    }
+    state.askDrafts.set(state.selectedKey, nextVal);
+    state.composerPopover = '';
+    renderDetail({ forceChatFoot: true });
+    const nextEl = chatFootEl?.querySelector('#ibxAskInput');
+    if (nextEl) {
+      nextEl.value = nextVal;
+      autoResizeAskInput(nextEl);
+      nextEl.focus();
+      try {
+        nextEl.setSelectionRange(nextPos, nextPos);
+      } catch {
+        // ignore selection errors
+      }
+    }
+  }
+
   function onHostClick(e) {
     const target = e.target;
     if (!target) return;
+
+    // Close composer popover when clicking outside popover & its toggle buttons
+    if (
+      state.composerPopover &&
+      !target.closest('.ibx-composer-popover') &&
+      !target.closest('[data-ibx-composer-act="toggle-directives"]') &&
+      !target.closest('[data-ibx-composer-act="toggle-roles"]')
+    ) {
+      state.composerPopover = '';
+      renderDetail({ forceChatFoot: true });
+    }
+
+    // Message image lightbox preview
+    const lightboxBtn = target.closest('[data-ibx-lightbox-url]');
+    if (lightboxBtn) {
+      const url = lightboxBtn.getAttribute('data-ibx-lightbox-url') || '';
+      const title = lightboxBtn.getAttribute('data-ibx-lightbox-title') || '图片预览';
+      if (url) openInboxLightbox(url, title);
+      return;
+    }
+
+    // Context strip permission mode toggle
+    const permBtn = target.closest('[data-ibx-toggle-perm]');
+    if (permBtn) {
+      const roomId = permBtn.getAttribute('data-ibx-toggle-perm') || '';
+      if (roomId) toggleLinkedRoomPermissionMode(roomId);
+      return;
+    }
+
+    // Composer attachment remove chip
+    const removeAttBtn = target.closest('[data-ibx-remove-att]');
+    if (removeAttBtn && state.selectedKey) {
+      const attId = removeAttBtn.getAttribute('data-ibx-remove-att') || '';
+      const curList = state.composerAttachments.get(state.selectedKey) || [];
+      const nextList = curList.filter((a) => a.id !== attId);
+      if (nextList.length) state.composerAttachments.set(state.selectedKey, nextList);
+      else state.composerAttachments.delete(state.selectedKey);
+      renderDetail({ forceChatFoot: true });
+      return;
+    }
+
+    // Composer directive / role quick-insert item
+    const insertBtn = target.closest('[data-ibx-insert-text]');
+    if (insertBtn) {
+      const text = insertBtn.getAttribute('data-ibx-insert-text') || '';
+      if (text) insertTextAtAskCursor(text);
+      return;
+    }
+
+    // Composer compact action bar buttons (attach / directives / roles / stop)
+    const composerActBtn = target.closest('[data-ibx-composer-act]');
+    if (composerActBtn) {
+      const act = composerActBtn.getAttribute('data-ibx-composer-act');
+      if (act === 'attach') {
+        const fileInput = chatFootEl?.querySelector('#ibxAskFileInput');
+        if (fileInput) fileInput.click();
+      } else if (act === 'toggle-directives') {
+        state.composerPopover = state.composerPopover === 'directives' ? '' : 'directives';
+        renderDetail({ forceChatFoot: true });
+      } else if (act === 'toggle-roles') {
+        state.composerPopover = state.composerPopover === 'roles' ? '' : 'roles';
+        renderDetail({ forceChatFoot: true });
+      } else if (act === 'stop') {
+        const roomId = composerActBtn.getAttribute('data-ibx-room') || getSelectedItem()?.linkedSession?.roomId || '';
+        if (roomId) stopLinkedRoom(roomId);
+      }
+      return;
+    }
 
     // Drawer backdrop click closes drawer
     if (target.id === 'ibxDrawerBackdrop') {
@@ -6401,6 +7609,10 @@ export function renderView(hostEl, ctx = {}) {
         renderDrawer();
       } else if (act === 'confirm-del' && id) {
         removeConcern(id);
+      } else if (act === 'set-concern-md-mode') {
+        const mode = drawerBtn.getAttribute('data-mode') === 'edit' ? 'edit' : 'add';
+        const mdMode = drawerBtn.getAttribute('data-md-mode') === 'source' ? 'source' : 'rich';
+        setDrawerConcernMdMode(mode, mdMode);
       } else if (act === 'set-concern-freq') {
         const mode = drawerBtn.getAttribute('data-mode') === 'edit' ? 'edit' : 'add';
         const nextFreq = snapToUnifiedFrequency(drawerBtn.getAttribute('data-freq'));
@@ -6816,6 +8028,15 @@ export function renderView(hostEl, ctx = {}) {
     const target = e.target;
     if (!target) return;
 
+    if (target.id === 'ibxAskFileInput' && state.selectedKey) {
+      const files = Array.from(target.files || []);
+      target.value = '';
+      if (files.length > 0) {
+        uploadInboxComposerFiles(state.selectedKey, files);
+      }
+      return;
+    }
+
     if (target.matches('[data-ibx-check]')) {
       const key = target.getAttribute('data-ibx-check');
       if (key) {
@@ -6890,6 +8111,7 @@ export function renderView(hostEl, ctx = {}) {
 
     if (target.id === 'ibxAskInput' && state.selectedKey) {
       state.askDrafts.set(state.selectedKey, target.value || '');
+      autoResizeAskInput(target);
       return;
     }
 
@@ -6913,24 +8135,26 @@ export function renderView(hostEl, ctx = {}) {
 
     if (target.matches('[data-ibx-ca]')) {
       syncConcernAddDraftFromDom();
+      if (target.matches('[data-ibx-ca="criteria"]')) {
+        updateDrawerConcernCharCount('add', state.drawerAddDraft.criteria);
+      }
       return;
     }
 
     if (target.matches('[data-ibx-ce]')) {
       syncConcernEditDraftFromDom();
+      if (target.matches('[data-ibx-ce="criteria"]')) {
+        updateDrawerConcernCharCount('edit', state.drawerEditDraft?.criteria || '');
+      }
     }
   }
 
   function submitAskInput(inputEl) {
     if (!state.selectedKey) return;
     const prompt = String(inputEl?.value || '').trim();
-    if (!prompt) return;
-    const curItem = getSelectedItem();
-    if (curItem && hasActiveLinkedSession(curItem)) {
-      sendToLinkedRoom(curItem.key, curItem.linkedSession.roomId, prompt);
-    } else {
-      askOnItem(state.selectedKey, prompt);
-    }
+    const pendingAtts = state.composerAttachments.get(state.selectedKey) || [];
+    if (!prompt && !pendingAtts.length) return;
+    sendInboxChatMessage(state.selectedKey, prompt);
   }
 
   function onHostSubmit(e) {
@@ -6951,6 +8175,59 @@ export function renderView(hostEl, ctx = {}) {
     }
   }
 
+  function onHostPaste(e) {
+    if (!state.selectedKey) return;
+    if (!e.target?.closest?.('#ibxAskForm')) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files = [];
+    if (dt.items && dt.items.length) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    } else if (dt.files && dt.files.length) {
+      for (const f of Array.from(dt.files)) {
+        if (String(f.type || '').startsWith('image/')) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      uploadInboxComposerFiles(state.selectedKey, files);
+    }
+  }
+
+  function onHostDragOver(e) {
+    const card = e.target?.closest?.('#ibxComposerCard, #ibxChatFoot');
+    if (!card || !state.selectedKey) return;
+    if (!e.dataTransfer?.types?.includes?.('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const composerCard = chatFootEl?.querySelector('#ibxComposerCard');
+    if (composerCard) composerCard.classList.add('is-dragover');
+  }
+
+  function onHostDragLeave(e) {
+    const composerCard = chatFootEl?.querySelector('#ibxComposerCard');
+    if (!composerCard) return;
+    if (!e.relatedTarget || !chatFootEl.contains(e.relatedTarget)) {
+      composerCard.classList.remove('is-dragover');
+    }
+  }
+
+  function onHostDrop(e) {
+    const card = e.target?.closest?.('#ibxComposerCard, #ibxChatFoot');
+    const composerCard = chatFootEl?.querySelector('#ibxComposerCard');
+    if (composerCard) composerCard.classList.remove('is-dragover');
+    if (!card || !state.selectedKey) return;
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+    e.preventDefault();
+    uploadInboxComposerFiles(state.selectedKey, files);
+  }
+
   function onCompositionStart(e) {
     if (e.target?.id === 'ibxAskInput') askImeComposing = true;
   }
@@ -6964,6 +8241,10 @@ export function renderView(hostEl, ctx = {}) {
   hostEl.addEventListener('input', onHostInput);
   hostEl.addEventListener('keydown', onHostKeyDown);
   hostEl.addEventListener('submit', onHostSubmit);
+  hostEl.addEventListener('paste', onHostPaste);
+  hostEl.addEventListener('dragover', onHostDragOver);
+  hostEl.addEventListener('dragleave', onHostDragLeave);
+  hostEl.addEventListener('drop', onHostDrop);
   hostEl.addEventListener('compositionstart', onCompositionStart);
   hostEl.addEventListener('compositionend', onCompositionEnd);
 
@@ -6986,6 +8267,12 @@ export function renderView(hostEl, ctx = {}) {
     if (document.querySelector('#drawerHost .drawer-backdrop:not(.closing)')) return;
 
     if (e.key === 'Escape') {
+      if (state.composerPopover) {
+        e.preventDefault();
+        state.composerPopover = '';
+        renderDetail({ forceChatFoot: true });
+        return;
+      }
       if (state.drawerOpen) {
         e.preventDefault();
         closeDrawer();
@@ -7117,6 +8404,14 @@ export function renderView(hostEl, ctx = {}) {
     const evType = payload.type || '';
     const evRoomId = String(payload.roomId || '').trim();
 
+    if (evType === 'room_updated' && evRoomId && payload.permissionMode) {
+      const prevMeta = state.linkedRoomMeta.get(evRoomId) || {};
+      state.linkedRoomMeta.set(evRoomId, {
+        ...prevMeta,
+        permissionMode: payload.permissionMode === 'sandbox' ? 'sandbox' : 'full_access',
+      });
+    }
+
     if (SSE_REFRESH_EVENTS.has(evType)) {
       scheduleSseRefresh();
     } else if (evType === 'room_updated' && evRoomId && state.items.some((it) => it.linkedSession?.roomId === evRoomId)) {
@@ -7216,6 +8511,7 @@ export function renderView(hostEl, ctx = {}) {
   /* ---- Cleanup Lifecycle Hook ---- */
   return function cleanup() {
     destroyed = true;
+    destroyDrawerConcernEditors();
     stopLinkedRoomPolling();
     if (sseDebounceTimer) {
       clearTimeout(sseDebounceTimer);
@@ -7245,6 +8541,10 @@ export function renderView(hostEl, ctx = {}) {
     hostEl.removeEventListener('input', onHostInput);
     hostEl.removeEventListener('keydown', onHostKeyDown);
     hostEl.removeEventListener('submit', onHostSubmit);
+    hostEl.removeEventListener('paste', onHostPaste);
+    hostEl.removeEventListener('dragover', onHostDragOver);
+    hostEl.removeEventListener('dragleave', onHostDragLeave);
+    hostEl.removeEventListener('drop', onHostDrop);
     hostEl.removeEventListener('compositionstart', onCompositionStart);
     hostEl.removeEventListener('compositionend', onCompositionEnd);
   };

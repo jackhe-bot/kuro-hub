@@ -32,6 +32,7 @@ import {
   parseCronExpression,
   runUnifiedScheduleNow,
   saveUnifiedSchedule,
+  seedDefaultSkillGithubSyncSchedule,
   tickLocalSchedules,
   toggleUnifiedSchedule,
   toShanghaiParts,
@@ -44,6 +45,11 @@ import {
   getMcpToolsCatalog,
   handleMcpRoutes,
 } from '../server/routes/mcp.mjs';
+import {
+  ALL_EXTERNAL_MCPS,
+  ALL_HOMENET_SCOPES,
+  resolveEffectiveScopesForRole,
+} from '../server/lib/role-mcp-policy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -312,6 +318,61 @@ describe('1. Asia/Shanghai 5-Field Cron & Dual-Engine Schedule Module', () => {
     }
   });
 
+  test('seeds default weekly Skill GitHub sync schedule idempotently and never recreates after deletion', async () => {
+    const harness = makeTempTestHarness();
+    try {
+      ensureScheduleSchema(harness.db);
+
+      const seeded = harness.db.db
+        .prepare('SELECT * FROM agent_chat_schedules WHERE id = ?')
+        .get('sched_skill_github_sync_weekly');
+      assert.ok(seeded, 'sched_skill_github_sync_weekly should be seeded on schema init');
+      assert.equal(seeded.name, 'Skill GitHub 源定期检查与升级评估');
+      assert.equal(seeded.schedule_type, 'weekly');
+      assert.equal(seeded.weekday, 1);
+      assert.equal(seeded.time_hm, '10:00');
+      assert.equal(seeded.interval_minutes, 0);
+      assert.equal(seeded.target_type, 'room_message');
+      assert.equal(seeded.room_id, 'room-assistant-main');
+      assert.equal(seeded.role_id, 'chief');
+      assert.equal(seeded.enabled, 1);
+      assert.ok(Number.isFinite(seeded.next_run_at) && seeded.next_run_at > 0);
+      assert.match(seeded.goal, /sourceUrl/);
+
+      const flagRow = harness.db.db
+        .prepare("SELECT value_json FROM settings WHERE key = 'skill_github_sync_schedule_seeded_v1'")
+        .get();
+      assert.equal(flagRow?.value_json, '1');
+
+      // Re-running seed helper must not duplicate
+      assert.equal(seedDefaultSkillGithubSyncSchedule(harness.db), false);
+      const countBeforeDelete = harness.db.db
+        .prepare('SELECT COUNT(*) AS cnt FROM agent_chat_schedules WHERE id = ?')
+        .get('sched_skill_github_sync_weekly').cnt;
+      assert.equal(countBeforeDelete, 1);
+
+      // Delete via unified API and verify neither seed helper nor fresh DB ensureScheduleSchema recreates it
+      await deleteUnifiedSchedule(
+        { db: harness.db, dsh: harness.dsh },
+        { engine: 'local', id: 'sched_skill_github_sync_weekly' }
+      );
+      assert.equal(seedDefaultSkillGithubSyncSchedule(harness.db), false);
+
+      const reopenedDb = new HubDatabase(harness.config);
+      try {
+        ensureScheduleSchema(reopenedDb);
+        const afterReopen = reopenedDb.db
+          .prepare('SELECT * FROM agent_chat_schedules WHERE id = ?')
+          .get('sched_skill_github_sync_weekly');
+        assert.equal(afterReopen, undefined, 'deleted seeded schedule must never be recreated');
+      } finally {
+        reopenedDb.close();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
   test('strictly enforces 9-key DSH desk plan-save contract and unique idempotency keys on plan-run', async () => {
     const harness = makeTempTestHarness();
     try {
@@ -488,7 +549,7 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
 
   test('verifies tool catalog names <= 32 chars and manages MCP tokens storing SHA-256 hash only', async () => {
     const catalog = getMcpToolsCatalog();
-    assert.equal(catalog.length, 47);
+    assert.equal(catalog.length, 56);
     for (const tool of catalog) {
       assert.ok(
         tool.name.length <= 32,
@@ -584,17 +645,21 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     });
     assert.equal(sseProbe.status, 405);
 
-    // tools/list for read-only token ONLY exposes the 20 read tools (incl. hub_session_list & hub_session_read)
+    // tools/list for read-only token ONLY exposes the 25 read tools (incl. hub_session_*, hub_subagent_* & skill_*)
     const listRead = await postMcpRpc(baseUrl, readOnlyRawToken, {
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/list',
     });
-    assert.equal(listRead.body.result.tools.length, 20);
+    assert.equal(listRead.body.result.tools.length, 25);
     const exposedNames = new Set(listRead.body.result.tools.map((t) => t.name));
     assert.equal(exposedNames.has('overview_get'), true);
+    assert.equal(exposedNames.has('vault_list_keys'), true);
+    assert.equal(exposedNames.has('vault_issue_lease'), false);
     assert.equal(exposedNames.has('hub_session_list'), true);
     assert.equal(exposedNames.has('hub_session_read'), true);
+    assert.equal(exposedNames.has('skill_list'), true);
+    assert.equal(exposedNames.has('skill_load'), true);
     assert.equal(exposedNames.has('hub_session_create'), false);
     assert.equal(exposedNames.has('portal_upsert_item'), false);
     assert.equal(exposedNames.has('pve_power_admin'), false);
@@ -862,7 +927,7 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     assert.equal(lines[0].id, 101);
     assert.equal(lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(lines[1].id, 102);
-    assert.equal(lines[1].result.tools.length, 20);
+    assert.equal(lines[1].result.tools.length, 25);
     assert.equal(lines[2].id, 103);
     assert.equal(lines[2].result.isError, false);
     const healthPayload = JSON.parse(lines[2].result.content[0].text);
@@ -1102,5 +1167,275 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     });
     assert.equal(credFileResult.id, 77);
     assert.deepEqual(credFileResult.result, {});
+  });
+
+  test('enforces 8-role MCP least-privilege policy via GET/PUT /api/mcp-admin/role-policy, X-Homenet-Role intersection, and stdio --role passthrough', async () => {
+    const catalog = getMcpToolsCatalog();
+    const readToolNames = new Set(catalog.filter((t) => t.scope === 'read').map((t) => t.name));
+    const vaultLeaseTools = catalog.filter((t) => t.scope === 'vault_lease').map((t) => t.name);
+    assert.deepEqual(vaultLeaseTools, ['vault_issue_lease']);
+    assert.ok(MCP_SCOPES.includes('vault_lease'));
+
+    // 1. Unauthenticated GET /api/mcp-admin/role-policy -> 401
+    const unauthPolicy = await fetch(`${baseUrl}/api/mcp-admin/role-policy`);
+    assert.equal(unauthPolicy.status, 401);
+
+    // 2. Admin GET /api/mcp-admin/role-policy returns default least-privilege 8-role matrix
+    const getPolicyRes = await fetch(`${baseUrl}/api/mcp-admin/role-policy`, {
+      headers: { 'X-Admin-Token': harness.config.adminToken },
+    });
+    assert.equal(getPolicyRes.status, 200);
+    const getPolicyData = await getPolicyRes.json();
+    assert.equal(getPolicyData.ok, true);
+    assert.deepEqual(getPolicyData.allScopes, [...ALL_HOMENET_SCOPES]);
+    assert.deepEqual(getPolicyData.allExternalMcps, [...ALL_EXTERNAL_MCPS]);
+    assert.deepEqual(getPolicyData.policy, getPolicyData.defaults);
+
+    assert.deepEqual(getPolicyData.policy.chief.homenetScopes, [
+      'read',
+      'write',
+      'personal_notes',
+      'personal_ledger',
+    ]);
+    assert.deepEqual(getPolicyData.policy.guardian.homenetScopes, ['read', 'write', 'vault_lease']);
+    assert.deepEqual(getPolicyData.policy.reviewer.homenetScopes, ['read']);
+    assert.deepEqual(getPolicyData.policy.operator.homenetScopes, ['read', 'write', 'high_risk']);
+    assert.deepEqual(getPolicyData.policy.developer.homenetScopes, ['read']);
+    assert.deepEqual(getPolicyData.policy.office.homenetScopes, [
+      'read',
+      'personal_notes',
+      'personal_ledger',
+    ]);
+    assert.deepEqual(getPolicyData.policy.researcher.homenetScopes, []);
+    assert.deepEqual(getPolicyData.policy.creator.homenetScopes, []);
+
+    // Only guardian has vault_lease by default
+    const rolesWithVaultLease = Object.entries(getPolicyData.policy)
+      .filter(([, cfg]) => cfg.homenetScopes.includes('vault_lease'))
+      .map(([roleId]) => roleId);
+    assert.deepEqual(rolesWithVaultLease, ['guardian']);
+
+    // 3. X-Homenet-Role isolation with full-scope token
+    // 3a. creator sees 0 tools and cannot call even read-only overview_get
+    const creatorList = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      { jsonrpc: '2.0', id: 301, method: 'tools/list' },
+      { 'X-Homenet-Role': 'creator' }
+    );
+    assert.equal(creatorList.status, 200);
+    assert.equal(creatorList.body.result.tools.length, 0);
+
+    const creatorCall = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      {
+        jsonrpc: '2.0',
+        id: 302,
+        method: 'tools/call',
+        params: { name: 'overview_get', arguments: {} },
+      },
+      { 'X-Homenet-Role': 'creator' }
+    );
+    assert.equal(creatorCall.body.result.isError, true);
+    const creatorDenied = JSON.parse(creatorCall.body.result.content[0].text);
+    assert.equal(creatorDenied.denied, true);
+    assert.ok(creatorDenied.error.includes('creator'));
+    assert.ok(creatorDenied.error.includes('overview_get'));
+    assert.ok(creatorDenied.error.includes('read'));
+
+    // 3b. reviewer sees ONLY read-only tools and cannot call write / vault_lease
+    const reviewerList = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      { jsonrpc: '2.0', id: 303, method: 'tools/list' },
+      { 'X-Homenet-Role': 'reviewer' }
+    );
+    assert.equal(reviewerList.body.result.tools.length, readToolNames.size);
+    for (const tool of reviewerList.body.result.tools) {
+      assert.equal(readToolNames.has(tool.name), true, `reviewer must only see read tools, saw ${tool.name}`);
+    }
+    const reviewerWriteCall = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      {
+        jsonrpc: '2.0',
+        id: 304,
+        method: 'tools/call',
+        params: { name: 'portal_upsert_item', arguments: { target: 'service', action: 'upsert' } },
+      },
+      { 'X-Homenet-Role': 'reviewer' }
+    );
+    assert.equal(reviewerWriteCall.body.result.isError, true);
+    const reviewerDenied = JSON.parse(reviewerWriteCall.body.result.content[0].text);
+    assert.equal(reviewerDenied.denied, true);
+    assert.ok(reviewerDenied.error.includes('reviewer'));
+    assert.ok(reviewerDenied.error.includes('write'));
+
+    // 3c. guardian exclusively sees vault_issue_lease, while chief & operator do NOT
+    const guardianList = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      { jsonrpc: '2.0', id: 305, method: 'tools/list' },
+      { 'X-Homenet-Role': 'guardian' }
+    );
+    const guardianNames = new Set(guardianList.body.result.tools.map((t) => t.name));
+    assert.equal(guardianNames.has('vault_issue_lease'), true);
+    assert.equal(guardianNames.has('pve_power_admin'), false);
+    assert.equal(guardianNames.has('personal_notes_manage'), false);
+
+    for (const nonGuardian of ['chief', 'operator', 'developer', 'office', 'researcher']) {
+      const listRes = await postMcpRpc(
+        baseUrl,
+        fullScopeRawToken,
+        { jsonrpc: '2.0', id: 306, method: 'tools/list' },
+        { 'X-Homenet-Role': nonGuardian }
+      );
+      const names = new Set(listRes.body.result.tools.map((t) => t.name));
+      assert.equal(
+        names.has('vault_issue_lease'),
+        false,
+        `Role ${nonGuardian} must NOT see vault_issue_lease`
+      );
+    }
+
+    // 3d. Token-role intersection never escalates: readOnlyToken + operator => ['read'] only
+    const intersectList = await postMcpRpc(
+      baseUrl,
+      readOnlyRawToken,
+      { jsonrpc: '2.0', id: 307, method: 'tools/list' },
+      { 'X-Homenet-Role': 'operator' }
+    );
+    assert.equal(intersectList.body.result.tools.length, readToolNames.size);
+    assert.deepEqual(
+      resolveEffectiveScopesForRole(harness.db, 'operator', ['read']),
+      ['read']
+    );
+    // Unknown custom role falls back to ['read'], and omitted role keeps token scopes intact
+    assert.deepEqual(
+      resolveEffectiveScopesForRole(harness.db, 'custom_observer', ['read', 'write', 'vault_lease']),
+      ['read']
+    );
+    assert.deepEqual(
+      resolveEffectiveScopesForRole(harness.db, '', ['read', 'write']),
+      ['read', 'write']
+    );
+
+    // 3e. Query ?role=reviewer works and invalid role header returns 400
+    const queryRoleRes = await fetch(`${baseUrl}/api/mcp?role=reviewer`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${fullScopeRawToken}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 308, method: 'tools/list' }),
+    });
+    assert.equal(queryRoleRes.status, 200);
+    const queryRoleJson = await queryRoleRes.json();
+    assert.equal(queryRoleJson.result.tools.length, readToolNames.size);
+
+    const invalidRoleRes = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      { jsonrpc: '2.0', id: 309, method: 'tools/list' },
+      { 'X-Homenet-Role': '../bad role!' }
+    );
+    assert.equal(invalidRoleRes.status, 400);
+
+    // 4. PUT /api/mcp-admin/role-policy customizes policy, filters invalid values, and supports reset
+    const putCustomRes = await fetch(`${baseUrl}/api/mcp-admin/role-policy`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Token': harness.config.adminToken,
+      },
+      body: JSON.stringify({
+        policy: {
+          developer: {
+            homenetScopes: ['read', 'write', 'nonexistent_scope'],
+            externalMcps: ['gitlab', 'github', 'evil_mcp'],
+          },
+        },
+      }),
+    });
+    assert.equal(putCustomRes.status, 200);
+    const putCustomData = await putCustomRes.json();
+    assert.equal(putCustomData.ok, true);
+    assert.deepEqual(putCustomData.policy.developer.homenetScopes, ['read', 'write']);
+    assert.deepEqual(putCustomData.policy.developer.externalMcps, ['gitlab', 'github']);
+    // Omitted built-in roles remain intact
+    assert.deepEqual(putCustomData.policy.guardian.homenetScopes, ['read', 'write', 'vault_lease']);
+
+    // developer now sees write tools
+    const devExpandedList = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      { jsonrpc: '2.0', id: 310, method: 'tools/list' },
+      { 'X-Homenet-Role': 'developer' }
+    );
+    assert.equal(
+      devExpandedList.body.result.tools.some((t) => t.name === 'portal_upsert_item'),
+      true
+    );
+
+    // Reset restores defaults
+    const resetRes = await fetch(`${baseUrl}/api/mcp-admin/role-policy`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Token': harness.config.adminToken,
+      },
+      body: JSON.stringify({ reset: true }),
+    });
+    assert.equal(resetRes.status, 200);
+    const resetData = await resetRes.json();
+    assert.deepEqual(resetData.policy.developer.homenetScopes, ['read']);
+
+    const devRestoredList = await postMcpRpc(
+      baseUrl,
+      fullScopeRawToken,
+      { jsonrpc: '2.0', id: 311, method: 'tools/list' },
+      { 'X-Homenet-Role': 'developer' }
+    );
+    assert.equal(devRestoredList.body.result.tools.length, readToolNames.size);
+
+    // 5. Stdio bridge --role CLI flag and DSH_TASK_ROLE env var pass X-Homenet-Role
+    const runBridgeList = (args, extraEnv = {}) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [BRIDGE_BIN, '--url', `${baseUrl}/api/mcp`, '--cred', fullScopeRawToken, ...args],
+          {
+            env: { PATH: process.env.PATH, ...extraEnv },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          }
+        );
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => {
+          out += d.toString('utf8');
+        });
+        child.stderr.on('data', (d) => {
+          err += d.toString('utf8');
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code !== 0) return reject(new Error(`role bridge exit ${code}: ${err}`));
+          resolve(JSON.parse(out.trim()));
+        });
+        child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 401, method: 'tools/list' })}\n`);
+      });
+
+    const bridgeCreator = await runBridgeList(['--role', 'creator']);
+    assert.equal(bridgeCreator.result.tools.length, 0);
+
+    const bridgeReviewer = await runBridgeList([], { HOMENET_MCP_ROLE: 'reviewer' });
+    assert.equal(bridgeReviewer.result.tools.length, readToolNames.size);
+
+    const bridgeGuardian = await runBridgeList([], { DSH_TASK_ROLE: 'guardian' });
+    assert.equal(
+      bridgeGuardian.result.tools.some((t) => t.name === 'vault_issue_lease'),
+      true
+    );
   });
 });

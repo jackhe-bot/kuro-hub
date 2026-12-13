@@ -16,6 +16,7 @@ import {
   enqueueProactiveEvent,
   ensureAssistantInboxRoom,
   ensureProactiveSchema,
+  executeAutonomousConcernAction,
   flushDeferredDndEvents,
   generateDailyBriefing,
   generateNextStepSuggestionsForEvent,
@@ -42,10 +43,12 @@ import {
 } from '../server/lib/dot-report.mjs';
 import { handleProactiveRoutes } from '../server/routes/proactive.mjs';
 import {
+  buildSessionMetadataAwarenessBlock,
   cleanupAgentChatTimers,
   ensureAgentChatSchema,
   handleAgentChatRoutes,
 } from '../server/routes/agent-chat.mjs';
+import { executeSessionTool } from '../server/lib/session-tools.mjs';
 import { DshAdapter } from '../server/adapters/dsh.mjs';
 import { createApp } from '../server/index.mjs';
 
@@ -752,7 +755,7 @@ test('Inbox & Badge Hygiene: excludes passive chat open loops/events & briefings
         `INSERT INTO assistant_events (
           id, source, entity_id, dedupe_key, summary, score, matched_concern_ids_json,
           status, reason, model_used, created_at, processed_at
-        ) VALUES ('aevt_infra_keep', 'infra', 'ol_1', 'ol:502', '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn', 88, '[]', 'notified', '反代 502', 'rule_heuristic', ?, ?)`
+        ) VALUES ('aevt_infra_keep', 'infra', 'ol_1', 'ol:502', '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com', 88, '[]', 'notified', '反代 502', 'rule_heuristic', ?, ?)`
       )
       .run(now, now);
 
@@ -767,7 +770,7 @@ test('Inbox & Badge Hygiene: excludes passive chat open loops/events & briefings
             {
               id: 'm_brief_1',
               from: '"jackhe-bot" <notifications@github.com>',
-              subject: '[jackhe/kuro-hub] Run failed: Tests - main (2308e58)',
+              subject: '[jackhe-bot/kuro-hub] Run failed: Tests - main (2308e58)',
               snippet: 'Job unit-tests failed at step npm test',
             },
           ],
@@ -817,24 +820,24 @@ test('DND Semantics: mutes realtime push while recording separate deduped inbox 
     const t3 = new Date('2026-12-06T17:20:00.000Z');
     const t4 = new Date('2026-12-06T17:25:00.000Z');
 
-    // Two identical kuro.jackhe.cn HTTP 502 alerts (same target+error -> deduped to 1 item with count=2)
+    // Two identical kuro.lab.example.com HTTP 502 alerts (same target+error -> deduped to 1 item with count=2)
     const e1 = await enqueueProactiveEvent(db, {
       source: 'infra',
       entityId: 'sec_kuro_1',
-      title: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-      summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+      title: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+      summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
       dedupeKey: 'sec:kuro_502_1',
-      meta: { severity: 'danger', host: 'kuro.jackhe.cn' },
+      meta: { severity: 'danger', host: 'kuro.lab.example.com' },
       nowDate: t1,
       skipLlm: true,
     });
     const e2 = await enqueueProactiveEvent(db, {
       source: 'infra',
       entityId: 'sec_kuro_2',
-      title: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-      summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+      title: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+      summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
       dedupeKey: 'sec:kuro_502_2',
-      meta: { severity: 'danger', host: 'kuro.jackhe.cn' },
+      meta: { severity: 'danger', host: 'kuro.lab.example.com' },
       nowDate: t2,
       skipLlm: true,
     });
@@ -876,10 +879,10 @@ test('DND Semantics: mutes realtime push while recording separate deduped inbox 
     // Even during DND, inbox feed already shows 3 independent, cleanly deduped items
     const feedDuringDnd = buildUnifiedInboxFeed(db, { includeResolved: false });
     assert.equal(feedDuringDnd.counts.pending, 3);
-    const kuroItem = feedDuringDnd.items.find((i) => i.title.includes('kuro.jackhe.cn'));
+    const kuroItem = feedDuringDnd.items.find((i) => i.title.includes('kuro.lab.example.com'));
     assert.ok(kuroItem);
     assert.equal(kuroItem.count, 2);
-    assert.ok(!kuroItem.title.includes('· kuro.jackhe.cn'));
+    assert.ok(!kuroItem.title.includes('· kuro.lab.example.com'));
 
     // After DND ends (08:10 Asia/Shanghai), runProactiveTick releases them individually WITHOUT creating dnd_wakeup_flush!
     const morning = new Date('2026-12-07T00:10:00.000Z');
@@ -936,7 +939,7 @@ test('Gmail Noise Filter, Narrative Explanation & Email Actions (mark_read, igno
       id: 'gm_noise_gh_ok',
       uid: 503,
       from: '"jackhe-bot" <notifications@github.com>',
-      subject: '[jackhe/kuro-hub] Merged PR #42: update docs',
+      subject: '[jackhe-bot/kuro-hub] Merged PR #42: update docs',
       snippet: 'Merged #42 into main. All checks passed.',
       date: '2026-12-06T03:10:00.000Z',
     },
@@ -945,7 +948,7 @@ test('Gmail Noise Filter, Narrative Explanation & Email Actions (mark_read, igno
       id: 'gm_ci_fail_1',
       uid: 504,
       from: '"jackhe-bot" <notifications@github.com>',
-      subject: '[jackhe/kuro-hub] Run failed: Tests - main (2308e58)',
+      subject: '[jackhe-bot/kuro-hub] Run failed: Tests - main (2308e58)',
       snippet: 'Job node-test failed on step Run unit tests with exit code 1.',
       date: '2026-12-06T03:15:00.000Z',
     },
@@ -999,7 +1002,7 @@ test('Gmail Noise Filter, Narrative Explanation & Email Actions (mark_read, igno
     assert.ok(ciItem.title.includes('GitHub Actions 构建失败'));
     assert.ok(ciItem.title.includes('Tests - main (2308e58)'));
     assert.ok(!ciItem.title.includes('notifications@github.com'));
-    assert.ok(ciItem.summary.includes('jackhe/kuro-hub') && ciItem.summary.includes('失败'));
+    assert.ok(ciItem.summary.includes('jackhe-bot/kuro-hub') && ciItem.summary.includes('失败'));
 
     assert.ok(secItem.title.includes('Google 账号安全提醒'));
     assert.ok(!secItem.title.includes('no-reply@accounts.google.com'));
@@ -1065,7 +1068,7 @@ test('Gmail Noise Filter, Narrative Explanation & Email Actions (mark_read, igno
               id: 'gm_ci_fail_1',
               uid: 600,
               from: '"jackhe-bot" <notifications@github.com>',
-              subject: '[jackhe/kuro-hub] Run failed: Tests - main (2308e58)',
+              subject: '[jackhe-bot/kuro-hub] Run failed: Tests - main (2308e58)',
               snippet: 'Job node-test failed on step Run unit tests with exit code 1.',
               date: '2026-12-06T03:15:00.000Z',
             },
@@ -1091,7 +1094,7 @@ test('Gmail Noise Filter, Narrative Explanation & Email Actions (mark_read, igno
               uid: 701,
               from: 'billing@cloudflare.com',
               subject: 'Cloudflare 域名续费账单通知',
-              snippet: 'jackhe.cn 将于 3 天后自动续费 $10.44',
+              snippet: 'lab.example.com 将于 3 天后自动续费 $10.44',
               date: '2026-12-06T06:00:00.000Z',
             },
             {
@@ -1099,7 +1102,7 @@ test('Gmail Noise Filter, Narrative Explanation & Email Actions (mark_read, igno
               uid: 702,
               from: 'billing@cloudflare.com',
               subject: 'Cloudflare 备用域名续费账单通知',
-              snippet: 'demo.jackhe.cn 将于 5 天后自动续费 $10.44',
+              snippet: 'demo.lab.example.com 将于 5 天后自动续费 $10.44',
               date: '2026-12-06T06:05:00.000Z',
             },
           ],
@@ -1158,7 +1161,7 @@ test('Closed-Loop Inbox Task Workflow: handle -> in_progress + Chief room + todo
     const { db } = h;
     const loop = createOpenLoop(db, {
       title: '排查 openlucky 反代 502 根因',
-      detail: 'kuro.jackhe.cn 持续出现 502',
+      detail: 'kuro.lab.example.com 持续出现 502',
       priority: 'high',
     });
     const itemKey = `loop:${loop.id}`;
@@ -1180,13 +1183,14 @@ test('Closed-Loop Inbox Task Workflow: handle -> in_progress + Chief room + todo
 
     const { roomId, todoId } = startRes.json;
 
-    // Verify room created under Chief Assistant with origin='inbox_task' & unarchived
+    // Verify room created as inbox-bound tracking session with origin='inbox_task' & unarchived
     const roomRow = db.db
-      .prepare('SELECT id, kind, origin, session_group_id, archived FROM agent_chat_rooms WHERE id = ?')
+      .prepare('SELECT id, kind, origin, parent_room_id, session_group_id, archived FROM agent_chat_rooms WHERE id = ?')
       .get(roomId);
     assert.equal(roomRow.kind, 'assistant');
     assert.equal(roomRow.origin, 'inbox_task');
-    assert.equal(roomRow.session_group_id, ASSISTANT_ROOM_ID);
+    assert.equal(roomRow.session_group_id, ASSISTANT_INBOX_ROOM_ID);
+    assert.equal(roomRow.parent_room_id, ASSISTANT_INBOX_ROOM_ID);
     assert.equal(Number(roomRow.archived), 0);
 
     // Verify todo created in agent_chat_todos with status='in_progress'
@@ -1491,9 +1495,9 @@ test('Inbox Read/Unread Actions & 5-View Counts: read/mark_unread persist withou
     // - mailArchivedItem: source=gmail, status=done, unread=false
     // - dismissedLoop: source=manual, status=dismissed, unread=false
     assert.equal(counts.all, 5);
-    assert.equal(counts.inboxAll, 4, 'inboxAll counts all status !== dismissed');
+    assert.equal(counts.inboxAll, 3, 'inboxAll counts only active items (excludes done & dismissed)');
     assert.equal(counts.unread, 1, 'unread counts only active unread items');
-    assert.equal(counts.mail, 2, 'mail counts all non-dismissed gmail/mail items (pending + archived)');
+    assert.equal(counts.mail, 1, 'mail counts only active gmail/mail items (excludes done & dismissed)');
     assert.equal(counts.inProgress, 1);
     assert.equal(counts.archived, 1, 'archived counts only status === done (excludes dismissed)');
     assert.equal(counts.pending, 3, 'legacy pending counts pending + in_progress');
@@ -1594,7 +1598,7 @@ test('Next-Step Suggestions: CI failure, security, billing, human mail, infra, p
     source: 'gmail',
     from: 'billing@cloudflare.com',
     subject: 'Cloudflare Domain Renewal Invoice',
-    snippet: 'jackhe.cn will auto-renew in 3 days for $10.44.',
+    snippet: 'lab.example.com will auto-renew in 3 days for $10.44.',
   });
   assertCommonShape(billActions, 'billing_renewal', { forbidReply: true });
   assert.deepEqual(
@@ -1643,9 +1647,9 @@ test('Next-Step Suggestions: CI failure, security, billing, human mail, infra, p
   // 6. Infra alert (carries host + HTTP status code)
   const infraActions = buildNextStepSuggestions({
     source: 'infra',
-    title: 'kuro.jackhe.cn 反代访问异常（HTTP 502）',
-    summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502',
-    meta: { host: 'kuro.jackhe.cn', severity: 'danger' },
+    title: 'kuro.lab.example.com 反代访问异常（HTTP 502）',
+    summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502',
+    meta: { host: 'kuro.lab.example.com', severity: 'danger' },
   });
   assertCommonShape(infraActions, 'infra_alert', { forbidReply: true });
   assert.deepEqual(
@@ -1656,7 +1660,7 @@ test('Next-Step Suggestions: CI failure, security, billing, human mail, infra, p
       ['task', 'shield', '评估防复发与规则优化'],
     ]
   );
-  assert.ok(infraActions[0].reason.includes('kuro.jackhe.cn'));
+  assert.ok(infraActions[0].reason.includes('kuro.lab.example.com'));
   assert.ok(infraActions[0].reason.includes('HTTP 502'));
 
   // 7. Proposal & Open Loop
@@ -1938,4 +1942,590 @@ test('CI Fix Execution Routing: bypasses text-only gateway (uses DSH), picks dev
     complexity.tierIndex >= 3,
     `Expected L3+ for CI/code repair, got ${complexity.tier} (score=${complexity.score})`
   );
+});
+
+// =============================================================================
+// L3 Autonomous Execution Receipts: Silent 'notice' vs Alert 'action_required'
+// =============================================================================
+
+test('Unified Inbox Feed: hydrates autoExecuted & autoReceipt with correct triageLevel (completed->notice, redline/failed/budget->action_required)', async () => {
+  const h = createTempHarness('kuro-inbox-l3-receipt-');
+  try {
+    const { db } = h;
+    const now = new Date('2026-12-06T06:00:00.000Z'); // 14:00 Asia/Shanghai
+    const ts = now.toISOString();
+
+    const concern = createConcern(db, {
+      title: '基础设施自主修复',
+      criteria: '命中反代 502 或容器异常时自动派发运维排查并重启，禁止删库和直接对外发邮件',
+      sources: ['infra', 'gmail'],
+      notifyLevel: 'auto_execute',
+      priority: 'high',
+      maxAutoRunsPerDay: 2,
+    });
+
+    const seedEvt = (id, source, entityId, summary, score = 55) => {
+      db.db
+        .prepare(
+          `INSERT INTO assistant_events (
+            id, source, entity_id, dedupe_key, summary, score, matched_concern_ids_json,
+            status, reason, model_used, meta_json, created_at, processed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'evaluating', '命中自主规则', 'rule_heuristic', '{}', ?, '')`
+        )
+        .run(id, source, entityId, `l3:${id}`, summary, score, JSON.stringify([concern.id]), ts);
+      return { id, source, summary };
+    };
+
+    // 1. Silent completed execution (status = 'recorded') -> MUST appear in feed with triageLevel='notice'
+    const evtCompleted = seedEvt('aevt_l3_feed_ok', 'infra', 'sec_ok_1', '[openlucky/danger] ok.lab.example.com HTTP 502', 90);
+    const okRes = await executeAutonomousConcernAction(db, {
+      concern,
+      event: evtCompleted,
+      autonomousExecutor: async () => ({
+        actionTaken: 'dispatched_dsh_task',
+        summary: '已自动派发 operator 完成容器重启与健康校验',
+        roomId: 'room-chief-s-auto-ok',
+        messageId: 'msg-auto-ok',
+      }),
+      nowDate: now,
+    });
+    assert.equal(okRes.status, 'completed');
+
+    // 2. Redline blocked (gmail_send_email) -> MUST have autoReceipt & triageLevel='action_required'
+    const evtRedline = seedEvt('aevt_l3_feed_redline', 'notes', 'note_rl_1', '合同邮件需要对外发送确认', 50);
+    const sendProp = createProposal(db, {
+      kind: 'email_send',
+      title: '向外部客户发确认邮件',
+      summary: '等待人工审批',
+      actionType: 'gmail_send_email',
+      concernId: concern.id,
+      sourceEventId: evtRedline.id,
+      payload: { to: 'partner@example.com', subject: '确认', body: '已确认。' },
+    });
+    const rlRes = await executeAutonomousConcernAction(db, {
+      concern,
+      event: evtRedline,
+      proposal: sendProp,
+      nowDate: now,
+    });
+    assert.equal(rlRes.status, 'redline_blocked');
+
+    // 3. Failed execution (consumes 2nd daily run) -> MUST have autoReceipt & triageLevel='action_required'
+    const evtFailed = seedEvt('aevt_l3_feed_fail', 'notes', 'note_fail_1', '随手记跟进自动派发异常', 50);
+    const failRes = await executeAutonomousConcernAction(db, {
+      concern,
+      event: evtFailed,
+      autonomousExecutor: async () => {
+        throw new Error('DSH 执行引擎未就绪，无法自动派发处理');
+      },
+      nowDate: now,
+    });
+    assert.equal(failRes.status, 'failed');
+
+    // 4. Budget exceeded (cap=2 reached) -> MUST have autoReceipt & triageLevel='action_required'
+    const evtBudget = seedEvt('aevt_l3_feed_budget', 'notes', 'note_cap_1', '随手记第3次触发触发熔断', 50);
+    const capRes = await executeAutonomousConcernAction(db, {
+      concern,
+      event: evtBudget,
+      autonomousExecutor: async () => ({ actionTaken: 'noop', summary: 'should not run' }),
+      nowDate: now,
+    });
+    assert.equal(capRes.status, 'budget_exceeded');
+
+    const feed = buildUnifiedInboxFeed(db, { includeResolved: false });
+
+    const okItem = feed.items.find((i) => i.eventId === evtCompleted.id);
+    const redlineItem = feed.items.find((i) => i.eventId === evtRedline.id);
+    const failedItem = feed.items.find((i) => i.eventId === evtFailed.id);
+    const budgetItem = feed.items.find((i) => i.eventId === evtBudget.id);
+
+    assert.ok(okItem, 'Silent completed autoReceipt event MUST appear in unified inbox feed');
+    assert.equal(okItem.autoExecuted, true);
+    assert.equal(okItem.autoReceipt?.status, 'completed');
+    assert.equal(okItem.autoReceipt?.roomId, 'room-chief-s-auto-ok');
+    assert.equal(okItem.triageLevel, 'notice');
+
+    assert.ok(redlineItem, 'Redline-blocked event MUST appear in unified inbox feed');
+    assert.equal(redlineItem.autoExecuted, true);
+    assert.equal(redlineItem.autoReceipt?.status, 'redline_blocked');
+    assert.equal(redlineItem.triageLevel, 'action_required');
+
+    assert.ok(failedItem, 'Failed auto-execute event MUST appear in unified inbox feed');
+    assert.equal(failedItem.autoExecuted, true);
+    assert.equal(failedItem.autoReceipt?.status, 'failed');
+    assert.equal(failedItem.triageLevel, 'action_required');
+
+    assert.ok(budgetItem, 'Budget-exceeded event MUST appear in unified inbox feed');
+    assert.equal(budgetItem.autoExecuted, true);
+    assert.equal(budgetItem.autoReceipt?.status, 'budget_exceeded');
+    assert.equal(budgetItem.triageLevel, 'action_required');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+// =============================================================================
+// 16. Inbox-Bound Session Isolation & Idempotent Legacy Migration
+// =============================================================================
+
+test('Inbox-bound tracking sessions (origin=inbox_task) are isolated from Chief personal sessions by default and legacy rows self-heal', async () => {
+  const h = createTempHarness('kuro-inbox-session-isolation-');
+  try {
+    const { db } = h;
+    const loop = createOpenLoop(db, {
+      title: '核对云服务账单异常扣费',
+      detail: '本月账单较上月偏高，需要核对明细',
+      priority: 'high',
+    });
+    const itemKey = `loop:${loop.id}`;
+    const port = await h.listen();
+
+    // Fork inbox item into bound tracking session (default promoteToAssistant=false)
+    const forkRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/inbox/items/${encodeURIComponent(itemKey)}/fork`,
+      body: {},
+    });
+    assert.equal(forkRes.status, 200);
+    const roomId = forkRes.json.roomId;
+    assert.ok(roomId.startsWith('room-chief-s-'));
+
+    const row = db.db
+      .prepare('SELECT id, origin, session_group_id, parent_room_id FROM agent_chat_rooms WHERE id = ?')
+      .get(roomId);
+    assert.equal(row.origin, 'inbox_task');
+    assert.equal(row.session_group_id, ASSISTANT_INBOX_ROOM_ID);
+    assert.equal(row.parent_room_id, ASSISTANT_INBOX_ROOM_ID);
+
+    // 1. Excluded by default from sessions, bootstrap, and rooms endpoints
+    const sessionsGroupRes = await sendHttp(port, {
+      method: 'GET',
+      path: `/api/agent-chat/sessions?groupId=${encodeURIComponent(ASSISTANT_ROOM_ID)}`,
+    });
+    assert.equal(sessionsGroupRes.status, 200);
+    assert.equal(
+      sessionsGroupRes.json.sessions.some((s) => s.id === roomId),
+      false,
+      'inbox_task room must be excluded from GET /api/agent-chat/sessions?groupId=room-assistant-main'
+    );
+
+    const sessionsAllRes = await sendHttp(port, {
+      method: 'GET',
+      path: '/api/agent-chat/sessions',
+    });
+    assert.equal(sessionsAllRes.status, 200);
+    assert.equal(
+      sessionsAllRes.json.sessions.some((s) => s.id === roomId),
+      false,
+      'inbox_task room must be excluded from GET /api/agent-chat/sessions by default'
+    );
+
+    const bootstrapRes = await sendHttp(port, {
+      method: 'GET',
+      path: '/api/agent-chat/bootstrap',
+    });
+    assert.equal(bootstrapRes.status, 200);
+    assert.equal(
+      bootstrapRes.json.rooms.some((r) => r.id === roomId),
+      false,
+      'inbox_task room must be excluded from GET /api/agent-chat/bootstrap by default'
+    );
+
+    const roomsRes = await sendHttp(port, {
+      method: 'GET',
+      path: '/api/agent-chat/rooms',
+    });
+    assert.equal(roomsRes.status, 200);
+    assert.equal(
+      roomsRes.json.rooms.some((r) => r.id === roomId),
+      false,
+      'inbox_task room must be excluded from GET /api/agent-chat/rooms by default'
+    );
+
+    // session_list excludes inbox_task by default, includes when includeInboxTasks=true
+    const toolListDefault = await executeSessionTool({
+      db,
+      callerRoom: { id: ASSISTANT_ROOM_ID, kind: 'assistant' },
+      callerRole: { id: 'chief', name: '小黑' },
+      toolName: 'session_list',
+      args: { scope: 'all' },
+    });
+    assert.equal(toolListDefault.ok, true);
+    assert.equal(toolListDefault.sessions.some((s) => s.roomId === roomId), false);
+
+    const toolListIncluded = await executeSessionTool({
+      db,
+      callerRoom: { id: ASSISTANT_ROOM_ID, kind: 'assistant' },
+      callerRole: { id: 'chief', name: '小黑' },
+      toolName: 'session_list',
+      args: { scope: 'all', includeInboxTasks: true },
+    });
+    assert.equal(toolListIncluded.ok, true);
+    assert.equal(toolListIncluded.sessions.some((s) => s.roomId === roomId), true);
+
+    // Metadata prompt returns isolation note for inbox_task and excludes it from personal assistant meta
+    const inboxMetaPrompt = buildSessionMetadataAwarenessBlock(
+      db,
+      { id: roomId, kind: 'assistant', origin: 'inbox_task', sessionGroupId: ASSISTANT_INBOX_ROOM_ID },
+      { id: 'chief', name: '小黑' },
+      '有几个会话'
+    );
+    assert.equal(inboxMetaPrompt, '[当前为收件箱条目专属绑定追踪会话，与小黑个人会话列表默认隔离]');
+
+    const personalMetaPrompt = buildSessionMetadataAwarenessBlock(
+      db,
+      { id: ASSISTANT_ROOM_ID, kind: 'assistant', origin: 'system', sessionGroupId: ASSISTANT_ROOM_ID },
+      { id: 'chief', name: '小黑' },
+      '有几个会话'
+    );
+    assert.equal(personalMetaPrompt.includes('核对云服务账单异常扣费'), false);
+
+    // 2. POST /api/agent-chat/dm with roleId='chief' must NOT return the inbox_task room
+    const dmChiefRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      body: { roleId: 'chief' },
+    });
+    assert.equal(dmChiefRes.status, 200);
+    assert.equal(dmChiefRes.json.room.id, ASSISTANT_ROOM_ID);
+    assert.notEqual(dmChiefRes.json.room.id, roomId);
+
+    // 3. Direct GET /api/agent-chat/rooms/:id and /messages still succeed with 200 & isInboxBound=true
+    const directRoomRes = await sendHttp(port, {
+      method: 'GET',
+      path: `/api/agent-chat/rooms/${encodeURIComponent(roomId)}`,
+    });
+    assert.equal(directRoomRes.status, 200);
+    assert.equal(directRoomRes.json.ok, true);
+    assert.equal(directRoomRes.json.room.id, roomId);
+    assert.equal(directRoomRes.json.room.isInboxBound, true);
+    assert.equal(directRoomRes.json.room.sessionGroupId, ASSISTANT_INBOX_ROOM_ID);
+
+    const directMsgsRes = await sendHttp(port, {
+      method: 'GET',
+      path: `/api/agent-chat/rooms/${encodeURIComponent(roomId)}/messages`,
+    });
+    assert.equal(directMsgsRes.status, 200);
+    assert.equal(directMsgsRes.json.ok, true);
+    assert.equal(directMsgsRes.json.room.isInboxBound, true);
+    assert.ok(Array.isArray(directMsgsRes.json.messages) && directMsgsRes.json.messages.length >= 1);
+
+    // Explicit PATCH promoteToAssistant=true upgrades the room into personal assistant sessions
+    const promoteRes = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${encodeURIComponent(roomId)}`,
+      body: { promoteToAssistant: true },
+    });
+    assert.equal(promoteRes.status, 200);
+    assert.equal(promoteRes.json.room.origin, 'session');
+    assert.equal(promoteRes.json.room.sessionGroupId, ASSISTANT_ROOM_ID);
+    assert.equal(promoteRes.json.room.parentRoomId, ASSISTANT_ROOM_ID);
+    assert.equal(promoteRes.json.room.isInboxBound, false);
+
+    // 4. ensureAgentChatSchema(db) idempotently migrates legacy origin='inbox_task', session_group_id='room-assistant-main' rows
+    const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-inbox-legacy-mig-'));
+    const migConfig = {
+      ...db.config,
+      dataDir: migDir,
+      dbPath: path.join(migDir, 'legacy.sqlite'),
+    };
+    const legacyRoomId = 'room-chief-s-legacy-inbox-1';
+    const ts = new Date().toISOString();
+    try {
+      const dbSeed = new HubDatabase(migConfig);
+      try {
+        ensureAgentChatSchema(dbSeed);
+        dbSeed.db
+          .prepare(
+            `INSERT INTO agent_chat_rooms (
+              id, name, description, default_role_id, member_role_ids_json,
+              auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+              idle_split_minutes, last_active_role_id, dsh_conversation_id,
+              pinned, kind, origin, parent_room_id, spawned_by_msg_id, session_group_id,
+              archived, last_read_at, created_at, updated_at
+            ) VALUES (
+              ?, '历史收件箱追踪会话', 'legacy', 'chief', '["chief"]',
+              1, 0, 12000, 180,
+              30, 'chief', ?,
+              0, 'assistant', 'inbox_task', ?, '', ?,
+              0, ?, ?, ?
+            )`
+          )
+          .run(legacyRoomId, `conv-${legacyRoomId}`, ASSISTANT_ROOM_ID, ASSISTANT_ROOM_ID, ts, ts, ts);
+      } finally {
+        dbSeed.close();
+      }
+
+      // Reopen a fresh DB handle to run ensureAgentChatSchema migration
+      const db2 = new HubDatabase(migConfig);
+      try {
+        ensureAgentChatSchema(db2);
+        const migrated = db2.db
+          .prepare('SELECT id, origin, session_group_id, parent_room_id FROM agent_chat_rooms WHERE id = ?')
+          .get(legacyRoomId);
+        assert.equal(migrated.origin, 'inbox_task');
+        assert.equal(migrated.session_group_id, ASSISTANT_INBOX_ROOM_ID);
+        assert.equal(migrated.parent_room_id, ASSISTANT_INBOX_ROOM_ID);
+      } finally {
+        db2.close();
+      }
+
+      // Verify idempotency on another fresh handle
+      const db3 = new HubDatabase(migConfig);
+      try {
+        ensureAgentChatSchema(db3);
+        const migratedAgain = db3.db
+          .prepare('SELECT id, origin, session_group_id, parent_room_id FROM agent_chat_rooms WHERE id = ?')
+          .get(legacyRoomId);
+        assert.equal(migratedAgain.session_group_id, ASSISTANT_INBOX_ROOM_ID);
+        assert.equal(migratedAgain.parent_room_id, ASSISTANT_INBOX_ROOM_ID);
+      } finally {
+        db3.close();
+      }
+    } finally {
+      fs.rmSync(migDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+// =============================================================================
+// 16. Ignore/Delete & Dismiss Cascade Cleanup of Linked Background Tracking Tasks
+// =============================================================================
+
+test('Inbox Ignore/Delete & Dismiss: stops and deletes linked tracking rooms, child subagents, investigation rooms, messages & todos without touching room-assistant-main', async () => {
+  const h = createTempHarness('kuro-inbox-ignore-cleanup-');
+  try {
+    const { db } = h;
+    const port = await h.listen();
+    const nowTs = new Date().toISOString();
+
+    // Seed a message in personal assistant room (room-assistant-main) to verify it is NEVER touched
+    db.db
+      .prepare(
+        `INSERT INTO agent_chat_messages (
+          id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+          content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+          dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+          usage_json, meta_json, created_at, updated_at
+        ) VALUES (
+          'msg_personal_keep', ?, 'user', 'admin', 'admin', '', 1,
+          '私人会话保留消息', 'completed', '', 'null', '', '',
+          '', 0, '', '[]', 'null', 'null',
+          'null', '{}', ?, ?
+        )`
+      )
+      .run(ASSISTANT_ROOM_ID, nowTs, nowTs);
+
+    const insertChildSubagent = (subId, parentRoomId, origin, summary) => {
+      db.db
+        .prepare(
+          `INSERT INTO agent_chat_rooms (
+            id, name, description, default_role_id, member_role_ids_json,
+            auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+            idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
+            dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
+            archived, session_group_id, subagent_source, subagent_role_key, subagent_state,
+            subagent_summary, reuse_count, model_override, last_read_at, created_at, updated_at
+          ) VALUES (
+            ?, '子代理追踪', ?, 'researcher', '["researcher"]',
+            0, 0, 12000, 180,
+            30, 'researcher', ?, '',
+            ?, 0, 'subagent', ?, ?, '',
+            0, ?, 'kuro_native', 'researcher', 'running',
+            ?, 0, '', ?, ?, ?
+          )`
+        )
+        .run(
+          subId,
+          summary,
+          nowTs,
+          `conv-${subId}`,
+          origin,
+          parentRoomId,
+          `subagent-of-${parentRoomId}`,
+          summary,
+          nowTs,
+          nowTs,
+          nowTs
+        );
+    };
+
+    const insertAgentMsg = (msgId, roomId, status) => {
+      db.db
+        .prepare(
+          `INSERT INTO agent_chat_messages (
+            id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+            content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+            dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+            usage_json, meta_json, created_at, updated_at
+          ) VALUES (
+            ?, ?, 'agent', 'chief', '小黑', 'chief', 1,
+            '后台执行任务中...', ?, '', 'null', '', '',
+            '', 0, '', '[]', 'null', 'null',
+            'null', '{}', ?, ?
+          )`
+        )
+        .run(msgId, roomId, status, nowTs, nowTs);
+    };
+
+    // Case 1: ignore_delete on item with linked tracking room, running message, child subagent, investigation subagent & linked todo
+    const loopIgnore = createOpenLoop(db, {
+      title: '测试忽略删除级联清理',
+      detail: '包含追踪会话与子代理',
+      priority: 'high',
+    });
+    const ignoreKey = `loop:${loopIgnore.id}`;
+
+    const forkIgnoreRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/inbox/items/${encodeURIComponent(ignoreKey)}/fork`,
+      body: { prompt: '请后台持续跟踪' },
+    });
+    assert.equal(forkIgnoreRes.status, 200);
+    const ignoreRoomId = forkIgnoreRes.json.roomId;
+    const ignoreTodoId = forkIgnoreRes.json.todoId;
+    assert.ok(ignoreRoomId && ignoreTodoId);
+
+    const ignoreRoomRow = db.db
+      .prepare('SELECT id, origin, session_group_id FROM agent_chat_rooms WHERE id = ?')
+      .get(ignoreRoomId);
+    assert.equal(ignoreRoomRow.origin, 'inbox_task');
+
+    insertAgentMsg('msg_ignore_running', ignoreRoomId, 'running');
+    const ignoreChildSubId = 'room-sub-ignore-child-1';
+    insertChildSubagent(ignoreChildSubId, ignoreRoomId, 'subagent', '子代理排查');
+    insertAgentMsg('msg_ignore_child_queued', ignoreChildSubId, 'queued');
+
+    const ignoreInvSubId = 'room-sub-ignore-inv-1';
+    insertChildSubagent(
+      ignoreInvSubId,
+      ASSISTANT_INBOX_ROOM_ID,
+      'inbox_investigation',
+      `[inbox:${ignoreKey}] 深度调查任务`
+    );
+    insertAgentMsg('msg_ignore_inv_running', ignoreInvSubId, 'running');
+
+    const ignoreRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/inbox/items/action',
+      body: { keys: [ignoreKey], action: 'ignore_delete' },
+    });
+    assert.equal(ignoreRes.status, 200);
+    assert.equal(ignoreRes.json.ok, true);
+    assert.equal(ignoreRes.json.canonicalAction, 'ignore_delete');
+    assert.ok(ignoreRes.json.deletedRoomIds.includes(ignoreRoomId), 'must return deleted tracking room');
+    assert.ok(ignoreRes.json.deletedRoomIds.includes(ignoreChildSubId), 'must return deleted child subagent');
+    assert.ok(ignoreRes.json.deletedRoomIds.includes(ignoreInvSubId), 'must return deleted investigation subagent');
+    assert.ok(ignoreRes.json.deletedTodoIds.includes(ignoreTodoId), 'must return deleted linked todo');
+
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_rooms WHERE id = ?').get(ignoreRoomId), undefined);
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_rooms WHERE id = ?').get(ignoreChildSubId), undefined);
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_rooms WHERE id = ?').get(ignoreInvSubId), undefined);
+    assert.equal(
+      db.db.prepare('SELECT COUNT(*) AS cnt FROM agent_chat_messages WHERE room_id IN (?, ?, ?)').get(
+        ignoreRoomId,
+        ignoreChildSubId,
+        ignoreInvSubId
+      ).cnt,
+      0
+    );
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_todos WHERE id = ?').get(ignoreTodoId), undefined);
+
+    const ignoreStateRow = db.db
+      .prepare('SELECT status, linked_room_id, linked_todo_id FROM inbox_item_state WHERE item_key = ?')
+      .get(ignoreKey);
+    assert.equal(ignoreStateRow.status, 'dismissed');
+    assert.equal(ignoreStateRow.linked_room_id, '');
+    assert.equal(ignoreStateRow.linked_todo_id, '');
+
+    // Case 2: dismissed action also deletes linked tracking room, child subagent, messages & todo
+    const loopDismiss = createOpenLoop(db, {
+      title: '测试忽略动作级联清理',
+      detail: 'dismissed 同步清理后台任务',
+      priority: 'normal',
+    });
+    const dismissKey = `loop:${loopDismiss.id}`;
+
+    const forkDismissRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/inbox/items/${encodeURIComponent(dismissKey)}/fork`,
+      body: {},
+    });
+    assert.equal(forkDismissRes.status, 200);
+    const dismissRoomId = forkDismissRes.json.roomId;
+    const dismissTodoId = forkDismissRes.json.todoId;
+    insertAgentMsg('msg_dismiss_running', dismissRoomId, 'running');
+    const dismissChildSubId = 'room-sub-dismiss-child-1';
+    insertChildSubagent(dismissChildSubId, dismissRoomId, 'subagent', '子代理跟进');
+    insertAgentMsg('msg_dismiss_child_running', dismissChildSubId, 'running');
+
+    const dismissRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/inbox/items/action',
+      body: { keys: [dismissKey], action: 'dismissed' },
+    });
+    assert.equal(dismissRes.status, 200);
+    assert.equal(dismissRes.json.ok, true);
+    assert.equal(dismissRes.json.canonicalAction, 'dismissed');
+    assert.ok(dismissRes.json.deletedRoomIds.includes(dismissRoomId), 'dismissed must delete tracking room');
+    assert.ok(dismissRes.json.deletedRoomIds.includes(dismissChildSubId), 'dismissed must delete child subagent');
+    assert.ok(dismissRes.json.deletedTodoIds.includes(dismissTodoId), 'dismissed must delete linked todo');
+
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_rooms WHERE id = ?').get(dismissRoomId), undefined);
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_rooms WHERE id = ?').get(dismissChildSubId), undefined);
+    assert.equal(
+      db.db.prepare('SELECT COUNT(*) AS cnt FROM agent_chat_messages WHERE room_id IN (?, ?)').get(
+        dismissRoomId,
+        dismissChildSubId
+      ).cnt,
+      0
+    );
+    assert.equal(db.db.prepare('SELECT id FROM agent_chat_todos WHERE id = ?').get(dismissTodoId), undefined);
+
+    const dismissStateRow = db.db
+      .prepare('SELECT status, linked_room_id, linked_todo_id FROM inbox_item_state WHERE item_key = ?')
+      .get(dismissKey);
+    assert.equal(dismissStateRow.status, 'dismissed');
+    assert.equal(dismissStateRow.linked_room_id, '');
+    assert.equal(dismissStateRow.linked_todo_id, '');
+
+    // Case 3: Safety check — even if an item references room-assistant-main, it MUST NEVER be deleted
+    const loopGuard = createOpenLoop(db, {
+      title: '测试保护主私人会话',
+      detail: '不得误删 room-assistant-main',
+      priority: 'normal',
+    });
+    const guardKey = `loop:${loopGuard.id}`;
+    db.db
+      .prepare(
+        `INSERT INTO inbox_item_state (item_key, status, linked_room_id, linked_todo_id, meta_json, updated_at)
+         VALUES (?, 'in_progress', ?, '', '{}', ?)`
+      )
+      .run(guardKey, ASSISTANT_ROOM_ID, nowTs);
+
+    const guardRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/inbox/items/action',
+      body: { keys: [guardKey], action: 'ignore_delete' },
+    });
+    assert.equal(guardRes.status, 200);
+    assert.equal(guardRes.json.deletedRoomIds.includes(ASSISTANT_ROOM_ID), false);
+    assert.ok(
+      db.db.prepare('SELECT id FROM agent_chat_rooms WHERE id = ?').get(ASSISTANT_ROOM_ID),
+      'room-assistant-main MUST still exist'
+    );
+    assert.ok(
+      db.db.prepare("SELECT id FROM agent_chat_messages WHERE id = 'msg_personal_keep'").get(),
+      'messages inside room-assistant-main MUST remain intact'
+    );
+    const guardStateRow = db.db
+      .prepare('SELECT status, linked_room_id FROM inbox_item_state WHERE item_key = ?')
+      .get(guardKey);
+    assert.equal(guardStateRow.status, 'dismissed');
+    assert.equal(guardStateRow.linked_room_id, '');
+  } finally {
+    await h.cleanup();
+  }
 });

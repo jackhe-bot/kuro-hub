@@ -1,9 +1,60 @@
 import { readJsonBody, safeDecodeURIComponent, sendError, sendJson } from '../http-utils.mjs';
+import {
+  getLogsOverview,
+  listTaskLogs,
+  listToolLogs,
+  parseHoursParam,
+} from '../lib/log-center.mjs';
 
 export async function handleLogsRoutes(ctx) {
   const { req, res, pathname, url, db, scheduler, user } = ctx;
   const method = req.method;
   if (!user) return false;
+
+  // GET /api/logs/overview — lightweight counts across all 4 tabs
+  if (method === 'GET' && pathname === '/api/logs/overview') {
+    const hours = parseHoursParam(url.searchParams.get('hours'), 24);
+    const overview = getLogsOverview(db, { hours });
+    return sendJson(res, 200, overview);
+  }
+
+  // GET /api/logs/tasks — aggregated module task execution logs
+  if (method === 'GET' && pathname === '/api/logs/tasks') {
+    const hours = parseHoursParam(url.searchParams.get('hours'), 24);
+    const moduleFilter = url.searchParams.get('module') || 'all';
+    const statusFilter = url.searchParams.get('status') || 'all';
+    const search = url.searchParams.get('search') || '';
+    const page = url.searchParams.get('page') || 1;
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50)));
+    const result = listTaskLogs(db, {
+      hours,
+      module: moduleFilter,
+      status: statusFilter,
+      search,
+      page,
+      limit,
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // GET /api/logs/tools — aggregated MCP tool calls & Vault secret audit/request logs
+  if (method === 'GET' && pathname === '/api/logs/tools') {
+    const hours = parseHoursParam(url.searchParams.get('hours'), 24);
+    const sourceFilter = url.searchParams.get('source') || 'all';
+    const statusFilter = url.searchParams.get('status') || 'all';
+    const search = url.searchParams.get('search') || '';
+    const page = url.searchParams.get('page') || 1;
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50)));
+    const result = listToolLogs(db, {
+      hours,
+      source: sourceFilter,
+      status: statusFilter,
+      search,
+      page,
+      limit,
+    });
+    return sendJson(res, 200, result);
+  }
 
   // GET /api/logs/unified
   if (method === 'GET' && pathname === '/api/logs/unified') {

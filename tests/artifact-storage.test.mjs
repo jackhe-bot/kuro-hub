@@ -875,8 +875,17 @@ test('Multimodal attachmentIds injection, auto-archived AI report, auto-extracte
     const agentDone = pollRes.json.messages.find((m) => m.senderType === 'agent');
     assert.equal(agentDone.status, 'completed');
     assert.ok(agentDone.artifacts.length >= 1, 'long Markdown report should auto-archive');
-    assert.ok(pollRes.json.todos.length >= 3, 'checkboxes in AI reply should auto-extract into agent_chat_todos');
-    assert.ok(pollRes.json.todos.some((t) => t.title.includes('完成 Nginx 错误日志归因分析') && t.status === 'done'));
+    // Markdown checkboxes inside AI replies must NOT be auto-scraped into agent_chat_todos (Choice A2)
+    assert.equal(
+      pollRes.json.todos.some((t) => String(t.title || '').includes('完成 Nginx 错误日志归因分析')),
+      false,
+      'Markdown checkboxes in AI reply must NOT auto-insert into agent_chat_todos'
+    );
+    assert.equal(
+      pollRes.json.todos.some((t) => String(t.title || '').includes('调整反向代理 keepalive 连接数上限')),
+      false,
+      'unchecked Markdown checkboxes in AI reply must NOT auto-insert into agent_chat_todos'
+    );
 
     // 3) Automation-First: when a role exceeds 85% budget, next dispatch auto-compacts silently
     const tightRoom = await sendHttp(port, {

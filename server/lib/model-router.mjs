@@ -105,6 +105,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 4500,
   }),
@@ -116,6 +117,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 4800,
   }),
@@ -127,6 +129,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 5000,
   }),
@@ -138,6 +141,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 4200,
   }),
@@ -149,6 +153,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 5200,
   }),
@@ -160,6 +165,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 6000,
   }),
@@ -171,6 +177,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 5500,
   }),
@@ -182,6 +189,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 5500,
   }),
@@ -193,6 +201,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 5500,
   }),
@@ -204,11 +213,12 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: false,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 128000,
     ttftMs: 5500,
   }),
 
-  // Pool 1: Codex / OpenAI Subscription Pool (LiteLLM streaming, fastest TTFT)
+  // Pool 1: Codex / OpenAI Subscription Pool (LiteLLM streaming, fastest TTFT; stripped YAML profile on DSH ACP)
   'codex/gpt-5.6-luna': cap({
     id: 'codex/gpt-5.6-luna',
     pool: 'codex',
@@ -217,6 +227,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: false,
     contextWindow: 256000,
     ttftMs: 690,
   }),
@@ -228,11 +239,12 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: false,
     contextWindow: 256000,
     ttftMs: 970,
   }),
 
-  // Pool 2A: Antigravity Gemini Sub-pool
+  // Pool 2A: Antigravity Gemini Sub-pool (full-tool ACP executor on DSH)
   'antigravity/gemini-4-hydrogen': cap({
     id: 'antigravity/gemini-4-hydrogen',
     pool: 'antigravity_gemini',
@@ -241,6 +253,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 1000000,
     ttftMs: 3000,
   }),
@@ -252,6 +265,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 1000000,
     ttftMs: 5000,
   }),
@@ -263,11 +277,12 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 1000000,
     ttftMs: 8000,
   }),
 
-  // Pool 2B: Antigravity Claude Sub-pool
+  // Pool 2B: Antigravity Claude Sub-pool (full-tool ACP executor on DSH)
   'antigravity/claude-sonnet-5-5': cap({
     id: 'antigravity/claude-sonnet-5-5',
     pool: 'antigravity_claude',
@@ -276,6 +291,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 200000,
     ttftMs: 2200,
   }),
@@ -287,6 +303,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: true,
     streaming: true,
     isPaidFallback: false,
+    acpFullTools: true,
     contextWindow: 200000,
     ttftMs: 3500,
   }),
@@ -300,6 +317,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: true,
     isPaidFallback: true,
+    acpFullTools: false,
     contextWindow: 128000,
     ttftMs: 1400,
   }),
@@ -311,6 +329,7 @@ export const MODEL_CAPABILITIES = Object.freeze({
     vision: false,
     streaming: true,
     isPaidFallback: true,
+    acpFullTools: false,
     contextWindow: 128000,
     ttftMs: 2700,
   }),
@@ -399,6 +418,7 @@ export function getModelCapability(modelId = '') {
       vision: /vl|vision/i.test(clean),
       streaming: false,
       isPaidFallback: false,
+      acpFullTools: true,
       contextWindow: 128000,
       ttftMs: 5500,
     });
@@ -412,6 +432,7 @@ export function getModelCapability(modelId = '') {
       vision: false,
       streaming: true,
       isPaidFallback: true,
+      acpFullTools: false,
       contextWindow: 128000,
       ttftMs: 2000,
     });
@@ -425,6 +446,7 @@ export function getModelCapability(modelId = '') {
       vision: true,
       streaming: true,
       isPaidFallback: false,
+      acpFullTools: false,
       contextWindow: 256000,
       ttftMs: 1000,
     });
@@ -438,6 +460,7 @@ export function getModelCapability(modelId = '') {
       vision: true,
       streaming: true,
       isPaidFallback: false,
+      acpFullTools: true,
       contextWindow: 200000,
       ttftMs: 2500,
     });
@@ -451,11 +474,17 @@ export function getModelCapability(modelId = '') {
       vision: true,
       streaming: true,
       isPaidFallback: false,
+      acpFullTools: true,
       contextWindow: 1000000,
       ttftMs: 4000,
     });
   }
   return null;
+}
+
+export function isAcpFullToolModel(modelId = '') {
+  const capInfo = getModelCapability(modelId);
+  return Boolean(capInfo?.acpFullTools);
 }
 
 export function parseInlineRoutingDirective(text = '') {
@@ -778,6 +807,7 @@ export function resolveEscalationTarget({
             : 1
           : 2;
     const transportWeight = gatewayAvailable && transport === 'gateway' ? 0 : 1;
+    const acpFullToolsWeight = transport === 'dsh_acp' && !capInfo?.acpFullTools ? 1 : 0;
     const tierMatchWeight = wantL5 ? (candRank >= 5 ? 0 : 1) : candRank >= 4 ? 0 : 1;
 
     const item = {
@@ -788,8 +818,10 @@ export function resolveEscalationTarget({
       poolLabel: POOL_META[poolId]?.label || poolId,
       poolState,
       isPaidFallback: Boolean(capInfo?.isPaidFallback),
+      acpFullTools: Boolean(capInfo?.acpFullTools),
       stateWeight,
       transportWeight,
+      acpFullToolsWeight,
       tierMatchWeight,
       orderIdx: idx,
     };
@@ -800,6 +832,7 @@ export function resolveEscalationTarget({
 
   const cmp = (a, b) =>
     a.transportWeight - b.transportWeight ||
+    a.acpFullToolsWeight - b.acpFullToolsWeight ||
     a.stateWeight - b.stateWeight ||
     a.tierMatchWeight - b.tierMatchWeight ||
     b.rank - a.rank ||
@@ -1149,10 +1182,14 @@ export function createCircuitBreaker() {
     const reasonStr = String(reason || '').trim();
     const isQuotaOr429 =
       code === 429 || /(?:429|quota|rate.?limit|too many requests|exhausted|余额不足|限流)/i.test(reasonStr);
+    const isExecutorUnavailable =
+      /(?:executor.?unavailable|执行器.*不可用)/i.test(reasonStr);
     const failCount = prev.failCount + 1;
     let cooldownUntil = prev.cooldownUntil;
     if (isQuotaOr429) {
       cooldownUntil = Math.max(cooldownUntil, nowMs + 180_000);
+    } else if (isExecutorUnavailable) {
+      cooldownUntil = Math.max(cooldownUntil, nowMs + 120_000);
     } else if (failCount >= 2) {
       cooldownUntil = Math.max(cooldownUntil, nowMs + 90_000);
     }
@@ -1897,6 +1934,8 @@ export function routeModelRequest({
   gatewayAvailable = true,
   nowMs = Date.now(),
   semanticDecision = null,
+  forceDshAcp = false,
+  executionTarget = '',
 } = {}) {
   const normPreset = normalizeRoutingPreset(preset);
   const disabledSet = disabledIds instanceof Set
@@ -2077,7 +2116,7 @@ export function routeModelRequest({
     // Determine transport & catalog availability
     let transport = '';
     if (unrestrictedCatalog) {
-      if (capInfo.pool === 'opencode_free') {
+      if (capInfo.pool === 'opencode_free' || forceDshAcp) {
         if (!liveReady) continue;
         transport = 'dsh_acp';
       } else if (gatewayAvailable) {
@@ -2090,7 +2129,10 @@ export function routeModelRequest({
     } else {
       const inGw = Boolean(gatewayAvailable && gwSet && gwSet.has(candId));
       const inDsh = Boolean(liveReady && dshSet && dshSet.has(candId));
-      if (capInfo.pool === 'opencode_free') {
+      if (forceDshAcp) {
+        if (!inDsh) continue;
+        transport = 'dsh_acp';
+      } else if (capInfo.pool === 'opencode_free') {
         if (inGw) transport = 'gateway';
         else if (inDsh) transport = 'dsh_acp';
         else continue;
@@ -2121,6 +2163,7 @@ export function routeModelRequest({
       poolLabel: POOL_META[capInfo.pool]?.label || capInfo.pool,
       poolState: poolInfo.state,
       isPaidFallback: Boolean(capInfo.isPaidFallback),
+      acpFullTools: Boolean(capInfo.acpFullTools),
     };
 
     if (entry.isPaidFallback) {
@@ -2183,6 +2226,47 @@ export function routeModelRequest({
     orderedNonPaid = [...gw, ...dsh];
   }
 
+  // For DSH Agent tool execution (dsh_agent / forceDshAcp / foreground dsh_acp), prioritize
+  // full-tool ACP pools (antigravity/* -> opencode_free) strictly ahead of stripped codex/* profiles.
+  const explicitExecTarget = String(executionTarget || '').trim().toLowerCase();
+  const effectiveSemExecTarget =
+    !directive && !isBackgroundTask ? semExecutionTarget.toLowerCase() : '';
+  const isExplicitDshAgentTarget = Boolean(
+    forceDshAcp ||
+      explicitExecTarget === 'dsh_agent' ||
+      effectiveSemExecTarget === 'dsh_agent'
+  );
+  const isDshOnlyForeground = Boolean(
+    !isBackgroundTask &&
+      directive !== 'free' &&
+      normPreset !== 'free_first' &&
+      orderedNonPaid.length > 0 &&
+      (orderedNonPaid.every((x) => x.transport === 'dsh_acp') ||
+        (orderedNonPaid[0].transport === 'dsh_acp' && !orderedNonPaid[0].acpFullTools))
+  );
+  const preferAcpFullTools = Boolean(
+    !isBackgroundTask &&
+      directive !== 'free' &&
+      (isExplicitDshAgentTarget || isDshOnlyForeground)
+  );
+
+  if (preferAcpFullTools && orderedNonPaid.length > 1) {
+    if (normPreset === 'free_first') {
+      const fullTool = orderedNonPaid.filter((x) => x.acpFullTools);
+      const nonFullTool = orderedNonPaid.filter((x) => !x.acpFullTools);
+      orderedNonPaid = [...fullTool, ...nonFullTool];
+    } else {
+      const antigravityFullTool = orderedNonPaid.filter(
+        (x) => x.acpFullTools && (x.pool === 'antigravity_claude' || x.pool === 'antigravity_gemini')
+      );
+      const otherFullTool = orderedNonPaid.filter(
+        (x) => x.acpFullTools && x.pool !== 'antigravity_claude' && x.pool !== 'antigravity_gemini'
+      );
+      const nonFullTool = orderedNonPaid.filter((x) => !x.acpFullTools);
+      orderedNonPaid = [...antigravityFullTool, ...otherFullTool, ...nonFullTool];
+    }
+  }
+
   // Multi-turn hysteresis: gently keep same NORMAL pool if present in top normal candidates and no directive override
   if (
     scoring.stickyFrom &&
@@ -2194,7 +2278,12 @@ export function routeModelRequest({
     const stickyIdx = orderedNonPaid.findIndex(
       (x) => x.pool === scoring.stickyPool && x.poolState === 'NORMAL'
     );
-    if (stickyIdx > 0 && stickyIdx <= 2 && !(normPreset === 'speed' && orderedNonPaid[stickyIdx].transport !== 'gateway')) {
+    if (
+      stickyIdx > 0 &&
+      stickyIdx <= 2 &&
+      !(normPreset === 'speed' && orderedNonPaid[stickyIdx].transport !== 'gateway') &&
+      !(preferAcpFullTools && !orderedNonPaid[stickyIdx].acpFullTools)
+    ) {
       const [stickyItem] = orderedNonPaid.splice(stickyIdx, 1);
       orderedNonPaid.unshift(stickyItem);
     }
@@ -2216,13 +2305,14 @@ export function routeModelRequest({
 
   // Strict Paid API protection: paid models ONLY at the very end of fallbackChain!
   const fullChain = [...orderedNonPaid, ...resolvedPaid];
-  const fallbackChain = fullChain.map(({ model, effort, transport, pool, poolLabel, isPaidFallback }) => ({
+  const fallbackChain = fullChain.map(({ model, effort, transport, pool, poolLabel, isPaidFallback, acpFullTools }) => ({
     model,
     effort,
     transport,
     pool,
     poolLabel,
     isPaidFallback,
+    acpFullTools,
   }));
 
   const semanticMetaFields = hasValidSemantic
@@ -2318,6 +2408,8 @@ export function routeModelRequest({
     transport: primary.transport,
     effort: primary.effort,
     isPaidFallback: primary.isPaidFallback,
+    acpFullTools: primary.acpFullTools,
+    ...(preferAcpFullTools ? { preferAcpFullTools: true } : {}),
     stickyFrom: scoring.stickyFrom,
     waterlineShiftNote,
     dimensions: scoring.dimensions,

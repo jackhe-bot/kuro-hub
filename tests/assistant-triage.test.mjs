@@ -96,7 +96,7 @@ test('classifyTriageLevel: accurately maps action_required, alert, and notice ac
   assert.equal(classifyTriageLevel({ kind: 'event', source: 'infra', score: 75 }), 'action_required');
   assert.equal(classifyTriageLevel({ kind: 'event', source: 'infra', score: 50, occurrenceCount: 3 }), 'action_required');
   assert.equal(classifyTriageLevel({ kind: 'event', source: 'infra', score: 50, title: 'pve-node 离线' }), 'action_required');
-  assert.equal(classifyTriageLevel({ kind: 'event', source: 'infra', score: 50, summary: 'kuro.jackhe.cn 持续 502' }), 'action_required');
+  assert.equal(classifyTriageLevel({ kind: 'event', source: 'infra', score: 50, summary: 'kuro.lab.example.com 持续 502' }), 'action_required');
 
   // Infra non-critical -> alert
   assert.equal(classifyTriageLevel({ kind: 'event', source: 'infra', score: 50, severity: 'info', occurrenceCount: 1, title: '单次限流提醒' }), 'alert');
@@ -135,8 +135,8 @@ test('Bug fixes & Never Auto-Vanish: deferred_dnd + active open loops appear, ba
     const dndRes = await enqueueProactiveEvent(db, {
       source: 'infra',
       entityId: 'sec_dnd_1',
-      title: 'kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
-      summary: '[openlucky/danger] kuro.jackhe.cn 反代访问异常 HTTP 502 · kuro.jackhe.cn',
+      title: 'kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
+      summary: '[openlucky/danger] kuro.lab.example.com 反代访问异常 HTTP 502 · kuro.lab.example.com',
       dedupeKey: 'sec:dnd_502',
       meta: { severity: 'danger' },
       nowDate: lateNight,

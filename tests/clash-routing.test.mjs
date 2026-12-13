@@ -5,13 +5,13 @@ import { buildClashYaml } from '../server/clash-builder.mjs';
 const node = { id: 'test-node', name: 'Test', enabled: true, protocol: 'vless',
   domain: 'proxy.example.com', port: 443, tls: false, credentialMode: 'node_static',
   staticCredential: '11111111-1111-4111-8111-111111111111' };
-const settings = { baseUrl: 'https://homenet.jackhe.cn',
-  customDirectDomains: ['jackhe.cn', 'sailyond.com', '*.sailyond.com', 'bad\n,PROXY'] };
+const settings = { baseUrl: 'https://homenet.lab.example.com',
+  customDirectDomains: ['lab.example.com', 'corp.example.net', '*.corp.example.net', 'bad\n,PROXY'] };
 const build = (ruleTemplate = 'standard') => buildClashYaml({ name: 'Test', ruleTemplate }, [node], settings);
 
 test('company and home domains precede third-party blocking and proxy defaults', () => {
   const yaml = build();
-  for (const domain of ['jackhe.cn', 'sailyond.com']) {
+  for (const domain of ['lab.example.com', 'corp.example.net']) {
     const rule = `  - DOMAIN-SUFFIX,${domain},DIRECT`;
     assert.equal(yaml.split(rule).length - 1, 1);
     assert.ok(yaml.indexOf(rule) < yaml.indexOf('  - RULE-SET,acl4ssr-reject,REJECT'));
@@ -30,17 +30,17 @@ test('private IPv4, tailnet, link-local and IPv6 traffic bypass the proxy in bot
     for (const cidr of ['::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8']) {
       assert.ok(yaml.includes(`IP-CIDR6,${cidr},DIRECT,no-resolve`));
     }
-    assert.ok(yaml.includes('DOMAIN-SUFFIX,sailyond.com,DIRECT'));
+    assert.ok(yaml.includes('DOMAIN-SUFFIX,corp.example.net,DIRECT'));
   }
 });
 
 test('split DNS preserves corporate VPN resolution and publicly resolves the subscription origin', () => {
   const yaml = build();
-  assert.match(yaml, /"\+\.sailyond\.com":\n      - "system"/);
-  assert.match(yaml, /"\+\.jackhe\.cn":\n      - "system"/);
-  assert.match(yaml, /"homenet\.jackhe\.cn":\n      - "https:\/\/dns\.alidns\.com\/dns-query"/);
+  assert.match(yaml, /"\+\.corp\.example\.net":\n      - "system"/);
+  assert.match(yaml, /"\+\.lab\.example\.com":\n      - "system"/);
+  assert.match(yaml, /"homenet\.lab\.example\.com":\n      - "https:\/\/dns\.alidns\.com\/dns-query"/);
   assert.match(yaml, /"\+\.google\.com":\n      - "https:\/\/1\.1\.1\.1\/dns-query#PROXY"/);
-  assert.ok(yaml.includes('    - "+.sailyond.com"'));
+  assert.ok(yaml.includes('    - "+.corp.example.net"'));
   assert.ok(yaml.includes('  proxy-server-nameserver:'));
   assert.ok(!yaml.includes('dhcp://WLAN'));
 });

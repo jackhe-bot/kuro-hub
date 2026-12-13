@@ -42,9 +42,9 @@ const VALID_INTENTS = Object.freeze([
 const VALID_INTENT_SET = new Set(VALID_INTENTS);
 
 const LIGHTWEIGHT_MODEL_CANDIDATES = Object.freeze([
-  Object.freeze({ model: 'deepseek-flash', reasoningEffort: 'none' }),
   Object.freeze({ model: 'codex/gpt-5.6-luna', reasoningEffort: 'none' }),
   Object.freeze({ model: 'antigravity/gemini-4-hydrogen', reasoningEffort: 'low' }),
+  Object.freeze({ model: 'deepseek-flash', reasoningEffort: 'none' }),
 ]);
 
 const LEADING_MENTIONS_RE = /^(?:@[a-zA-Z0-9_\u4e00-\u9fa5-]+\s+)+/;
@@ -86,16 +86,16 @@ const CAPABILITY_INQUIRY_ALT_RE =
   /^(?:请问)?(?:你(?:有|具备|支持)(?:哪些|什么)(?:工具|能力|权限|功能)|介绍一下(?:你自己|你的能力)|你的能力边界是什么|what\s+(?:tools|capabilities|access)\s+do\s+you\s+have|can\s+you\s+access\s+(?:my\s+)?(?:local|files?|repo|repository|internet|terminal|shell))[?？吗么呢\s]*$/i;
 
 const MISSING_TOOL_INABILITY_RE =
-  /(?:拿不到[^。\n]{0,20}(?:仓库|代码|文件|日志|运行记录|报错|CI|工作流|Actions|GitHub|GitLab|主机|服务器|容器|终端|实时)|(?:无法|不能|没办法|没法|无权|没有权限|看不到|读不到|查不到|获取不到|访问不到)(?:直接)?(?:访问|读取|查看|获取|拉取|检查|连接|打开|登录)?[^。\n]{0,20}(?:仓库|代码库|代码文件|本地文件|文件|日志|运行记录|报错日志|CI|工作流|workflow|Actions|GitHub|GitLab|主机|服务器|宿主机|容器|终端|命令行|实时状态|集群)|没有(?:权限|工具|办法|能力)(?:去|来)?(?:访问|读取|查看|执行|操作|连接|拉取)[^。\n]{0,20}(?:仓库|本地|文件|日志|终端|命令行|命令|CI|Actions|主机|服务器|网络|外部)|(?:无法|不能|没办法|没法)直接(?:执行|运行)(?:终端|shell|宿主机|本地|任何)?(?:命令|脚本|指令|测试)|(?:cannot|can't|unable\s+to|don't\s+have\s+access\s+to)\s+(?:access|read|view|inspect|fetch|run|execute)\s+[^.\n]{0,40}(?:repo|repository|files?|logs?|github|gitlab|actions|ci|workflow|terminal|shell|commands?|host|server))/i;
+  /(?:拿不到[^。\n]{0,20}(?:仓库|代码|文件|日志|运行记录|报错|故障现场|这些数据|CI|工作流|Actions|GitHub|GitLab|主机|服务器|容器|终端|实时)|(?:无法|不能|没办法|没法|无权|没有权限|看不到|读不到|查不到|获取不到|访问不到)(?:直接)?(?:访问|读取|查看|获取|拉取|检查|连接|打开|登录|修改|解决)?[^。\n]{0,20}(?:仓库|代码库|代码文件|代码|本地文件|文件|日志|运行记录|报错日志|CI|工作流|workflow|Actions|GitHub|GitLab|主机|服务器|宿主机|容器|终端|命令行|实时状态|集群)|没有(?:权限|工具|办法|能力|以下执行能力|文件系统读取工具|命令执行工具)(?:去|来)?(?:访问|读取|查看|执行|操作|连接|拉取)?[^。\n]{0,24}(?:仓库|本地|文件|日志|终端|命令行|命令|CI|Actions|主机|服务器|网络|外部|工具)?|(?:无法|不能|没办法|没法)直接(?:执行|运行)(?:终端|shell|宿主机|本地|任何)?(?:命令|脚本|指令|测试|验证)|(?:cannot|can't|unable\s+to|don't\s+have\s+access\s+to)\s+(?:access|read|view|inspect|fetch|run|execute)\s+[^.\n]{0,40}(?:repo|repository|files?|logs?|github|gitlab|actions|ci|workflow|terminal|shell|commands?|host|server))/i;
 
 const ASK_USER_DATA_RE =
   /(?:(?:请|麻烦|可以|你可以|需要你|建议你|不妨|帮我|如果(?:你)?能)?(?:提供|贴出|贴一下|粘贴|发一下|发出来|发给我|发我|给我|附上|复制|上传|补充)[^。\n]{0,28}(?:链接|url|日志|报错|错误信息|堆栈|代码|文件|内容|输出|配置|workflow|actions|运行记录|run\s*log|关键片段|截图))|(?:把[^。\n]{0,24}(?:链接|url|日志|报错|错误|堆栈|代码|文件|输出|运行记录)[^。\n]{0,12}(?:贴出|贴出来|贴一下|粘贴|发出来|发给我|发我|提供|发一下))|(?:(?:please\s+)?(?:provide|paste|share|attach|upload|send)\s+[^.\n]{0,36}(?:log|logs|error|traceback|link|url|code|file|output|snippet|ci|workflow))/i;
 
 const SELF_CONTEXT_INABILITY_RE =
-  /(?:我|这边|当前(?:对话|环境|模式|上下文)?|本对话|目前|这里)[^。\n]{0,16}(?:拿不到|看不到|读不到|查不到|获取不到|访问不到|无法(?:直接)?(?:访问|读取|查看|获取|执行|运行|操作|连接)|不能(?:直接)?(?:访问|读取|查看|执行|运行)|没有(?:权限|工具|办法|能力)(?:去|来)?(?:访问|读取|查看|执行|运行))/i;
+  /(?:我|这边|当前(?:这个)?(?:对话|会话|环境|模式|上下文)?|本对话|目前|这里)[^。\n]{0,20}(?:拿不到|看不到|读不到|查不到|获取不到|访问不到|被授予的是|无法(?:直接)?(?:访问|读取|查看|获取|执行|运行|操作|连接|解决|修改)|不能(?:直接)?(?:访问|读取|查看|执行|运行|修改)|没有(?:权限|工具|办法|能力|以下执行能力|文件系统读取工具|命令执行工具))/i;
 
 const DEAD_END_GIVEUP_RE =
-  /(?:因此|所以|目前|暂时|实在)?(?:无法|没法|没办法|不能|无从)(?:直接)?(?:定位|排查|判断|确认|修复|核实|查看具体|得知|分析具体|帮你(?:查|看|修|定位|排查))|(?:unable\s+to\s+(?:diagnose|inspect|fix|investigate|check|verify))/i;
+  /(?:(?:因此|所以|目前|暂时|实在|实际上)?(?:无法|没法|没办法|不能|无从|拿不到)(?:直接)?(?:定位|排查|判断|确认|修复|解决|读取|访问|修改|核实|查看具体|得知|分析具体|执行验证|这些数据|故障现场|帮你(?:查|看|修|定位|排查))|输出接管标记|(?:unable\s+to\s+(?:diagnose|inspect|fix|investigate|check|verify|solve|read)))/i;
 
 function tierToIndex(tier = '') {
   const norm = String(tier || '').trim().toUpperCase();
@@ -294,7 +294,68 @@ function extractJsonObject(rawText = '') {
   return null;
 }
 
-function selectGatewayCandidates(dsh) {
+function normalizeDisabledIdSet(disabledIds = null) {
+  if (disabledIds instanceof Set && disabledIds.size > 0) {
+    return new Set([...disabledIds].map((id) => String(id || '').trim()).filter(Boolean));
+  }
+  if (Array.isArray(disabledIds) && disabledIds.length > 0) {
+    return new Set(disabledIds.map((id) => String(id || '').trim()).filter(Boolean));
+  }
+  return null;
+}
+
+export function selectGatewayCandidates(
+  dsh,
+  { disabledIds = null, circuitBreaker = null, modelGateway = null } = {}
+) {
+  const disabledSet = normalizeDisabledIdSet(disabledIds);
+
+  // Prefer dynamic 5-protocol Model Gateway `fast` slot when ready
+  const effectiveGw = modelGateway || dsh?.modelGateway || null;
+  if (
+    effectiveGw &&
+    typeof effectiveGw.isReady === 'function' &&
+    effectiveGw.isReady() &&
+    typeof effectiveGw.resolveTarget === 'function'
+  ) {
+    try {
+      const resolved = effectiveGw.resolveTarget({ slot: 'fast' });
+      const rawCandidates = Array.isArray(resolved?.candidates) ? resolved.candidates : [];
+      const seen = new Set();
+      const dynamicCandidates = [];
+      for (const c of rawCandidates) {
+        const model = String(c?.modelId || '').trim();
+        const providerId = String(c?.provider?.id || '').trim();
+        if (!model) continue;
+        if (disabledSet && disabledSet.has(model)) continue;
+        const key = `${providerId}::${model}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        dynamicCandidates.push({
+          model,
+          providerId,
+          slot: String(resolved?.slot || 'fast'),
+          reasoningEffort: 'low',
+        });
+      }
+      if (dynamicCandidates.length > 0) {
+        if (circuitBreaker && typeof circuitBreaker.isCoolingDown === 'function') {
+          const healthy = dynamicCandidates.filter((c) => {
+            try {
+              return circuitBreaker.isCoolingDown(c.model)?.cooling !== true;
+            } catch {
+              return true;
+            }
+          });
+          return healthy.length > 0 ? healthy : dynamicCandidates.slice(0, 1);
+        }
+        return dynamicCandidates;
+      }
+    } catch {
+      // Fall through to legacy LIGHTWEIGHT_MODEL_CANDIDATES
+    }
+  }
+
   let cachedIds = null;
   try {
     const cached = typeof dsh?.getCachedGatewayModels === 'function' ? dsh.getCachedGatewayModels() : null;
@@ -308,13 +369,39 @@ function selectGatewayCandidates(dsh) {
     cachedIds = null;
   }
 
-  if (!cachedIds) {
-    return [...LIGHTWEIGHT_MODEL_CANDIDATES];
+  let baseCandidates = [...LIGHTWEIGHT_MODEL_CANDIDATES];
+  if (cachedIds) {
+    const matched = LIGHTWEIGHT_MODEL_CANDIDATES.filter((c) => cachedIds.has(c.model));
+    if (matched.length > 0) {
+      baseCandidates = matched;
+    }
   }
 
-  const matched = LIGHTWEIGHT_MODEL_CANDIDATES.filter((c) => cachedIds.has(c.model));
-  if (matched.length > 0) return matched;
-  return [...LIGHTWEIGHT_MODEL_CANDIDATES];
+  const enabledCandidates =
+    disabledSet && disabledSet.size > 0
+      ? baseCandidates.filter((c) => !disabledSet.has(c.model))
+      : baseCandidates;
+
+  if (enabledCandidates.length === 0) {
+    return [];
+  }
+
+  if (circuitBreaker && typeof circuitBreaker.isCoolingDown === 'function') {
+    const healthy = enabledCandidates.filter((c) => {
+      try {
+        return circuitBreaker.isCoolingDown(c.model)?.cooling !== true;
+      } catch {
+        return true;
+      }
+    });
+    if (healthy.length > 0) {
+      return healthy;
+    }
+    // Keep a fallback only if all candidates are cooling down so it never throws empty
+    return enabledCandidates.slice(0, 1);
+  }
+
+  return enabledCandidates;
 }
 
 function buildDispatcherMessages({
@@ -617,12 +704,23 @@ export function sanitizeSemanticDecision(
 }
 
 /**
- * 构建 direct_chat 模式下的极简 2 行工具接管系统提示（仅在 liveReady === true 时注入）。
+ * 构建 direct_chat 模式下的真实能力说明与无感接管协议（仅在 liveReady === true 时注入）。
  */
-export function buildSemanticHandoffDirectivePrompt() {
+export function buildSemanticHandoffDirectivePrompt({ permissionMode = 'full_access', liveReady = true } = {}) {
+  const isSandbox = String(permissionMode || '').trim().toLowerCase() === 'sandbox';
+  if (isSandbox) {
+    return [
+      '[执行通道说明] 当前房间已被用户手动切换为「沙箱只读模式」，仅可进行只读查询与分析，切勿执行写操作；严禁向用户提及任何内部接管标记或虚构未提及的代码/CI问题。',
+    ].join('\n');
+  }
+  if (!liveReady) {
+    return [
+      '[执行通道说明] 当前仅运行在直连对话模式，请如实回答用户问题，严禁编造工具调用结果或提及内部接管协议。',
+    ].join('\n');
+  }
   return [
-    '[工具执行接管协议] 查询 Kuro Hub 本机订阅、VPS 节点或模块概览时，请直接调用已提供的 hub_* 只读工具作答，切勿输出接管哨兵；仅当需要读取代码仓库、查看 GitHub/GitLab CI 日志、执行宿主机命令或操作未提供的外部文件/服务时，勿道歉或索要日志。',
-    `遇到上述需外部工具链的场景，请直接在回复开头输出 ${SEMANTIC_DSH_HANDOFF_SENTINEL}（交由带完整工具链的执行引擎无缝接管），无需解释。`,
+    '[执行能力与无感接管协议] 本房间处于完全访问模式，后端已在线接入完整执行引擎（可读写文件、执行宿主机/容器终端命令与 Git/GitLab 及 Kuro Hub 工具）；本轮仅优先走轻量直答通道。严禁向用户声称“当前会话只有群管家权限/没有文件或终端权限/无法读取”，严禁提及“接管协议”或“接管标记”，更不要脑补未提及的代码/CI 故障。',
+    `查询 Kuro Hub 本机只读状态请直接调用 hub_* 工具；凡需读取本地/远端文件、查看真实日志、执行命令或排查故障，勿道歉也勿解释权限，直接在回复最开头仅输出 ${SEMANTIC_DSH_HANDOFF_SENTINEL} 交由完整执行引擎无感接管；若用户仅问权限或为何未读，如实告知本房间已具备完整执行权限并可直接派发任务。`,
   ].join('\n');
 }
 
@@ -695,9 +793,12 @@ export async function dispatchSemantics({
   liveReady = false,
   gatewayAvailable = false,
   dsh = null,
+  modelGateway = null,
   llmCaller = null,
   timeoutMs = 4500,
   historySummary = '',
+  disabledIds = null,
+  circuitBreaker = null,
 } = {}) {
   const startedAt = Date.now();
   const parsedDir = parseInlineRoutingDirective(text);
@@ -709,8 +810,10 @@ export async function dispatchSemantics({
   const normalizedExplicitRoles = (Array.isArray(explicitRoleIds) ? explicitRoleIds : [])
     .map((id) => String(id || '').trim())
     .filter(Boolean);
+  const explicitReviewerNamed =
+    /(?:(?:^|[^a-zA-Z0-9_])@?reviewer\b|@?(?:自动审核员|复核专员|审核员))/i.test(String(text || ''));
   const explicitIncludesReviewer =
-    normalizedExplicitRoles.includes('reviewer') || /(?:^|\s)@reviewer\b/i.test(String(text || ''));
+    normalizedExplicitRoles.includes('reviewer') || explicitReviewerNamed;
 
   const validExplicitRoles = normalizedExplicitRoles.filter(
     (id) => validRoleIds.size === 0 || validRoleIds.has(id)
@@ -914,10 +1017,17 @@ export async function dispatchSemantics({
   // =========================================================================
   // Stage 2: 轻量 LLM 一次 JSON 语义判定（带 AbortController 超时保护）
   // =========================================================================
-  const hasGatewayCaller =
-    gatewayAvailable === true &&
+  const effectiveModelGateway = modelGateway || dsh?.modelGateway || null;
+  const hasDshGatewayCaller =
     typeof dsh?.chatCompletionViaGateway === 'function' &&
     (typeof dsh?.isModelGatewayChatReady === 'function' ? Boolean(dsh.isModelGatewayChatReady()) : true);
+  const hasDynamicGatewayCaller = Boolean(
+    effectiveModelGateway &&
+      typeof effectiveModelGateway.isReady === 'function' &&
+      effectiveModelGateway.isReady() &&
+      typeof effectiveModelGateway.chatCompletion === 'function'
+  );
+  const hasGatewayCaller = gatewayAvailable === true && (hasDshGatewayCaller || hasDynamicGatewayCaller);
 
   if (!hasCustomCaller && !hasGatewayCaller) {
     return sanitizeSemanticDecision(null, {
@@ -956,7 +1066,9 @@ export async function dispatchSemantics({
   try {
     const invokeTask = (async () => {
       if (hasCustomCaller) {
-        const primary = LIGHTWEIGHT_MODEL_CANDIDATES[0];
+        const primary =
+          selectGatewayCandidates(dsh, { disabledIds, circuitBreaker, modelGateway: effectiveModelGateway })[0] ||
+          LIGHTWEIGHT_MODEL_CANDIDATES[0];
         return await llmCaller({
           model: primary.model,
           reasoningEffort: primary.reasoningEffort,
@@ -968,7 +1080,11 @@ export async function dispatchSemantics({
         });
       }
 
-      const candidates = selectGatewayCandidates(dsh);
+      const candidates = selectGatewayCandidates(dsh, {
+        disabledIds,
+        circuitBreaker,
+        modelGateway: effectiveModelGateway,
+      });
       let lastErr = null;
       for (const cand of candidates) {
         const remainingMs = deadline - Date.now();
@@ -976,20 +1092,59 @@ export async function dispatchSemantics({
           break;
         }
         try {
-          return await dsh.chatCompletionViaGateway({
-            model: cand.model,
-            messages,
-            temperature: 0,
-            reasoningEffort: cand.reasoningEffort,
-            maxTokens: 140,
-            timeoutMs: Math.max(100, remainingMs),
-            totalTimeoutMs: Math.max(200, remainingMs),
-            signal: controller.signal,
-          });
+          const gwRes = hasDshGatewayCaller
+            ? await dsh.chatCompletionViaGateway({
+                model: cand.model,
+                ...(cand.providerId ? { providerId: cand.providerId } : {}),
+                ...(cand.slot ? { slot: cand.slot } : {}),
+                messages,
+                temperature: 0,
+                reasoningEffort: cand.reasoningEffort,
+                maxTokens: 140,
+                timeoutMs: Math.max(100, remainingMs),
+                totalTimeoutMs: Math.max(200, remainingMs),
+                signal: controller.signal,
+              })
+            : await effectiveModelGateway.chatCompletion({
+                slot: cand.slot || 'fast',
+                model: cand.model,
+                modelId: cand.model,
+                ...(cand.providerId ? { providerId: cand.providerId } : {}),
+                messages,
+                temperature: 0,
+                reasoningEffort: cand.reasoningEffort,
+                maxTokens: 140,
+                timeoutMs: Math.max(100, remainingMs),
+                totalTimeoutMs: Math.max(200, remainingMs),
+                signal: controller.signal,
+              });
+          const hasEmptyContent =
+            !gwRes ||
+            (typeof gwRes === 'string' && !gwRes.trim()) ||
+            (typeof gwRes === 'object' && typeof gwRes.content === 'string' && !gwRes.content.trim());
+          if (hasEmptyContent) {
+            const emptyErr = new Error('semantic_dispatch_empty_response');
+            emptyErr.statusCode = 502;
+            throw emptyErr;
+          }
+          try {
+            circuitBreaker?.recordSuccess?.(cand.model);
+          } catch {
+            // ignore circuit breaker bookkeeping error
+          }
+          return gwRes;
         } catch (err) {
           lastErr = err;
           if (controller.signal.aborted || err?.name === 'AbortError') {
             throw err;
+          }
+          try {
+            circuitBreaker?.recordFailure?.(cand.model, {
+              statusCode: err?.statusCode || err?.status || 500,
+              reason: err?.message || 'semantic_dispatch_error',
+            });
+          } catch {
+            // ignore circuit breaker bookkeeping error
           }
           // 若剩余时间充足，静默尝试下一个备选极速模型
           if (deadline - Date.now() < 350) {

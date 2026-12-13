@@ -177,6 +177,10 @@ function createSingletonStoreCore() {
       routeParams: null,
       overview: null,
       overviewLoading: false,
+      overviewUpdatedAt: 0,
+      meshSummary: null,
+      vpsSummary: null,
+      openluckySummary: null,
       pveSummary: null,
       portalSummary: null,
       iconhubSummary: null,
@@ -293,25 +297,63 @@ export async function refreshAuth() {
 }
 
 export async function refreshOverview() {
-  store.set({ overviewLoading: true });
-  try {
-    const overview = await apiGet('/api/overview');
-    const curApp = store.get().app || {};
-    const nextApp = { ...curApp };
-    if (overview?.integrations?.openlucky?.publicUrl) {
-      nextApp.openluckyPublicUrl = overview.integrations.openlucky.publicUrl;
-    }
-    if (overview?.integrations?.pve?.publicUrl) {
-      nextApp.pvePublicUrl = overview.integrations.pve.publicUrl;
-    }
-    store.set({
-      overview,
-      overviewLoading: false,
-      app: nextApp,
-    });
-    return overview;
-  } catch (err) {
-    store.set({ overviewLoading: false });
-    throw err;
+  if (singletonCore._overviewPromise) {
+    return singletonCore._overviewPromise;
   }
+  store.set({ overviewLoading: true });
+  const run = (async () => {
+    try {
+      const overview = await apiGet('/api/overview');
+      const curState = store.get();
+      const curApp = curState.app || {};
+      const nextApp = { ...curApp };
+      if (overview?.integrations?.openlucky?.publicUrl) {
+        nextApp.openluckyPublicUrl = overview.integrations.openlucky.publicUrl;
+      }
+      if (overview?.integrations?.pve?.publicUrl) {
+        nextApp.pvePublicUrl = overview.integrations.pve.publicUrl;
+      }
+      const s = overview?.summary || {};
+      const patch = {
+        overview,
+        overviewLoading: false,
+        overviewUpdatedAt: Date.now(),
+        app: nextApp,
+      };
+      if (s.meshTotal !== undefined && overview?.integrations?.headscale?.status !== 'error') {
+        const total = Number(s.meshTotal || 0);
+        const online = Number(s.meshOnline || 0);
+        patch.meshSummary = {
+          total,
+          online,
+          offline: Math.max(0, total - online),
+          approvedRoutes: Number(s.meshApprovedRoutes || 0),
+          pendingRoutes: Number(s.meshPendingRoutes || 0),
+        };
+      }
+      if (s.vpsTotal !== undefined) {
+        patch.vpsSummary = {
+          total: Number(s.vpsTotal || 0),
+          online: Number(s.vpsOnline || 0),
+        };
+      }
+      if (s.proxyTotal !== undefined && overview?.integrations?.openlucky?.status !== 'error') {
+        patch.openluckySummary = {
+          domainsTotal: Number(s.proxyTotal || 0),
+        };
+      }
+      if (overview?.pveSummary && overview?.integrations?.pve?.status !== 'error') {
+        patch.pveSummary = overview.pveSummary;
+      }
+      store.set(patch);
+      return overview;
+    } catch (err) {
+      store.set({ overviewLoading: false });
+      throw err;
+    } finally {
+      singletonCore._overviewPromise = null;
+    }
+  })();
+  singletonCore._overviewPromise = run;
+  return run;
 }

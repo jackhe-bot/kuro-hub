@@ -1,0 +1,2594 @@
+/**
+ * Kuro Hub — Plugin Configuration Center (插件配置中心)
+ *
+ * Strictly backed by `/api/plugins/*` and `/api/home-layout`.
+ * Features:
+ *  - Plugin Market & Management (category filters, search, live toggle w/ 409 cascade handling)
+ *  - Panel Layout Organizer (group ordering, quick link/embed panel creator, Home Bento Editor trigger)
+ *  - 4-Tab Plugin Detail Drawer (概览与说明书, Tab 导航与外观, AI 与 MCP 能力, Agent 主动接入)
+ *  - Custom Agent-Interactive Plugin Creator Modal (5 presets, Vault secret encryption)
+ *  - Strict XSS escaping via `esc()` & safe URL validation via `safeUrl()`
+ */
+
+import { apiDelete, apiGet, apiPost, apiPut } from '../api.js';
+import {
+  confirmAction,
+  copyText,
+  emptyStateHtml,
+  esc,
+  fmtBytes,
+  fmtRelative,
+  openDrawer,
+  openModal,
+  safeUrl,
+  toast,
+} from '../components.js';
+import { ensureHomeBentoStyles, openHomeLayoutEditor } from './home-bento-widgets.js';
+
+const PM_CSS_ID = 'kuro-plugin-manager-css';
+const PM_CSS_HREF = '/styles/plugin-manager.css';
+
+export function ensurePluginManagerStyles() {
+  ensureHomeBentoStyles();
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(PM_CSS_ID)) return;
+  const link = document.createElement('link');
+  link.id = PM_CSS_ID;
+  link.rel = 'stylesheet';
+  link.href = PM_CSS_HREF;
+  document.head.appendChild(link);
+}
+
+const CATEGORIES = [
+  { id: 'all', label: '全部' },
+  { id: 'security-ai', label: '安全与AI' },
+  { id: 'workspace-personal', label: '工作台与个人' },
+  { id: 'infra', label: '基础设施' },
+  { id: 'ops', label: '观测与运维' },
+  { id: 'custom', label: '自定义与扩展' },
+];
+
+const PANEL_GROUPS = [
+  { id: 'workspace', label: '工作台', aliases: ['portal-assets', 'workspace'] },
+  { id: 'infra', label: '基础设施', aliases: ['net-compute', 'gateway-sec', 'infra'] },
+  { id: 'personal', label: '个人空间', aliases: ['personal-space', 'personal'] },
+  { id: 'tools', label: '效率工具', aliases: ['tools', 'ops', 'observability'] },
+  { id: 'custom', label: '自定义分组', aliases: ['custom', 'default'] },
+];
+
+const NAV_ZONES = [
+  { id: 'panel-top', label: 'Panel 顶部独立项 (panel-top)' },
+  { id: 'panel-group', label: 'Panel 左侧分组 (panel-group)' },
+  { id: 'panel-bottom', label: 'Panel 底部独立项 (panel-bottom)' },
+  { id: 'chat-sidebar', label: 'Chat 侧边栏 (chat-sidebar)' },
+  { id: 'settings-tab', label: '设置页签 (settings-tab)' },
+  { id: 'hidden', label: '隐藏导航 (hidden)' },
+];
+
+const TONE_OPTIONS = ['blue', 'teal', 'indigo', 'purple', 'green', 'amber', 'danger', 'neutral'];
+
+const DEFAULT_ROLES = [
+  { id: 'chief', name: '主助理 · 小黑 (chief)' },
+  { id: 'operator', name: '运维专家 (operator)' },
+  { id: 'guardian', name: '安全守卫 (guardian)' },
+  { id: 'office', name: '效率秘书 (office)' },
+  { id: 'analyst', name: '数据分析 (analyst)' },
+  { id: 'coder', name: '代码工程 (coder)' },
+];
+
+const SOURCE_LABELS = {
+  builtin: { label: '内置', cls: 'is-source-builtin' },
+  extension: { label: '外部扩展', cls: 'is-source-extension' },
+  custom: { label: '自定义', cls: 'is-source-custom' },
+};
+
+const CUSTOM_PRESETS = [
+  {
+    id: 'agent-mail-ticket',
+    title: '自定义邮件/工单 Agent 插件',
+    desc: 'HTTP 动作桥接 + 定时巡检 + 收件箱提案与红线保护',
+    build: () => ({
+      id: 'custom-ticket-agent',
+      name: '工单与邮件助理源',
+      shortName: '工单源',
+      protocol: 'http-service',
+      category: 'ai',
+      tone: 'teal',
+      description: '轮询外部邮件/工单 API，由 Agent 自动分诊摘要并生成回复草稿。',
+      navZone: 'hidden',
+      navGroup: 'tools',
+      baseUrl: 'http://127.0.0.1:8787',
+      authType: 'bearer',
+      proactiveEnabled: true,
+      triggerMode: 'poll',
+      pollEndpoint: '/v1/events?status=open',
+      intervalSec: 180,
+      defaultAutonomy: 'propose',
+      triagePromptHint: '阅读来信或工单标题与正文，提炼关键诉求并起草礼貌回复；严禁未经确认直接外发。',
+      redlines: '禁止未经人工确认对外发送邮件或回复\n禁止自动关闭高优先级工单',
+      mcpNamespace: 'ticket_agent',
+      mcpSystemHint: '用于检索外部待处理工单并生成回复草稿，外发动作需人工确认。',
+    }),
+  },
+  {
+    id: 'webhook-alert',
+    title: 'Webhook 主动告警源',
+    desc: '接收外部告警 Webhook，自动写入 Agent 收件箱与动态流',
+    build: () => ({
+      id: 'custom-webhook-alerts',
+      name: '外部 Webhook 告警源',
+      shortName: '告警源',
+      protocol: 'http-service',
+      category: 'observability',
+      tone: 'amber',
+      description: '接收 Alertmanager / Uptime Kuma / GitLab / CI Webhook 推送并交由小黑分诊。',
+      navZone: 'hidden',
+      navGroup: 'tools',
+      baseUrl: '',
+      authType: 'bearer',
+      proactiveEnabled: true,
+      triggerMode: 'webhook',
+      pollEndpoint: '',
+      intervalSec: 300,
+      defaultAutonomy: 'notify_only',
+      triagePromptHint: '评估告警严重程度、定位可能根因并整理排查步骤。',
+      redlines: '仅推送诊断与建议，禁止自动重启生产服务',
+      mcpNamespace: 'webhook_alerts',
+      mcpSystemHint: '接收外部监控告警 Webhook 事件。',
+    }),
+  },
+  {
+    id: 'external-mcp',
+    title: '外部 MCP 工具服务',
+    desc: '接入远程 Streamable HTTP / SSE MCP Server，自动继承角色授权',
+    build: () => ({
+      id: 'custom-mcp-server',
+      name: '外部 MCP 工具集',
+      shortName: '外部MCP',
+      protocol: 'mcp-only',
+      category: 'ai',
+      tone: 'indigo',
+      description: '通过 Streamable HTTP / SSE 连接外部 MCP Server，让多角色按权限调用其工具。',
+      navZone: 'hidden',
+      navGroup: 'custom',
+      mcpUrl: 'http://127.0.0.1:3001/mcp',
+      mcpTransport: 'streamable-http',
+      authType: 'bearer',
+      mcpNamespace: 'ext_mcp',
+      mcpSystemHint: '外部扩展 MCP 工具，遵循角色与单工具审批策略。',
+      proactiveEnabled: false,
+    }),
+  },
+  {
+    id: 'iframe-panel',
+    title: 'Web 面板 iframe 嵌入',
+    desc: '把 Grafana / Portainer / 路由器等内网 Web 页面直接嵌入左侧 Panel',
+    build: () => ({
+      id: 'custom-web-panel',
+      name: '自托管 Web 面板',
+      shortName: 'Web面板',
+      protocol: 'iframe-embed',
+      category: 'workspace',
+      tone: 'blue',
+      description: '以沙盒化全高视图直接嵌入左侧导航，支持暗色主题联动与一键新窗口打开。',
+      navZone: 'panel-group',
+      navGroup: 'custom',
+      iframeUrl: 'http://127.0.0.1:3000',
+      proactiveEnabled: false,
+    }),
+  },
+  {
+    id: 'declarative-card',
+    title: '零代码 JSON 首页卡片',
+    desc: '拉取 JSON API 并通过 5 套内置 Bento 模板渲染在首页',
+    build: () => ({
+      id: 'custom-home-kpi',
+      name: '自定义 JSON 指标卡片',
+      shortName: 'JSON卡片',
+      protocol: 'declarative-card',
+      category: 'custom',
+      tone: 'green',
+      description: '零代码配置 HTTP JSON 数据源与字段映射，直接作为首页 Bento 卡片展示。',
+      navZone: 'panel-group',
+      navGroup: 'custom',
+      widgetTemplate: 'stat-kpi',
+      widgetSlot: 'hero-kpi',
+      widgetSize: 'sm',
+      widgetDataUrl: '',
+      widgetStaticJson: JSON.stringify(
+        {
+          value: '99.98',
+          unit: '%',
+          delta: '+0.02%',
+          trend: 'up',
+          subtitle: '最近 24 小时服务可用率',
+        },
+        null,
+        2
+      ),
+      proactiveEnabled: false,
+    }),
+  },
+];
+
+function classifyPluginCategory(plugin) {
+  const src = String(plugin?.source || '').toLowerCase();
+  const cat = String(plugin?.category || '').toLowerCase();
+  if (src === 'custom' || src === 'extension' || cat.includes('custom') || cat.includes('自定义')) {
+    return 'custom';
+  }
+  if (cat.includes('ai') || cat.includes('security') || cat.includes('安全')) {
+    return 'security-ai';
+  }
+  if (cat.includes('workspace') || cat.includes('personal') || cat.includes('工作台') || cat.includes('个人')) {
+    return 'workspace-personal';
+  }
+  if (cat.includes('infra') || cat.includes('基础') || cat.includes('net')) {
+    return 'infra';
+  }
+  if (cat.includes('obs') || cat.includes('ops') || cat.includes('log') || cat.includes('运维') || cat.includes('观测')) {
+    return 'ops';
+  }
+  return 'workspace-personal';
+}
+
+function normalizePanelGroupId(rawGroupId) {
+  const g = String(rawGroupId || '').trim().toLowerCase();
+  for (const grp of PANEL_GROUPS) {
+    if (grp.id === g || grp.aliases.includes(g)) return grp.id;
+  }
+  return 'custom';
+}
+
+function renderPluginIconHtml(plugin) {
+  const icon = plugin?.uiOverride?.customIcon || plugin?.nav?.items?.[0]?.icon || null;
+  const tone = String(icon?.tone || plugin?.tone || 'teal').toLowerCase();
+  let inner = '';
+  if (icon?.type === 'emoji' && icon.value) {
+    inner = `<span>${esc(icon.value)}</span>`;
+  } else if (icon?.type === 'url' && icon.value) {
+    const safe = safeUrl(icon.value, { allowRelative: true });
+    inner = safe ? `<img src="${esc(safe)}" alt="" loading="lazy" />` : `<span>${esc((plugin?.shortName || plugin?.name || 'P').slice(0, 2))}</span>`;
+  } else if (icon?.type === 'iconhub' && icon.value) {
+    const slug = String(icon.value).replace(/^\/?i\//, '').replace(/[^a-zA-Z0-9._-]/g, '');
+    inner = slug
+      ? `<img src="${esc(`/i/${slug}`)}" alt="" loading="lazy" />`
+      : `<span>${esc((plugin?.shortName || plugin?.name || 'P').slice(0, 2))}</span>`;
+  } else {
+    inner = `<span>${esc((plugin?.shortName || plugin?.name || plugin?.id || 'P').slice(0, 2).toUpperCase())}</span>`;
+  }
+  return `<span class="pm-icon-badge tone-${esc(tone)}" aria-hidden="true">${inner}</span>`;
+}
+
+/**
+ * Clean, XSS-safe Markdown renderer for plugin README.md files.
+ */
+function renderSafeReadmeMarkdown(md) {
+  const raw = String(md || '').trim();
+  if (!raw) {
+    return `<div class="muted" style="font-size:12.5px;padding:12px 0;">该插件暂未提供 README.md 说明书。</div>`;
+  }
+
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let inCode = false;
+  let codeLines = [];
+  let listType = ''; // 'ul' | 'ol'
+  let inTable = false;
+
+  const closeList = () => {
+    if (listType) {
+      out.push(`</${listType}>`);
+      listType = '';
+    }
+  };
+  const closeTable = () => {
+    if (inTable) {
+      out.push('</tbody></table>');
+      inTable = false;
+    }
+  };
+
+  const formatInline = (text) => {
+    let s = esc(text);
+    // Inline code first
+    s = s.replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`);
+    // Bold
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    // Italic
+    s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    // Links [text](url)
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
+      const cleanHref = safeUrl(href.replace(/&amp;/g, '&'), { allowRelative: true });
+      if (!cleanHref) return label;
+      return `<a href="${esc(cleanHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    });
+    return s;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    if (line.trim().startsWith('```')) {
+      closeList();
+      closeTable();
+      if (inCode) {
+        out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) {
+      closeList();
+      closeTable();
+      continue;
+    }
+
+    // Markdown table detection
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      closeList();
+      const cells = trimmed
+        .slice(1, -1)
+        .split('|')
+        .map((c) => c.trim());
+      const nextTrimmed = (lines[i + 1] || '').trim();
+      if (!inTable && /^\|[\s:-]+(?:\|[\s:-]+)*\|$/.test(nextTrimmed)) {
+        out.push(`<table><thead><tr>${cells.map((c) => `<th>${formatInline(c)}</th>`).join('')}</tr></thead><tbody>`);
+        inTable = true;
+        i += 1; // skip separator row
+        continue;
+      }
+      if (inTable) {
+        out.push(`<tr>${cells.map((c) => `<td>${formatInline(c)}</td>`).join('')}</tr>`);
+        continue;
+      }
+    } else {
+      closeTable();
+    }
+
+    const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      closeList();
+      const lvl = heading[1].length;
+      out.push(`<h${lvl}>${formatInline(heading[2])}</h${lvl}>`);
+      continue;
+    }
+
+    if (trimmed.startsWith('>')) {
+      closeList();
+      out.push(`<blockquote>${formatInline(trimmed.replace(/^>\s?/, ''))}</blockquote>`);
+      continue;
+    }
+
+    const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType !== 'ul') {
+        closeList();
+        out.push('<ul>');
+        listType = 'ul';
+      }
+      out.push(`<li>${formatInline(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (listType !== 'ol') {
+        closeList();
+        out.push('<ol>');
+        listType = 'ol';
+      }
+      out.push(`<li>${formatInline(olMatch[1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    out.push(`<p>${formatInline(trimmed)}</p>`);
+  }
+
+  if (inCode) {
+    out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+  }
+  closeList();
+  closeTable();
+
+  return out.join('\n');
+}
+
+function getAvailableRoles(ctx) {
+  const storeRoles = Array.isArray(ctx?.store?.get?.()?.rolesList) ? ctx.store.get().rolesList : [];
+  const map = new Map();
+  for (const r of DEFAULT_ROLES) {
+    map.set(r.id, r);
+  }
+  for (const r of storeRoles) {
+    if (r?.id) {
+      map.set(String(r.id).toLowerCase(), {
+        id: String(r.id).toLowerCase(),
+        name: `${r.name || r.id} (${r.id})`,
+      });
+    }
+  }
+  return [...map.values()];
+}
+
+export function renderPluginManagerPanel(hostEl, ctx = {}) {
+  ensurePluginManagerStyles();
+
+  let destroyed = false;
+  let activeSubtab = 'plugins'; // 'plugins' | 'panel-layout'
+  let activeCategory = 'all';
+  let searchQuery = '';
+  let loading = true;
+  let loadError = '';
+  let plugins = [];
+  let capabilities = [];
+  const togglingIds = new Set();
+
+  // Quick add link/embed form state inside Panel Layout tab
+  let quickLinkOpen = false;
+  let quickLinkSaving = false;
+
+  async function notifyBootstrapRefresh() {
+    if (typeof ctx?.refreshPluginsBootstrap === 'function') {
+      try {
+        await ctx.refreshPluginsBootstrap();
+      } catch {
+        // non-blocking bootstrap refresh
+      }
+    }
+  }
+
+  async function loadPlugins({ silent = false } = {}) {
+    if (!silent) {
+      loading = true;
+      loadError = '';
+      render();
+    }
+    try {
+      const res = await apiGet('/api/plugins');
+      if (destroyed) return;
+      plugins = Array.isArray(res?.plugins) ? res.plugins : [];
+      capabilities = Array.isArray(res?.capabilities) ? res.capabilities : [];
+      loading = false;
+      loadError = '';
+      render();
+    } catch (err) {
+      if (destroyed) return;
+      loading = false;
+      loadError = err?.message || '无法加载插件列表';
+      render();
+    }
+  }
+
+  async function handleTogglePlugin(pluginId, nextEnabled, { cascade = false } = {}) {
+    if (!pluginId || togglingIds.has(pluginId)) return;
+    togglingIds.add(pluginId);
+    render();
+    try {
+      const res = await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/toggle`, {
+        enabled: Boolean(nextEnabled),
+        cascade: Boolean(cascade),
+      });
+      if (destroyed) return;
+      const affected = Array.isArray(res?.affectedIds) ? res.affectedIds : [pluginId];
+      toast(
+        nextEnabled
+          ? `已启用插件（影响 ${affected.length} 项）`
+          : `已停用插件（影响 ${affected.length} 项）`,
+        'ok'
+      );
+      await loadPlugins({ silent: true });
+      await notifyBootstrapRefresh();
+    } catch (err) {
+      if (destroyed) return;
+      const code = err?.data?.code || '';
+      if (err?.status === 409 && code === 'PLUGIN_DEPENDENCY_BLOCKED') {
+        const deps = Array.isArray(err.data?.dependents) ? err.data.dependents : [];
+        const depLabels = deps.map((id) => plugins.find((p) => p.id === id)?.name || id);
+        togglingIds.delete(pluginId);
+        render();
+        const confirmed = await confirmAction({
+          title: '存在依赖插件，是否级联停用？',
+          message: `以下已启用插件依赖「${pluginId}」：${depLabels.join('、') || deps.join(', ')}。点击确认将一并停用这些插件。`,
+          confirmLabel: '级联停用',
+          danger: true,
+        });
+        if (confirmed && !destroyed) {
+          return handleTogglePlugin(pluginId, false, { cascade: true });
+        }
+        return;
+      }
+      if (err?.status === 409 && code === 'PLUGIN_DEPENDENCY_DISABLED') {
+        const deps = Array.isArray(err.data?.disabledDependencies) ? err.data.disabledDependencies : [];
+        const depLabels = deps.map((id) => plugins.find((p) => p.id === id)?.name || id);
+        togglingIds.delete(pluginId);
+        render();
+        const confirmed = await confirmAction({
+          title: '前置依赖未启用，是否级联启用？',
+          message: `启用「${pluginId}」需要先启用以下依赖插件：${depLabels.join('、') || deps.join(', ')}。`,
+          confirmLabel: '级联启用',
+          danger: false,
+        });
+        if (confirmed && !destroyed) {
+          return handleTogglePlugin(pluginId, true, { cascade: true });
+        }
+        return;
+      }
+      toast(err?.message || '切换插件状态失败', 'danger');
+    } finally {
+      togglingIds.delete(pluginId);
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleDeleteCustomPlugin(plugin) {
+    const ok = await confirmAction({
+      title: `删除自定义插件「${plugin.name}」`,
+      message: `删除后将永久移除自定义插件清单、配置及关联的加密凭据，且无法撤销。确认删除？`,
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok || destroyed) return;
+    try {
+      await apiDelete(`/api/plugins/custom/${encodeURIComponent(plugin.id)}`);
+      toast(`已删除自定义插件「${plugin.name}」`, 'ok');
+      await loadPlugins({ silent: true });
+      await notifyBootstrapRefresh();
+    } catch (err) {
+      toast(err?.message || '删除自定义插件失败', 'danger');
+    }
+  }
+
+  async function openHomeEditorFromCenter() {
+    try {
+      const [bootRes, layoutRes] = await Promise.all([
+        apiGet('/api/plugins/bootstrap').catch(() => ctx?.getPluginsBootstrap?.() || {}),
+        apiGet('/api/home-layout').catch(() => ({ layout: {} })),
+      ]);
+      const enabledSet = new Set(Array.isArray(bootRes?.enabledPluginIds) ? bootRes.enabledPluginIds : []);
+      const coreCards = [
+        { id: 'core-mascot-clock', title: '时钟与全网状态', pluginId: 'core', isCore: true, slot: 'main-left', size: 'md', allowedSizes: ['sm', 'md', 'lg'], template: 'native-widget' },
+        { id: 'core-health-kpi', title: '网络与安全健康', pluginId: 'core', isCore: true, slot: 'main-left', size: 'md', allowedSizes: ['sm', 'md', 'lg'], template: 'native-widget' },
+        { id: 'core-alerts-activity', title: '待处理与动态', pluginId: 'core', isCore: true, slot: 'main-left', size: 'md', allowedSizes: ['sm', 'md', 'lg'], template: 'native-widget' },
+        ...(enabledSet.size === 0 || enabledSet.has('portal')
+          ? [{ id: 'portal-quick-links', title: '常用服务入口', pluginId: 'portal', slot: 'main-right', size: 'lg', allowedSizes: ['md', 'lg', 'full'], template: 'quick-links' }]
+          : []),
+        ...(enabledSet.size === 0 || enabledSet.has('personal-notes')
+          ? [{ id: 'quick-notes', title: '快速随手记', pluginId: 'personal-notes', slot: 'main-right', size: 'md', allowedSizes: ['sm', 'md', 'lg'], template: 'native-widget' }]
+          : []),
+        ...(enabledSet.size === 0 || enabledSet.has('pve')
+          ? [{ id: 'pve-live-grid', title: 'PVE 虚拟机与容器', pluginId: 'pve', slot: 'full-bottom', size: 'full', allowedSizes: ['lg', 'full'], template: 'native-widget' }]
+          : []),
+      ];
+      const existingIds = new Set(coreCards.map((c) => c.id));
+      const extraWidgets = (Array.isArray(bootRes?.homeWidgets) ? bootRes.homeWidgets : []).filter(
+        (w) => w && w.id && !existingIds.has(w.id)
+      );
+      openHomeLayoutEditor({
+        widgets: [...coreCards, ...extraWidgets],
+        layout: layoutRes?.layout || bootRes?.homeLayout || {},
+        toast,
+        onSave: async (nextLayout) => {
+          await apiPut('/api/home-layout', { layout: nextLayout });
+          await notifyBootstrapRefresh();
+        },
+        onReset: async () => {
+          await apiDelete('/api/home-layout');
+          await notifyBootstrapRefresh();
+        },
+      });
+    } catch (err) {
+      toast(err?.message || '打开首页布局编辑器失败', 'danger');
+    }
+  }
+
+  /* ==========================================================================
+   * Plugin Detail Drawer (4 Tabs)
+   * ========================================================================== */
+  async function openPluginDetailDrawer(pluginId, initialTab = 'overview') {
+    const summary = plugins.find((p) => p.id === pluginId);
+    let detailTab = initialTab; // 'overview' | 'nav' | 'mcp' | 'agent'
+    let detail = null;
+    let readme = null;
+    let loadingDetail = true;
+    let detailError = '';
+    let saving = false;
+    let syncingMcp = false;
+    let openTesterTool = '';
+    let toolArgsMap = {};
+    let toolResultMap = {};
+    let toolRunning = '';
+
+    // Drafts populated once detail loads
+    let navDraft = null;
+    let mcpDraft = null;
+    let agentDraft = null;
+    let configDraft = {};
+    let secretDraft = '';
+
+    function initDrafts(p) {
+      const ov = p.uiOverride || {};
+      const primaryItem = p.nav?.items?.[0] || {};
+      const baseIcon = ov.customIcon || primaryItem.icon || { type: 'builtin', value: 'puzzle', tone: p.tone || 'teal' };
+      navDraft = {
+        customName: ov.customName || '',
+        customShortName: ov.customShortName || '',
+        customZone: ov.customZone || p.nav?.zone || 'panel-group',
+        customGroupId: ov.customGroupId || p.nav?.group?.id || '',
+        customOrder: ov.customOrder !== null && ov.customOrder !== undefined ? String(ov.customOrder) : '',
+        iconType: baseIcon.type || 'builtin',
+        iconValue: baseIcon.value || '',
+        iconTone: baseIcon.tone || p.tone || 'teal',
+        hiddenInNav: Boolean(ov.hiddenInNav),
+      };
+
+      const ms = p.mcpSummary || p.manifest?.mcp || {};
+      const mOv = p.mcpOverrides || {};
+      const toolApprovals = {};
+      for (const t of ms.tools || []) {
+        toolApprovals[t.fullName] = t.approvalMode || 'auto';
+      }
+      mcpDraft = {
+        mcpEnabled: Boolean(p.mcpEnabled),
+        namespace: mOv.namespace || ms.namespace || p.id.replace(/[^a-z0-9_]+/g, '_'),
+        systemHint: mOv.systemHint ?? ms.systemHint ?? '',
+        defaultApprovalMode: mOv.defaultApprovalMode || ms.defaultApprovalMode || 'auto',
+        defaultRoles: Array.isArray(mOv.defaultRoles)
+          ? [...mOv.defaultRoles]
+          : Array.isArray(ms.defaultRoles)
+            ? [...ms.defaultRoles]
+            : ['chief'],
+        toolApprovals,
+      };
+
+      const ps = p.agentSummary?.proactiveSource || p.manifest?.agent?.proactiveSource || {};
+      const redlinesArr = Array.isArray(ps.redlines)
+        ? ps.redlines.map((r) => (typeof r === 'string' ? r : r?.rule || '')).filter(Boolean)
+        : Array.isArray(p.manifest?.agent?.redlines)
+          ? p.manifest.agent.redlines.map((r) => (typeof r === 'string' ? r : r?.rule || '')).filter(Boolean)
+          : [];
+      const rawAutonomy = String(ps.defaultAutonomy || 'notify_only').toLowerCase();
+      const normAutonomy =
+        rawAutonomy === 'notify' ? 'notify_only' : ['notify_only', 'propose', 'auto_execute'].includes(rawAutonomy) ? rawAutonomy : 'notify_only';
+
+      agentDraft = {
+        enabled: Boolean(ps.enabled),
+        triggerMode: ['poll', 'webhook'].includes(String(ps.triggerMode || 'poll').toLowerCase())
+          ? String(ps.triggerMode || 'poll').toLowerCase()
+          : 'poll',
+        pollEndpoint: ps.pollEndpoint || ps.endpoint || '',
+        intervalSec: Number(ps.intervalSec) || 300,
+        triagePromptHint: ps.triagePromptHint || ps.triagePrompt || '',
+        defaultAutonomy: normAutonomy,
+        redlinesText: redlinesArr.join('\n'),
+      };
+
+      configDraft = { ...(p.config && typeof p.config === 'object' ? p.config : {}) };
+      secretDraft = '';
+    }
+
+    openDrawer({
+      title: summary?.name || pluginId,
+      subtitle: `${pluginId} · ${summary?.protocol || 'plugin'} · v${summary?.version || '1.0.0'}`,
+      width: 740,
+      contentHtml: `<div id="pmDetailDrawerBody"><div class="muted" style="padding:20px;">正在加载插件详情…</div></div>`,
+      onMount(drawerBodyEl, { close }) {
+        const container = drawerBodyEl.querySelector('#pmDetailDrawerBody');
+        if (!container) return;
+
+        async function fetchDetail() {
+          loadingDetail = true;
+          detailError = '';
+          renderDrawer();
+          try {
+            const [dRes, rRes] = await Promise.allSettled([
+              apiGet(`/api/plugins/${encodeURIComponent(pluginId)}`),
+              apiGet(`/api/plugins/${encodeURIComponent(pluginId)}/readme`),
+            ]);
+            if (dRes.status !== 'fulfilled' || !dRes.value?.plugin) {
+              throw dRes.reason || new Error('加载插件详情失败');
+            }
+            detail = dRes.value.plugin;
+            readme = rRes.status === 'fulfilled' ? rRes.value : { exists: false, content: '' };
+            initDrafts(detail);
+            loadingDetail = false;
+            renderDrawer();
+          } catch (err) {
+            loadingDetail = false;
+            detailError = err?.message || '无法读取插件详情';
+            renderDrawer();
+          }
+        }
+
+        function renderOverviewTab() {
+          const p = detail;
+          const storage = p.storage || p.dbStats || null;
+          const dbPath = storage?.dbPath || `<DATA_DIR>/plugins/${p.id}/${p.id}.sqlite`;
+          const storageMode = storage?.storageMode || 'data-root';
+          const sizeStr = storage?.exists ? fmtBytes(storage.sizeBytes || 0) : storage ? '尚未初始化 (0 B)' : '独立 WAL 隔离模式';
+          const schemaList = Array.isArray(p.manifest?.configSchema) ? p.manifest.configSchema : [];
+
+          return `
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">运行概览与依赖关系</h4>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="pm-pill is-protocol mono">${esc(p.protocol)}</span>
+                  <span class="pm-pill ${esc(SOURCE_LABELS[p.source]?.cls || '')}">${esc(SOURCE_LABELS[p.source]?.label || p.source)}</span>
+                </div>
+              </div>
+              <div class="pm-kv-grid">
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">启用状态</span>
+                  <span class="pm-kv-v">${p.enabled ? '🟢 已启用' : '⚪ 已停用'}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">版本 / 作者</span>
+                  <span class="pm-kv-v mono">v${esc(p.version)} · ${esc(p.author || 'Kuro Hub')}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">提供能力 (provides)</span>
+                  <span class="pm-kv-v mono">${esc((p.provides || []).join(', ') || '—')}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">依赖 / 被依赖</span>
+                  <span class="pm-kv-v mono">${esc((p.requires || []).join(', ') || '无')} / ${esc((p.dependents || []).join(', ') || '无')}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">说明书 (README.md)</h4>
+                <span class="muted" style="font-size:11px;">${readme?.exists ? '已加载文档' : '无独立文档'}</span>
+              </div>
+              <div class="pm-readme-md">${renderSafeReadmeMarkdown(readme?.content || p.description || '')}</div>
+            </div>
+
+            ${
+              schemaList.length
+                ? `
+              <div class="pm-section">
+                <div class="pm-section-head">
+                  <h4 class="pm-section-title">基础配置与 Vault 凭据</h4>
+                  <span class="pm-pill">${p.secretConfigured ? '🔒 已托管密钥' : '未配置密钥'}</span>
+                </div>
+                <div class="pm-form-grid">
+                  ${schemaList
+                    .map((field) => {
+                      const fKey = field.key || '';
+                      if (!fKey) return '';
+                      if (field.secret) {
+                        return `
+                          <div class="pm-field is-full">
+                            <label>${esc(field.label || fKey)} <span class="muted">(AES-256-GCM Vault 加密保存)</span></label>
+                            <input type="password" class="pm-input" data-cfg-secret="1" placeholder="${p.secretConfigured ? '已配置，留空保持不变，输入新值将覆盖' : '输入密钥/Token'}" value="${esc(secretDraft)}" />
+                          </div>
+                        `;
+                      }
+                      if (field.type === 'boolean') {
+                        return `
+                          <div class="pm-field">
+                            <label class="pm-check-row">
+                              <input type="checkbox" data-cfg-bool="${esc(fKey)}" ${configDraft[fKey] ? 'checked' : ''} />
+                              <span>${esc(field.label || fKey)}</span>
+                            </label>
+                          </div>
+                        `;
+                      }
+                      return `
+                        <div class="pm-field">
+                          <label>${esc(field.label || fKey)}</label>
+                          <input type="text" class="pm-input" data-cfg-key="${esc(fKey)}" value="${esc(configDraft[fKey] ?? field.default ?? '')}" placeholder="${esc(field.description || '')}" />
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
+                <div class="pm-form-footer" style="margin-top:4px;padding-top:10px;">
+                  <span class="muted" style="font-size:11.5px;">密钥仅以 vault:// 引用存储，永不回显明文</span>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSavePluginBasicConfig" ${saving ? 'disabled' : ''}>保存配置</button>
+                </div>
+              </div>
+            `
+                : ''
+            }
+
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">物理隔离 SQLite 存储</h4>
+                <span class="pm-pill is-db mono">${esc(storageMode)}</span>
+              </div>
+              <div class="pm-kv-grid">
+                <div class="pm-kv-box" style="grid-column:1 / -1;">
+                  <span class="pm-kv-k">隔离库路径</span>
+                  <span class="pm-kv-v mono" title="${esc(dbPath)}">${esc(dbPath)}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">存储模式</span>
+                  <span class="pm-kv-v mono">${esc(storageMode)}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">磁盘占用</span>
+                  <span class="pm-kv-v mono">${esc(sizeStr)}</span>
+                </div>
+              </div>
+              ${
+                !p.enabled
+                  ? `
+                <div class="pm-danger-zone">
+                  <div style="min-width:0;">
+                    <div style="font-size:12.5px;font-weight:700;color:var(--danger-text);">清空插件隔离数据</div>
+                    <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">仅当插件停用时允许清空其独立 SQLite 数据库与附件目录，不影响核心库。</div>
+                  </div>
+                  <button type="button" class="btn btn-danger btn-sm" id="btnPurgePluginStorage" ${saving ? 'disabled' : ''}>清空插件隔离数据</button>
+                </div>
+              `
+                  : `<div class="muted" style="font-size:11.5px;">提示：如需清空该插件的物理隔离 SQLite 数据，请先停用该插件。</div>`
+              }
+            </div>
+          `;
+        }
+
+        function renderNavTab() {
+          const p = detail;
+          return `
+            <form id="pmNavOverrideForm" class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">Tab 导航位置与外观覆盖</h4>
+                <span class="muted" style="font-size:11.5px;">保存后侧边栏立即热更新，无需刷新页面</span>
+              </div>
+              <div class="pm-form-grid">
+                <div class="pm-field">
+                  <label for="pmNavName">显示名称 (displayName)</label>
+                  <input id="pmNavName" class="pm-input" type="text" placeholder="${esc(p.name)}" value="${esc(navDraft.customName)}" />
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavShort">简称 (shortName)</label>
+                  <input id="pmNavShort" class="pm-input" type="text" placeholder="${esc(p.shortName)}" value="${esc(navDraft.customShortName)}" />
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavZone">导航区域 (zone)</label>
+                  <select id="pmNavZone" class="pm-select">
+                    ${NAV_ZONES.map((z) => `<option value="${esc(z.id)}" ${navDraft.customZone === z.id ? 'selected' : ''}>${esc(z.label)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavGroup">分组 ID (group)</label>
+                  <select id="pmNavGroup" class="pm-select">
+                    <option value="">跟随默认分组</option>
+                    ${PANEL_GROUPS.map((g) => `<option value="${esc(g.id)}" ${navDraft.customGroupId === g.id ? 'selected' : ''}>${esc(g.label)} (${esc(g.id)})</option>`).join('')}
+                    ${
+                      navDraft.customGroupId && !PANEL_GROUPS.some((g) => g.id === navDraft.customGroupId)
+                        ? `<option value="${esc(navDraft.customGroupId)}" selected>${esc(navDraft.customGroupId)}</option>`
+                        : ''
+                    }
+                  </select>
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavOrder">排序权重 (order，越小越靠前)</label>
+                  <input id="pmNavOrder" class="pm-input mono" type="number" placeholder="如 10 / 50 / 100" value="${esc(navDraft.customOrder)}" />
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavIconTone">图标色调 (tone)</label>
+                  <select id="pmNavIconTone" class="pm-select">
+                    ${TONE_OPTIONS.map((t) => `<option value="${esc(t)}" ${navDraft.iconTone === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavIconType">图标类型 (icon.type)</label>
+                  <select id="pmNavIconType" class="pm-select">
+                    <option value="builtin" ${navDraft.iconType === 'builtin' ? 'selected' : ''}>内置标识 (builtin)</option>
+                    <option value="iconhub" ${navDraft.iconType === 'iconhub' ? 'selected' : ''}>IconHub 图标 (iconhub)</option>
+                    <option value="emoji" ${navDraft.iconType === 'emoji' ? 'selected' : ''}>Emoji 表情 (emoji)</option>
+                    <option value="url" ${navDraft.iconType === 'url' ? 'selected' : ''}>自定义 URL (url)</option>
+                  </select>
+                </div>
+                <div class="pm-field">
+                  <label for="pmNavIconValue">图标值 (slug / emoji / URL)</label>
+                  <input id="pmNavIconValue" class="pm-input mono" type="text" placeholder="如 server / 🚀 / https://..." value="${esc(navDraft.iconValue)}" />
+                </div>
+                <div class="pm-field is-full">
+                  <label class="pm-check-row">
+                    <input type="checkbox" id="pmNavHidden" ${navDraft.hiddenInNav ? 'checked' : ''} />
+                    <span>在左侧导航栏隐藏此入口（保留功能、API 与 MCP 工具可用）</span>
+                  </label>
+                </div>
+              </div>
+              <div class="pm-form-footer">
+                <button type="button" class="btn btn-ghost btn-sm" id="btnResetUiOverride" ${saving ? 'disabled' : ''}>恢复默认</button>
+                <div class="pm-form-footer-right">
+                  <button type="submit" class="btn btn-primary btn-sm" id="btnSaveUiOverride" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存导航与外观'}</button>
+                </div>
+              </div>
+            </form>
+          `;
+        }
+
+        function renderMcpTab() {
+          const p = detail;
+          const ms = p.mcpSummary || null;
+          const mode = ms?.mode || p.manifest?.mcp?.mode || 'none';
+          const tools = Array.isArray(ms?.tools) ? ms.tools : [];
+          const roles = getAvailableRoles(ctx);
+
+          return `
+            <form id="pmMcpConfigForm" class="pm-section">
+              <div class="pm-section-head">
+                <div>
+                  <h4 class="pm-section-title">AI 与 MCP 能力继承</h4>
+                  <p class="pm-section-sub">四重实时门禁：插件启用 × AI 开关 × 角色授权 × 单工具审批策略</p>
+                </div>
+                <label class="pm-switch" title="启用/停用该插件的 AI MCP 能力">
+                  <input type="checkbox" id="pmMcpEnabled" ${mcpDraft.mcpEnabled ? 'checked' : ''} />
+                  <span class="pm-switch-track"></span>
+                </label>
+              </div>
+
+              <div class="pm-form-grid">
+                <div class="pm-field">
+                  <label>MCP 接入模式</label>
+                  <div><span class="pm-pill is-protocol mono">${esc(mode)}</span></div>
+                </div>
+                <div class="pm-field">
+                  <label for="pmMcpNamespace">工具命名空间 (namespace)</label>
+                  <input id="pmMcpNamespace" class="pm-input mono" type="text" value="${esc(mcpDraft.namespace)}" />
+                </div>
+                <div class="pm-field">
+                  <label for="pmMcpDefaultApproval">默认审批策略</label>
+                  <select id="pmMcpDefaultApproval" class="pm-select">
+                    <option value="auto" ${mcpDraft.defaultApprovalMode === 'auto' ? 'selected' : ''}>自动执行 (auto)</option>
+                    <option value="confirm" ${mcpDraft.defaultApprovalMode === 'confirm' ? 'selected' : ''}>需人工确认 (confirm)</option>
+                    <option value="disabled" ${mcpDraft.defaultApprovalMode === 'disabled' ? 'selected' : ''}>默认禁用 (disabled)</option>
+                  </select>
+                </div>
+                <div class="pm-field is-full">
+                  <label for="pmMcpSystemHint">系统提示词摘要 (systemHint)</label>
+                  <textarea id="pmMcpSystemHint" class="pm-textarea" placeholder="告诉 Agent 何时以及如何安全调用此插件的工具…">${esc(mcpDraft.systemHint)}</textarea>
+                </div>
+                <div class="pm-field is-full">
+                  <label>授权调用角色 (defaultRoles)</label>
+                  <div class="pm-roles-grid">
+                    ${roles
+                      .map((r) => {
+                        const checked = mcpDraft.defaultRoles.includes(r.id);
+                        return `
+                          <label class="pm-role-chip ${checked ? 'is-checked' : ''}">
+                            <input type="checkbox" data-mcp-role="${esc(r.id)}" ${checked ? 'checked' : ''} />
+                            <span>${esc(r.name)}</span>
+                          </label>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                </div>
+              </div>
+
+              ${
+                mode === 'external-endpoint'
+                  ? `
+                <div class="pm-copy-box" style="justify-content:space-between;">
+                  <div style="min-width:0;">
+                    <div style="font-size:12px;font-weight:600;">外部 MCP 工具目录同步</div>
+                    <div class="muted" style="font-size:11px;">
+                      上次同步：${esc(ms?.syncedAt ? fmtRelative(ms.syncedAt) : '尚未同步')}
+                      ${ms?.lastError ? ` · 错误：${esc(ms.lastError)}` : ''}
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-tonal btn-sm" id="btnSyncExternalMcp" ${syncingMcp ? 'disabled' : ''}>${syncingMcp ? '同步中…' : '立即同步工具'}</button>
+                </div>
+              `
+                  : ''
+              }
+
+              <div class="pm-form-footer" style="margin-top:4px;">
+                <span class="muted" style="font-size:11.5px;">作用域：<code class="mono">${esc(ms?.scopeKey || `plugin:${p.id}`)}</code></span>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnSaveMcpConfig" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存 AI / MCP 策略'}</button>
+              </div>
+            </form>
+
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">工具列表与在线测试 (${tools.length})</h4>
+                <span class="muted" style="font-size:11.5px;">支持按工具设置 auto / confirm / disabled 并即时调试</span>
+              </div>
+              ${
+                tools.length
+                  ? `<div class="pm-tool-list">
+                      ${tools
+                        .map((t) => {
+                          const curMode = mcpDraft.toolApprovals[t.fullName] || t.approvalMode || 'auto';
+                          const isOpen = openTesterTool === t.fullName;
+                          const argsJson = toolArgsMap[t.fullName] ?? '{}';
+                          const resOut = toolResultMap[t.fullName] || '';
+                          return `
+                            <div class="pm-tool-row">
+                              <div class="pm-tool-row-top">
+                                <div class="pm-tool-meta">
+                                  <div class="pm-tool-name">${esc(t.fullName)}</div>
+                                  ${t.description ? `<div class="pm-tool-desc">${esc(t.description)}</div>` : ''}
+                                </div>
+                                <div class="pm-tool-ctrls">
+                                  <span class="pm-pill mono">${esc(t.riskLevel || 'low')}</span>
+                                  <select class="hle-slot-select" data-tool-approval="${esc(t.fullName)}" aria-label="审批策略">
+                                    <option value="auto" ${curMode === 'auto' ? 'selected' : ''}>auto</option>
+                                    <option value="confirm" ${curMode === 'confirm' ? 'selected' : ''}>confirm</option>
+                                    <option value="disabled" ${curMode === 'disabled' ? 'selected' : ''}>disabled</option>
+                                  </select>
+                                  <button type="button" class="btn btn-tonal btn-sm" data-tool-test-toggle="${esc(t.fullName)}">${isOpen ? '收起测试' : '测试'}</button>
+                                </div>
+                              </div>
+                              ${
+                                isOpen
+                                  ? `
+                                <div class="pm-tool-tester">
+                                  <div class="pm-field">
+                                    <label>调用参数 (JSON Object)</label>
+                                    <textarea class="pm-textarea mono" data-tool-args="${esc(t.fullName)}" rows="3">${esc(argsJson)}</textarea>
+                                  </div>
+                                  <div style="display:flex;justify-content:flex-end;gap:8px;">
+                                    <button type="button" class="btn btn-primary btn-sm" data-tool-test-run="${esc(t.fullName)}" ${toolRunning === t.fullName ? 'disabled' : ''}>${toolRunning === t.fullName ? '执行中…' : '执行测试'}</button>
+                                  </div>
+                                  ${resOut ? `<pre class="pm-tool-result">${esc(resOut)}</pre>` : ''}
+                                </div>
+                              `
+                                  : ''
+                              }
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+                  : `<div class="muted" style="font-size:12px;padding:6px 2px;">该插件当前未声明可调用的 MCP 工具。</div>`
+              }
+            </div>
+          `;
+        }
+
+        function renderAgentTab() {
+          const p = detail;
+          const webhookUrl = `${window.location.origin}/api/plugins/${encodeURIComponent(p.id)}/webhook`;
+          const inboxActions = Array.isArray(p.agentSummary?.inboxActions) ? p.agentSummary.inboxActions : [];
+
+          return `
+            <form id="pmAgentConfigForm" class="pm-section">
+              <div class="pm-section-head">
+                <div>
+                  <h4 class="pm-section-title">Agent 主动信息源 (proactiveSource)</h4>
+                  <p class="pm-section-sub">让小黑通过定时轮询或 Webhook 主动感知事件并分诊至收件箱</p>
+                </div>
+                <label class="pm-switch" title="开启/关闭主动信息源">
+                  <input type="checkbox" id="pmAgentEnabled" ${agentDraft.enabled ? 'checked' : ''} />
+                  <span class="pm-switch-track"></span>
+                </label>
+              </div>
+
+              <div class="pm-form-grid">
+                <div class="pm-field">
+                  <label for="pmAgentTriggerMode">触发模式 (triggerMode)</label>
+                  <select id="pmAgentTriggerMode" class="pm-select">
+                    <option value="poll" ${agentDraft.triggerMode === 'poll' ? 'selected' : ''}>定时轮询 (poll)</option>
+                    <option value="webhook" ${agentDraft.triggerMode === 'webhook' ? 'selected' : ''}>外部 Webhook 推送 (webhook)</option>
+                  </select>
+                </div>
+                <div class="pm-field">
+                  <label for="pmAgentAutonomy">默认自治级别 (defaultAutonomy)</label>
+                  <select id="pmAgentAutonomy" class="pm-select">
+                    <option value="notify_only" ${agentDraft.defaultAutonomy === 'notify_only' ? 'selected' : ''}>仅通知摘要 (notify_only)</option>
+                    <option value="propose" ${agentDraft.defaultAutonomy === 'propose' ? 'selected' : ''}>生成待审批提案 (propose)</option>
+                    <option value="auto_execute" ${agentDraft.defaultAutonomy === 'auto_execute' ? 'selected' : ''}>低风险自动执行 (auto_execute)</option>
+                  </select>
+                </div>
+
+                <div class="pm-field is-full">
+                  <label>Webhook 接收地址（POST JSON，支持 X-Plugin-Webhook-Secret / HMAC-SHA256 验签）</label>
+                  <div class="pm-copy-box">
+                    <code title="${esc(webhookUrl)}">${esc(webhookUrl)}</code>
+                    <button type="button" class="btn btn-tonal btn-sm" id="btnCopyWebhookUrl">复制</button>
+                  </div>
+                </div>
+
+                ${
+                  agentDraft.triggerMode === 'poll'
+                    ? `
+                  <div class="pm-field">
+                    <label for="pmAgentPollEndpoint">轮询端点 (pollEndpoint)</label>
+                    <input id="pmAgentPollEndpoint" class="pm-input mono" type="text" placeholder="/v1/events?status=open" value="${esc(agentDraft.pollEndpoint)}" />
+                  </div>
+                  <div class="pm-field">
+                    <label for="pmAgentInterval">轮询间隔（秒，最小 15s）</label>
+                    <input id="pmAgentInterval" class="pm-input mono" type="number" min="15" step="15" value="${esc(agentDraft.intervalSec)}" />
+                  </div>
+                `
+                    : ''
+                }
+
+                <div class="pm-field is-full">
+                  <label for="pmAgentTriage">分诊提示词 (triagePromptHint)</label>
+                  <textarea id="pmAgentTriage" class="pm-textarea" placeholder="告诉主助理如何判断紧急程度、归类、摘要或起草建议…">${esc(agentDraft.triagePromptHint)}</textarea>
+                </div>
+
+                <div class="pm-field is-full">
+                  <label for="pmAgentRedlines">安全红线 (redlines，每行一条硬性约束)</label>
+                  <textarea id="pmAgentRedlines" class="pm-textarea" placeholder="例如：严禁在未确认前对外发送邮件或关闭工单">${esc(agentDraft.redlinesText)}</textarea>
+                </div>
+              </div>
+
+              <div class="pm-form-footer" style="margin-top:4px;">
+                <span class="muted" style="font-size:11.5px;">更改会立即持久化并同步给主动助理调度器</span>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnSaveAgentConfig" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存主动接入配置'}</button>
+              </div>
+            </form>
+
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">收件箱交互按钮 (inboxActions · ${inboxActions.length})</h4>
+                <span class="muted" style="font-size:11.5px;">用户在收件箱卡片上可一键触发的后续动作</span>
+              </div>
+              ${
+                inboxActions.length
+                  ? `<div class="pm-tool-list">
+                      ${inboxActions
+                        .map(
+                          (act) => `
+                        <div class="pm-tool-row">
+                          <div class="pm-tool-row-top">
+                            <div class="pm-tool-meta">
+                              <div class="pm-tool-name">${esc(act.label || act.id)}</div>
+                              <div class="pm-tool-desc mono">${esc(act.toolName || `${act.method || 'POST'} ${act.path || ''}`)}</div>
+                            </div>
+                            <span class="pm-pill">${act.confirmRequired !== false ? '需二次确认' : '一键执行'}</span>
+                          </div>
+                        </div>
+                      `
+                        )
+                        .join('')}
+                    </div>`
+                  : `<div class="muted" style="font-size:12px;">该插件暂未声明收件箱交互按钮（可通过自定义插件 manifest 扩展）。</div>`
+              }
+            </div>
+          `;
+        }
+
+        function renderDrawer() {
+          if (loadingDetail) {
+            container.innerHTML = `<div class="muted" style="padding:20px;">正在加载插件详情与说明书…</div>`;
+            return;
+          }
+          if (detailError || !detail) {
+            container.innerHTML = emptyStateHtml({
+              title: '加载插件详情失败',
+              desc: detailError || '未找到该插件',
+              actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryDetail">重试</button>`,
+            });
+            container.querySelector('#btnRetryDetail')?.addEventListener('click', fetchDetail);
+            return;
+          }
+
+          container.innerHTML = `
+            <div class="pm-detail-tabs" role="tablist">
+              <button type="button" class="pm-detail-tab ${detailTab === 'overview' ? 'active' : ''}" data-pm-dtab="overview">概览与说明书</button>
+              <button type="button" class="pm-detail-tab ${detailTab === 'nav' ? 'active' : ''}" data-pm-dtab="nav">Tab 导航与外观</button>
+              <button type="button" class="pm-detail-tab ${detailTab === 'mcp' ? 'active' : ''}" data-pm-dtab="mcp">AI 与 MCP 能力</button>
+              <button type="button" class="pm-detail-tab ${detailTab === 'agent' ? 'active' : ''}" data-pm-dtab="agent">Agent 主动接入</button>
+            </div>
+            <div class="pm-detail-pane">
+              ${
+                detailTab === 'overview'
+                  ? renderOverviewTab()
+                  : detailTab === 'nav'
+                    ? renderNavTab()
+                    : detailTab === 'mcp'
+                      ? renderMcpTab()
+                      : renderAgentTab()
+              }
+            </div>
+          `;
+
+          // Tab switching
+          container.querySelectorAll('[data-pm-dtab]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              detailTab = btn.getAttribute('data-pm-dtab') || 'overview';
+              renderDrawer();
+            });
+          });
+
+          // Tab 1 bindings: basic config + purge storage
+          container.querySelectorAll('[data-cfg-key]').forEach((el) => {
+            el.addEventListener('input', () => {
+              configDraft[el.getAttribute('data-cfg-key')] = el.value;
+            });
+          });
+          container.querySelectorAll('[data-cfg-bool]').forEach((el) => {
+            el.addEventListener('change', () => {
+              configDraft[el.getAttribute('data-cfg-bool')] = Boolean(el.checked);
+            });
+          });
+          container.querySelector('[data-cfg-secret]')?.addEventListener('input', (e) => {
+            secretDraft = e.target.value;
+          });
+          container.querySelector('#btnSavePluginBasicConfig')?.addEventListener('click', async () => {
+            if (saving) return;
+            saving = true;
+            renderDrawer();
+            try {
+              const payload = { config: configDraft };
+              if (secretDraft) payload.secretValue = secretDraft;
+              const res = await apiPut(`/api/plugins/${encodeURIComponent(pluginId)}/config`, payload);
+              detail = res?.plugin || detail;
+              initDrafts(detail);
+              toast('插件配置已安全保存', 'ok');
+              await loadPlugins({ silent: true });
+            } catch (err) {
+              toast(err?.message || '保存插件配置失败', 'danger');
+            } finally {
+              saving = false;
+              renderDrawer();
+            }
+          });
+          container.querySelector('#btnPurgePluginStorage')?.addEventListener('click', async () => {
+            const ok = await confirmAction({
+              title: `清空「${detail.name}」隔离数据？`,
+              message: `将永久删除该插件独立 SQLite 数据库及关联附件，无法恢复（不影响系统核心数据）。`,
+              confirmLabel: '确认清空',
+              danger: true,
+            });
+            if (!ok) return;
+            saving = true;
+            renderDrawer();
+            try {
+              await apiDelete(`/api/plugins/${encodeURIComponent(pluginId)}/storage`);
+              toast('插件隔离数据已清空', 'ok');
+              await fetchDetail();
+            } catch (err) {
+              toast(err?.message || '清空插件隔离数据失败', 'danger');
+            } finally {
+              saving = false;
+              renderDrawer();
+            }
+          });
+
+          // Tab 2 bindings: UI override
+          container.querySelector('#pmNavName')?.addEventListener('input', (e) => { navDraft.customName = e.target.value; });
+          container.querySelector('#pmNavShort')?.addEventListener('input', (e) => { navDraft.customShortName = e.target.value; });
+          container.querySelector('#pmNavZone')?.addEventListener('change', (e) => { navDraft.customZone = e.target.value; });
+          container.querySelector('#pmNavGroup')?.addEventListener('change', (e) => { navDraft.customGroupId = e.target.value; });
+          container.querySelector('#pmNavOrder')?.addEventListener('input', (e) => { navDraft.customOrder = e.target.value; });
+          container.querySelector('#pmNavIconType')?.addEventListener('change', (e) => { navDraft.iconType = e.target.value; });
+          container.querySelector('#pmNavIconValue')?.addEventListener('input', (e) => { navDraft.iconValue = e.target.value; });
+          container.querySelector('#pmNavIconTone')?.addEventListener('change', (e) => { navDraft.iconTone = e.target.value; });
+          container.querySelector('#pmNavHidden')?.addEventListener('change', (e) => { navDraft.hiddenInNav = Boolean(e.target.checked); });
+
+          container.querySelector('#btnResetUiOverride')?.addEventListener('click', async () => {
+            if (saving) return;
+            saving = true;
+            renderDrawer();
+            try {
+              await apiDelete(`/api/plugins/${encodeURIComponent(pluginId)}/ui-override`);
+              toast('已恢复默认导航与外观', 'ok');
+              await loadPlugins({ silent: true });
+              await notifyBootstrapRefresh();
+              await fetchDetail();
+            } catch (err) {
+              toast(err?.message || '恢复默认外观失败', 'danger');
+              saving = false;
+              renderDrawer();
+            }
+          });
+
+          container.querySelector('#pmNavOverrideForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (saving) return;
+            saving = true;
+            renderDrawer();
+            try {
+              const payload = {
+                customName: navDraft.customName.trim(),
+                customShortName: navDraft.customShortName.trim(),
+                customZone: navDraft.customZone,
+                customGroupId: navDraft.customGroupId.trim(),
+                customOrder: navDraft.customOrder !== '' ? Number(navDraft.customOrder) : null,
+                customIcon: navDraft.iconValue.trim()
+                  ? { type: navDraft.iconType, value: navDraft.iconValue.trim(), tone: navDraft.iconTone }
+                  : null,
+                hiddenInNav: Boolean(navDraft.hiddenInNav),
+              };
+              await apiPut(`/api/plugins/${encodeURIComponent(pluginId)}/ui-override`, payload);
+              toast('导航与外观已更新并即时生效', 'ok');
+              await loadPlugins({ silent: true });
+              await notifyBootstrapRefresh();
+              await fetchDetail();
+            } catch (err) {
+              toast(err?.message || '保存外观覆盖失败', 'danger');
+              saving = false;
+              renderDrawer();
+            }
+          });
+
+          // Tab 3 bindings: AI & MCP
+          container.querySelector('#pmMcpEnabled')?.addEventListener('change', (e) => { mcpDraft.mcpEnabled = Boolean(e.target.checked); });
+          container.querySelector('#pmMcpNamespace')?.addEventListener('input', (e) => { mcpDraft.namespace = e.target.value; });
+          container.querySelector('#pmMcpDefaultApproval')?.addEventListener('change', (e) => { mcpDraft.defaultApprovalMode = e.target.value; });
+          container.querySelector('#pmMcpSystemHint')?.addEventListener('input', (e) => { mcpDraft.systemHint = e.target.value; });
+          container.querySelectorAll('[data-mcp-role]').forEach((chk) => {
+            chk.addEventListener('change', () => {
+              const roleId = chk.getAttribute('data-mcp-role');
+              if (!roleId) return;
+              if (chk.checked) {
+                if (!mcpDraft.defaultRoles.includes(roleId)) mcpDraft.defaultRoles.push(roleId);
+              } else {
+                mcpDraft.defaultRoles = mcpDraft.defaultRoles.filter((r) => r !== roleId);
+              }
+              chk.closest('.pm-role-chip')?.classList.toggle('is-checked', chk.checked);
+            });
+          });
+          container.querySelectorAll('[data-tool-approval]').forEach((sel) => {
+            sel.addEventListener('change', () => {
+              const fn = sel.getAttribute('data-tool-approval');
+              if (fn) mcpDraft.toolApprovals[fn] = sel.value;
+            });
+          });
+          container.querySelectorAll('[data-tool-test-toggle]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const fn = btn.getAttribute('data-tool-test-toggle');
+              openTesterTool = openTesterTool === fn ? '' : fn;
+              renderDrawer();
+            });
+          });
+          container.querySelectorAll('[data-tool-args]').forEach((ta) => {
+            ta.addEventListener('input', () => {
+              const fn = ta.getAttribute('data-tool-args');
+              if (fn) toolArgsMap[fn] = ta.value;
+            });
+          });
+          container.querySelectorAll('[data-tool-test-run]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const fn = btn.getAttribute('data-tool-test-run');
+              if (!fn || toolRunning) return;
+              let parsedArgs = {};
+              const rawArgs = String(toolArgsMap[fn] ?? '{}').trim();
+              if (rawArgs) {
+                try {
+                  parsedArgs = JSON.parse(rawArgs);
+                } catch {
+                  toast('工具参数不是合法的 JSON 格式', 'warn');
+                  return;
+                }
+              }
+              toolRunning = fn;
+              renderDrawer();
+              try {
+                const res = await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/mcp/test`, {
+                  toolName: fn,
+                  args: parsedArgs,
+                });
+                toolResultMap[fn] = JSON.stringify(res, null, 2);
+                toast(`工具执行完成 (${res?.durationMs ?? 0}ms)`, res?.ok === false ? 'warn' : 'ok');
+              } catch (err) {
+                toolResultMap[fn] = `ERROR (${err?.status || 'ERR'}): ${err?.message || String(err)}`;
+                toast(err?.message || '工具测试调用失败', 'danger');
+              } finally {
+                toolRunning = '';
+                renderDrawer();
+              }
+            });
+          });
+          container.querySelector('#btnSyncExternalMcp')?.addEventListener('click', async () => {
+            if (syncingMcp) return;
+            syncingMcp = true;
+            renderDrawer();
+            try {
+              const res = await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/mcp/sync`, { force: true });
+              toast(`已同步 ${res?.tools?.length ?? 0} 个外部 MCP 工具`, 'ok');
+              await fetchDetail();
+            } catch (err) {
+              toast(err?.message || '同步外部 MCP 工具失败', 'danger');
+            } finally {
+              syncingMcp = false;
+              renderDrawer();
+            }
+          });
+          container.querySelector('#pmMcpConfigForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (saving) return;
+            saving = true;
+            renderDrawer();
+            try {
+              const toolsOverride = {};
+              for (const [k, v] of Object.entries(mcpDraft.toolApprovals)) {
+                toolsOverride[k] = { approvalMode: v };
+              }
+              const res = await apiPut(`/api/plugins/${encodeURIComponent(pluginId)}/config`, {
+                mcpEnabled: mcpDraft.mcpEnabled,
+                mcpOverrides: {
+                  namespace: mcpDraft.namespace.trim(),
+                  systemHint: mcpDraft.systemHint.trim(),
+                  defaultApprovalMode: mcpDraft.defaultApprovalMode,
+                  defaultRoles: mcpDraft.defaultRoles,
+                  tools: toolsOverride,
+                },
+              });
+              detail = res?.plugin || detail;
+              initDrafts(detail);
+              toast('AI 与 MCP 能力配置已保存', 'ok');
+              await loadPlugins({ silent: true });
+              await notifyBootstrapRefresh();
+            } catch (err) {
+              toast(err?.message || '保存 AI/MCP 配置失败', 'danger');
+            } finally {
+              saving = false;
+              renderDrawer();
+            }
+          });
+
+          // Tab 4 bindings: Agent proactiveSource
+          container.querySelector('#pmAgentEnabled')?.addEventListener('change', (e) => { agentDraft.enabled = Boolean(e.target.checked); });
+          container.querySelector('#pmAgentTriggerMode')?.addEventListener('change', (e) => {
+            agentDraft.triggerMode = e.target.value;
+            renderDrawer();
+          });
+          container.querySelector('#pmAgentAutonomy')?.addEventListener('change', (e) => { agentDraft.defaultAutonomy = e.target.value; });
+          container.querySelector('#pmAgentPollEndpoint')?.addEventListener('input', (e) => { agentDraft.pollEndpoint = e.target.value; });
+          container.querySelector('#pmAgentInterval')?.addEventListener('input', (e) => { agentDraft.intervalSec = Number(e.target.value) || 300; });
+          container.querySelector('#pmAgentTriage')?.addEventListener('input', (e) => { agentDraft.triagePromptHint = e.target.value; });
+          container.querySelector('#pmAgentRedlines')?.addEventListener('input', (e) => { agentDraft.redlinesText = e.target.value; });
+          container.querySelector('#btnCopyWebhookUrl')?.addEventListener('click', () => {
+            copyText(`${window.location.origin}/api/plugins/${encodeURIComponent(pluginId)}/webhook`, '已复制 Webhook URL');
+          });
+          container.querySelector('#pmAgentConfigForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (saving) return;
+            saving = true;
+            renderDrawer();
+            try {
+              const redlines = agentDraft.redlinesText
+                .split('\n')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const res = await apiPut(`/api/plugins/${encodeURIComponent(pluginId)}/config`, {
+                agentOverrides: {
+                  proactiveSource: {
+                    enabled: Boolean(agentDraft.enabled),
+                    triggerMode: agentDraft.triggerMode,
+                    pollEndpoint: agentDraft.pollEndpoint.trim(),
+                    intervalSec: Math.max(15, Number(agentDraft.intervalSec) || 300),
+                    triagePromptHint: agentDraft.triagePromptHint.trim(),
+                    defaultAutonomy: agentDraft.defaultAutonomy,
+                    redlines,
+                  },
+                },
+              });
+              detail = res?.plugin || detail;
+              initDrafts(detail);
+              toast('Agent 主动接入配置已保存', 'ok');
+              await loadPlugins({ silent: true });
+              await notifyBootstrapRefresh();
+            } catch (err) {
+              toast(err?.message || '保存 Agent 主动接入配置失败', 'danger');
+            } finally {
+              saving = false;
+              renderDrawer();
+            }
+          });
+        }
+
+        fetchDetail();
+      },
+    });
+  }
+
+  /* ==========================================================================
+   * Custom Plugin Creator / Editor Modal (`+ 添加自定义插件`)
+   * ========================================================================== */
+  function openCustomPluginModal(existingPlugin = null) {
+    const isEdit = Boolean(existingPlugin);
+    let selectedPreset = isEdit ? '' : CUSTOM_PRESETS[0].id;
+    let form = isEdit
+      ? {
+          id: existingPlugin.id || '',
+          name: existingPlugin.name || '',
+          shortName: existingPlugin.shortName || '',
+          protocol: existingPlugin.protocol || 'http-service',
+          category: existingPlugin.category || 'custom',
+          tone: existingPlugin.tone || 'teal',
+          description: existingPlugin.description || '',
+          navZone: existingPlugin.nav?.zone || 'panel-group',
+          navGroup: existingPlugin.nav?.group?.id || 'custom',
+          iframeUrl: existingPlugin.manifest?.iframe?.url || '',
+          baseUrl: existingPlugin.manifest?.http?.baseUrl || '',
+          authType: existingPlugin.manifest?.http?.authType || existingPlugin.manifest?.mcp?.connection?.authType || 'bearer',
+          mcpUrl: existingPlugin.manifest?.mcp?.connection?.url || '',
+          mcpTransport: existingPlugin.manifest?.mcp?.connection?.transport || 'streamable-http',
+          mcpNamespace: existingPlugin.manifest?.mcp?.namespace || existingPlugin.id || '',
+          mcpSystemHint: existingPlugin.manifest?.mcp?.systemHint || '',
+          widgetTemplate: existingPlugin.homeWidgets?.[0]?.template || 'stat-kpi',
+          widgetSlot: existingPlugin.homeWidgets?.[0]?.slot || 'hero-kpi',
+          widgetSize: existingPlugin.homeWidgets?.[0]?.size || 'sm',
+          widgetDataUrl: existingPlugin.homeWidgets?.[0]?.dataSource?.url || '',
+          widgetStaticJson: existingPlugin.homeWidgets?.[0]?.dataSource?.staticData
+            ? JSON.stringify(existingPlugin.homeWidgets[0].dataSource.staticData, null, 2)
+            : '',
+          proactiveEnabled: Boolean(existingPlugin.agentSummary?.proactiveSource?.enabled),
+          triggerMode: existingPlugin.agentSummary?.proactiveSource?.triggerMode || 'poll',
+          pollEndpoint: existingPlugin.agentSummary?.proactiveSource?.pollEndpoint || '',
+          intervalSec: existingPlugin.agentSummary?.proactiveSource?.intervalSec || 300,
+          defaultAutonomy: existingPlugin.agentSummary?.proactiveSource?.defaultAutonomy || 'propose',
+          triagePromptHint: existingPlugin.agentSummary?.proactiveSource?.triagePromptHint || '',
+          redlines: (existingPlugin.agentSummary?.proactiveSource?.redlines || []).join('\n'),
+          secretValue: '',
+        }
+      : { ...CUSTOM_PRESETS[0].build(), secretValue: '' };
+
+    let savingCustom = false;
+
+    openModal({
+      title: isEdit ? `编辑自定义插件：${existingPlugin.name}` : '添加自定义插件',
+      subtitle: '零代码创建 Agent 主动交互源、外部 MCP 工具、iframe Web 面板或首页 JSON 卡片',
+      width: 780,
+      contentHtml: `<div id="pmCustomModalBody"></div>`,
+      onMount(bodyEl, { close }) {
+        const container = bodyEl.querySelector('#pmCustomModalBody');
+        if (!container) return;
+
+        function buildManifestFromForm() {
+          const cleanId = String(form.id || '').trim().toLowerCase();
+          const viewId = cleanId;
+          const navItems =
+            form.navZone && form.navZone !== 'hidden'
+              ? [
+                  {
+                    id: viewId,
+                    view: viewId,
+                    label: form.name.trim() || cleanId,
+                    shortLabel: form.shortName.trim() || form.name.trim() || cleanId,
+                    order: 80,
+                    icon: { type: 'builtin', value: 'puzzle', tone: form.tone || 'teal' },
+                  },
+                ]
+              : [];
+
+          const manifest = {
+            id: cleanId,
+            name: form.name.trim() || cleanId,
+            shortName: form.shortName.trim() || form.name.trim() || cleanId,
+            version: '1.0.0',
+            protocol: form.protocol,
+            category: form.category || 'custom',
+            tone: form.tone || 'teal',
+            description: form.description.trim(),
+            defaultEnabled: true,
+            nav: {
+              zone: form.navZone || 'hidden',
+              group: form.navGroup
+                ? {
+                    id: form.navGroup,
+                    label: PANEL_GROUPS.find((g) => g.id === form.navGroup)?.label || form.navGroup,
+                    order: 60,
+                  }
+                : null,
+              items: navItems,
+            },
+          };
+
+          if (form.protocol === 'iframe-embed') {
+            manifest.iframe = {
+              url: String(form.iframeUrl || '').trim(),
+              sandbox: 'allow-same-origin allow-scripts allow-forms allow-popups',
+              height: '100%',
+            };
+          }
+
+          if (form.protocol === 'http-service' || form.baseUrl) {
+            manifest.http = {
+              baseUrl: String(form.baseUrl || '').trim(),
+              authType: form.authType || 'bearer',
+              allowPrivateLan: true,
+            };
+          }
+
+          if (form.protocol === 'mcp-only') {
+            manifest.mcp = {
+              enabled: true,
+              mode: 'external-endpoint',
+              namespace: form.mcpNamespace?.trim() || cleanId.replace(/[^a-z0-9_]+/g, '_'),
+              systemHint: form.mcpSystemHint?.trim() || '',
+              connection: {
+                url: String(form.mcpUrl || '').trim(),
+                transport: form.mcpTransport || 'streamable-http',
+                authType: form.authType || 'bearer',
+                allowPrivateLan: true,
+              },
+              policy: {
+                defaultRoles: ['chief', 'operator'],
+                defaultApprovalMode: 'auto',
+              },
+            };
+          } else if (form.protocol === 'http-service' && form.baseUrl) {
+            manifest.mcp = {
+              enabled: true,
+              mode: 'http-action-bridge',
+              namespace: form.mcpNamespace?.trim() || cleanId.replace(/[^a-z0-9_]+/g, '_'),
+              systemHint: form.mcpSystemHint?.trim() || '',
+              connection: {
+                baseUrl: String(form.baseUrl || '').trim(),
+                authType: form.authType || 'bearer',
+              },
+              actions: [
+                {
+                  name: 'list_events',
+                  description: '拉取外部服务待处理事件列表',
+                  method: 'GET',
+                  path: form.pollEndpoint?.trim() || '/v1/events',
+                  riskLevel: 'low',
+                  approvalMode: 'auto',
+                },
+              ],
+            };
+          }
+
+          if (form.protocol === 'declarative-card') {
+            let staticData = undefined;
+            const rawStatic = String(form.widgetStaticJson || '').trim();
+            if (rawStatic) {
+              staticData = JSON.parse(rawStatic);
+            }
+            manifest.homeWidgets = [
+              {
+                id: `${cleanId}-card`,
+                title: form.name.trim() || cleanId,
+                description: form.description.trim(),
+                slot: form.widgetSlot || 'hero-kpi',
+                size: form.widgetSize || 'sm',
+                allowedSizes: ['sm', 'md', 'lg', 'full'],
+                renderMode: 'template-card',
+                template: form.widgetTemplate || 'stat-kpi',
+                dataSource: form.widgetDataUrl?.trim()
+                  ? { url: form.widgetDataUrl.trim(), method: 'GET' }
+                  : staticData !== undefined
+                    ? { staticData }
+                    : { staticData: { value: '0', subtitle: '待配置数据源' } },
+              },
+            ];
+          }
+
+          if (form.proactiveEnabled) {
+            const redlines = String(form.redlines || '')
+              .split('\n')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            manifest.agent = {
+              proactiveSource: {
+                enabled: true,
+                sourceId: cleanId,
+                label: form.name.trim() || cleanId,
+                triggerMode: form.triggerMode || 'poll',
+                pollEndpoint: String(form.pollEndpoint || '').trim(),
+                intervalSec: Math.max(15, Number(form.intervalSec) || 300),
+                triagePromptHint: String(form.triagePromptHint || '').trim(),
+                defaultAutonomy: form.defaultAutonomy || 'propose',
+                redlines,
+              },
+              inboxActions:
+                form.triggerMode === 'poll'
+                  ? [
+                      {
+                        id: 'draft_reply',
+                        label: '让小黑起草建议',
+                        confirmRequired: false,
+                        tone: 'blue',
+                      },
+                    ]
+                  : [],
+            };
+          }
+
+          return manifest;
+        }
+
+        function renderCreator() {
+          container.innerHTML = `
+            ${
+              !isEdit
+                ? `
+              <div style="margin-bottom:6px;font-size:12px;font-weight:700;color:var(--text-secondary);">快捷模板预设（一键填充）</div>
+              <div class="pm-preset-grid">
+                ${CUSTOM_PRESETS.map(
+                  (pr) => `
+                  <button type="button" class="pm-preset-card ${selectedPreset === pr.id ? 'active' : ''}" data-pm-preset="${esc(pr.id)}">
+                    <span class="pm-preset-title">${esc(pr.title)}</span>
+                    <span class="pm-preset-sub">${esc(pr.desc)}</span>
+                  </button>
+                `
+                ).join('')}
+              </div>
+            `
+                : ''
+            }
+
+            <form id="pmCustomForm" style="display:flex;flex-direction:column;gap:12px;">
+              <div class="pm-section" style="margin-bottom:0;">
+                <h4 class="pm-section-title">基础信息</h4>
+                <div class="pm-form-grid">
+                  <div class="pm-field">
+                    <label>插件 ID (小写字母/数字/短横线)</label>
+                    <input class="pm-input mono" data-cf="id" required pattern="[a-z0-9][a-z0-9._-]{0,63}" ${isEdit ? 'readonly' : ''} value="${esc(form.id)}" placeholder="如 my-grafana-panel" />
+                  </div>
+                  <div class="pm-field">
+                    <label>协议类型 (protocol)</label>
+                    <select class="pm-select" data-cf="protocol">
+                      <option value="http-service" ${form.protocol === 'http-service' ? 'selected' : ''}>http-service (HTTP 服务 / 主动桥接)</option>
+                      <option value="mcp-only" ${form.protocol === 'mcp-only' ? 'selected' : ''}>mcp-only (外部 MCP 工具服务)</option>
+                      <option value="iframe-embed" ${form.protocol === 'iframe-embed' ? 'selected' : ''}>iframe-embed (Web 面板嵌入)</option>
+                      <option value="declarative-card" ${form.protocol === 'declarative-card' ? 'selected' : ''}>declarative-card (零代码首页卡片)</option>
+                    </select>
+                  </div>
+                  <div class="pm-field">
+                    <label>插件名称</label>
+                    <input class="pm-input" data-cf="name" required value="${esc(form.name)}" placeholder="显示名称" />
+                  </div>
+                  <div class="pm-field">
+                    <label>简称 & 色调</label>
+                    <div style="display:grid;grid-template-columns:1fr 110px;gap:6px;">
+                      <input class="pm-input" data-cf="shortName" value="${esc(form.shortName)}" placeholder="简称" />
+                      <select class="pm-select" data-cf="tone">
+                        ${TONE_OPTIONS.map((t) => `<option value="${esc(t)}" ${form.tone === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                      </select>
+                    </div>
+                  </div>
+                  <div class="pm-field">
+                    <label>Panel 导航位置</label>
+                    <select class="pm-select" data-cf="navZone">
+                      ${NAV_ZONES.map((z) => `<option value="${esc(z.id)}" ${form.navZone === z.id ? 'selected' : ''}>${esc(z.label)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="pm-field">
+                    <label>所属 Panel 分组</label>
+                    <select class="pm-select" data-cf="navGroup">
+                      ${PANEL_GROUPS.map((g) => `<option value="${esc(g.id)}" ${form.navGroup === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="pm-field is-full">
+                    <label>简介说明</label>
+                    <input class="pm-input" data-cf="description" value="${esc(form.description)}" placeholder="简短描述此插件的用途与能力" />
+                  </div>
+                </div>
+              </div>
+
+              ${
+                form.protocol === 'iframe-embed'
+                  ? `
+                <div class="pm-section" style="margin-bottom:0;">
+                  <h4 class="pm-section-title">Web 面板嵌入地址</h4>
+                  <div class="pm-field">
+                    <label>目标 URL (支持内网地址或相对路径 /...)</label>
+                    <input class="pm-input mono" data-cf="iframeUrl" required value="${esc(form.iframeUrl || '')}" placeholder="http://192.168.1.10:3000 或 https://..." />
+                  </div>
+                </div>
+              `
+                  : ''
+              }
+
+              ${
+                form.protocol === 'mcp-only'
+                  ? `
+                <div class="pm-section" style="margin-bottom:0;">
+                  <h4 class="pm-section-title">外部 MCP Endpoint 连接</h4>
+                  <div class="pm-form-grid">
+                    <div class="pm-field is-full">
+                      <label>MCP Server Endpoint URL</label>
+                      <input class="pm-input mono" data-cf="mcpUrl" required value="${esc(form.mcpUrl || '')}" placeholder="http://127.0.0.1:3001/mcp" />
+                    </div>
+                    <div class="pm-field">
+                      <label>传输协议 (transport)</label>
+                      <select class="pm-select" data-cf="mcpTransport">
+                        <option value="streamable-http" ${form.mcpTransport === 'streamable-http' ? 'selected' : ''}>Streamable HTTP</option>
+                        <option value="sse" ${form.mcpTransport === 'sse' ? 'selected' : ''}>SSE (Legacy)</option>
+                      </select>
+                    </div>
+                    <div class="pm-field">
+                      <label>工具命名空间 (namespace)</label>
+                      <input class="pm-input mono" data-cf="mcpNamespace" value="${esc(form.mcpNamespace || '')}" />
+                    </div>
+                  </div>
+                </div>
+              `
+                  : ''
+              }
+
+              ${
+                form.protocol === 'http-service'
+                  ? `
+                <div class="pm-section" style="margin-bottom:0;">
+                  <h4 class="pm-section-title">HTTP 服务连接与 Agent 主动接入</h4>
+                  <div class="pm-form-grid">
+                    <div class="pm-field">
+                      <label>上游 Base URL (Webhook 模式可留空)</label>
+                      <input class="pm-input mono" data-cf="baseUrl" value="${esc(form.baseUrl || '')}" placeholder="http://127.0.0.1:8787" />
+                    </div>
+                    <div class="pm-field">
+                      <label>认证方式 (authType)</label>
+                      <select class="pm-select" data-cf="authType">
+                        <option value="bearer" ${form.authType === 'bearer' ? 'selected' : ''}>Bearer Token</option>
+                        <option value="api-key" ${form.authType === 'api-key' ? 'selected' : ''}>X-API-Key</option>
+                        <option value="none" ${form.authType === 'none' ? 'selected' : ''}>无认证 (none)</option>
+                      </select>
+                    </div>
+                    <div class="pm-field is-full">
+                      <label class="pm-check-row">
+                        <input type="checkbox" id="cfProactiveToggle" ${form.proactiveEnabled ? 'checked' : ''} />
+                        <span>启用 Agent 主动信息源（支持定时轮询或 Webhook 推送至收件箱）</span>
+                      </label>
+                    </div>
+                    ${
+                      form.proactiveEnabled
+                        ? `
+                      <div class="pm-field">
+                        <label>触发模式</label>
+                        <select class="pm-select" data-cf="triggerMode">
+                          <option value="poll" ${form.triggerMode === 'poll' ? 'selected' : ''}>定时轮询 (poll)</option>
+                          <option value="webhook" ${form.triggerMode === 'webhook' ? 'selected' : ''}>Webhook 接收 (webhook)</option>
+                        </select>
+                      </div>
+                      <div class="pm-field">
+                        <label>默认自治级别</label>
+                        <select class="pm-select" data-cf="defaultAutonomy">
+                          <option value="notify_only" ${form.defaultAutonomy === 'notify_only' ? 'selected' : ''}>仅通知 (notify_only)</option>
+                          <option value="propose" ${form.defaultAutonomy === 'propose' ? 'selected' : ''}>生成提案 (propose)</option>
+                          <option value="auto_execute" ${form.defaultAutonomy === 'auto_execute' ? 'selected' : ''}>自动执行 (auto_execute)</option>
+                        </select>
+                      </div>
+                      ${
+                        form.triggerMode === 'poll'
+                          ? `
+                        <div class="pm-field">
+                          <label>轮询路径 (pollEndpoint)</label>
+                          <input class="pm-input mono" data-cf="pollEndpoint" value="${esc(form.pollEndpoint || '')}" placeholder="/v1/events?status=open" />
+                        </div>
+                        <div class="pm-field">
+                          <label>轮询间隔（秒）</label>
+                          <input class="pm-input mono" type="number" min="15" data-cf="intervalSec" value="${esc(form.intervalSec || 300)}" />
+                        </div>
+                      `
+                          : ''
+                      }
+                      <div class="pm-field is-full">
+                        <label>分诊提示词 (triagePromptHint)</label>
+                        <textarea class="pm-textarea" data-cf="triagePromptHint" rows="2">${esc(form.triagePromptHint || '')}</textarea>
+                      </div>
+                      <div class="pm-field is-full">
+                        <label>红线约束（每行一条）</label>
+                        <textarea class="pm-textarea" data-cf="redlines" rows="2">${esc(form.redlines || '')}</textarea>
+                      </div>
+                    `
+                        : ''
+                    }
+                  </div>
+                </div>
+              `
+                  : ''
+              }
+
+              ${
+                form.protocol === 'declarative-card'
+                  ? `
+                <div class="pm-section" style="margin-bottom:0;">
+                  <h4 class="pm-section-title">首页 Bento 卡片模板与数据源</h4>
+                  <div class="pm-form-grid">
+                    <div class="pm-field">
+                      <label>视觉模板 (template)</label>
+                      <select class="pm-select" data-cf="widgetTemplate">
+                        <option value="stat-kpi" ${form.widgetTemplate === 'stat-kpi' ? 'selected' : ''}>stat-kpi（核心指标 KPI）</option>
+                        <option value="status-list" ${form.widgetTemplate === 'status-list' ? 'selected' : ''}>status-list（状态清单）</option>
+                        <option value="quick-links" ${form.widgetTemplate === 'quick-links' ? 'selected' : ''}>quick-links（快捷入口网格）</option>
+                        <option value="sparkline-chart" ${form.widgetTemplate === 'sparkline-chart' ? 'selected' : ''}>sparkline-chart（趋势折线图）</option>
+                        <option value="action-panel" ${form.widgetTemplate === 'action-panel' ? 'selected' : ''}>action-panel（快捷动作面板）</option>
+                      </select>
+                    </div>
+                    <div class="pm-field">
+                      <label>默认槽位 & 尺寸</label>
+                      <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;">
+                        <select class="pm-select" data-cf="widgetSlot">
+                          <option value="hero-kpi" ${form.widgetSlot === 'hero-kpi' ? 'selected' : ''}>hero-kpi</option>
+                          <option value="main-left" ${form.widgetSlot === 'main-left' ? 'selected' : ''}>main-left</option>
+                          <option value="main-right" ${form.widgetSlot === 'main-right' ? 'selected' : ''}>main-right</option>
+                          <option value="full-bottom" ${form.widgetSlot === 'full-bottom' ? 'selected' : ''}>full-bottom</option>
+                        </select>
+                        <select class="pm-select" data-cf="widgetSize">
+                          <option value="sm" ${form.widgetSize === 'sm' ? 'selected' : ''}>sm</option>
+                          <option value="md" ${form.widgetSize === 'md' ? 'selected' : ''}>md</option>
+                          <option value="lg" ${form.widgetSize === 'lg' ? 'selected' : ''}>lg</option>
+                          <option value="full" ${form.widgetSize === 'full' ? 'selected' : ''}>full</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="pm-field is-full">
+                      <label>远程 JSON 接口 URL（可选；留空则使用下方静态 JSON 数据）</label>
+                      <input class="pm-input mono" data-cf="widgetDataUrl" value="${esc(form.widgetDataUrl || '')}" placeholder="http://127.0.0.1:8080/api/stats" />
+                    </div>
+                    <div class="pm-field is-full">
+                      <label>静态测试 JSON 数据（可选）</label>
+                      <textarea class="pm-textarea mono" data-cf="widgetStaticJson" rows="4">${esc(form.widgetStaticJson || '')}</textarea>
+                    </div>
+                  </div>
+                </div>
+              `
+                  : ''
+              }
+
+              <div class="pm-section" style="margin-bottom:0;">
+                <div class="pm-vault-note">
+                  <span>🔒 API Token / Webhook Secret 将由后端 Vault (AES-256-GCM) 加密托管，不在前端或明文 JSON 中留存。</span>
+                </div>
+                <div class="pm-field">
+                  <label>访问凭据 / Webhook Secret（可选）</label>
+                  <input class="pm-input" type="password" data-cf="secretValue" value="${esc(form.secretValue || '')}" placeholder="${isEdit && existingPlugin?.secretConfigured ? '已配置，留空保持不变' : '输入 Bearer Token / API Key / Webhook Secret'}" />
+                </div>
+              </div>
+
+              <div class="pm-form-footer">
+                <span class="muted" style="font-size:11.5px;">保存后立即生效，无需重启服务</span>
+                <div class="pm-form-footer-right">
+                  <button type="button" class="btn btn-tonal btn-sm" id="btnCancelCustom" ${savingCustom ? 'disabled' : ''}>取消</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="btnSaveCustom" ${savingCustom ? 'disabled' : ''}>${savingCustom ? '保存中…' : isEdit ? '保存修改' : '创建并启用插件'}</button>
+                </div>
+              </div>
+            </form>
+          `;
+
+          // Preset clicks
+          container.querySelectorAll('[data-pm-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const pid = btn.getAttribute('data-pm-preset');
+              const pr = CUSTOM_PRESETS.find((x) => x.id === pid);
+              if (!pr) return;
+              selectedPreset = pr.id;
+              form = { ...pr.build(), secretValue: '' };
+              renderCreator();
+            });
+          });
+
+          // Field updates
+          container.querySelectorAll('[data-cf]').forEach((el) => {
+            const key = el.getAttribute('data-cf');
+            const ev = el.tagName === 'SELECT' ? 'change' : 'input';
+            el.addEventListener(ev, () => {
+              form[key] = el.value;
+              if (key === 'protocol' || key === 'triggerMode') {
+                renderCreator();
+              }
+            });
+          });
+
+          container.querySelector('#cfProactiveToggle')?.addEventListener('change', (e) => {
+            form.proactiveEnabled = Boolean(e.target.checked);
+            renderCreator();
+          });
+
+          container.querySelector('#btnCancelCustom')?.addEventListener('click', () => close());
+
+          container.querySelector('#pmCustomForm')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (savingCustom) return;
+            let manifest;
+            try {
+              manifest = buildManifestFromForm();
+            } catch (parseErr) {
+              toast(`静态 JSON 数据格式无效：${parseErr.message}`, 'warn');
+              return;
+            }
+            if (!manifest.id) {
+              toast('请填写合法的插件 ID', 'warn');
+              return;
+            }
+            savingCustom = true;
+            renderCreator();
+            try {
+              const body = { manifest };
+              if (form.secretValue) body.secretValue = form.secretValue;
+              if (isEdit) {
+                await apiPut(`/api/plugins/custom/${encodeURIComponent(manifest.id)}`, body);
+                toast(`自定义插件「${manifest.name}」已更新`, 'ok');
+              } else {
+                await apiPost('/api/plugins/custom', body);
+                toast(`自定义插件「${manifest.name}」已创建并启用`, 'ok');
+              }
+              close();
+              await loadPlugins({ silent: true });
+              await notifyBootstrapRefresh();
+            } catch (err) {
+              savingCustom = false;
+              toast(err?.message || '保存自定义插件失败', 'danger');
+              renderCreator();
+            }
+          });
+        }
+
+        renderCreator();
+      },
+    });
+  }
+
+  /* ==========================================================================
+   * Subtab 2: Panel Layout Organizer (`Panel 布局编排`)
+   * ========================================================================== */
+  async function saveQuickUiOverride(plugin, patch) {
+    const ov = plugin.uiOverride || {};
+    const payload = {
+      customName: patch.customName !== undefined ? patch.customName : ov.customName || '',
+      customShortName: patch.customShortName !== undefined ? patch.customShortName : ov.customShortName || '',
+      customZone: patch.customZone !== undefined ? patch.customZone : ov.customZone || plugin.nav?.zone || 'panel-group',
+      customGroupId: patch.customGroupId !== undefined ? patch.customGroupId : ov.customGroupId || plugin.nav?.group?.id || '',
+      customOrder: patch.customOrder !== undefined ? patch.customOrder : ov.customOrder ?? plugin.nav?.items?.[0]?.order ?? 50,
+      customIcon: ov.customIcon || null,
+      hiddenInNav: patch.hiddenInNav !== undefined ? Boolean(patch.hiddenInNav) : Boolean(ov.hiddenInNav),
+    };
+    try {
+      await apiPut(`/api/plugins/${encodeURIComponent(plugin.id)}/ui-override`, payload);
+      await loadPlugins({ silent: true });
+      await notifyBootstrapRefresh();
+    } catch (err) {
+      toast(err?.message || '更新 Panel 布局失败', 'danger');
+    }
+  }
+
+  function renderPanelLayoutSubtab() {
+    const panelPlugins = plugins.filter((p) => {
+      if (!p.enabled) return false;
+      const zone = p.uiOverride?.customZone || p.nav?.zone || 'hidden';
+      const hasItems = Array.isArray(p.nav?.items) && p.nav.items.length > 0;
+      return hasItems && (zone.startsWith('panel-') || zone === 'hidden' && p.source === 'custom');
+    });
+
+    const grouped = new Map();
+    for (const g of PANEL_GROUPS) {
+      grouped.set(g.id, { ...g, items: [] });
+    }
+    for (const p of panelPlugins) {
+      const rawGroup = p.uiOverride?.customGroupId || p.nav?.group?.id || p.category || 'custom';
+      const gid = normalizePanelGroupId(rawGroup);
+      const order = p.uiOverride?.customOrder ?? p.nav?.items?.[0]?.order ?? 100;
+      grouped.get(gid).items.push({ plugin: p, order });
+    }
+    for (const grp of grouped.values()) {
+      grp.items.sort((a, b) => a.order - b.order || a.plugin.name.localeCompare(b.plugin.name));
+    }
+
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div class="muted" style="font-size:12.5px;">
+          通过基础配置与链接实时编排左侧 Panel 导航分组、顺序与显隐，所有变更即时同步到主框架。
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-tonal btn-sm" id="btnToggleQuickLinkForm">${quickLinkOpen ? '收起快捷添加' : '+ 添加链接 / 嵌入面板'}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnOpenHomeLayoutFromLayout">编辑首页卡片布局</button>
+        </div>
+      </div>
+
+      ${
+        quickLinkOpen
+          ? `
+        <form id="pmQuickLinkForm" class="pm-quick-link-box">
+          <div class="pm-section-head">
+            <h4 class="pm-section-title">快速新增链接 / 嵌入面板到 Panel</h4>
+            <span class="muted" style="font-size:11.5px;">无需改一行代码，自动保存为自定义插件并出现在左侧导航</span>
+          </div>
+          <div class="pm-form-grid">
+            <div class="pm-field">
+              <label>面板名称</label>
+              <input class="pm-input" id="qlName" required placeholder="如 Grafana 监控 / Portainer" />
+            </div>
+            <div class="pm-field">
+              <label>图标 Emoji 或简称</label>
+              <input class="pm-input" id="qlIcon" placeholder="如 📊 / 🐳（留空使用名称首字）" />
+            </div>
+            <div class="pm-field is-full">
+              <label>目标链接 / 嵌入地址</label>
+              <input class="pm-input mono" id="qlUrl" required placeholder="http://192.168.1.10:3000 或 https://..." />
+            </div>
+            <div class="pm-field">
+              <label>所属分组</label>
+              <select class="pm-select" id="qlGroup">
+                ${PANEL_GROUPS.map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="pm-field">
+              <label>导航区域</label>
+              <select class="pm-select" id="qlZone">
+                <option value="panel-group" selected>左侧分组 (panel-group)</option>
+                <option value="panel-top">顶部独立项 (panel-top)</option>
+                <option value="panel-bottom">底部独立项 (panel-bottom)</option>
+              </select>
+            </div>
+          </div>
+          <div class="pm-form-footer" style="margin-top:4px;padding-top:10px;">
+            <span class="muted" style="font-size:11.5px;">采用安全沙盒 iframe 嵌入，支持自动同步亮/暗色主题</span>
+            <div class="pm-form-footer-right">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnCancelQuickLink">取消</button>
+              <button type="submit" class="btn btn-primary btn-sm" ${quickLinkSaving ? 'disabled' : ''}>${quickLinkSaving ? '添加中…' : '立即添加到 Panel'}</button>
+            </div>
+          </div>
+        </form>
+      `
+          : ''
+      }
+
+      <div class="pm-layout-groups">
+        ${[...grouped.values()]
+          .map((grp) => {
+            return `
+              <div class="pm-layout-group-card">
+                <div class="pm-layout-group-head">
+                  <span class="pm-layout-group-title">
+                    <span>${esc(grp.label)}</span>
+                    <span class="pm-pill mono">${grp.items.length}</span>
+                  </span>
+                  <span class="muted mono" style="font-size:11px;">group: ${esc(grp.id)}</span>
+                </div>
+                ${
+                  grp.items.length
+                    ? grp.items
+                        .map(({ plugin: p }, idx) => {
+                          const displayName = p.uiOverride?.customName || p.nav?.items?.[0]?.label || p.name;
+                          const hidden = Boolean(p.uiOverride?.hiddenInNav);
+                          const routeLink =
+                            p.protocol === 'iframe-embed'
+                              ? p.manifest?.iframe?.url || `#/${p.nav?.items?.[0]?.view || p.id}`
+                              : `#/${p.nav?.items?.[0]?.view || p.id}`;
+                          return `
+                            <div class="pm-layout-row ${hidden ? 'is-hidden-nav' : ''}">
+                              <div class="pm-layout-row-left">
+                                ${renderPluginIconHtml(p)}
+                                <div style="min-width:0;flex:1;">
+                                  <div style="font-size:13px;font-weight:650;color:var(--text-primary);">${esc(displayName)}</div>
+                                  <div class="pm-layout-row-link" title="${esc(routeLink)}">${esc(routeLink)}</div>
+                                </div>
+                              </div>
+                              <div class="pm-layout-row-ctrls">
+                                <select class="hle-slot-select" data-layout-group-pid="${esc(p.id)}" aria-label="切换分组">
+                                  ${PANEL_GROUPS.map(
+                                    (opt) => `<option value="${esc(opt.id)}" ${opt.id === grp.id ? 'selected' : ''}>${esc(opt.label)}</option>`
+                                  ).join('')}
+                                </select>
+                                <button
+                                  type="button"
+                                  class="hle-move-btn"
+                                  data-layout-move-up="${esc(p.id)}"
+                                  data-layout-gid="${esc(grp.id)}"
+                                  ${idx === 0 ? 'disabled' : ''}
+                                  title="上移"
+                                >↑</button>
+                                <button
+                                  type="button"
+                                  class="hle-move-btn"
+                                  data-layout-move-down="${esc(p.id)}"
+                                  data-layout-gid="${esc(grp.id)}"
+                                  ${idx === grp.items.length - 1 ? 'disabled' : ''}
+                                  title="下移"
+                                >↓</button>
+                                <label class="pm-switch" title="${hidden ? '点击在侧边栏显示' : '点击在侧边栏隐藏'}">
+                                  <input type="checkbox" data-layout-visible-pid="${esc(p.id)}" ${!hidden ? 'checked' : ''} />
+                                  <span class="pm-switch-track"></span>
+                                </label>
+                                <button type="button" class="btn btn-ghost btn-sm" data-pm-open-nav="${esc(p.id)}">外观</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')
+                    : `<div class="hle-slot-empty">该分组暂无已启用的 Panel 导航项</div>`
+                }
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  /* ==========================================================================
+   * Main Render
+   * ========================================================================== */
+  function render() {
+    if (destroyed) return;
+
+    const totalCount = plugins.length;
+    const enabledCount = plugins.filter((p) => p.enabled).length;
+    const customCount = plugins.filter((p) => p.source === 'custom' || p.source === 'extension').length;
+    const mcpToolsTotal = plugins.reduce((acc, p) => acc + (p.enabled && p.mcpEnabled ? Number(p.mcpSummary?.toolCount || 0) : 0), 0);
+
+    const catCounts = { all: plugins.length };
+    for (const c of CATEGORIES) {
+      if (c.id !== 'all') catCounts[c.id] = 0;
+    }
+    for (const p of plugins) {
+      const cid = classifyPluginCategory(p);
+      catCounts[cid] = (catCounts[cid] || 0) + 1;
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = plugins.filter((p) => {
+      if (activeCategory !== 'all' && classifyPluginCategory(p) !== activeCategory) return false;
+      if (!q) return true;
+      return (
+        String(p.name || '').toLowerCase().includes(q) ||
+        String(p.id || '').toLowerCase().includes(q) ||
+        String(p.description || '').toLowerCase().includes(q) ||
+        String(p.protocol || '').toLowerCase().includes(q) ||
+        (p.provides || []).some((cap) => String(cap).toLowerCase().includes(q))
+      );
+    });
+
+    hostEl.innerHTML = `
+      <div class="pm-root">
+        <div class="pm-header">
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="pm-subtabs" role="tablist">
+              <button type="button" class="pm-subtab ${activeSubtab === 'plugins' ? 'active' : ''}" data-pm-subtab="plugins">插件列表 (${totalCount})</button>
+              <button type="button" class="pm-subtab ${activeSubtab === 'panel-layout' ? 'active' : ''}" data-pm-subtab="panel-layout">Panel 布局编排</button>
+            </div>
+            <div class="pm-header-stats">
+              <span class="pm-stat-chip">已启用 <strong>${enabledCount}/${totalCount}</strong></span>
+              <span class="pm-stat-chip">生效 MCP 工具 <strong>${mcpToolsTotal}</strong></span>
+              <span class="pm-stat-chip">扩展与自定义 <strong>${customCount}</strong></span>
+              <span class="pm-stat-chip">能力总线 <strong>${capabilities.length}</strong></span>
+            </div>
+          </div>
+          <div class="pm-header-actions">
+            <button type="button" class="btn btn-tonal btn-sm" id="btnPmHomeLayout">编辑首页卡片布局</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnPmRefresh" ${loading ? 'disabled' : ''}>刷新</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnPmAddCustom">+ 添加自定义插件</button>
+          </div>
+        </div>
+
+        ${
+          loading
+            ? `<div style="display:flex;flex-direction:column;gap:10px;padding:12px 0;">
+                 <div class="skeleton-row" style="width:40%;height:16px;border-radius:8px;"></div>
+                 <div class="skeleton-row" style="width:100%;height:110px;border-radius:16px;"></div>
+                 <div class="skeleton-row" style="width:100%;height:110px;border-radius:16px;"></div>
+               </div>`
+            : loadError
+              ? emptyStateHtml({
+                  title: '插件中心加载失败',
+                  desc: loadError,
+                  actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnPmRetry">重试加载</button>`,
+                })
+              : activeSubtab === 'panel-layout'
+                ? renderPanelLayoutSubtab()
+                : `
+                <div class="pm-toolbar">
+                  <div class="pm-cat-pills" role="tablist" aria-label="插件分类筛选">
+                    ${CATEGORIES.map(
+                      (c) => `
+                      <button type="button" class="pm-cat-pill ${activeCategory === c.id ? 'active' : ''}" data-pm-cat="${esc(c.id)}">
+                        <span>${esc(c.label)}</span>
+                        <span class="pm-cat-count">${catCounts[c.id] || 0}</span>
+                      </button>
+                    `
+                    ).join('')}
+                  </div>
+                  <div class="pm-search-wrap">
+                    <span class="pm-search-ico" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    </span>
+                    <input type="text" class="pm-search-input" id="pmSearchInput" placeholder="搜索插件名称、ID、协议或能力…" value="${esc(searchQuery)}" />
+                  </div>
+                </div>
+
+                ${
+                  filtered.length
+                    ? `<div class="pm-grid">
+                        ${filtered
+                          .map((p) => {
+                            const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, cls: '' };
+                            const isToggling = togglingIds.has(p.id);
+                            const displayName = p.uiOverride?.customName || p.name;
+                            const toolCount = Number(p.mcpSummary?.toolCount || 0);
+                            const hasProactive = Boolean(p.agentSummary?.hasProactiveSource);
+                            return `
+                              <article class="pm-card ${p.enabled ? '' : 'is-disabled'}" data-pm-card="${esc(p.id)}">
+                                <div class="pm-card-head">
+                                  <div class="pm-card-ident">
+                                    ${renderPluginIconHtml(p)}
+                                    <div class="pm-card-title-col">
+                                      <div class="pm-card-name-row">
+                                        <span class="pm-card-name" title="${esc(displayName)}">${esc(displayName)}</span>
+                                      </div>
+                                      <div class="pm-card-id">${esc(p.id)} · v${esc(p.version)}</div>
+                                    </div>
+                                  </div>
+                                  <label class="pm-switch" title="${p.enabled ? '点击停用插件' : '点击启用插件'}">
+                                    <input type="checkbox" data-pm-toggle="${esc(p.id)}" ${p.enabled ? 'checked' : ''} ${isToggling ? 'disabled' : ''} />
+                                    <span class="pm-switch-track"></span>
+                                  </label>
+                                </div>
+
+                                <div class="pm-card-desc" title="${esc(p.description)}">${esc(p.description || '暂无插件简介')}</div>
+
+                                <div class="pm-pills-row">
+                                  <span class="pm-pill is-protocol mono">${esc(p.protocol)}</span>
+                                  <span class="pm-pill ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
+                                  <span class="pm-pill is-db" title="每个插件拥有物理隔离 SQLite WAL 数据库">SQLite 隔离库</span>
+                                  ${hasProactive ? `<span class="pm-pill is-agent">Agent 主动源</span>` : ''}
+                                  ${(p.provides || [])
+                                    .slice(0, 3)
+                                    .map((cap) => `<span class="pm-pill is-cap mono">${esc(cap)}</span>`)
+                                    .join('')}
+                                </div>
+
+                                <div class="pm-card-foot">
+                                  <div class="pm-card-foot-meta mono">
+                                    ${toolCount > 0 ? `<span>MCP ${toolCount} 工具</span>` : '<span>无 MCP 工具</span>'}
+                                  </div>
+                                  <div class="pm-card-foot-actions">
+                                    ${
+                                      p.source === 'custom'
+                                        ? `<button type="button" class="btn btn-ghost btn-sm" data-pm-edit-custom="${esc(p.id)}">编辑</button>
+                                           <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger-text);" data-pm-del-custom="${esc(p.id)}">删除</button>`
+                                        : ''
+                                    }
+                                    <button type="button" class="btn btn-ghost btn-sm" data-pm-readme="${esc(p.id)}">说明书</button>
+                                    <button type="button" class="btn btn-tonal btn-sm" data-pm-config="${esc(p.id)}">配置</button>
+                                  </div>
+                                </div>
+                              </article>
+                            `;
+                          })
+                          .join('')}
+                      </div>`
+                    : emptyStateHtml({
+                        title: '未找到匹配的插件',
+                        desc: '尝试切换分类筛选、清空搜索关键词，或点击右上角「+ 添加自定义插件」',
+                      })
+                }
+              `
+        }
+      </div>
+    `;
+
+    bindMainEvents();
+  }
+
+  function bindMainEvents() {
+    hostEl.querySelectorAll('[data-pm-subtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-pm-subtab');
+        if (next && next !== activeSubtab) {
+          activeSubtab = next;
+          render();
+        }
+      });
+    });
+
+    hostEl.querySelector('#btnPmRefresh')?.addEventListener('click', () => loadPlugins());
+    hostEl.querySelector('#btnPmRetry')?.addEventListener('click', () => loadPlugins());
+    hostEl.querySelector('#btnPmAddCustom')?.addEventListener('click', () => openCustomPluginModal(null));
+    hostEl.querySelector('#btnPmHomeLayout')?.addEventListener('click', () => openHomeEditorFromCenter());
+    hostEl.querySelector('#btnOpenHomeLayoutFromLayout')?.addEventListener('click', () => openHomeEditorFromCenter());
+
+    hostEl.querySelectorAll('[data-pm-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeCategory = btn.getAttribute('data-pm-cat') || 'all';
+        render();
+      });
+    });
+
+    const searchInput = hostEl.querySelector('#pmSearchInput');
+    searchInput?.addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const next = hostEl.querySelector('#pmSearchInput');
+      if (next) {
+        next.focus();
+        try {
+          next.setSelectionRange(pos, pos);
+        } catch {}
+      }
+    });
+
+    hostEl.querySelectorAll('[data-pm-toggle]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const id = chk.getAttribute('data-pm-toggle');
+        if (id) handleTogglePlugin(id, Boolean(chk.checked));
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-config]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-pm-config');
+        if (id) openPluginDetailDrawer(id, 'nav');
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-readme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-pm-readme');
+        if (id) openPluginDetailDrawer(id, 'overview');
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-edit-custom]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-pm-edit-custom');
+        if (!id) return;
+        try {
+          const res = await apiGet(`/api/plugins/${encodeURIComponent(id)}`);
+          if (res?.plugin) openCustomPluginModal(res.plugin);
+        } catch (err) {
+          toast(err?.message || '读取自定义插件失败', 'danger');
+        }
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-del-custom]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-pm-del-custom');
+        const p = plugins.find((x) => x.id === id);
+        if (p) handleDeleteCustomPlugin(p);
+      });
+    });
+
+    // Panel Layout Organizer bindings
+    hostEl.querySelector('#btnToggleQuickLinkForm')?.addEventListener('click', () => {
+      quickLinkOpen = !quickLinkOpen;
+      render();
+    });
+    hostEl.querySelector('#btnCancelQuickLink')?.addEventListener('click', () => {
+      quickLinkOpen = false;
+      render();
+    });
+    hostEl.querySelector('#pmQuickLinkForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (quickLinkSaving) return;
+      const name = String(hostEl.querySelector('#qlName')?.value || '').trim();
+      const iconVal = String(hostEl.querySelector('#qlIcon')?.value || '').trim();
+      const targetUrl = String(hostEl.querySelector('#qlUrl')?.value || '').trim();
+      const groupId = String(hostEl.querySelector('#qlGroup')?.value || 'custom').trim();
+      const zone = String(hostEl.querySelector('#qlZone')?.value || 'panel-group').trim();
+      if (!name || !targetUrl) {
+        toast('请填写面板名称和目标链接', 'warn');
+        return;
+      }
+      const slug = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+      const id = `panel-${slug || 'link'}-${Date.now().toString(36).slice(-4)}`;
+      quickLinkSaving = true;
+      render();
+      try {
+        await apiPost('/api/plugins/custom', {
+          manifest: {
+            id,
+            name,
+            shortName: name.slice(0, 12),
+            version: '1.0.0',
+            protocol: 'iframe-embed',
+            category: groupId,
+            tone: 'blue',
+            description: `嵌入外部链接：${targetUrl}`,
+            iframe: {
+              url: targetUrl,
+              sandbox: 'allow-same-origin allow-scripts allow-forms allow-popups',
+              height: '100%',
+            },
+            nav: {
+              zone,
+              group: { id: groupId, label: PANEL_GROUPS.find((g) => g.id === groupId)?.label || groupId, order: 60 },
+              items: [
+                {
+                  id,
+                  view: id,
+                  label: name,
+                  shortLabel: name.slice(0, 12),
+                  order: 85,
+                  icon: iconVal
+                    ? { type: 'emoji', value: iconVal, tone: 'blue' }
+                    : { type: 'builtin', value: 'link', tone: 'blue' },
+                },
+              ],
+            },
+          },
+        });
+        quickLinkOpen = false;
+        toast(`已将「${name}」添加到 Panel 导航`, 'ok');
+        await loadPlugins({ silent: true });
+        await notifyBootstrapRefresh();
+      } catch (err) {
+        toast(err?.message || '添加 Panel 链接失败', 'danger');
+      } finally {
+        quickLinkSaving = false;
+        if (!destroyed) render();
+      }
+    });
+
+    hostEl.querySelectorAll('[data-layout-group-pid]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const pid = sel.getAttribute('data-layout-group-pid');
+        const p = plugins.find((x) => x.id === pid);
+        if (p) saveQuickUiOverride(p, { customGroupId: sel.value, customZone: 'panel-group' });
+      });
+    });
+
+    hostEl.querySelectorAll('[data-layout-visible-pid]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const pid = chk.getAttribute('data-layout-visible-pid');
+        const p = plugins.find((x) => x.id === pid);
+        if (p) saveQuickUiOverride(p, { hiddenInNav: !chk.checked });
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-open-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-pm-open-nav');
+        if (pid) openPluginDetailDrawer(pid, 'nav');
+      });
+    });
+
+    const handleReorder = async (pid, gid, dir) => {
+      const grpItems = plugins
+        .filter((p) => {
+          if (!p.enabled) return false;
+          const rawGroup = p.uiOverride?.customGroupId || p.nav?.group?.id || p.category || 'custom';
+          return normalizePanelGroupId(rawGroup) === gid && Array.isArray(p.nav?.items) && p.nav.items.length > 0;
+        })
+        .sort((a, b) => {
+          const oa = a.uiOverride?.customOrder ?? a.nav?.items?.[0]?.order ?? 100;
+          const ob = b.uiOverride?.customOrder ?? b.nav?.items?.[0]?.order ?? 100;
+          return oa - ob || a.name.localeCompare(b.name);
+        });
+      const idx = grpItems.findIndex((p) => p.id === pid);
+      const swapIdx = idx + dir;
+      if (idx < 0 || swapIdx < 0 || swapIdx >= grpItems.length) return;
+      [grpItems[idx], grpItems[swapIdx]] = [grpItems[swapIdx], grpItems[idx]];
+      try {
+        await Promise.all(
+          grpItems.map((p, i) =>
+            apiPut(`/api/plugins/${encodeURIComponent(p.id)}/ui-override`, {
+              customName: p.uiOverride?.customName || '',
+              customShortName: p.uiOverride?.customShortName || '',
+              customZone: p.uiOverride?.customZone || p.nav?.zone || 'panel-group',
+              customGroupId: p.uiOverride?.customGroupId || gid,
+              customOrder: (i + 1) * 10,
+              customIcon: p.uiOverride?.customIcon || null,
+              hiddenInNav: Boolean(p.uiOverride?.hiddenInNav),
+            })
+          )
+        );
+        await loadPlugins({ silent: true });
+        await notifyBootstrapRefresh();
+      } catch (err) {
+        toast(err?.message || '调整排序失败', 'danger');
+      }
+    };
+
+    hostEl.querySelectorAll('[data-layout-move-up]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleReorder(btn.getAttribute('data-layout-move-up'), btn.getAttribute('data-layout-gid'), -1);
+      });
+    });
+    hostEl.querySelectorAll('[data-layout-move-down]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleReorder(btn.getAttribute('data-layout-move-down'), btn.getAttribute('data-layout-gid'), 1);
+      });
+    });
+  }
+
+  loadPlugins();
+
+  return () => {
+    destroyed = true;
+  };
+}

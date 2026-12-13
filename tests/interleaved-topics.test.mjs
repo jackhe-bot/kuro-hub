@@ -443,6 +443,15 @@ test('压测剧本 3：45 分钟闲置触发 auto_divider 后，通过 ↩ 引�
     const authHeaders = { Cookie: cookie };
     const t0 = Date.parse('2026-12-04T16:00:00.000Z');
 
+    // 显式开启 30 分钟静默切分以验证 idle_timeout 分割线与跨分割线引用回捞
+    const patchIdle = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}`,
+      headers: authHeaders,
+      body: { idleSplitMinutes: 30 },
+    });
+    assert.equal(patchIdle.status, 200);
+
     // 第 1 轮（分割线前）：向运维专员提问包含长尾深层参数（超过 48 字摘要截断区）的 ZFS 故障细节
     const m1 = await sendHttp(port, {
       method: 'POST',

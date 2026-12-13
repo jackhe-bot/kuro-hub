@@ -80,7 +80,7 @@ test('1. Zero-keyword colloquial task routes via lightweight LLM to dsh_agent + 
   });
 
   assert.ok(capturedCall, 'Expected lightweight LLM caller to be invoked');
-  assert.equal(capturedCall.model, 'deepseek-flash');
+  assert.equal(capturedCall.model, 'codex/gpt-5.6-luna');
   assert.equal(capturedCall.reasoningEffort, 'none');
   assert.equal(capturedCall.temperature, 0);
   assert.equal(capturedCall.maxTokens, 140);
@@ -542,9 +542,9 @@ test('8. Architecture floor L4, directive /deep & /max floors, and dsh.chatCompl
   });
 
   assert.equal(gatewayCalls.length, 1);
-  // deepseek-flash is #1 candidate with reasoningEffort='none'
-  assert.equal(gatewayCalls[0].model, 'deepseek-flash');
-  assert.equal(gatewayCalls[0].reasoningEffort, 'none');
+  // Subscription fast pool (antigravity/gemini-4-hydrogen) comes before paid deepseek-flash
+  assert.equal(gatewayCalls[0].model, 'antigravity/gemini-4-hydrogen');
+  assert.equal(gatewayCalls[0].reasoningEffort, 'low');
   assert.equal(gatewayCalls[0].maxTokens, 140);
   assert.equal(res.source, 'llm');
   // architecture is not in DIRECT_CHAT_SAFE_TASK_KINDS -> Tool-First routes to dsh_agent when liveReady
@@ -874,4 +874,176 @@ test('12. Stage-1 Zero-RTT deterministic shortcuts for inbox_task and single-rol
   assert.equal(subagentEnv.dispatchMode, 'single');
   assert.equal(subagentEnv.primaryRoleId, 'developer');
   assert.equal(subagentEnv.minTier, 'L3');
+});
+
+test('13. Subscription-first priority, disabledIds filtering, and circuitBreaker cooldown/feedback prevent paid deepseek-flash overuse', async () => {
+  const validDecisionJson = JSON.stringify({
+    executionTarget: 'dsh_agent',
+    confidence: 0.93,
+    taskKind: 'debug_ops',
+    dispatchMode: 'single',
+    primaryRoleId: 'developer',
+    supportRoleIds: [],
+    needsPostReview: false,
+    modelTier: 'L3',
+    minTier: 'L3',
+    intent: 'debug_ops',
+    reason: '排查异常问题',
+  });
+
+  // 13a: When both codex/gpt-5.6-luna and deepseek-flash are available, codex/gpt-5.6-luna is selected first (NOT paid deepseek-flash)
+  const callsA = [];
+  const cbA = createCircuitBreaker();
+  const mockDshA = {
+    isModelGatewayChatReady: () => true,
+    getCachedGatewayModels: () => ({
+      ids: ['deepseek-flash', 'antigravity/gemini-4-hydrogen', 'codex/gpt-5.6-luna'],
+    }),
+    chatCompletionViaGateway: async (opts) => {
+      callsA.push(opts.model);
+      return { content: validDecisionJson };
+    },
+  };
+  const resA = await dispatchSemantics({
+    text: '帮我查一下最近为什么老是异常',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDshA,
+    circuitBreaker: cbA,
+  });
+  assert.equal(resA.source, 'llm');
+  assert.deepEqual(callsA, ['codex/gpt-5.6-luna']);
+
+  // 13b: disabledIds skips codex/gpt-5.6-luna -> falls back to antigravity/gemini-4-hydrogen BEFORE deepseek-flash
+  const callsB = [];
+  const mockDshB = {
+    isModelGatewayChatReady: () => true,
+    getCachedGatewayModels: () => ({
+      ids: ['deepseek-flash', 'antigravity/gemini-4-hydrogen', 'codex/gpt-5.6-luna'],
+    }),
+    chatCompletionViaGateway: async (opts) => {
+      callsB.push(opts.model);
+      return { content: validDecisionJson };
+    },
+  };
+  const resB = await dispatchSemantics({
+    text: '帮我查一下最近为什么老是异常',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDshB,
+    disabledIds: ['codex/gpt-5.6-luna'],
+  });
+  assert.equal(resB.source, 'llm');
+  assert.deepEqual(callsB, ['antigravity/gemini-4-hydrogen']);
+
+  // 13c: HTTP 429 on codex/gpt-5.6-luna records failure into circuitBreaker, falls back to antigravity/gemini-4-hydrogen,
+  // and subsequent calls skip cooling-down codex/gpt-5.6-luna directly to antigravity/gemini-4-hydrogen
+  const cbC = createCircuitBreaker();
+  const callsC = [];
+  const mockDshC = {
+    isModelGatewayChatReady: () => true,
+    getCachedGatewayModels: () => ({
+      ids: ['codex/gpt-5.6-luna', 'antigravity/gemini-4-hydrogen', 'deepseek-flash'],
+    }),
+    chatCompletionViaGateway: async (opts) => {
+      callsC.push(opts.model);
+      if (opts.model === 'codex/gpt-5.6-luna') {
+        const err = new Error('HTTP 429 Too Many Requests');
+        err.statusCode = 429;
+        throw err;
+      }
+      return { content: validDecisionJson };
+    },
+  };
+  const resC1 = await dispatchSemantics({
+    text: '帮我看看线上服务为什么偶尔无响应',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDshC,
+    circuitBreaker: cbC,
+  });
+  assert.equal(resC1.source, 'llm');
+  assert.deepEqual(callsC, ['codex/gpt-5.6-luna', 'antigravity/gemini-4-hydrogen']);
+  assert.equal(cbC.isCoolingDown('codex/gpt-5.6-luna').cooling, true);
+  assert.equal(cbC.isCoolingDown('antigravity/gemini-4-hydrogen').cooling, false);
+
+  // Second dispatch must skip cooling-down codex/gpt-5.6-luna cleanly without retrying it
+  callsC.length = 0;
+  const resC2 = await dispatchSemantics({
+    text: '帮我看看线上服务为什么偶尔无响应',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDshC,
+    circuitBreaker: cbC,
+  });
+  assert.equal(resC2.source, 'llm');
+  assert.deepEqual(callsC, ['antigravity/gemini-4-hydrogen']);
+
+  // 13d: Only when both subscription pools are disabled/cooling down does paid deepseek-flash get used
+  cbC.recordFailure('antigravity/gemini-4-hydrogen', { statusCode: 429, reason: 'rate_limit' });
+  callsC.length = 0;
+  const resC3 = await dispatchSemantics({
+    text: '帮我看看线上服务为什么偶尔无响应',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDshC,
+    disabledIds: new Set(['codex/gpt-5.6-luna']),
+    circuitBreaker: cbC,
+  });
+  assert.equal(resC3.source, 'llm');
+  assert.deepEqual(callsC, ['deepseek-flash']);
+
+  // 13e: When ALL candidates are cooling down, keep a fallback candidate so dispatch does not throw empty
+  cbC.recordFailure('deepseek-flash', { statusCode: 429, reason: 'rate_limit' });
+  const callsE = [];
+  const mockDshE = {
+    isModelGatewayChatReady: () => true,
+    getCachedGatewayModels: () => ({
+      ids: ['codex/gpt-5.6-luna', 'antigravity/gemini-4-hydrogen', 'deepseek-flash'],
+    }),
+    chatCompletionViaGateway: async (opts) => {
+      callsE.push(opts.model);
+      return { content: validDecisionJson };
+    },
+  };
+  const resE = await dispatchSemantics({
+    text: '帮我看看线上服务为什么偶尔无响应',
+    roles: DEFAULT_ROLES,
+    liveReady: true,
+    gatewayAvailable: true,
+    dsh: mockDshE,
+    circuitBreaker: cbC,
+  });
+  assert.equal(resE.source, 'llm');
+  assert.deepEqual(callsE, ['codex/gpt-5.6-luna']);
+  // Success clears cooldown for the recovered fallback candidate
+  assert.equal(cbC.isCoolingDown('codex/gpt-5.6-luna').cooling, false);
+});
+
+test('14. Gateway handoff prompt states full_access reality and detectMissingToolDeadEnd catches bogus permission-isolation refusals', () => {
+  const fullPrompt = buildSemanticHandoffDirectivePrompt({ permissionMode: 'full_access', liveReady: true });
+  assert.match(fullPrompt, /完全访问模式/);
+  assert.match(fullPrompt, /严禁向用户声称/);
+  assert.match(fullPrompt, /\[\[NEED_DSH_TOOLS\]\]/);
+
+  const sandboxPrompt = buildSemanticHandoffDirectivePrompt({ permissionMode: 'sandbox', liveReady: true });
+  assert.match(sandboxPrompt, /沙箱只读模式/);
+  assert.ok(!sandboxPrompt.includes('[[NEED_DSH_TOOLS]]'));
+
+  const realRefusal1 =
+    '我现在无法直接解决你前面提到的代码/CI 问题，当前会话没有以下执行能力：不能读取本机代码仓库或 Git 工作区文件。拿不到故障现场，也无法执行验证和修复。需要继续处理时，我会先输出接管标记。';
+  const hit1 = detectMissingToolDeadEnd(realRefusal1, { userPrompt: '帮我看看你现在为啥无法解决问题' });
+  assert.equal(hit1.needed, true);
+  assert.equal(hit1.trigger, 'refusal_pattern');
+
+  const realRefusal2 =
+    '因为当前这个会话被授予的是“群管家”权限，不是本机终端或代码执行权限。当前没有文件系统读取工具，所以无法访问你的仓库目录；在没有授权工具的情况下，我实际上拿不到这些数据。';
+  const hit2 = detectMissingToolDeadEnd(realRefusal2, { userPrompt: '为什么不能读取呢' });
+  assert.equal(hit2.needed, true);
+  assert.equal(hit2.trigger, 'refusal_pattern');
 });

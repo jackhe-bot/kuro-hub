@@ -1,6 +1,10 @@
 services:
   homenet-hub:
-    build: .
+    build:
+      context: .
+      args:
+        # Optional: override Alpine APK mirror during build (e.g. https://mirrors.aliyun.com)
+        APK_MIRROR: "${APK_MIRROR:-}"
     image: homenet-hub:latest
     container_name: homenet-hub
     restart: unless-stopped
@@ -10,16 +14,41 @@ services:
       HOST: "0.0.0.0"
       PORT: "8787"
       DATA_DIR: "/app/data"
+      TZ: "${TZ:-UTC}"
       BASE_URL: "${BASE_URL:-http://127.0.0.1:8787}"
       DEMO_MODE: "${DEMO_MODE:-false}"
       SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-168}"
       # Optional: bootstrap initial admin account when database has no users
       # ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
-      # ADMIN_PASSWORD: "${ADMIN_PASSWORD:-change-me-strong-password}"
+      # ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       # Optional: static API token for automation
       # ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
-      WEBHOOK_SECRET: "${WEBHOOK_SECRET:-change-me-webhook-secret}"
+      # Optional: cross-subdomain session cookie & gateway SSO
+      # SESSION_COOKIE_DOMAIN: "${SESSION_COOKIE_DOMAIN:-}"
+      # GATEWAY_UPSTREAM_URL: "${GATEWAY_UPSTREAM_URL:-}"
+      # LAN_AUTOLOGIN_URL: "${LAN_AUTOLOGIN_URL:-}"
+      # Optional: Vault master encryption key (if omitted, persisted to DATA_DIR/.vault.key)
+      # VAULT_MASTER_KEY: "${VAULT_MASTER_KEY:-}"
+      # Optional: webhook secret (leave empty to reject unconfigured webhooks safely)
+      WEBHOOK_SECRET: "${WEBHOOK_SECRET:-}"
       PROBE_INTERVAL_MIN: "${PROBE_INTERVAL_MIN:-15}"
+      # Optional: AI / Model Gateway / DSH integration
+      # MODEL_GATEWAY_URL: "${MODEL_GATEWAY_URL:-}"
+      # MODEL_GATEWAY_API_KEY: "${MODEL_GATEWAY_API_KEY:-}"
+      # DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      # DSH_URL: "${DSH_URL:-}"
+      # DSH_API_TOKEN: "${DSH_API_TOKEN:-}"
+      # DSH_TLS_INSECURE: "${DSH_TLS_INSECURE:-false}"
+      # AGENT_ARTIFACTS_ROOT: "${AGENT_ARTIFACTS_ROOT:-}"
+      # AGENT_ARTIFACTS_DISPLAY_PATH: "${AGENT_ARTIFACTS_DISPLAY_PATH:-}"
+      # Optional: IconHub AI engine, CLI Updater & Gmail control plane
+      # ICONHUB_ENGINE_URL: "${ICONHUB_ENGINE_URL:-}"
+      # ICONHUB_ENGINE_TOKEN: "${ICONHUB_ENGINE_TOKEN:-}"
+      # CLI_UPDATER_URL: "${CLI_UPDATER_URL:-}"
+      # CLI_UPDATER_TOKEN: "${CLI_UPDATER_TOKEN:-}"
+      # GMAIL_CONTROL_PLANE_URL: "${GMAIL_CONTROL_PLANE_URL:-}"
+      # Optional: WebDAV / Backup configuration (managed in Web UI or env)
+      # BACKUP_ENCRYPTION_KEY: "${BACKUP_ENCRYPTION_KEY:-}"
       # Optional OIDC / OAuth2 (PKCE S256)
       # OIDC_ISSUER: "${OIDC_ISSUER:-https://sso.example.com/application/o/homenet-hub/}"
       # OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
@@ -34,7 +63,7 @@ services:
       # Optional OpenLucky integration
       # OPENLUCKY_URL: "${OPENLUCKY_URL:-http://10.0.0.10:16601}"
       # OPENLUCKY_USERNAME: "${OPENLUCKY_USERNAME:-admin}"
-      # OPENLUCKY_PASSWORD: "${OPENLUCKY_PASSWORD:-change-me-openlucky-password}"
+      # OPENLUCKY_PASSWORD: "${OPENLUCKY_PASSWORD:-}"
       # OPENLUCKY_PUBLIC_URL: "${OPENLUCKY_PUBLIC_URL:-https://proxy.example.com}"
       # Optional WAF integration (ModSecurity + OWASP CRS)
       # WAF_HEALTH_URL: "${WAF_HEALTH_URL:-http://127.0.0.1:25700/healthz}"
@@ -43,7 +72,7 @@ services:
       # WAF_DEFAULT_UPSTREAM: "${WAF_DEFAULT_UPSTREAM:-http://127.0.0.1:25810}"
       # WAF_HOME_UPSTREAM: "${WAF_HOME_UPSTREAM:-http://127.0.0.1:25811}"
       # WAF_SYNC_URL: "${WAF_SYNC_URL:-http://127.0.0.1:25799/sync}"
-      # WAF_SYNC_TOKEN: "${WAF_SYNC_TOKEN:-change-me-waf-sync-token}"
+      # WAF_SYNC_TOKEN: "${WAF_SYNC_TOKEN:-}"
       # Optional Proxmox VE (PVE) integration (or configure multiple hosts in Web UI)
       # PVE_URL: "${PVE_URL:-https://10.0.0.10:8006}"
       # PVE_API_TOKEN_FILE: "/run/secrets/pve_api_token"

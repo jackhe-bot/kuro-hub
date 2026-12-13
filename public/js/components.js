@@ -165,20 +165,34 @@ export function toast(msg, type = 'info', opts = 3200) {
 }
 
 /* ============================================================================
+ * Shared Global Overlay Singleton (Survives Duplicate Module URL Imports)
+ * ============================================================================ */
+const UI_OVERLAY_SINGLETON_KEY = '__HOMENET_UI_OVERLAY_SINGLETON__';
+const overlayState =
+  globalThis[UI_OVERLAY_SINGLETON_KEY] ||
+  (globalThis[UI_OVERLAY_SINGLETON_KEY] = {
+    drawerEscHandler: null,
+    drawerCloseTimer: null,
+    modalEscHandler: null,
+    modalCloseTimer: null,
+    activePopoverMenu: null,
+    activePopoverTrigger: null,
+    globalPopoverBound: false,
+    richTooltipEl: null,
+  });
+
+/* ============================================================================
  * Apple Sheet Floating Drawer (Enter + Smooth .closing Exit)
  * ============================================================================ */
-let drawerEscHandler = null;
-let drawerCloseTimer = null;
-
 export function closeDrawer(immediate = false) {
   const host = document.getElementById('drawerHost');
-  if (drawerEscHandler) {
-    window.removeEventListener('keydown', drawerEscHandler);
-    drawerEscHandler = null;
+  if (overlayState.drawerEscHandler) {
+    window.removeEventListener('keydown', overlayState.drawerEscHandler);
+    overlayState.drawerEscHandler = null;
   }
-  if (drawerCloseTimer) {
-    clearTimeout(drawerCloseTimer);
-    drawerCloseTimer = null;
+  if (overlayState.drawerCloseTimer) {
+    clearTimeout(overlayState.drawerCloseTimer);
+    overlayState.drawerCloseTimer = null;
   }
   if (!host) return;
   const backdrop = host.querySelector('.drawer-backdrop');
@@ -187,9 +201,9 @@ export function closeDrawer(immediate = false) {
     return;
   }
   backdrop.classList.add('closing');
-  drawerCloseTimer = setTimeout(() => {
+  overlayState.drawerCloseTimer = setTimeout(() => {
     if (host.contains(backdrop)) host.innerHTML = '';
-    drawerCloseTimer = null;
+    overlayState.drawerCloseTimer = null;
   }, 240);
 }
 
@@ -228,12 +242,12 @@ export function openDrawer({ title = '', subtitle = '', width = 540, contentHtml
     if (e.target === backdrop) closeDrawer(false);
   });
 
-  drawerEscHandler = (e) => {
+  overlayState.drawerEscHandler = (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
     if (document.querySelector('#modalHost .modal-backdrop:not(.closing)')) return;
     closeDrawer(false);
   };
-  window.addEventListener('keydown', drawerEscHandler);
+  window.addEventListener('keydown', overlayState.drawerEscHandler);
 
   if (typeof onMount === 'function' && bodyEl) {
     onMount(bodyEl, { close: () => closeDrawer(false) });
@@ -244,18 +258,15 @@ export function openDrawer({ title = '', subtitle = '', width = 540, contentHtml
 /* ============================================================================
  * Centered Modal Dialog (Enter + Smooth .closing Exit)
  * ============================================================================ */
-let modalEscHandler = null;
-let modalCloseTimer = null;
-
 export function closeModal(immediate = false) {
   const host = document.getElementById('modalHost');
-  if (modalEscHandler) {
-    window.removeEventListener('keydown', modalEscHandler);
-    modalEscHandler = null;
+  if (overlayState.modalEscHandler) {
+    window.removeEventListener('keydown', overlayState.modalEscHandler);
+    overlayState.modalEscHandler = null;
   }
-  if (modalCloseTimer) {
-    clearTimeout(modalCloseTimer);
-    modalCloseTimer = null;
+  if (overlayState.modalCloseTimer) {
+    clearTimeout(overlayState.modalCloseTimer);
+    overlayState.modalCloseTimer = null;
   }
   if (!host) return;
   const backdrop = host.querySelector('.modal-backdrop');
@@ -264,9 +275,9 @@ export function closeModal(immediate = false) {
     return;
   }
   backdrop.classList.add('closing');
-  modalCloseTimer = setTimeout(() => {
+  overlayState.modalCloseTimer = setTimeout(() => {
     if (host.contains(backdrop)) host.innerHTML = '';
-    modalCloseTimer = null;
+    overlayState.modalCloseTimer = null;
   }, 200);
 }
 
@@ -305,10 +316,10 @@ export function openModal({ title = '', subtitle = '', width = 480, contentHtml 
     if (e.target === backdrop) closeModal(false);
   });
 
-  modalEscHandler = (e) => {
+  overlayState.modalEscHandler = (e) => {
     if (e.key === 'Escape') closeModal(false);
   };
-  window.addEventListener('keydown', modalEscHandler);
+  window.addEventListener('keydown', overlayState.modalEscHandler);
 
   if (typeof onMount === 'function' && bodyEl) {
     onMount(bodyEl, { close: () => closeModal(false) });
@@ -535,6 +546,99 @@ export function skeletonCardsHtml(count = 6, variant = 'card') {
   `;
 }
 
+export function renderViewLoadingStageHtml({
+  title = '正在加载页面…',
+  subtitle = '',
+  layout = 'workspace',
+  tone = 'blue',
+  compact = false,
+} = {}) {
+  const safeLayout = ['chat', 'cards', 'table', 'workspace'].includes(layout)
+    ? layout
+    : 'workspace';
+  const safeTone = ['blue', 'teal', 'indigo', 'purple', 'amber', 'green'].includes(tone)
+    ? tone
+    : 'blue';
+
+  let previewHtml = '';
+  if (safeLayout === 'chat') {
+    previewHtml = `
+      <div class="hn-vl-split">
+        <div class="hn-vl-pane">
+          <div class="hn-vl-line skeleton-row" style="width:42%;height:12px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:86%;height:16px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:72%;height:14px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:58%;height:14px;"></div>
+        </div>
+        <div class="hn-vl-pane">
+          <div class="hn-vl-block skeleton-row" style="width:100%;height:52px;border-radius:12px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:78%;height:12px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:62%;height:12px;"></div>
+        </div>
+      </div>
+    `;
+  } else if (safeLayout === 'cards') {
+    previewHtml = `
+      <div class="hn-vl-grid">
+        <div class="hn-vl-tile">
+          <div class="hn-vl-line skeleton-row" style="width:48%;height:12px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:82%;height:18px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:64%;height:11px;"></div>
+        </div>
+        <div class="hn-vl-tile">
+          <div class="hn-vl-line skeleton-row" style="width:44%;height:12px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:76%;height:18px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:58%;height:11px;"></div>
+        </div>
+        <div class="hn-vl-tile">
+          <div class="hn-vl-line skeleton-row" style="width:52%;height:12px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:80%;height:18px;"></div>
+          <div class="hn-vl-line skeleton-row" style="width:68%;height:11px;"></div>
+        </div>
+      </div>
+    `;
+  } else if (safeLayout === 'table') {
+    previewHtml = `
+      <div class="hn-vl-rows">
+        <div class="hn-vl-row skeleton-row" style="width:96%;height:14px;"></div>
+        <div class="hn-vl-row skeleton-row" style="width:88%;height:14px;"></div>
+        <div class="hn-vl-row skeleton-row" style="width:92%;height:14px;"></div>
+        <div class="hn-vl-row skeleton-row" style="width:76%;height:14px;"></div>
+      </div>
+    `;
+  } else {
+    previewHtml = `
+      <div class="hn-vl-workspace">
+        <div class="hn-vl-bar skeleton-row" style="width:100%;height:28px;border-radius:10px;"></div>
+        <div class="hn-vl-blocks">
+          <div class="hn-vl-block skeleton-row" style="width:100%;height:68px;border-radius:12px;"></div>
+          <div class="hn-vl-block skeleton-row" style="width:100%;height:68px;border-radius:12px;"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="hn-view-loading is-layout-${esc(safeLayout)} is-tone-${esc(safeTone)}${compact ? ' is-compact' : ''}" role="status" aria-live="polite" aria-busy="true">
+      <div class="hn-vl-card">
+        <div class="hn-vl-head">
+          <div class="hn-vl-beacon" aria-hidden="true">
+            <span class="hn-vl-ring"></span>
+            <span class="hn-vl-core"></span>
+          </div>
+          <div class="hn-vl-copy">
+            <div class="hn-vl-title">${esc(title)}</div>
+            ${subtitle ? `<div class="hn-vl-sub">${esc(subtitle)}</div>` : ''}
+          </div>
+        </div>
+        <div class="hn-vl-shimmer-preview" aria-hidden="true">
+          ${previewHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 /* ============================================================================
  * Spring Segmented Control Indicator Binder
  * ============================================================================ */
@@ -604,12 +708,8 @@ export function bindSegmentedIndicators(rootEl = document) {
 /* ============================================================================
  * Popover Menu Binder (Viewport-Safe, Click-Outside & ESC Close)
  * ============================================================================ */
-let activePopoverMenu = null;
-let activePopoverTrigger = null;
-let globalPopoverBound = false;
-
 function closeAllPopovers(exceptMenu = null, { restoreFocus = false } = {}) {
-  const prevTrigger = !exceptMenu ? activePopoverTrigger : null;
+  const prevTrigger = !exceptMenu ? overlayState.activePopoverTrigger : null;
   document.querySelectorAll('.popover-menu.open').forEach((menu) => {
     if (menu !== exceptMenu) {
       menu.classList.remove('open', 'align-left', 'open-up');
@@ -620,8 +720,8 @@ function closeAllPopovers(exceptMenu = null, { restoreFocus = false } = {}) {
     }
   });
   if (!exceptMenu) {
-    activePopoverMenu = null;
-    activePopoverTrigger = null;
+    overlayState.activePopoverMenu = null;
+    overlayState.activePopoverTrigger = null;
     if (restoreFocus && prevTrigger && document.contains(prevTrigger)) {
       prevTrigger.focus({ preventScroll: true });
     }
@@ -629,24 +729,24 @@ function closeAllPopovers(exceptMenu = null, { restoreFocus = false } = {}) {
 }
 
 function ensureGlobalPopoverListeners() {
-  if (globalPopoverBound) return;
-  globalPopoverBound = true;
+  if (overlayState.globalPopoverBound) return;
+  overlayState.globalPopoverBound = true;
 
   document.addEventListener('click', (e) => {
-    if (!activePopoverMenu) return;
+    if (!overlayState.activePopoverMenu) return;
     if (e.target?.closest?.('.popover-wrap')) return;
     closeAllPopovers();
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && activePopoverMenu) {
+    if (e.key === 'Escape' && overlayState.activePopoverMenu) {
       e.preventDefault();
       closeAllPopovers(null, { restoreFocus: true });
     }
   });
   window.addEventListener('resize', () => closeAllPopovers());
   window.addEventListener('scroll', (e) => {
-    if (activePopoverMenu && !activePopoverMenu.contains(e.target)) closeAllPopovers();
+    if (overlayState.activePopoverMenu && !overlayState.activePopoverMenu.contains(e.target)) closeAllPopovers();
   }, true);
 }
 
@@ -678,8 +778,8 @@ export function bindPopoverMenus(rootEl = document) {
         menu.classList.add('open');
         if (useTopLayer) menu.showPopover();
         trigger.setAttribute('aria-expanded', 'true');
-        activePopoverMenu = menu;
-        activePopoverTrigger = trigger;
+        overlayState.activePopoverMenu = menu;
+        overlayState.activePopoverTrigger = trigger;
 
         // Measure unscaled layout size against viewport edges
         const trigRect = trigger.getBoundingClientRect();
@@ -705,8 +805,8 @@ export function bindPopoverMenus(rootEl = document) {
       } else {
         menu.classList.remove('open', 'align-left', 'open-up');
         trigger.setAttribute('aria-expanded', 'false');
-        activePopoverMenu = null;
-        activePopoverTrigger = null;
+        overlayState.activePopoverMenu = null;
+        overlayState.activePopoverTrigger = null;
       }
     });
 
@@ -721,21 +821,25 @@ export function bindPopoverMenus(rootEl = document) {
 /* ============================================================================
  * iOS Rich Tooltip Binder (Replaces plain native title attributes)
  * ============================================================================ */
-let richTooltipEl = null;
-
 function ensureRichTooltip() {
-  if (!richTooltipEl) {
-    richTooltipEl = document.createElement('div');
-    richTooltipEl.id = 'iosRichTooltip';
-    richTooltipEl.className = 'ios-rich-tooltip';
-    richTooltipEl.setAttribute('role', 'tooltip');
-    document.body.appendChild(richTooltipEl);
+  if (!overlayState.richTooltipEl || !document.contains(overlayState.richTooltipEl)) {
+    const existing = document.getElementById('iosRichTooltip');
+    if (existing) {
+      overlayState.richTooltipEl = existing;
+    } else {
+      const el = document.createElement('div');
+      el.id = 'iosRichTooltip';
+      el.className = 'ios-rich-tooltip';
+      el.setAttribute('role', 'tooltip');
+      document.body.appendChild(el);
+      overlayState.richTooltipEl = el;
+    }
   }
-  return richTooltipEl;
+  return overlayState.richTooltipEl;
 }
 
 export function hideRichTooltip() {
-  if (richTooltipEl) richTooltipEl.classList.remove('visible');
+  if (overlayState.richTooltipEl) overlayState.richTooltipEl.classList.remove('visible');
 }
 
 export function showRichTooltip(anchor, { title = '', body = '', badge = '' } = {}) {

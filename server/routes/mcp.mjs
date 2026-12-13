@@ -33,6 +33,24 @@ import {
   executeSessionTool,
 } from '../lib/session-tools.mjs';
 import {
+  SKILL_TOOL_MCP_DEFS,
+  executeSkillTool,
+} from '../lib/skill-tools.mjs';
+import {
+  ALL_EXTERNAL_MCPS,
+  ALL_HOMENET_SCOPES,
+  CORE_HUB_SCOPES,
+  CORE_HUB_SCOPES_META,
+  buildRolePluginCatalog,
+  collectAllowedExternalMcpIds,
+  getDefaultRoleMcpPolicy,
+  getRoleMcpPolicyView,
+  loadRoleMcpPolicy,
+  normalizeRoleId,
+  resolveEffectiveScopesForRole,
+  saveRoleMcpPolicy,
+} from '../lib/role-mcp-policy.mjs';
+import {
   getUsageAccounting,
   invalidateSharedUsageSources,
   resetUsagePeriod,
@@ -54,10 +72,16 @@ import {
   toggleUnifiedSchedule,
 } from '../agent-schedules.mjs';
 import {
+  ASSISTANT_ROOM_ID,
   DEFAULT_ROOM_ID,
   buildProviderQuotas,
   dispatchSessionMessageFromTool,
   ensureAgentChatSchema,
+  getRoomById,
+  getRoomMessages,
+  listSubagentsForParent,
+  sendSubagentFollowUp,
+  spawnOrReuseSubagent,
   stopRoomInFlightTasks,
 } from './agent-chat.mjs';
 import { BUILTIN_ICONS, iconUrlForSlug } from './iconhub.mjs';
@@ -74,8 +98,13 @@ export const MCP_SCOPES = Object.freeze([
   'high_risk',
   'personal_notes',
   'personal_ledger',
+  'vault_lease',
 ]);
 const MCP_SCOPE_SET = new Set(MCP_SCOPES);
+const DYNAMIC_PLUGIN_SCOPE_RE = /^plugin:[a-z0-9][a-z0-9_-]{0,63}$/;
+function isValidMcpScope(scope) {
+  return MCP_SCOPE_SET.has(scope) || DYNAMIC_PLUGIN_SCOPE_RE.test(scope);
+}
 
 export const SUPPORTED_MCP_VERSIONS = Object.freeze([
   '2025-03-26',
@@ -135,6 +164,10 @@ const SAFE_NON_SECRET_KEY_SET = new Set([
   'inputtokens',
   'outputtokens',
   'totaltokens',
+  'keyname',
+  'key_name',
+  'secretkey',
+  'secret_key',
 ]);
 
 function isSensitiveArgKey(key) {
@@ -253,10 +286,10 @@ function normalizeScopes(rawScopes) {
   for (const item of rawScopes) {
     const s = String(item ?? '').trim();
     if (!s) continue;
-    if (!MCP_SCOPE_SET.has(s)) {
+    if (!isValidMcpScope(s)) {
       throw makeHttpError(
         400,
-        `无效的权限域 "${s}"，允许值: ${MCP_SCOPES.join(', ')}`
+        `无效的权限域 "${s}"，允许值: ${MCP_SCOPES.join(', ')} 或 plugin:<id>`
       );
     }
     if (!unique.includes(s)) unique.push(s);
@@ -282,7 +315,7 @@ function mapTokenRow(row) {
   let scopes = [];
   try {
     const parsed = JSON.parse(row.scopes_json || '[]');
-    if (Array.isArray(parsed)) scopes = parsed.filter((s) => MCP_SCOPE_SET.has(s));
+    if (Array.isArray(parsed)) scopes = parsed.filter((s) => isValidMcpScope(s));
   } catch {
     scopes = [];
   }
@@ -547,6 +580,45 @@ function resolveMcpPrincipal(ctx) {
   return null;
 }
 
+function extractRequestRoleFromRequest(ctx) {
+  const rawHeader = ctx?.req?.headers?.['x-homenet-role'];
+  const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  const queryVal = ctx?.url?.searchParams?.get('role');
+  const headerStr = String(headerVal ?? '').trim();
+  const queryStr = String(queryVal ?? '').trim();
+  const raw = (headerStr || queryStr).toLowerCase();
+  if (!raw) return '';
+  const normalized = normalizeRoleId(raw);
+  if (!normalized) {
+    throw makeHttpError(400, `无效的 X-Homenet-Role 角色标识: ${raw.slice(0, 40)}`);
+  }
+  return normalized;
+}
+
+function applyRequestRoleToPrincipal(db, principal, requestRole = '') {
+  if (!principal) return null;
+  const tokenScopes = principal.scopes instanceof Set ? new Set(principal.scopes) : new Set();
+  let effectiveList = [...tokenScopes];
+  const boundRole = normalizeRoleId(principal.boundRoleId || '');
+  const cleanRequestRole = normalizeRoleId(requestRole || '');
+
+  if (boundRole) {
+    effectiveList = resolveEffectiveScopesForRole(db, boundRole, effectiveList);
+  }
+  if (cleanRequestRole) {
+    effectiveList = resolveEffectiveScopesForRole(db, cleanRequestRole, effectiveList);
+  }
+
+  const effectiveSet = new Set(effectiveList);
+  return {
+    ...principal,
+    requestRole: cleanRequestRole,
+    tokenScopes,
+    scopes: effectiveSet,
+    effectiveScopes: effectiveSet,
+  };
+}
+
 function checkPrincipalHomenetRoleAccess(db, principal) {
   if (!principal) {
     return { allowed: false, reason: '未认证的 MCP 访问主体' };
@@ -566,6 +638,13 @@ function checkPrincipalHomenetRoleAccess(db, principal) {
     return {
       allowed: false,
       reason: `权限不足：当前 MCP 令牌绑定角色 "${boundRoleId}" 未在 Kuro Hub 内置 MCP 授权白名单中`,
+    };
+  }
+  const requestRole = String(principal.requestRole || '').trim();
+  if (requestRole && !isRoleAllowedForHomenetMcp(db, requestRole)) {
+    return {
+      allowed: false,
+      reason: `权限不足：请求角色 "${requestRole}" 未在 Kuro Hub 内置 MCP 授权白名单中`,
     };
   }
   return { allowed: true, reason: '' };
@@ -777,6 +856,7 @@ async function invokeHubSessionTool(toolName, args, ctx, principal) {
     dsh,
     scheduler: ctx.scheduler,
     personalLock: getPersonalLock(ctx),
+    vault: ctx.vault || null,
     user: ctx.user || null,
     actor: principal?.auditActor || 'mcp',
   };
@@ -853,6 +933,40 @@ function buildSessionMcpTools() {
       },
     };
   });
+}
+
+function resolvePrincipalSkillRoleFilters(principal) {
+  const roles = [];
+  const bound = String(principal?.boundRoleId || '').trim();
+  const reqRole = String(principal?.requestRole || '').trim();
+  if (bound) roles.push(bound);
+  if (reqRole && !roles.some((r) => r.toLowerCase() === reqRole.toLowerCase())) {
+    roles.push(reqRole);
+  }
+  return roles;
+}
+
+function buildSkillMcpTools() {
+  return (Array.isArray(SKILL_TOOL_MCP_DEFS) ? SKILL_TOOL_MCP_DEFS : []).map((def) => ({
+    name: def.name,
+    scope: 'read',
+    domain: def.domain || 'agent_chat',
+    description: def.description,
+    inputSchema: structuredClone(def.inputSchema),
+    annotations: { readOnlyHint: true },
+    async handler(args, ctx, principal) {
+      ensureAgentChatSchema(ctx.db);
+      const roleIds = resolvePrincipalSkillRoleFilters(principal);
+      const res = executeSkillTool(def.name, args || {}, {
+        db: ctx.db,
+        roleIds,
+      });
+      if (!res?.ok) {
+        throw makeHttpError(res?.statusCode || 400, res?.error || '技能工具执行失败');
+      }
+      return res;
+    },
+  }));
 }
 
 const MCP_TOOLS = [
@@ -937,12 +1051,13 @@ const MCP_TOOLS = [
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true },
     async handler(_args, ctx) {
-      const { config, db, startedAt } = ctx;
+      const { config, db, startedAt, vault } = ctx;
       const rawSettings = db.getSettings();
       if (Array.isArray(rawSettings[MCP_CUSTOM_SERVERS_KEY])) {
         const iconMap = readMcpServerIcons(db);
-        rawSettings[MCP_CUSTOM_SERVERS_KEY] = rawSettings[MCP_CUSTOM_SERVERS_KEY].map((s) =>
-          toPublicCustomMcpServer(s, iconMap)
+        const migrated = readCustomMcpServers(db, vault);
+        rawSettings[MCP_CUSTOM_SERVERS_KEY] = migrated.map((s) =>
+          toPublicCustomMcpServer(s, iconMap, vault)
         );
       }
       return {
@@ -1415,6 +1530,7 @@ const MCP_TOOLS = [
       return list;
     },
   },
+  ...buildSkillMcpTools(),
 
   // -------------------- 2. WRITE SCOPE (13 Tools) --------------------
   {
@@ -2954,6 +3070,443 @@ const MCP_TOOLS = [
   },
   // -------------------- 6. AGENT CHAT SESSION MANAGEMENT TOOLS --------------------
   ...buildSessionMcpTools(),
+  // -------------------- 6b. AUTONOMOUS ROLE SUBAGENT TOOLS --------------------
+  {
+    name: 'hub_subagent_spawn_or_reuse',
+    scope: 'write',
+    domain: 'agent_chat',
+    description:
+      '在当前主会话/单聊/多人频道下派生独立子代理，或优先唤醒同角色同专长（specialtyKey）的待命缓存子代理（每个角色最多同时运行 3 个，禁止在子代理内嵌套派生）。',
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'prompt'],
+      properties: {
+        parentRoomId: {
+          type: 'string',
+          description: '父会话/频道 ID（省略时默认当前会话或主助理会话）',
+        },
+        ownerRoleId: {
+          type: 'string',
+          description: '发起并归属该子代理的角色 ID（省略时默认取当前调用角色或 targetRole）',
+        },
+        roleId: {
+          type: 'string',
+          description: '可选：子代理执行角色 ID（如 researcher / developer / operator）',
+        },
+        specialtyKey: {
+          type: 'string',
+          description: '可选：专长缓存键（如 repo-audit / log-check），用于优先复用同类待命缓存子代理',
+        },
+        title: {
+          type: 'string',
+          description: '子代理简短标题（不超过 32 个字符）',
+        },
+        prompt: {
+          type: 'string',
+          description: '交给子代理处理的完整任务指令',
+        },
+        model: {
+          type: 'string',
+          description: '可选：覆盖子代理使用的模型 ID',
+        },
+        forceNew: {
+          type: 'boolean',
+          description: '是否强制新建子代理而不复用待命缓存（默认 false）',
+        },
+      },
+    },
+    async handler(args, ctx, principal) {
+      ensureAgentChatSchema(ctx.db);
+      const parentRoomId = String(
+        args.parentRoomId ||
+          args.parent_room_id ||
+          args.roomId ||
+          args.room_id ||
+          ctx.currentRoomId ||
+          ctx.roomId ||
+          ASSISTANT_ROOM_ID
+      ).trim();
+      const parentRoom = getRoomById(ctx.db, parentRoomId);
+      if (!parentRoom) {
+        throw makeHttpError(404, `父会话不存在: ${parentRoomId}`);
+      }
+      if (parentRoom.kind === 'subagent') {
+        throw makeHttpError(400, '不支持在子代理内再嵌套派生子代理');
+      }
+      const ownerRoleId = String(
+        args.ownerRoleId ||
+          args.owner_role_id ||
+          principal?.requestRole ||
+          principal?.boundRoleId ||
+          ''
+      ).trim();
+      const roleId = String(args.roleId || args.role_id || '').trim();
+      const specialtyKey = String(
+        args.specialtyKey || args.specialty_key || args.roleKey || args.role_key || ''
+      ).trim();
+      const forceNew = Boolean(args.forceNew);
+
+      const result = await spawnOrReuseSubagent({
+        db: ctx.db,
+        dsh: ctx.dsh,
+        ctx,
+        actor: principal?.auditActor || 'mcp',
+        parentRoom,
+        ownerRoleId,
+        roleId,
+        roleKey: specialtyKey,
+        title: String(args.title || ''),
+        prompt: String(args.prompt || ''),
+        modelOverride: String(args.model || args.modelOverride || ''),
+        forceNew,
+        autoReuse: !forceNew,
+      });
+
+      const sub = result.subagent;
+      return {
+        ok: true,
+        subagentId: sub.id,
+        parentRoomId: parentRoom.id,
+        title: sub.name,
+        ownerRoleId: sub.ownerRoleId || sub.defaultRoleId || ownerRoleId,
+        specialtyKey: sub.subagentRoleKey || specialtyKey,
+        state: sub.subagentState || 'running',
+        reused: Boolean(result.reused),
+        reuseCount: Number(sub.reuseCount || 0),
+        note: result.reused
+          ? `已复用待命子代理「${sub.name}」（第 ${Number(sub.reuseCount || 0)} 次复用），正在后台执行`
+          : `已派生独立子代理「${sub.name}」，正在后台执行`,
+      };
+    },
+  },
+  {
+    name: 'hub_subagent_send',
+    scope: 'write',
+    domain: 'agent_chat',
+    description: '向指定待命缓存子代理追加发送后续指令，唤醒复用原上下文并异步开启新一轮执行。',
+    inputSchema: {
+      type: 'object',
+      required: ['subagentId', 'message'],
+      properties: {
+        subagentId: {
+          type: 'string',
+          description: '目标子代理会话 ID',
+        },
+        message: {
+          type: 'string',
+          description: '发送给该子代理的追问或新任务内容',
+        },
+        title: {
+          type: 'string',
+          description: '可选：更新子代理标题',
+        },
+      },
+    },
+    async handler(args, ctx, principal) {
+      ensureAgentChatSchema(ctx.db);
+      const subagentId = String(args.subagentId || args.subagent_id || args.id || '').trim();
+      const message = String(args.message ?? args.prompt ?? '').trim();
+      if (!subagentId) {
+        throw makeHttpError(400, 'subagentId 不能为空');
+      }
+      if (!message) {
+        throw makeHttpError(400, 'message 不能为空');
+      }
+
+      const result = await sendSubagentFollowUp({
+        db: ctx.db,
+        dsh: ctx.dsh,
+        ctx,
+        actor: principal?.auditActor || 'mcp',
+        subagentId,
+        message,
+        title: String(args.title || ''),
+      });
+      const sub = result.subagent;
+      return {
+        ok: true,
+        subagentId: sub.id,
+        parentRoomId: sub.parentRoomId,
+        title: sub.name,
+        ownerRoleId: sub.ownerRoleId || sub.defaultRoleId || '',
+        state: sub.subagentState || 'running',
+        reused: true,
+        reuseCount: Number(sub.reuseCount || 0),
+      };
+    },
+  },
+  {
+    name: 'hub_subagent_list',
+    scope: 'read',
+    domain: 'agent_chat',
+    description: '只读列出指定父会话/频道下的子代理状态（运行中数量、待命缓存数量、归属角色与摘要）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        parentRoomId: {
+          type: 'string',
+          description: '父会话/频道 ID（省略时默认当前会话或主助理会话）',
+        },
+        ownerRoleId: {
+          type: 'string',
+          description: '可选：仅列出指定归属角色的子代理',
+        },
+        includeArchived: {
+          type: 'boolean',
+          description: '是否包含已回收/归档的子代理（默认 false）',
+        },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    async handler(args, ctx) {
+      ensureAgentChatSchema(ctx.db);
+      const parentRoomId = String(
+        args.parentRoomId ||
+          args.parent_room_id ||
+          args.roomId ||
+          args.room_id ||
+          ctx.currentRoomId ||
+          ctx.roomId ||
+          ASSISTANT_ROOM_ID
+      ).trim();
+      const parentRoom = getRoomById(ctx.db, parentRoomId);
+      if (!parentRoom) {
+        throw makeHttpError(404, `父会话不存在: ${parentRoomId}`);
+      }
+      const ownerRoleId = String(args.ownerRoleId || args.owner_role_id || '').trim();
+      const includeArchived = Boolean(args.includeArchived);
+      const list = listSubagentsForParent(ctx.db, parentRoomId, {
+        includeArchived,
+        ownerRoleId,
+      });
+      const runningCount = list.filter((s) => !s.archived && s.subagentState === 'running').length;
+      const cachedCount = list.filter((s) => !s.archived && s.subagentState === 'standby').length;
+      return {
+        ok: true,
+        parentRoomId,
+        runningCount,
+        cachedCount,
+        subagents: list.map((s) => ({
+          id: s.id,
+          title: s.name,
+          state: s.subagentState || '',
+          ownerRoleId: s.ownerRoleId || s.defaultRoleId || '',
+          roleId: s.defaultRoleId || '',
+          specialtyKey: s.subagentRoleKey || '',
+          source: s.subagentSource || '',
+          reuseCount: Number(s.reuseCount || 0),
+          summary: s.subagentSummary || '',
+          archived: Boolean(s.archived),
+          updatedAt: s.updatedAt || '',
+        })),
+      };
+    },
+  },
+  {
+    name: 'hub_subagent_read',
+    scope: 'read',
+    domain: 'agent_chat',
+    description: '只读读取指定子代理的元数据、摘要及最近对话消息记录。',
+    inputSchema: {
+      type: 'object',
+      required: ['subagentId'],
+      properties: {
+        subagentId: {
+          type: 'string',
+          description: '子代理会话 ID',
+        },
+        limit: {
+          type: 'integer',
+          description: '返回最近消息条数（默认 6，最多 20）',
+        },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    async handler(args, ctx) {
+      ensureAgentChatSchema(ctx.db);
+      const subagentId = String(args.subagentId || args.subagent_id || args.id || '').trim();
+      if (!subagentId) {
+        throw makeHttpError(400, 'subagentId 不能为空');
+      }
+      const subRoom = getRoomById(ctx.db, subagentId);
+      if (!subRoom || subRoom.kind !== 'subagent') {
+        throw makeHttpError(404, `子代理不存在: ${subagentId}`);
+      }
+      const rawLimit = Number(args.limit);
+      const limit =
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(20, Math.floor(rawLimit)) : 6;
+      const allMessages = getRoomMessages(ctx.db, subagentId).filter(
+        (m) => m.senderType !== 'divider'
+      );
+      const recent = allMessages.slice(-limit).map((m) => ({
+        id: m.id,
+        senderType: m.senderType,
+        senderName: m.senderName || m.roleId || m.senderType,
+        roleId: m.roleId || '',
+        status: m.status || 'completed',
+        content: String(m.content || ''),
+        createdAt: m.createdAt || '',
+      }));
+      return {
+        ok: true,
+        subagent: {
+          id: subRoom.id,
+          parentRoomId: subRoom.parentRoomId,
+          title: subRoom.name,
+          state: subRoom.subagentState || '',
+          ownerRoleId: subRoom.ownerRoleId || subRoom.defaultRoleId || '',
+          roleId: subRoom.defaultRoleId || '',
+          specialtyKey: subRoom.subagentRoleKey || '',
+          reuseCount: Number(subRoom.reuseCount || 0),
+          summary: subRoom.subagentSummary || '',
+          archived: Boolean(subRoom.archived),
+          updatedAt: subRoom.updatedAt || '',
+        },
+        totalMessages: allMessages.length,
+        messages: recent,
+      };
+    },
+  },
+  // -------------------- 7. ENCRYPTED VAULT ZERO-PLAINTEXT TOOLS --------------------
+  {
+    name: 'vault_list_keys',
+    scope: 'read',
+    domain: 'vault',
+    description:
+      '只读列出 Kuro Hub 加密密钥库中所有现役密钥的元数据（vault://<key_name>、label、category、target_host、description、masked_preview），绝不返回明文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          description: '可选：按分类过滤，如 ssh / api_key / password / token / certificate / database / service / other',
+        },
+        search: {
+          type: 'string',
+          description: '可选：按键名、标签、目标主机或说明关键字过滤',
+        },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    async handler(args, ctx) {
+      if (!ctx.vault) {
+        throw makeHttpError(503, '密钥库服务未初始化');
+      }
+      const secrets = ctx.vault.listSecrets({
+        category: args.category || '',
+        search: args.search || '',
+      });
+      return {
+        ok: true,
+        total: secrets.length,
+        secrets: secrets.map((s) => ({
+          vaultRef: s.vaultRef,
+          keyName: s.keyName,
+          key_name: s.keyName,
+          label: s.label,
+          category: s.category,
+          targetHost: s.targetHost,
+          target_host: s.targetHost,
+          description: s.description,
+          maskedPreview: s.maskedPreview,
+          masked_preview: s.maskedPreview,
+          lastUsedAt: s.lastUsedAt,
+        })),
+      };
+    },
+  },
+  {
+    name: 'vault_issue_lease',
+    scope: 'vault_lease',
+    domain: 'vault',
+    description:
+      '为密钥库中已存在的 key_name 签发 60 秒一次性后端临时密钥文件路径（rawFilePath / envFilePath），严禁将密钥内容打印回聊天或日志；到期后后端自动零字节覆写销毁。',
+    inputSchema: {
+      type: 'object',
+      required: ['key_name'],
+      properties: {
+        key_name: { type: 'string', description: '密钥键名（可带或不带 vault:// 前缀）' },
+        keyName: { type: 'string', description: 'key_name 别名' },
+        ttlSec: { type: 'integer', description: '租约有效期秒数（默认 60，最长 300）' },
+        roomId: { type: 'string', description: '可选：发起租约的聊天室 ID' },
+        note: { type: 'string', description: '可选：用途说明（记入密钥库审计日志）' },
+      },
+    },
+    async handler(args, ctx, principal) {
+      if (!ctx.vault) {
+        throw makeHttpError(503, '密钥库服务未初始化');
+      }
+      const keyName = args.key_name !== undefined ? args.key_name : args.keyName;
+      const actorRole =
+        principal?.requestRole || principal?.boundRoleId || principal?.auditActor || 'agent';
+      const lease = ctx.vault.issueSecretLease(keyName, {
+        actorRole,
+        roomId: args.roomId || args.room_id || '',
+        ttlSec: args.ttlSec !== undefined ? Number(args.ttlSec) : 60,
+        note: args.note || '',
+      });
+      return {
+        ok: true,
+        ...lease,
+      };
+    },
+  },
+  {
+    name: 'vault_request_secret',
+    scope: 'write',
+    domain: 'vault',
+    description:
+      '当密钥库中缺失某敏感凭据时，向聊天室发起一次性安全守卫采集卡请求（用户通过加密表单提交并直接存入密钥库，全程不经聊天明文）。',
+    inputSchema: {
+      type: 'object',
+      required: ['secret_key'],
+      properties: {
+        secret_key: { type: 'string', description: '请求的密钥键名（如 pve_root_pass、cloudflare_token）' },
+        secretKey: { type: 'string', description: 'secret_key 别名' },
+        roomId: { type: 'string', description: '目标聊天室 ID（默认助手主房间）' },
+        room_id: { type: 'string', description: 'roomId 别名' },
+        label: { type: 'string', description: '展示给用户的凭据名称' },
+        category: { type: 'string', description: '分类：ssh / api_key / password / token / certificate / database / service / other' },
+        target_host: { type: 'string', description: '关联主机、IP 或服务域名' },
+        targetHost: { type: 'string', description: 'target_host 别名' },
+        reason: { type: 'string', description: '需要该密钥的原因说明' },
+        risk_level: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: '风险等级' },
+        riskLevel: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: 'risk_level 别名' },
+        batchId: { type: 'string', description: '可选：关联工作流批次 ID' },
+        stepId: { type: 'string', description: '可选：关联步骤 ID' },
+        planMsgId: { type: 'string', description: '可选：关联计划消息 ID' },
+        promptMsgId: { type: 'string', description: '可选：关联提示消息 ID' },
+      },
+    },
+    async handler(args, ctx, principal) {
+      if (!ctx.vault) {
+        throw makeHttpError(503, '密钥库服务未初始化');
+      }
+      const secretKey = args.secret_key !== undefined ? args.secret_key : args.secretKey;
+      const roomId = String(args.roomId || args.room_id || DEFAULT_ROOM_ID).trim() || DEFAULT_ROOM_ID;
+      const request = ctx.vault.createSecretRequest({
+        roomId,
+        batchId: args.batchId || args.batch_id || '',
+        stepId: args.stepId || args.step_id || '',
+        planMsgId: args.planMsgId || args.plan_msg_id || '',
+        promptMsgId: args.promptMsgId || args.prompt_msg_id || '',
+        secretKey,
+        label: args.label || '',
+        category: args.category || 'other',
+        targetHost: args.targetHost !== undefined ? args.targetHost : args.target_host || '',
+        reason: args.reason || '',
+        requestedByRole: principal?.requestRole || principal?.boundRoleId || 'guardian',
+        riskLevel: args.riskLevel !== undefined ? args.riskLevel : args.risk_level || 'low',
+      });
+      return {
+        ok: true,
+        requestId: request.id,
+        status: request.status,
+        request,
+        message: '已向用户发送安全守卫一次性采集卡，请等待用户提交后继续',
+      };
+    },
+  },
 ];
 
 // Sanity check at module load: every tool name MUST be <= 32 chars
@@ -2964,6 +3517,157 @@ for (const tool of MCP_TOOLS) {
 }
 
 const MCP_TOOLS_BY_NAME = new Map(MCP_TOOLS.map((t) => [t.name, t]));
+
+const LEGACY_TOOL_PREFIX_TO_PLUGIN = Object.freeze([
+  ['personal_notes_', 'personal-notes'],
+  ['personal_ledger_', 'personal-ledger'],
+  ['model_gateway_', 'model-gateway'],
+  ['pve_', 'pve'],
+  ['vps_', 'vps-sub'],
+  ['subscriptions_', 'vps-sub'],
+  ['subscription_', 'vps-sub'],
+  ['rules_', 'vps-sub'],
+  ['rule_', 'vps-sub'],
+  ['mesh_', 'mesh'],
+  ['openlucky_', 'openlucky'],
+  ['waf_', 'waf'],
+  ['portal_', 'portal'],
+  ['iconhub_', 'iconhub'],
+  ['gateway_', 'gateway'],
+  ['vault_', 'vault'],
+  ['logs_', 'logs'],
+  ['audit_', 'logs'],
+  ['audits_', 'logs'],
+  ['backup_', 'backup'],
+]);
+
+export function resolveToolPluginId(toolName, pluginHost = null) {
+  const clean = String(toolName ?? '').trim().toLowerCase();
+  if (!clean) return '';
+  if (pluginHost && typeof pluginHost.resolveLegacyToolPluginId === 'function') {
+    const dynamicResolved = pluginHost.resolveLegacyToolPluginId(clean);
+    if (dynamicResolved) return dynamicResolved;
+  }
+  for (const [prefix, pluginId] of LEGACY_TOOL_PREFIX_TO_PLUGIN) {
+    if (clean.startsWith(prefix)) {
+      return pluginId;
+    }
+  }
+  return '';
+}
+
+function getStaticToolPluginGate(toolName, pluginHost) {
+  if (!pluginHost) return { disabled: false, reason: '', pluginId: '' };
+  const pluginId = resolveToolPluginId(toolName, pluginHost);
+  if (!pluginId) return { disabled: false, reason: '', pluginId: '' };
+  const plugin = typeof pluginHost.getPlugin === 'function' ? pluginHost.getPlugin(pluginId) : null;
+  if (!plugin) return { disabled: false, reason: '', pluginId };
+  if (typeof pluginHost.isPluginEnabled === 'function' && !pluginHost.isPluginEnabled(pluginId)) {
+    return { disabled: true, reason: 'plugin_disabled', pluginId };
+  }
+  if (plugin.mcpEnabled === false) {
+    return { disabled: true, reason: 'mcp_disabled', pluginId };
+  }
+  return { disabled: false, reason: '', pluginId };
+}
+
+function buildDynamicMcpAccessOptions(db, principal, pluginHost) {
+  const actorRole = principal?.requestRole || principal?.boundRoleId || '';
+  const baseScopes = new Set(
+    [...(principal?.scopes instanceof Set ? principal.scopes : [])].map((s) =>
+      String(s ?? '').trim().toLowerCase()
+    )
+  );
+
+  if (principal?.type === 'admin_session' && !actorRole) {
+    baseScopes.add('*');
+    return { roleId: '', allowedScopes: baseScopes, allowMutating: true };
+  }
+
+  if (actorRole) {
+    const policy = loadRoleMcpPolicy(db);
+    const rolePolicy = Object.prototype.hasOwnProperty.call(policy, actorRole)
+      ? policy[actorRole]
+      : null;
+    for (const pid of rolePolicy?.plugins || []) {
+      const cleanPid = String(pid || '').trim().toLowerCase();
+      if (!cleanPid) continue;
+      baseScopes.add(cleanPid);
+      baseScopes.add(`plugin:${cleanPid}`);
+    }
+    if (baseScopes.size > 0 && typeof pluginHost?.mcpHub?.getPluginPolicies === 'function') {
+      for (const pol of pluginHost.mcpHub.getPluginPolicies()) {
+        if (
+          Array.isArray(pol.defaultRoles) &&
+          (pol.defaultRoles.includes('*') || pol.defaultRoles.includes(actorRole))
+        ) {
+          baseScopes.add(pol.id);
+          baseScopes.add(`plugin:${pol.id}`);
+        }
+      }
+    }
+    return {
+      roleId: actorRole,
+      allowedScopes: baseScopes,
+      allowMutating: baseScopes.has('write') || baseScopes.has('high_risk'),
+    };
+  }
+
+  if (baseScopes.has('read') || baseScopes.has('write') || baseScopes.has('high_risk')) {
+    baseScopes.add('*');
+  }
+  return {
+    roleId: '',
+    allowedScopes: baseScopes,
+    allowMutating: baseScopes.has('write') || baseScopes.has('high_risk'),
+  };
+}
+
+function collectVisibleMcpTools(ctx, principal) {
+  const pluginHost = ctx?.pluginHost || null;
+  const visibleTools = MCP_TOOLS.filter((t) => {
+    if (!principal.scopes.has(t.scope)) return false;
+    if (pluginHost && getStaticToolPluginGate(t.name, pluginHost).disabled) {
+      return false;
+    }
+    return true;
+  }).map((t) => ({
+    name: t.name,
+    description: t.description,
+    inputSchema: t.inputSchema,
+    ...(t.annotations ? { annotations: t.annotations } : {}),
+  }));
+
+  if (pluginHost?.mcpHub && typeof pluginHost.mcpHub.listEffectiveTools === 'function') {
+    const seenNames = new Set(visibleTools.map((t) => t.name));
+    const access = buildDynamicMcpAccessOptions(ctx.db, principal, pluginHost);
+    const dynamicTools = pluginHost.mcpHub.listEffectiveTools({
+      roleId: access.roleId,
+      allowedScopes: access.allowedScopes,
+    });
+    for (const dt of dynamicTools) {
+      if (
+        !access.allowMutating &&
+        dt.riskLevel &&
+        dt.riskLevel !== 'low' &&
+        !principal.scopes.has(dt.scopeKey) &&
+        !principal.scopes.has(dt.pluginId)
+      ) {
+        continue;
+      }
+      const name = dt.fullName || dt.name;
+      if (!name || seenNames.has(name)) continue;
+      seenNames.add(name);
+      visibleTools.push({
+        name,
+        description: dt.description || dt.title || name,
+        inputSchema: dt.inputSchema || { type: 'object', properties: {} },
+      });
+    }
+  }
+
+  return visibleTools;
+}
 
 export function getMcpToolsCatalog() {
   return MCP_TOOLS.map((t) => ({
@@ -3024,9 +3728,15 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
     };
   }
 
-  if (!principal.scopes.has(tool.scope)) {
+  const effectiveScopes =
+    principal.effectiveScopes instanceof Set ? principal.effectiveScopes : principal.scopes;
+
+  if (!effectiveScopes.has(tool.scope)) {
     const durationMs = Date.now() - startMs;
-    const denyMsg = `权限不足：当前 MCP 令牌未勾选 "${tool.scope}" 权限域，禁止调用工具 "${tool.name}"`;
+    const activeRole = principal.requestRole || principal.boundRoleId || '';
+    const denyMsg = activeRole
+      ? `角色 ${activeRole} 无权调用 ${tool.name}（缺少权限 ${tool.scope}）`
+      : `权限不足：当前 MCP 令牌未勾选 "${tool.scope}" 权限域，禁止调用工具 "${tool.name}"`;
     recordMcpCallLog(ctx.db, {
       tokenId: principal.tokenId,
       tokenName: principal.tokenName,
@@ -3045,6 +3755,7 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
         ok: false,
         denied: true,
         scopeRequired: tool.scope,
+        ...(activeRole ? { role: activeRole } : {}),
         error: denyMsg,
       },
     };
@@ -3084,6 +3795,8 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
         action: tool.name,
         target: String(
           args.id ||
+            args.subagentId ||
+            args.parentRoomId ||
             args.roomId ||
             args.sessionId ||
             args.domain ||
@@ -3189,6 +3902,7 @@ async function readMcpResource(uri, ctx, principal) {
       `- **high_risk**: ${highRiskCount} 个高危控制面操作（系统设置、网关路由、流量清零/删节点、组网路由审批、WAF 零停机切换、PVE 电源/扩容/销毁——受保护 VM 强制双重确认）`,
       '- **personal_notes**: 个人随手记独立授权域',
       '- **personal_ledger**: 个人往来账独立授权域（强制二级 PIN 锁 `personal_ledger_lock`，10 次防爆破）',
+      '- **vault_lease**: 加密密钥库短效租约独立授权域（`vault_issue_lease`，默认仅向安全守卫 guardian 开放）',
     ].join('\n');
     return {
       uri,
@@ -3287,12 +4001,7 @@ async function handleSingleJsonRpcMessage(msg, ctx, principal, sessionMeta) {
     if (!roleAccess.allowed) {
       return makeJsonRpcResult(msg.id, { tools: [] });
     }
-    const visibleTools = MCP_TOOLS.filter((t) => principal.scopes.has(t.scope)).map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-      ...(t.annotations ? { annotations: t.annotations } : {}),
-    }));
+    const visibleTools = collectVisibleMcpTools(ctx, principal);
     return makeJsonRpcResult(msg.id, { tools: visibleTools });
   }
 
@@ -3308,20 +4017,137 @@ async function handleSingleJsonRpcMessage(msg, ctx, principal, sessionMeta) {
       return makeJsonRpcError(msg.id, -32602, 'Invalid params: "arguments" must be an object');
     }
 
-    const outcome = await executeMcpToolCall(ctx, principal, toolName, params.arguments || {});
-    if (outcome.unknownTool) {
-      return makeJsonRpcError(msg.id, -32602, outcome.error);
+    const toolArgs = params.arguments || {};
+
+    // Built-in static tool: check plugin enablement gate first
+    if (MCP_TOOLS_BY_NAME.has(toolName)) {
+      const pluginGate = getStaticToolPluginGate(toolName, ctx.pluginHost);
+      if (pluginGate.disabled) {
+        const errCode =
+          pluginGate.reason === 'mcp_disabled' ? 'PLUGIN_MCP_DISABLED' : 'PLUGIN_DISABLED';
+        const errMsg =
+          pluginGate.reason === 'mcp_disabled'
+            ? `插件 "${pluginGate.pluginId}" 已关闭 MCP 暴露，工具 "${toolName}" 不可用`
+            : `插件 "${pluginGate.pluginId}" 当前已停用，工具 "${toolName}" 不可用`;
+        return makeJsonRpcError(msg.id, -32002, errMsg, {
+          code: errCode,
+          pluginId: pluginGate.pluginId,
+          toolName,
+        });
+      }
+
+      const outcome = await executeMcpToolCall(ctx, principal, toolName, toolArgs);
+      if (outcome.unknownTool) {
+        return makeJsonRpcError(msg.id, -32602, outcome.error);
+      }
+
+      return makeJsonRpcResult(msg.id, {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(outcome.payload, null, 2),
+          },
+        ],
+        isError: outcome.isError,
+      });
     }
 
-    return makeJsonRpcResult(msg.id, {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(outcome.payload, null, 2),
-        },
-      ],
-      isError: outcome.isError,
-    });
+    // Dynamic plugin MCP tool inherited via PluginHost / McpHub
+    if (ctx.pluginHost?.mcpHub && typeof ctx.pluginHost.mcpHub.callTool === 'function') {
+      const startMs = Date.now();
+      const roleAccess = checkPrincipalHomenetRoleAccess(ctx.db, principal);
+      if (!roleAccess.allowed) {
+        return makeJsonRpcResult(msg.id, {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: false, denied: true, error: roleAccess.reason }, null, 2),
+            },
+          ],
+          isError: true,
+        });
+      }
+
+      const access = buildDynamicMcpAccessOptions(ctx.db, principal, ctx.pluginHost);
+      const argsSummary = summarizeArgsText(toolArgs);
+      try {
+        const res = await ctx.pluginHost.mcpHub.callTool(toolName, toolArgs, {
+          roleId: access.roleId,
+          actorRole: access.roleId,
+          allowedScopes: access.allowedScopes,
+          db: ctx.db,
+          vault: ctx.vault,
+          actor: principal.auditActor,
+        });
+        const durationMs = Date.now() - startMs;
+        recordMcpCallLog(ctx.db, {
+          tokenId: principal.tokenId,
+          tokenName: principal.tokenName,
+          toolName,
+          scopeRequired: `plugin:${res.pluginId || 'dynamic'}`,
+          status: res.ok ? 'ok' : 'error',
+          durationMs,
+          argsSummary,
+          ...(res.ok ? {} : { error: `HTTP ${res.status || 'error'}` }),
+        });
+        const content =
+          Array.isArray(res.content) && res.content.length > 0
+            ? res.content
+            : [{ type: 'text', text: JSON.stringify(res.result ?? res, null, 2) }];
+        return makeJsonRpcResult(msg.id, {
+          content,
+          isError: !res.ok,
+        });
+      } catch (err) {
+        const durationMs = Date.now() - startMs;
+        if (err?.code === 'MCP_TOOL_NOT_FOUND') {
+          return makeJsonRpcError(msg.id, -32602, `未知的 MCP 工具: ${toolName}`);
+        }
+        recordMcpCallLog(ctx.db, {
+          tokenId: principal.tokenId,
+          tokenName: principal.tokenName,
+          toolName,
+          scopeRequired: `plugin:${err?.extra?.pluginId || 'dynamic'}`,
+          status: err?.code === 'MCP_TOOL_FORBIDDEN' ? 'denied' : 'error',
+          durationMs,
+          argsSummary,
+          error: err?.message || '动态插件 MCP 工具调用失败',
+        });
+        if (err?.code === 'MCP_TOOL_FORBIDDEN') {
+          const reason = err?.extra?.reason || '';
+          if (reason === 'plugin_disabled' || reason === 'mcp_disabled' || reason === 'tool_disabled') {
+            return makeJsonRpcError(msg.id, -32002, err.message, {
+              code: reason.toUpperCase(),
+              ...(err.extra || {}),
+            });
+          }
+          return makeJsonRpcResult(msg.id, {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  { ok: false, denied: true, error: err.message, ...(err.extra || {}) },
+                  null,
+                  2
+                ),
+              },
+            ],
+            isError: true,
+          });
+        }
+        return makeJsonRpcResult(msg.id, {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: false, error: err?.message || '动态插件 MCP 工具执行异常' }, null, 2),
+            },
+          ],
+          isError: true,
+        });
+      }
+    }
+
+    return makeJsonRpcError(msg.id, -32602, `未知的 MCP 工具: ${toolName}`);
   }
 
   if (method === 'resources/list') {
@@ -3362,6 +4188,12 @@ export async function handleMcpProtocolRoutes(ctx) {
     if (method !== 'GET' && method !== 'HEAD') {
       return sendError(res, 405, 'Method not allowed');
     }
+    if (!fs.existsSync(BRIDGE_SCRIPT_PATH)) {
+      return sendJson(res, 404, {
+        ok: false,
+        error: 'MCP bridge script not found on server',
+      });
+    }
     const source = fs.readFileSync(BRIDGE_SCRIPT_PATH, 'utf8');
     if (method === 'HEAD') {
       res.writeHead(200, {
@@ -3392,12 +4224,25 @@ export async function handleMcpProtocolRoutes(ctx) {
     return true;
   }
 
+  if (ctx.pluginHostReady && typeof ctx.pluginHostReady.then === 'function') {
+    await ctx.pluginHostReady;
+  }
+
   ensureMcpSchema(db);
-  const principal = resolveMcpPrincipal(ctx);
-  if (!principal) {
+  const rawPrincipal = resolveMcpPrincipal(ctx);
+  if (!rawPrincipal) {
     sendError(res, 401, 'Valid MCP Bearer token (hm_mcp_...) or admin session required');
     return true;
   }
+
+  let requestRole = '';
+  try {
+    requestRole = extractRequestRoleFromRequest(ctx);
+  } catch (err) {
+    sendError(res, Number(err?.statusCode || 400), err?.message || '无效的 X-Homenet-Role 角色标识');
+    return true;
+  }
+  const principal = applyRequestRoleToPrincipal(db, rawPrincipal, requestRole);
 
   if (method === 'DELETE') {
     res.writeHead(204, SECURITY_HEADERS);
@@ -3423,14 +4268,15 @@ export async function handleMcpProtocolRoutes(ctx) {
     }
 
     const roleAccess = checkPrincipalHomenetRoleAccess(db, principal);
-    const visibleCount = roleAccess.allowed
-      ? MCP_TOOLS.filter((t) => principal.scopes.has(t.scope)).length
-      : 0;
+    const visibleCount = roleAccess.allowed ? collectVisibleMcpTools(ctx, principal).length : 0;
     sendJson(res, 200, {
       ok: true,
       server: 'homenet-hub-mcp',
       protocolVersions: SUPPORTED_MCP_VERSIONS,
       scopes: [...principal.scopes],
+      ...(principal.requestRole || principal.boundRoleId
+        ? { role: principal.requestRole || principal.boundRoleId }
+        : {}),
       toolsCount: visibleCount,
     });
     return true;
@@ -3739,7 +4585,29 @@ function formatCustomMcpStatusLabel(endpoint) {
   return '已配置 · HTTP';
 }
 
-function readCustomMcpServers(db) {
+function customMcpAuthTokenVaultKey(serverId) {
+  return `mcp_custom/${String(serverId || '').trim()}/auth_token`;
+}
+
+function storeCustomMcpAuthTokenInVault(vault, { id, name = '', endpoint = '' }, plaintext) {
+  const clean = typeof plaintext === 'string' ? plaintext.trim() : '';
+  if (!clean) {
+    return { authToken: '', authTokenRef: '' };
+  }
+  if (vault && typeof vault.storeSystemSecret === 'function') {
+    const ref = vault.storeSystemSecret(customMcpAuthTokenVaultKey(id), clean, {
+      label: `Custom MCP (${name || id}) Auth Token`,
+      category: 'token',
+      description: '自定义 MCP 服务认证令牌',
+      targetHost: endpoint,
+      source: 'system_config',
+    });
+    return { authToken: '', authTokenRef: ref };
+  }
+  return { authToken: clean, authTokenRef: '' };
+}
+
+function readCustomMcpServers(db, vault = null) {
   if (!db) return [];
   let raw;
   try {
@@ -3755,6 +4623,7 @@ function readCustomMcpServers(db) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   const seen = new Set();
+  let migratedToVault = false;
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const id = String(item.id || '').trim();
@@ -3772,15 +4641,38 @@ function readCustomMcpServers(db) {
           ),
         ]
       : ['*'];
+    const name = String(item.name || id).trim().slice(0, 64);
+    const endpoint = String(item.endpoint || '').trim().slice(0, 512);
+    let authToken = typeof item.authToken === 'string' ? item.authToken.slice(0, 512) : '';
+    let authTokenRef = typeof item.authTokenRef === 'string' ? item.authTokenRef.trim().slice(0, 200) : '';
+
+    if (authToken && vault && typeof vault.storeSystemSecret === 'function') {
+      if (typeof vault.isVaultRef === 'function' && vault.isVaultRef(authToken)) {
+        authTokenRef = authToken;
+        authToken = '';
+        migratedToVault = true;
+      } else {
+        try {
+          const stored = storeCustomMcpAuthTokenInVault(vault, { id, name, endpoint }, authToken);
+          authToken = stored.authToken;
+          authTokenRef = stored.authTokenRef;
+          migratedToVault = true;
+        } catch {
+          // Keep existing value if vault write fails unexpectedly
+        }
+      }
+    }
+
     out.push({
       id,
-      name: String(item.name || id).trim().slice(0, 64),
+      name,
       description: String(item.description || '').trim().slice(0, 300),
-      endpoint: String(item.endpoint || '').trim().slice(0, 512),
+      endpoint,
       authHeaderName: SAFE_MCP_AUTH_HEADER_RE.test(headerCandidate)
         ? headerCandidate
         : 'Authorization',
-      authToken: typeof item.authToken === 'string' ? item.authToken.slice(0, 512) : '',
+      authToken,
+      authTokenRef,
       allowedRoles: allowedRoles.includes('*') ? ['*'] : allowedRoles,
       toolsSummary: Array.isArray(item.toolsSummary)
         ? item.toolsSummary
@@ -3792,6 +4684,13 @@ function readCustomMcpServers(db) {
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
       updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
     });
+  }
+  if (migratedToVault) {
+    try {
+      writeCustomMcpServers(db, out);
+    } catch {
+      // Non-fatal; will retry on next read
+    }
   }
   return out;
 }
@@ -3808,11 +4707,19 @@ function writeCustomMcpServers(db, servers) {
     .run(MCP_CUSTOM_SERVERS_KEY, JSON.stringify(Array.isArray(servers) ? servers : []));
 }
 
-function toPublicCustomMcpServer(server, iconMap = {}) {
+function toPublicCustomMcpServer(server, iconMap = {}, vault = null) {
   const id = String(server?.id || '').trim();
   const endpoint = String(server?.endpoint || '').trim();
-  const rawToken = typeof server?.authToken === 'string' ? server.authToken : '';
+  const rawToken = typeof server?.authToken === 'string' ? server.authToken.trim() : '';
+  const authTokenRef = typeof server?.authTokenRef === 'string' ? server.authTokenRef.trim() : '';
   const iconUrl = String((iconMap && iconMap[id]) || server?.iconUrl || '');
+  let authTokenMask = '';
+  if (rawToken) {
+    authTokenMask = maskSecret(rawToken);
+  } else if (authTokenRef) {
+    const meta = vault && typeof vault.getSecretMeta === 'function' ? vault.getSecretMeta(authTokenRef) : null;
+    authTokenMask = meta?.maskedPreview || '••••••';
+  }
   return {
     id,
     name: String(server?.name || id).trim(),
@@ -3824,8 +4731,8 @@ function toPublicCustomMcpServer(server, iconMap = {}) {
     editableRoles: true,
     endpoint,
     authHeaderName: String(server?.authHeaderName || 'Authorization').trim() || 'Authorization',
-    hasAuthToken: Boolean(rawToken),
-    authTokenMask: rawToken ? maskSecret(rawToken) : '',
+    hasAuthToken: Boolean(rawToken || authTokenRef),
+    authTokenMask,
     allowedRoles: Array.isArray(server?.allowedRoles) ? [...server.allowedRoles] : ['*'],
     toolsSummary: Array.isArray(server?.toolsSummary) ? [...server.toolsSummary] : [],
     iconUrl,
@@ -3835,9 +4742,9 @@ function toPublicCustomMcpServer(server, iconMap = {}) {
   };
 }
 
-function finalizeInstalledMcpServers(db, baseServers) {
+function finalizeInstalledMcpServers(db, baseServers, vault = null) {
   const iconMap = readMcpServerIcons(db);
-  const customCards = readCustomMcpServers(db).map((s) => toPublicCustomMcpServer(s, iconMap));
+  const customCards = readCustomMcpServers(db, vault).map((s) => toPublicCustomMcpServer(s, iconMap, vault));
 
   const merged = [];
   let inserted = false;
@@ -4126,46 +5033,54 @@ export async function listInstalledMcpServers(ctx) {
       toolsSummary: ['系统状态', '存储卷', '文件检索', '应用服务'],
       policyNote: 'Demo 模式模拟数据；连接 12 号机后将实时同步 fnOS 角色白名单',
     };
-    return finalizeInstalledMcpServers(ctx?.db, [demoFnos, homenetServer]);
+    return finalizeInstalledMcpServers(ctx?.db, [demoFnos, homenetServer], ctx?.vault);
   }
 
   if (!dshUrl || !dshToken) {
-    return finalizeInstalledMcpServers(ctx?.db, [
-      homenetServer,
-      {
-        id: 'dsh-remote-mcp',
-        name: '12 号机外部 MCP 服务',
-        description: '尚未配置 12 号机 DSH 地址或 API Token，配置后将自动发现 fnOS 飞牛 NAS 等 12 号机 MCP 服务',
-        source: '12 号机 DSH',
-        status: 'offline',
-        statusLabel: '未配置',
-        editableRoles: false,
-        allowedRoles: [],
-        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
-        policyNote: '请先在 AI 群聊 / DSH 设置中配置 12 号机连接信息',
-      },
-    ]);
+    return finalizeInstalledMcpServers(
+      ctx?.db,
+      [
+        homenetServer,
+        {
+          id: 'dsh-remote-mcp',
+          name: '12 号机外部 MCP 服务',
+          description: '尚未配置 12 号机 DSH 地址或 API Token，配置后将自动发现 fnOS 飞牛 NAS 等 12 号机 MCP 服务',
+          source: '12 号机 DSH',
+          status: 'offline',
+          statusLabel: '未配置',
+          editableRoles: false,
+          allowedRoles: [],
+          toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+          policyNote: '请先在 AI 群聊 / DSH 设置中配置 12 号机连接信息',
+        },
+      ],
+      ctx?.vault
+    );
   }
 
   let hostname = '';
   try {
     hostname = new URL(dshUrl).hostname;
   } catch {
-    return finalizeInstalledMcpServers(ctx?.db, [
-      homenetServer,
-      {
-        id: 'dsh-remote-mcp',
-        name: '12 号机外部 MCP 服务',
-        description: '12 号机 DSH 地址格式无效，无法查询远程 MCP 服务清单',
-        source: '12 号机 DSH',
-        status: 'offline',
-        statusLabel: '地址无效',
-        editableRoles: false,
-        allowedRoles: [],
-        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
-        policyNote: `当前配置地址：${dshUrl}`,
-      },
-    ]);
+    return finalizeInstalledMcpServers(
+      ctx?.db,
+      [
+        homenetServer,
+        {
+          id: 'dsh-remote-mcp',
+          name: '12 号机外部 MCP 服务',
+          description: '12 号机 DSH 地址格式无效，无法查询远程 MCP 服务清单',
+          source: '12 号机 DSH',
+          status: 'offline',
+          statusLabel: '地址无效',
+          editableRoles: false,
+          allowedRoles: [],
+          toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+          policyNote: `当前配置地址：${dshUrl}`,
+        },
+      ],
+      ctx?.vault
+    );
   }
 
   try {
@@ -4204,7 +5119,7 @@ export async function listInstalledMcpServers(ctx) {
           })
           .map((entry) => entry.item);
 
-        return finalizeInstalledMcpServers(ctx?.db, [...remoteServers, homenetServer]);
+        return finalizeInstalledMcpServers(ctx?.db, [...remoteServers, homenetServer], ctx?.vault);
       }
     }
 
@@ -4212,37 +5127,45 @@ export async function listInstalledMcpServers(ctx) {
       resp.data?.error ||
       resp.data?.message ||
       (resp.statusCode ? `HTTP ${resp.statusCode}` : '响应格式无效');
-    return finalizeInstalledMcpServers(ctx?.db, [
-      homenetServer,
-      {
-        id: 'dsh-remote-mcp',
-        name: '12 号机外部 MCP 服务',
-        description: '暂时无法从 12 号机 MCP 控制面（端口 4429）获取 fnOS 等服务清单',
-        source: `12 号机 (${hostname}:${DSH_MCP_CONTROL_PORT})`,
-        status: 'offline',
-        statusLabel: '暂不可达',
-        editableRoles: false,
-        allowedRoles: [],
-        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
-        policyNote: `同步失败：${String(detail).slice(0, 120)}`,
-      },
-    ]);
+    return finalizeInstalledMcpServers(
+      ctx?.db,
+      [
+        homenetServer,
+        {
+          id: 'dsh-remote-mcp',
+          name: '12 号机外部 MCP 服务',
+          description: '暂时无法从 12 号机 MCP 控制面（端口 4429）获取 fnOS 等服务清单',
+          source: `12 号机 (${hostname}:${DSH_MCP_CONTROL_PORT})`,
+          status: 'offline',
+          statusLabel: '暂不可达',
+          editableRoles: false,
+          allowedRoles: [],
+          toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+          policyNote: `同步失败：${String(detail).slice(0, 120)}`,
+        },
+      ],
+      ctx?.vault
+    );
   } catch (err) {
-    return finalizeInstalledMcpServers(ctx?.db, [
-      homenetServer,
-      {
-        id: 'dsh-remote-mcp',
-        name: '12 号机外部 MCP 服务',
-        description: '暂时无法连接 12 号机 MCP 控制面（端口 4429），已降级仅显示本站内置 MCP 服务',
-        source: `12 号机 (${hostname}:${DSH_MCP_CONTROL_PORT})`,
-        status: 'offline',
-        statusLabel: '暂不可达',
-        editableRoles: false,
-        allowedRoles: [],
-        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
-        policyNote: `连接异常：${String(err?.message || '未知错误').slice(0, 120)}`,
-      },
-    ]);
+    return finalizeInstalledMcpServers(
+      ctx?.db,
+      [
+        homenetServer,
+        {
+          id: 'dsh-remote-mcp',
+          name: '12 号机外部 MCP 服务',
+          description: '暂时无法连接 12 号机 MCP 控制面（端口 4429），已降级仅显示本站内置 MCP 服务',
+          source: `12 号机 (${hostname}:${DSH_MCP_CONTROL_PORT})`,
+          status: 'offline',
+          statusLabel: '暂不可达',
+          editableRoles: false,
+          allowedRoles: [],
+          toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+          policyNote: `连接异常：${String(err?.message || '未知错误').slice(0, 120)}`,
+        },
+      ],
+      ctx?.vault
+    );
   }
 }
 
@@ -4298,6 +5221,10 @@ export async function handleMcpAdminRoutes(ctx) {
     return sendError(res, 403, '需要管理员权限');
   }
 
+  if (ctx.pluginHostReady && typeof ctx.pluginHostReady.then === 'function') {
+    await ctx.pluginHostReady;
+  }
+
   ensureMcpSchema(db);
   const method = String(req.method || 'GET').toUpperCase();
 
@@ -4338,6 +5265,91 @@ export async function handleMcpAdminRoutes(ctx) {
     });
   }
 
+  // GET / PUT /api/mcp-admin/role-policy
+  if (pathname === '/api/mcp-admin/role-policy') {
+    const computeBuiltinToolCounts = () => {
+      const counts = {};
+      for (const tool of MCP_TOOLS) {
+        const sc = String(tool?.scope || '').trim().toLowerCase();
+        if (sc) counts[sc] = (counts[sc] || 0) + 1;
+      }
+      return counts;
+    };
+
+    const getDynamicPlugins = () =>
+      typeof ctx.pluginHost?.mcpHub?.getPluginPolicies === 'function'
+        ? ctx.pluginHost.mcpHub.getPluginPolicies()
+        : [];
+
+    const buildRolePolicyPayload = (policy, installedServers) =>
+      getRoleMcpPolicyView(db, {
+        installedServers,
+        builtinToolCounts: computeBuiltinToolCounts(),
+        dynamicPlugins: getDynamicPlugins(),
+        policy,
+      });
+
+    if (method === 'GET') {
+      let installedServers = [];
+      try {
+        installedServers = await listInstalledMcpServers(ctx);
+      } catch {
+        installedServers = [];
+      }
+      const policy = loadRoleMcpPolicy(db);
+      return sendJson(res, 200, buildRolePolicyPayload(policy, installedServers));
+    }
+
+    if (method === 'PUT') {
+      const body = await readJsonBody(req);
+      let installedServers = [];
+      try {
+        installedServers = await listInstalledMcpServers(ctx);
+      } catch {
+        installedServers = [];
+      }
+
+      if (body.reset === true) {
+        const policy = saveRoleMcpPolicy(db, getDefaultRoleMcpPolicy());
+        db.addAudit({
+          actor: user.username,
+          module: 'mcp',
+          action: 'reset_role_mcp_policy',
+          target: 'role_mcp_policy',
+          detail: 'Reset role MCP least-privilege policy to defaults',
+          status: 'ok',
+        });
+        return sendJson(res, 200, buildRolePolicyPayload(policy, installedServers));
+      }
+
+      if (!body.policy || typeof body.policy !== 'object' || Array.isArray(body.policy)) {
+        return sendError(res, 400, 'policy 必须为角色策略对象（或传入 reset: true 恢复默认）');
+      }
+
+      const existingPolicy = loadRoleMcpPolicy(db);
+      const allowedExternalMcps = collectAllowedExternalMcpIds(
+        installedServers,
+        existingPolicy,
+        getDynamicPlugins()
+      );
+      const policy = saveRoleMcpPolicy(db, body.policy, {
+        allowedExternalMcps,
+        preferPluginFields: body.policyFormat === 'pluginized',
+      });
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'update_role_mcp_policy',
+        target: 'role_mcp_policy',
+        detail: `Updated role MCP policy for ${Object.keys(policy).length} roles`,
+        status: 'ok',
+      });
+      return sendJson(res, 200, buildRolePolicyPayload(policy, installedServers));
+    }
+
+    return sendError(res, 405, 'Method not allowed');
+  }
+
   // GET / POST /api/mcp-admin/servers
   if (pathname === '/api/mcp-admin/servers') {
     if (method === 'GET') {
@@ -4360,14 +5372,20 @@ export async function handleMcpAdminRoutes(ctx) {
       const iconUrl =
         body.iconUrl !== undefined ? normalizeMcpIconUrl(body.iconUrl, { required: true }) : '';
       const authHeaderName = normalizeCustomMcpAuthHeaderName(body.authHeaderName);
-      const authToken = normalizeCustomMcpAuthToken(body.authToken);
+      const authTokenInput = normalizeCustomMcpAuthToken(body.authToken);
 
-      const existing = readCustomMcpServers(db);
+      const existing = readCustomMcpServers(db, ctx.vault);
       const existingIds = new Set(existing.map((item) => item.id));
       let id = `custom-${crypto.randomBytes(4).toString('hex')}`;
       while (existingIds.has(id)) {
         id = `custom-${crypto.randomBytes(4).toString('hex')}`;
       }
+
+      const { authToken, authTokenRef } = storeCustomMcpAuthTokenInVault(
+        ctx.vault,
+        { id, name, endpoint },
+        authTokenInput
+      );
 
       const ts = nowIso();
       const record = {
@@ -4377,6 +5395,7 @@ export async function handleMcpAdminRoutes(ctx) {
         endpoint,
         authHeaderName,
         authToken,
+        authTokenRef,
         allowedRoles,
         toolsSummary,
         iconUrl,
@@ -4397,7 +5416,7 @@ export async function handleMcpAdminRoutes(ctx) {
         module: 'mcp',
         action: 'create_mcp_server',
         target: `${record.name} (${record.id})`,
-        detail: `endpoint=${record.endpoint}, authHeader=${record.authHeaderName}, hasAuthToken=${Boolean(record.authToken)}, allowedRoles=[${record.allowedRoles.join(',')}]`,
+        detail: `endpoint=${record.endpoint}, authHeader=${record.authHeaderName}, hasAuthToken=${Boolean(record.authToken || record.authTokenRef)}, allowedRoles=[${record.allowedRoles.join(',')}]`,
         status: 'ok',
       });
 
@@ -4405,7 +5424,7 @@ export async function handleMcpAdminRoutes(ctx) {
       const iconMap = readMcpServerIcons(db);
       const server =
         mcpServers.find((item) => item.id === record.id) ||
-        toPublicCustomMcpServer(record, iconMap);
+        toPublicCustomMcpServer(record, iconMap, ctx.vault);
       return sendJson(res, 201, {
         ok: true,
         server,
@@ -4434,7 +5453,7 @@ export async function handleMcpAdminRoutes(ctx) {
     }
     writeMcpServerIcons(db, iconMap);
 
-    const customServers = readCustomMcpServers(db);
+    const customServers = readCustomMcpServers(db, ctx.vault);
     const customIdx = customServers.findIndex((item) => item.id === serverId);
     if (customIdx >= 0) {
       customServers[customIdx] = {
@@ -4597,7 +5616,7 @@ export async function handleMcpAdminRoutes(ctx) {
       });
     }
 
-    const customServers = readCustomMcpServers(db);
+    const customServers = readCustomMcpServers(db, ctx.vault);
     const customIdx = customServers.findIndex((item) => item.id === serverId);
     if (customIdx >= 0) {
       customServers[customIdx] = {
@@ -4618,7 +5637,7 @@ export async function handleMcpAdminRoutes(ctx) {
       const iconMap = readMcpServerIcons(db);
       const server =
         mcpServers.find((item) => item.id === serverId) ||
-        toPublicCustomMcpServer(customServers[customIdx], iconMap);
+        toPublicCustomMcpServer(customServers[customIdx], iconMap, ctx.vault);
       return sendJson(res, 200, {
         ok: true,
         server,
@@ -4647,7 +5666,7 @@ export async function handleMcpAdminRoutes(ctx) {
     const serverId = normalizeMcpServerId(safeDecodeURIComponent(serverMatch[1]));
 
     if (method === 'PUT') {
-      const customServers = readCustomMcpServers(db);
+      const customServers = readCustomMcpServers(db, ctx.vault);
       const idx = customServers.findIndex((item) => item.id === serverId);
       if (idx < 0) {
         if (await isBuiltinOrRemoteMcpServer(serverId, ctx)) {
@@ -4677,12 +5696,27 @@ export async function handleMcpAdminRoutes(ctx) {
           : prev.authHeaderName || 'Authorization';
 
       let authToken = prev.authToken || '';
+      let authTokenRef = prev.authTokenRef || '';
       if (body.clearAuthToken === true) {
+        if (authTokenRef && ctx.vault && typeof ctx.vault.deleteSystemSecret === 'function') {
+          try {
+            ctx.vault.deleteSystemSecret(authTokenRef);
+          } catch {
+            // ignore vault delete errors
+          }
+        }
         authToken = '';
+        authTokenRef = '';
       } else if (body.authToken !== undefined) {
         const nextToken = normalizeCustomMcpAuthToken(body.authToken);
         if (nextToken) {
-          authToken = nextToken;
+          const stored = storeCustomMcpAuthTokenInVault(
+            ctx.vault,
+            { id: serverId, name, endpoint },
+            nextToken
+          );
+          authToken = stored.authToken;
+          authTokenRef = stored.authTokenRef;
         }
       }
 
@@ -4699,6 +5733,7 @@ export async function handleMcpAdminRoutes(ctx) {
         endpoint,
         authHeaderName,
         authToken,
+        authTokenRef,
         allowedRoles,
         toolsSummary,
         iconUrl,
@@ -4722,7 +5757,7 @@ export async function handleMcpAdminRoutes(ctx) {
         module: 'mcp',
         action: 'update_mcp_server',
         target: `${updated.name} (${updated.id})`,
-        detail: `endpoint=${updated.endpoint}, authHeader=${updated.authHeaderName}, hasAuthToken=${Boolean(updated.authToken)}, allowedRoles=[${updated.allowedRoles.join(',')}]`,
+        detail: `endpoint=${updated.endpoint}, authHeader=${updated.authHeaderName}, hasAuthToken=${Boolean(updated.authToken || updated.authTokenRef)}, allowedRoles=[${updated.allowedRoles.join(',')}]`,
         status: 'ok',
       });
 
@@ -4730,7 +5765,7 @@ export async function handleMcpAdminRoutes(ctx) {
       const iconMap = readMcpServerIcons(db);
       const server =
         mcpServers.find((item) => item.id === serverId) ||
-        toPublicCustomMcpServer(updated, iconMap);
+        toPublicCustomMcpServer(updated, iconMap, ctx.vault);
       return sendJson(res, 200, {
         ok: true,
         server,
@@ -4739,7 +5774,7 @@ export async function handleMcpAdminRoutes(ctx) {
     }
 
     if (method === 'DELETE') {
-      const customServers = readCustomMcpServers(db);
+      const customServers = readCustomMcpServers(db, ctx.vault);
       const idx = customServers.findIndex((item) => item.id === serverId);
       if (idx < 0) {
         if (await isBuiltinOrRemoteMcpServer(serverId, ctx)) {
@@ -4750,6 +5785,13 @@ export async function handleMcpAdminRoutes(ctx) {
 
       const [removed] = customServers.splice(idx, 1);
       writeCustomMcpServers(db, customServers);
+      if (removed?.authTokenRef && ctx.vault && typeof ctx.vault.deleteSystemSecret === 'function') {
+        try {
+          ctx.vault.deleteSystemSecret(removed.authTokenRef);
+        } catch {
+          // ignore vault delete errors
+        }
+      }
 
       const iconMap = readMcpServerIcons(db);
       if (Object.prototype.hasOwnProperty.call(iconMap, serverId)) {

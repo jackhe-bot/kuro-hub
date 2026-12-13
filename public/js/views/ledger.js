@@ -17,6 +17,7 @@ import {
   esc,
   openDrawer,
   openModal,
+  renderViewLoadingStageHtml,
   safeUrl,
   toast,
 } from '../components.js';
@@ -2858,7 +2859,13 @@ export async function renderView(hostEl) {
 
           ${
             loadingOverview
-              ? `<div class="muted" style="padding:40px 0;text-align:center;font-size:13px;">正在加载往来账数据…</div>`
+              ? renderViewLoadingStageHtml({
+                  title: '正在加载往来账',
+                  subtitle: '核对账目明细与统计汇总…',
+                  layout: 'table',
+                  tone: 'amber',
+                  compact: true,
+                })
               : overviewError
                 ? emptyStateHtml({
                     title: '加载往来账失败',

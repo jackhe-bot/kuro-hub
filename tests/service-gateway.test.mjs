@@ -170,11 +170,11 @@ function rawUpgradeHandshake(port, rawRequest, payloadToSend = '') {
 test('Cross-subdomain cookie serialization, config parsing, and sanitizeNextPath', () => {
   const cfg = loadConfig({
     skipDotEnv: true,
-    SESSION_COOKIE_DOMAIN: '  .JackHe.CN  ',
+    SESSION_COOKIE_DOMAIN: '  .Lab.Example.COM  ',
     GATEWAY_UPSTREAM_URL: 'http://192.168.31.11:18300/',
     LAN_AUTOLOGIN_URL: 'http://172.22.0.1:18090/',
   });
-  assert.equal(cfg.auth.cookieDomain, '.jackhe.cn');
+  assert.equal(cfg.auth.cookieDomain, '.lab.example.com');
   assert.equal(cfg.gateway.upstreamUrl, 'http://192.168.31.11:18300');
   assert.equal(cfg.gateway.lanAutologinUrl, 'http://172.22.0.1:18090');
 
@@ -185,11 +185,11 @@ test('Cross-subdomain cookie serialization, config parsing, and sanitizeNextPath
   assert.equal(badCfg.auth.cookieDomain, '');
 
   const cWithDomain = serializeCookie('homenet_session', 'tok123', {
-    domain: '.jackhe.cn',
+    domain: '.lab.example.com',
     secure: true,
     maxAge: 3600,
   });
-  assert.match(cWithDomain, /Domain=\.jackhe\.cn/);
+  assert.match(cWithDomain, /Domain=\.lab\.example\.com/);
   assert.match(cWithDomain, /HttpOnly/);
   assert.match(cWithDomain, /SameSite=Lax/);
   assert.match(cWithDomain, /Secure/);
@@ -202,26 +202,26 @@ test('Cross-subdomain cookie serialization, config parsing, and sanitizeNextPath
   assert.equal(sanitizeNextPath('/dashboard?tab=1'), '/dashboard?tab=1');
 
   // Without cookieDomain, external URLs are rejected
-  assert.equal(sanitizeNextPath('https://istore.jackhe.cn/cgi-bin/luci'), '/');
+  assert.equal(sanitizeNextPath('https://istore.lab.example.com/cgi-bin/luci'), '/');
 
   // With cookieDomain, valid HTTPS subdomains & apex domain are allowed
   assert.equal(
-    sanitizeNextPath('https://istore.jackhe.cn/cgi-bin/luci?a=1#s', { cookieDomain: '.jackhe.cn' }),
-    'https://istore.jackhe.cn/cgi-bin/luci?a=1#s'
+    sanitizeNextPath('https://istore.lab.example.com/cgi-bin/luci?a=1#s', { cookieDomain: '.lab.example.com' }),
+    'https://istore.lab.example.com/cgi-bin/luci?a=1#s'
   );
   assert.equal(
-    sanitizeNextPath('https://jackhe.cn/home', { cookieDomain: '.jackhe.cn' }),
-    'https://jackhe.cn/home'
+    sanitizeNextPath('https://lab.example.com/home', { cookieDomain: '.lab.example.com' }),
+    'https://lab.example.com/home'
   );
 
   // Spoofed suffixes, non-https, credentials, javascript:, protocol-relative, CRLF are all rejected
-  assert.equal(sanitizeNextPath('https://eviljackhe.cn/phish', { cookieDomain: '.jackhe.cn' }), '/');
-  assert.equal(sanitizeNextPath('https://jackhe.cn.evil.com/', { cookieDomain: '.jackhe.cn' }), '/');
-  assert.equal(sanitizeNextPath('http://istore.jackhe.cn/', { cookieDomain: '.jackhe.cn' }), '/');
-  assert.equal(sanitizeNextPath('https://user:pass@istore.jackhe.cn/', { cookieDomain: '.jackhe.cn' }), '/');
-  assert.equal(sanitizeNextPath('javascript:alert(1)', { cookieDomain: '.jackhe.cn' }), '/');
-  assert.equal(sanitizeNextPath('//istore.jackhe.cn/', { cookieDomain: '.jackhe.cn' }), '/');
-  assert.equal(sanitizeNextPath('https://istore.jackhe.cn/\r\nX-Injected: 1', { cookieDomain: '.jackhe.cn' }), '/');
+  assert.equal(sanitizeNextPath('https://evillab.example.com/phish', { cookieDomain: '.lab.example.com' }), '/');
+  assert.equal(sanitizeNextPath('https://lab.example.com.evil.com/', { cookieDomain: '.lab.example.com' }), '/');
+  assert.equal(sanitizeNextPath('http://istore.lab.example.com/', { cookieDomain: '.lab.example.com' }), '/');
+  assert.equal(sanitizeNextPath('https://user:pass@istore.lab.example.com/', { cookieDomain: '.lab.example.com' }), '/');
+  assert.equal(sanitizeNextPath('javascript:alert(1)', { cookieDomain: '.lab.example.com' }), '/');
+  assert.equal(sanitizeNextPath('//istore.lab.example.com/', { cookieDomain: '.lab.example.com' }), '/');
+  assert.equal(sanitizeNextPath('https://istore.lab.example.com/\r\nX-Injected: 1', { cookieDomain: '.lab.example.com' }), '/');
 });
 
 test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-subdomain cookies, and Host transparent proxy', async () => {
@@ -235,10 +235,10 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     PORT: 0,
     DATA_DIR: dir,
     DEMO_MODE: 'false',
-    BASE_URL: 'https://hub.jackhe.cn',
+    BASE_URL: 'https://hub.lab.example.com',
     ADMIN_USERNAME: 'admin',
     ADMIN_PASSWORD: 'TestPassword123!',
-    SESSION_COOKIE_DOMAIN: '.jackhe.cn',
+    SESSION_COOKIE_DOMAIN: '.lab.example.com',
     GATEWAY_UPSTREAM_URL: 'http://192.168.31.11:18300',
     LAN_AUTOLOGIN_URL: lanAutologin.url,
     ENABLE_SCHEDULER: 'false',
@@ -252,27 +252,27 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'POST',
       path: '/api/auth/login',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         'Content-Type': 'application/json',
         'X-Forwarded-Proto': 'https',
       },
       body: JSON.stringify({
         username: 'admin',
         password: 'TestPassword123!',
-        next: 'https://istore.jackhe.cn/cgi-bin/luci',
+        next: 'https://istore.lab.example.com/cgi-bin/luci',
       }),
     });
     assert.equal(loginRes.status, 200);
     const loginJson = JSON.parse(loginRes.text);
     assert.equal(loginJson.ok, true);
-    assert.equal(loginJson.next, 'https://istore.jackhe.cn/cgi-bin/luci');
+    assert.equal(loginJson.next, 'https://istore.lab.example.com/cgi-bin/luci');
 
     const setCookies = Array.isArray(loginRes.headers['set-cookie'])
       ? loginRes.headers['set-cookie']
       : [loginRes.headers['set-cookie']].filter(Boolean);
     const sessionSetCookie = setCookies.find((c) => c.startsWith('homenet_session='));
     assert.ok(sessionSetCookie, 'login must set homenet_session cookie');
-    assert.match(sessionSetCookie, /Domain=\.jackhe\.cn/);
+    assert.match(sessionSetCookie, /Domain=\.lab\.example\.com/);
     assert.match(sessionSetCookie, /Secure/);
     const sessionCookiePair = sessionSetCookie.split(';')[0];
 
@@ -280,16 +280,16 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     const unauthRoutes = await sendRawHttp(port, {
       method: 'GET',
       path: '/api/gateway/routes',
-      headers: { Host: 'hub.jackhe.cn' },
+      headers: { Host: 'hub.lab.example.com' },
     });
     assert.equal(unauthRoutes.status, 401);
 
     // 3. Validation errors on PUT /api/gateway/routes/:domain
     const badMode = await sendRawHttp(port, {
       method: 'PUT',
-      path: '/api/gateway/routes/istore.jackhe.cn',
+      path: '/api/gateway/routes/istore.lab.example.com',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -299,9 +299,9 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
 
     const missingUpstream = await sendRawHttp(port, {
       method: 'PUT',
-      path: '/api/gateway/routes/istore.jackhe.cn',
+      path: '/api/gateway/routes/istore.lab.example.com',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -314,7 +314,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'POST',
       path: '/api/iconhub/icons',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -329,9 +329,9 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
 
     const putRoute = await sendRawHttp(port, {
       method: 'PUT',
-      path: '/api/gateway/routes/istore.jackhe.cn',
+      path: '/api/gateway/routes/istore.lab.example.com',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -347,16 +347,16 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     });
     assert.equal(putRoute.status, 200);
     const savedRoute = JSON.parse(putRoute.text).route;
-    assert.equal(savedRoute.domain, 'istore.jackhe.cn');
+    assert.equal(savedRoute.domain, 'istore.lab.example.com');
     assert.equal(savedRoute.upstreamUrl, `${upstream.url}/base`);
     assert.equal(savedRoute.icon, '/i/gw-istore-icon');
 
     // Also create a route using LAN autologin and a bogus entry for Hub's own host
     const putLanRoute = await sendRawHttp(port, {
       method: 'PUT',
-      path: '/api/gateway/routes/router.jackhe.cn',
+      path: '/api/gateway/routes/router.lab.example.com',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -371,7 +371,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     assert.equal(putLanRoute.status, 200);
 
     app.db.upsertGatewayRoute({
-      domain: 'hub.jackhe.cn',
+      domain: 'hub.lab.example.com',
       serviceName: 'Self Loop Test',
       upstreamUrl: upstream.url,
       authMode: 'gateway',
@@ -382,22 +382,22 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     const listRes = await sendRawHttp(port, {
       method: 'GET',
       path: '/api/gateway/routes',
-      headers: { Host: 'hub.jackhe.cn', Cookie: sessionCookiePair },
+      headers: { Host: 'hub.lab.example.com', Cookie: sessionCookiePair },
     });
     assert.equal(listRes.status, 200);
     const listJson = JSON.parse(listRes.text);
     assert.equal(listJson.gatewayUpstreamUrl, 'http://192.168.31.11:18300');
-    assert.equal(listJson.cookieDomain, '.jackhe.cn');
+    assert.equal(listJson.cookieDomain, '.lab.example.com');
     assert.equal(listJson.lanAutologinUrl, lanAutologin.url);
     assert.equal(listJson.lanAutologinConfigured, true);
-    assert.ok(listJson.routes.some((r) => r.domain === 'istore.jackhe.cn'));
+    assert.ok(listJson.routes.some((r) => r.domain === 'istore.lab.example.com'));
 
     // 5. IconHub rename & delete sync gateway_routes.icon
     const renameIcon = await sendRawHttp(port, {
       method: 'PUT',
       path: '/api/iconhub/icons/gw-istore-icon',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -409,22 +409,22 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     });
     assert.equal(renameIcon.status, 200);
     assert.equal(JSON.parse(renameIcon.text).gatewayUpdated, 1);
-    assert.equal(app.db.getGatewayRoute('istore.jackhe.cn').icon, '/i/gw-istore-v2');
+    assert.equal(app.db.getGatewayRoute('istore.lab.example.com').icon, '/i/gw-istore-v2');
 
     const deleteIcon = await sendRawHttp(port, {
       method: 'DELETE',
       path: '/api/iconhub/icons/gw-istore-v2',
-      headers: { Host: 'hub.jackhe.cn', Cookie: sessionCookiePair },
+      headers: { Host: 'hub.lab.example.com', Cookie: sessionCookiePair },
     });
     assert.equal(deleteIcon.status, 200);
     assert.equal(JSON.parse(deleteIcon.text).gatewayCleared, 1);
-    assert.equal(app.db.getGatewayRoute('istore.jackhe.cn').icon, '');
+    assert.equal(app.db.getGatewayRoute('istore.lab.example.com').icon, '');
 
     // 6. Panel's own host must NEVER be intercepted by gateway even if present in gateway_routes
     const hubSelfRes = await sendRawHttp(port, {
       method: 'GET',
       path: '/api/auth/status',
-      headers: { Host: 'hub.jackhe.cn' },
+      headers: { Host: 'hub.lab.example.com' },
     });
     assert.equal(hubSelfRes.status, 200);
     const hubSelfJson = JSON.parse(hubSelfRes.text);
@@ -435,7 +435,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'GET',
       path: '/cgi-bin/luci?tab=net',
       headers: {
-        Host: 'istore.jackhe.cn',
+        Host: 'istore.lab.example.com',
         'X-Forwarded-Proto': 'https',
         Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
       },
@@ -444,7 +444,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     assert.equal(unauthPage.headers['cache-control'], 'no-store');
     assert.equal(
       unauthPage.headers.location,
-      `https://hub.jackhe.cn/?next=${encodeURIComponent('https://istore.jackhe.cn/cgi-bin/luci?tab=net')}`
+      `https://hub.lab.example.com/?next=${encodeURIComponent('https://istore.lab.example.com/cgi-bin/luci?tab=net')}`
     );
 
     // Unauthenticated API / XHR / POST request to proxied host -> 401 JSON
@@ -452,7 +452,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'GET',
       path: '/api/data',
       headers: {
-        Host: 'istore.jackhe.cn',
+        Host: 'istore.lab.example.com',
         Accept: 'application/json',
       },
     });
@@ -463,7 +463,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'GET',
       path: '/ajax',
       headers: {
-        Host: 'istore.jackhe.cn',
+        Host: 'istore.lab.example.com',
         'X-Requested-With': 'XMLHttpRequest',
       },
     });
@@ -473,7 +473,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'POST',
       path: '/submit',
       headers: {
-        Host: 'istore.jackhe.cn',
+        Host: 'istore.lab.example.com',
         'Content-Type': 'application/json',
       },
       body: '{}',
@@ -485,9 +485,9 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'POST',
       path: '/api/apply?dry=1',
       headers: {
-        Host: 'istore.jackhe.cn',
+        Host: 'istore.lab.example.com',
         'X-Forwarded-Proto': 'https',
-        Origin: 'https://istore.jackhe.cn',
+        Origin: 'https://istore.lab.example.com',
         Cookie: `${sessionCookiePair}; homenet_oidc_tx=temp; app_sid=keep_me; theme=dark`,
         Authorization: 'Bearer upstream-app-token',
         'X-CSRF-Token': 'app-csrf-123',
@@ -514,7 +514,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     assert.equal(echo.headers.range, 'bytes=0-15');
     assert.equal(echo.headers['accept-encoding'], 'gzip, br');
     assert.equal(echo.headers['x-homenet-user'], 'admin');
-    assert.equal(echo.headers['x-forwarded-host'], 'istore.jackhe.cn');
+    assert.equal(echo.headers['x-forwarded-host'], 'istore.lab.example.com');
     assert.equal(echo.headers['x-forwarded-proto'], 'https');
     assert.ok(echo.headers['x-forwarded-for']);
     assert.equal(echo.body, JSON.stringify({ hello: 'world' }));
@@ -524,28 +524,28 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'GET',
       path: '/login-check',
       headers: {
-        Host: 'router.jackhe.cn',
+        Host: 'router.lab.example.com',
         Cookie: sessionCookiePair,
       },
     });
     assert.equal(lanRes.status, 200);
     const lanEcho = JSON.parse(lanRes.text);
-    assert.equal(lanEcho.headers.host, 'router.jackhe.cn');
-    assert.equal(lanEcho.headers['x-forwarded-host'], 'router.jackhe.cn');
+    assert.equal(lanEcho.headers.host, 'router.lab.example.com');
+    assert.equal(lanEcho.headers['x-forwarded-host'], 'router.lab.example.com');
     assert.equal(lanEcho.headers['x-homenet-user'], 'admin');
 
     // 10. WebSocket upgrade: unauthenticated returns 401; authenticated upgrades and strips homenet_* cookies
     const wsKey = crypto.randomBytes(16).toString('base64');
     const unauthWs = await rawUpgradeHandshake(
       port,
-      `GET /ws/live HTTP/1.1\r\nHost: istore.jackhe.cn\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+      `GET /ws/live HTTP/1.1\r\nHost: istore.lab.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`
     );
     assert.match(unauthWs.headerText, /^HTTP\/1\.1 401 /);
 
     const authWs = await rawUpgradeHandshake(
       port,
       `GET /ws/live?chan=1 HTTP/1.1\r\n` +
-        `Host: istore.jackhe.cn\r\n` +
+        `Host: istore.lab.example.com\r\n` +
         `Upgrade: websocket\r\n` +
         `Connection: Upgrade\r\n` +
         `Sec-WebSocket-Key: ${wsKey}\r\n` +
@@ -569,7 +569,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     const deadPort = deadServer.address().port;
     await new Promise((r) => deadServer.close(r));
     app.db.upsertGatewayRoute({
-      domain: 'down.jackhe.cn',
+      domain: 'down.lab.example.com',
       serviceName: 'Down Service',
       upstreamUrl: `http://127.0.0.1:${deadPort}`,
       authMode: 'gateway',
@@ -578,7 +578,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     const downRes = await sendRawHttp(port, {
       method: 'GET',
       path: '/',
-      headers: { Host: 'down.jackhe.cn', Cookie: sessionCookiePair },
+      headers: { Host: 'down.lab.example.com', Cookie: sessionCookiePair },
     });
     assert.equal(downRes.status, 502);
 
@@ -586,7 +586,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     const unauthPortalStatus = await sendRawHttp(port, {
       method: 'GET',
       path: '/api/portal/status',
-      headers: { Host: 'hub.jackhe.cn' },
+      headers: { Host: 'hub.lab.example.com' },
     });
     assert.equal(unauthPortalStatus.status, 401);
 
@@ -594,7 +594,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       method: 'PUT',
       path: '/api/portal',
       headers: {
-        Host: 'hub.jackhe.cn',
+        Host: 'hub.lab.example.com',
         Cookie: sessionCookiePair,
         'Content-Type': 'application/json',
       },
@@ -605,12 +605,12 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
           {
             id: 'svc-up',
             name: 'iStoreOS',
-            href: 'https://istore.jackhe.cn/',
+            href: 'https://istore.lab.example.com/',
             groupId: 'g-main',
             icon: '',
             pinned: true,
             useBackendProxy: true,
-            proxyDomain: 'istore.jackhe.cn',
+            proxyDomain: 'istore.lab.example.com',
           },
           {
             id: 'svc-down',
@@ -627,13 +627,13 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     assert.equal(savePortalRes.status, 200);
     const savedPortal = JSON.parse(savePortalRes.text);
     assert.equal(savedPortal.services[0].useBackendProxy, true);
-    assert.equal(savedPortal.services[0].proxyDomain, 'istore.jackhe.cn');
+    assert.equal(savedPortal.services[0].proxyDomain, 'istore.lab.example.com');
     assert.equal(savedPortal.services[1].useBackendProxy, undefined);
 
     const statusRes = await sendRawHttp(port, {
       method: 'GET',
       path: '/api/portal/status?refresh=1',
-      headers: { Host: 'hub.jackhe.cn', Cookie: sessionCookiePair },
+      headers: { Host: 'hub.lab.example.com', Cookie: sessionCookiePair },
     });
     assert.equal(statusRes.status, 200);
     const statusJson = JSON.parse(statusRes.text);
@@ -644,17 +644,17 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     // 12. DELETE /api/gateway/routes/:domain
     const delRoute = await sendRawHttp(port, {
       method: 'DELETE',
-      path: '/api/gateway/routes/down.jackhe.cn',
-      headers: { Host: 'hub.jackhe.cn', Cookie: sessionCookiePair },
+      path: '/api/gateway/routes/down.lab.example.com',
+      headers: { Host: 'hub.lab.example.com', Cookie: sessionCookiePair },
     });
     assert.equal(delRoute.status, 200);
-    assert.equal(app.db.getGatewayRoute('down.jackhe.cn'), null);
+    assert.equal(app.db.getGatewayRoute('down.lab.example.com'), null);
 
     // 13. Logout clears BOTH host-only and cross-subdomain cookies
     const logoutRes = await sendRawHttp(port, {
       method: 'POST',
       path: '/api/auth/logout',
-      headers: { Host: 'hub.jackhe.cn', Cookie: sessionCookiePair },
+      headers: { Host: 'hub.lab.example.com', Cookie: sessionCookiePair },
     });
     assert.equal(logoutRes.status, 200);
     const clearCookies = Array.isArray(logoutRes.headers['set-cookie'])
@@ -662,7 +662,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
       : [logoutRes.headers['set-cookie']].filter(Boolean);
     assert.equal(clearCookies.length, 2, 'logout must clear both host-only and domain cookies');
     assert.ok(clearCookies.some((c) => c.includes('Max-Age=0') && !c.includes('Domain=')));
-    assert.ok(clearCookies.some((c) => c.includes('Max-Age=0') && c.includes('Domain=.jackhe.cn')));
+    assert.ok(clearCookies.some((c) => c.includes('Max-Age=0') && c.includes('Domain=.lab.example.com')));
   } finally {
     await app.stop();
     await upstream.close();
