@@ -11,7 +11,7 @@ import { extractHostPortKey } from './profile-store.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const TOPBAR_HEIGHT = 44;
+export const TOPBAR_HEIGHT = 0;
 const LOAD_TIMEOUT_MS = 12_000;
 const HEARTBEAT_INTERVAL_MS = 12_000;
 const HEARTBEAT_TIMEOUT_MS = 3_500;
@@ -23,6 +23,92 @@ const EXTERNAL_FONT_HOSTS = new Set([
   'fonts.gstatic.com',
   's1.hdslb.com',
 ]);
+
+function buildDesktopChromeCss(platform = process.platform) {
+  const platformClearance =
+    platform === 'darwin'
+      ? `
+.sidebar-head,
+.sidebar-header {
+  padding-left: 78px !important;
+}
+`
+      : `
+.topbar,
+.app-topbar,
+header.topbar {
+  padding-right: 146px !important;
+}
+.auth-theme-corner {
+  right: 152px !important;
+  top: 8px !important;
+  -webkit-app-region: no-drag;
+}
+.auth-shell::before,
+.auth-page::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 146px;
+  height: 38px;
+  -webkit-app-region: drag;
+  z-index: 40;
+}
+`;
+
+  return `
+/* Kuro Hub Desktop frameless titleBarOverlay integration */
+:is(.topbar, .app-topbar, .top-header, header.topbar, .ac-topbar, .sidebar-head, .sidebar-header) {
+  -webkit-app-region: drag;
+}
+
+:is(.topbar, .app-topbar, .top-header, header.topbar, .ac-topbar, .sidebar-head, .sidebar-header) :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"],
+  .topbar-search,
+  .search-box,
+  .cmd-trigger,
+  .ios-segmented,
+  .mode-switch,
+  .topbar-actions,
+  .topbar-right,
+  .topbar-notif-wrap,
+  .user-menu,
+  .dropdown,
+  .btn
+) {
+  -webkit-app-region: no-drag;
+}
+${platformClearance}`;
+}
+
+const DESKTOP_THEME_SYNC_SCRIPT = `(() => {
+  try {
+    document.documentElement.dataset.kuroDesktop = '1';
+    const syncNow = () => {
+      const raw = document.documentElement.dataset.theme;
+      const theme = raw === 'dark' ? 'dark' : 'light';
+      window.kuroDesktop?.syncTheme?.(theme);
+    };
+    window.__kuroDesktopSyncTheme = syncNow;
+    syncNow();
+    if (!window.__kuroDesktopThemeObserver) {
+      const obs = new MutationObserver(() => syncNow());
+      obs.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      });
+      window.__kuroDesktopThemeObserver = obs;
+    }
+  } catch {
+    // ignore
+  }
+})();`;
 
 function computeCertFingerprint(cert) {
   if (cert?.fingerprint) return String(cert.fingerprint);
@@ -48,28 +134,29 @@ function classifyLoadError(errorCode, errorDescription) {
     return {
       kind: 'offline',
       title: '当前设备未连接网络',
-      detail: '网络处于离线状态，已自动暂停远程加载并保持客户端响应。你可以等待网络恢复，或一键切换至「本地单机模式」继续离线工作。',
+      detail:
+        '网络处于离线状态，已自动暂停远程加载并保持客户端响应。请检查网络连接后点击重试，或打开连接诊断查看详情。',
     };
   }
   if (errorCode === -105 || desc.includes('NAME_NOT_RESOLVED')) {
     return {
       kind: 'dns',
       title: '无法解析服务器域名',
-      detail: 'DNS 解析失败，请检查域名拼写、内网 DNS / Headscale Split DNS 或 VPN 状态。',
+      detail: 'DNS 解析失败，请检查服务器地址拼写、内网 DNS / Headscale Split DNS 或 VPN 状态。',
     };
   }
   if (errorCode === -102 || desc.includes('CONNECTION_REFUSED')) {
     return {
       kind: 'refused',
       title: '目标服务器拒绝连接',
-      detail: '目标主机的 Kuro Hub 服务可能尚未启动、端口已变更或被防火墙拦截。',
+      detail: '目标主机的 Kuro Hub 服务可能尚未启动、端口已变更或被防火墙拦截，请检查后重试。',
     };
   }
   if (errorCode === -118 || errorCode === -7 || desc.includes('TIMED_OUT')) {
     return {
       kind: 'timeout',
       title: '连接服务器超时',
-      detail: '目标服务器在规定时间内无响应，可能处于休眠、内网不可达或链路拥塞状态。',
+      detail: '目标服务器在规定时间内无响应，请检查服务器地址、网络连通性或打开连接诊断排查。',
     };
   }
   if (errorCode <= -200 && errorCode >= -217) {
@@ -82,11 +169,14 @@ function classifyLoadError(errorCode, errorDescription) {
   return {
     kind: 'network',
     title: '无法连接到目标 Kuro Hub',
-    detail: `网络加载异常（${desc || `code=${errorCode}`}）。客户端已自动接管页面，防止白屏或假死。`,
+    detail: `网络加载异常（${desc || `code=${errorCode}`}）。请检查服务器地址与网络状态后重试，或打开连接诊断查看详情。`,
   };
 }
 
-export function probeHubHealth(baseUrl, { allowSelfSigned = false, timeoutMs = HEARTBEAT_TIMEOUT_MS } = {}) {
+export function probeHubHealth(
+  baseUrl,
+  { allowSelfSigned = false, timeoutMs = HEARTBEAT_TIMEOUT_MS } = {}
+) {
   return new Promise((resolve) => {
     let target;
     try {
@@ -95,7 +185,7 @@ export function probeHubHealth(baseUrl, { allowSelfSigned = false, timeoutMs = H
       u.search = '';
       target = u;
     } catch {
-      resolve({ ok: false, reason: 'invalid_url' });
+      resolve({ ok: false, statusCode: 0, reason: 'invalid_url' });
       return;
     }
 
@@ -106,35 +196,35 @@ export function probeHubHealth(baseUrl, { allowSelfSigned = false, timeoutMs = H
         method: 'GET',
         timeout: timeoutMs,
         rejectUnauthorized: !allowSelfSigned,
-        headers: { 'User-Agent': 'KuroHubDesktop/0.1 HealthProbe' },
+        headers: { 'User-Agent': 'KuroHubDesktop/1.0 HealthProbe' },
       },
       (res) => {
         res.resume();
-        if (res.statusCode && res.statusCode < 500) {
-          resolve({ ok: true, statusCode: res.statusCode });
+        const statusCode = res.statusCode || 0;
+        if (statusCode && statusCode < 500) {
+          resolve({ ok: true, statusCode, reason: '' });
         } else {
-          resolve({ ok: false, statusCode: res.statusCode || 0, reason: `HTTP ${res.statusCode}` });
+          resolve({ ok: false, statusCode, reason: `HTTP ${statusCode}` });
         }
       }
     );
 
     req.on('timeout', () => {
       req.destroy(new Error('timeout'));
-      resolve({ ok: false, reason: 'timeout' });
+      resolve({ ok: false, statusCode: 0, reason: 'timeout' });
     });
     req.on('error', (err) => {
-      resolve({ ok: false, reason: err?.code || err?.message || 'network_error' });
+      resolve({ ok: false, statusCode: 0, reason: err?.code || err?.message || 'network_error' });
     });
     req.end();
   });
 }
 
 export class ResilientViewController extends EventEmitter {
-  constructor({ mainWindow, profileStore, localServer }) {
+  constructor({ mainWindow, profileStore }) {
     super();
     this.mainWindow = mainWindow;
     this.profileStore = profileStore;
-    this.localServer = localServer;
     this.hubPreloadPath = path.resolve(__dirname, '../preload/hub-preload.cjs');
 
     this.activeView = null;
@@ -143,13 +233,14 @@ export class ResilientViewController extends EventEmitter {
     this.viewAttached = false;
     this.overlayLockedByShell = false;
 
+    const initialProfile = this.profileStore.getActiveProfile();
     this.state = {
-      phase: 'booting', // booting | loading | online | degraded | offline | unresponsive | crashed | cert_prompt
-      profileId: '',
-      profileName: '',
-      mode: 'local',
-      targetUrl: '',
-      title: '正在初始化 Kuro Hub…',
+      phase: initialProfile ? 'booting' : 'onboarding', // onboarding | booting | loading | online | degraded | offline | unresponsive | crashed | cert_prompt
+      profileId: initialProfile?.id || '',
+      profileName: initialProfile?.name || '',
+      mode: initialProfile ? 'remote' : null,
+      targetUrl: initialProfile?.url || '',
+      title: initialProfile ? '正在初始化 Kuro Hub…' : '',
       detail: '',
       errorCode: '',
       nextRetryAt: 0,
@@ -168,29 +259,6 @@ export class ResilientViewController extends EventEmitter {
     this.mainWindow.on('resize', () => this.layoutView());
     this.mainWindow.on('maximize', () => this.layoutView());
     this.mainWindow.on('unmaximize', () => this.layoutView());
-
-    this.localServer.on('crashed', ({ message, willRetry }) => {
-      if (this.activeProfile?.mode !== 'local') return;
-      this._recordEvent('error', `本地后端异常: ${message}`);
-      this._enterFaultState({
-        phase: 'crashed',
-        title: willRetry ? '本地后端异常退出，正在自动恢复…' : '本地后端异常退出',
-        detail: message,
-        errorCode: 'LOCAL_BACKEND_EXIT',
-        scheduleReconnect: willRetry,
-      });
-    });
-
-    this.localServer.on('state', (srvState) => {
-      if (
-        srvState.status === 'running' &&
-        this.activeProfile?.mode === 'local' &&
-        (this.state.phase === 'crashed' || this.state.phase === 'offline')
-      ) {
-        this._recordEvent('info', '本地后端已恢复，自动重新挂载界面');
-        this.connectActiveProfile().catch(() => {});
-      }
-    });
   }
 
   _recordEvent(level, text) {
@@ -284,7 +352,7 @@ export class ResilientViewController extends EventEmitter {
     this.activeView = null;
   }
 
-  _configureSession(partition, profile) {
+  _configureSession(partition) {
     if (this._configuredPartitions.has(partition)) return;
     this._configuredPartitions.add(partition);
     const ses = session.fromPartition(partition);
@@ -302,8 +370,7 @@ export class ResilientViewController extends EventEmitter {
         callback(0);
         return;
       }
-      // Remember pending certificate info for TOFU prompt if this matches active remote host
-      if (this.activeProfile?.mode === 'remote' && this.activeTargetUrl) {
+      if (this.activeTargetUrl) {
         try {
           const activeHost = new URL(this.activeTargetUrl).hostname.toLowerCase();
           if (activeHost === String(hostname || '').toLowerCase()) {
@@ -329,13 +396,9 @@ export class ResilientViewController extends EventEmitter {
     ses.webRequest.onBeforeRequest((details, callback) => {
       try {
         const u = new URL(details.url);
-        if (EXTERNAL_FONT_HOSTS.has(u.hostname.toLowerCase())) {
-          const currentProfile = this.activeProfile || profile;
-          const isOffline = !net.isOnline();
-          if (isOffline || (currentProfile?.mode === 'local' && currentProfile?.blockSlowExternalFonts !== false)) {
-            callback({ cancel: true });
-            return;
-          }
+        if (EXTERNAL_FONT_HOSTS.has(u.hostname.toLowerCase()) && !net.isOnline()) {
+          callback({ cancel: true });
+          return;
         }
       } catch {
         // ignore
@@ -344,11 +407,31 @@ export class ResilientViewController extends EventEmitter {
     });
   }
 
+  async _injectDesktopIntegration(wc, stateTracker) {
+    if (!wc || wc.isDestroyed()) return;
+    if (!stateTracker.cssInjected) {
+      stateTracker.cssInjected = true;
+      try {
+        await wc.insertCSS(buildDesktopChromeCss(process.platform));
+        if (!wc.isDestroyed()) {
+          await wc.executeJavaScript("document.documentElement.dataset.kuroDesktopCss = '1';");
+        }
+      } catch {
+        stateTracker.cssInjected = false;
+      }
+    }
+    if (wc.isDestroyed()) return;
+    try {
+      await wc.executeJavaScript(DESKTOP_THEME_SYNC_SCRIPT);
+    } catch {
+      // ignore if page navigated away
+    }
+  }
+
   _createViewForProfile(profile) {
     this._destroyActiveView();
-    const partition =
-      profile.mode === 'local' ? 'persist:kuro-local' : `persist:kuro-${profile.id}`;
-    this._configureSession(partition, profile);
+    const partition = 'persist:kuro-remote';
+    this._configureSession(partition);
 
     const view = new WebContentsView({
       webPreferences: {
@@ -362,6 +445,40 @@ export class ResilientViewController extends EventEmitter {
 
     const wc = view.webContents;
     const navSeqAtCreation = this._navSeq;
+    const injectTracker = { cssInjected: false };
+
+    wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) {
+        injectTracker.cssInjected = false;
+      }
+    });
+
+    // Keyboard shortcuts inside WebContentsView
+    wc.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      const ctrlOrMeta = Boolean(input.control || input.meta);
+      const key = String(input.key || '').toLowerCase();
+
+      // Ctrl+R / Cmd+R / F5 -> reload (with Shift -> hard reload)
+      if ((ctrlOrMeta && key === 'r') || key === 'f5') {
+        event.preventDefault();
+        this.reloadCurrent({ hard: Boolean(input.shift) }).catch(() => {});
+        return;
+      }
+
+      // Ctrl+Shift+D / Cmd+Shift+D -> toggle diagnostics overlay
+      if (ctrlOrMeta && input.shift && key === 'd') {
+        event.preventDefault();
+        this.emit('shell-action', 'toggle-diag');
+        return;
+      }
+
+      // Escape -> if shell overlay is open, close it
+      if (key === 'escape' && this.overlayLockedByShell) {
+        event.preventDefault();
+        this.emit('shell-action', 'close-overlay');
+      }
+    });
 
     // External links open in OS browser instead of hijacking Kuro Hub view
     wc.setWindowOpenHandler(({ url }) => {
@@ -378,6 +495,11 @@ export class ResilientViewController extends EventEmitter {
       return { action: 'allow' };
     });
 
+    wc.on('dom-ready', () => {
+      if (this._navSeq !== navSeqAtCreation || this.activeView !== view) return;
+      this._injectDesktopIntegration(wc, injectTracker).catch(() => {});
+    });
+
     wc.on('did-finish-load', () => {
       if (this._navSeq !== navSeqAtCreation || this.activeView !== view) return;
       if (this._loadTimer) {
@@ -385,6 +507,8 @@ export class ResilientViewController extends EventEmitter {
         this._loadTimer = null;
       }
       if (this.state.phase === 'cert_prompt' || this.state.phase === 'offline') return;
+
+      this._injectDesktopIntegration(wc, injectTracker).catch(() => {});
 
       this.state.phase = 'online';
       this.state.title = `${profile.name} 已连接`;
@@ -409,14 +533,17 @@ export class ResilientViewController extends EventEmitter {
         this._loadTimer = null;
       }
 
-      this._recordEvent('error', `主页面加载失败 (${errorCode} ${errorDescription}) -> ${validatedURL}`);
+      this._recordEvent(
+        'error',
+        `主页面加载失败 (${errorCode} ${errorDescription}) -> ${validatedURL}`
+      );
 
-      // Check if this failure was due to an untrusted self-signed certificate
       if (errorCode <= -200 && errorCode >= -217 && this._pendingCertCandidate) {
         this._enterFaultState({
           phase: 'cert_prompt',
           title: '检测到自签名或私有 HTTPS 证书',
-          detail: '为防止中间人攻击，请核对下方 SHA-256 指纹。确认属于你自己的服务器后点击信任，后续将自动放行 HTTPS / SSE / VNC WebSocket。',
+          detail:
+            '为防止中间人攻击，请核对下方 SHA-256 指纹。确认属于你自己的服务器后点击信任，后续将自动放行 HTTPS / SSE / VNC WebSocket。',
           errorCode: errorDescription || String(errorCode),
           pendingCert: this._pendingCertCandidate,
           scheduleReconnect: false,
@@ -442,7 +569,8 @@ export class ResilientViewController extends EventEmitter {
         this._enterFaultState({
           phase: 'offline',
           title: `服务器返回异常状态 (HTTP ${httpResponseCode})`,
-          detail: '反代网关或 Kuro Hub 后端可能正在重启或不可用。客户端已自动接管页面并开启后台探测，恢复后将自动重连。',
+          detail:
+            '反代网关或 Kuro Hub 后端可能正在重启或不可用。客户端已自动接管页面并开启后台探测，恢复后将自动重连。',
           errorCode: `HTTP_${httpResponseCode}`,
           scheduleReconnect: true,
         });
@@ -455,7 +583,7 @@ export class ResilientViewController extends EventEmitter {
       this.state.phase = 'unresponsive';
       this.state.title = '当前页面暂时无响应';
       this.state.detail =
-        '检测到页面主线程阻塞（可能由大体积渲染、慢脚本或异常连接引起）。客户端外壳仍完全可控，你可以选择强制重载视图或切换至本地单机模式。';
+        '检测到页面主线程阻塞（可能由大体积渲染、慢脚本或异常连接引起）。客户端外壳仍完全可控，你可以选择强制重载视图，或打开连接诊断排查原因。';
       this.state.errorCode = 'RENDERER_UNRESPONSIVE';
       this._syncViewVisibility();
       this._emitState();
@@ -537,21 +665,9 @@ export class ResilientViewController extends EventEmitter {
 
     this._reconnectTimer = setTimeout(async () => {
       this._reconnectTimer = null;
-      if (!this.activeProfile) return;
+      if (!this.activeProfile || !this.activeTargetUrl) return;
       if (this.state.phase !== 'offline' && this.state.phase !== 'crashed') return;
 
-      if (this.activeProfile.mode === 'local') {
-        try {
-          await this.localServer.ensureStarted();
-          await this.connectActiveProfile({ resetRetry: true });
-        } catch {
-          this._scheduleNextReconnect();
-          this._emitState();
-        }
-        return;
-      }
-
-      // Remote probe before reloading view to avoid flashing errors
       const targetKey = extractHostPortKey(this.activeTargetUrl);
       const hasTrustedCert = Boolean(this.profileStore.getSnapshot().trustedCerts?.[targetKey]);
       const probe = await probeHubHealth(this.activeTargetUrl, {
@@ -595,7 +711,6 @@ export class ResilientViewController extends EventEmitter {
         consecutiveFailures += 1;
         this._recordEvent('warn', `心跳探测失败 #${consecutiveFailures}: ${probe.reason}`);
         if (this.state.phase === 'online') {
-          // Degraded banner keeps existing view readable while warning the user!
           this.state.phase = 'degraded';
           this.state.degradedMessage = `与「${this.activeProfile.name}」的连接已中断（${probe.reason}），正在后台自动探活…`;
           this._emitState();
@@ -611,19 +726,35 @@ export class ResilientViewController extends EventEmitter {
     const mySeq = this._navSeq;
     this._pendingCertCandidate = null;
 
+    if (!profile) {
+      this._destroyActiveView();
+      this.activeProfile = null;
+      this.activeTargetUrl = '';
+      this.state.phase = 'onboarding';
+      this.state.profileId = '';
+      this.state.profileName = '';
+      this.state.mode = null;
+      this.state.targetUrl = '';
+      this.state.title = '';
+      this.state.detail = '';
+      this.state.errorCode = '';
+      this.state.nextRetryAt = 0;
+      this.state.retryAttempt = 0;
+      this.state.pendingCert = null;
+      this.state.degradedMessage = '';
+      this._emitState();
+      return;
+    }
+
     this.activeProfile = profile;
+    this.activeTargetUrl = profile.url;
     this.state.profileId = profile.id;
     this.state.profileName = profile.name;
-    this.state.mode = profile.mode;
+    this.state.mode = 'remote';
+    this.state.targetUrl = profile.url;
     this.state.phase = 'loading';
-    this.state.title =
-      profile.mode === 'local'
-        ? '正在启动本地单机版 Kuro Hub…'
-        : `正在连接「${profile.name}」…`;
-    this.state.detail =
-      profile.mode === 'local'
-        ? '正在通过内置 Node 24 独立进程加载 SQLite 与插件引擎…'
-        : `目标地址：${profile.url}`;
+    this.state.title = `正在连接「${profile.name}」…`;
+    this.state.detail = `目标地址：${profile.url}`;
     this.state.errorCode = '';
     this.state.pendingCert = null;
     this.state.degradedMessage = '';
@@ -633,30 +764,7 @@ export class ResilientViewController extends EventEmitter {
     }
 
     this._syncViewVisibility();
-    this._emitState();
-
-    let targetUrl = profile.url;
-    if (profile.mode === 'local') {
-      try {
-        const srv = await this.localServer.ensureStarted();
-        if (this._navSeq !== mySeq) return;
-        targetUrl = srv.url;
-      } catch (err) {
-        if (this._navSeq !== mySeq) return;
-        this._enterFaultState({
-          phase: 'crashed',
-          title: '本地单机后端启动失败',
-          detail: err?.message || String(err),
-          errorCode: 'LOCAL_BOOT_FAILED',
-          scheduleReconnect: false,
-        });
-        return;
-      }
-    }
-
-    this.activeTargetUrl = targetUrl;
-    this.state.targetUrl = targetUrl;
-    this._recordEvent('info', `开始加载 [${profile.mode}] ${targetUrl}`);
+    this._recordEvent('info', `开始连接远端 Hub: ${profile.url}`);
     this._emitState();
 
     const view = this._createViewForProfile(profile);
@@ -674,7 +782,7 @@ export class ResilientViewController extends EventEmitter {
         this._enterFaultState({
           phase: 'offline',
           title: '页面加载超时',
-          detail: `超过 ${LOAD_TIMEOUT_MS / 1000} 秒仍未收到完整页面响应，已主动中止挂起请求。你可以立即重试，或一键切换至本地单机模式。`,
+          detail: `超过 ${LOAD_TIMEOUT_MS / 1000} 秒仍未收到完整页面响应，已主动中止挂起请求。请检查网络与服务器地址后重试，或打开连接诊断查看详情。`,
           errorCode: 'LOAD_WATCHDOG_TIMEOUT',
           scheduleReconnect: true,
         });
@@ -682,7 +790,7 @@ export class ResilientViewController extends EventEmitter {
     }, LOAD_TIMEOUT_MS);
 
     try {
-      await view.webContents.loadURL(targetUrl);
+      await view.webContents.loadURL(profile.url);
     } catch (err) {
       // Errors are handled by did-fail-load; ignore ERR_ABORTED (-3)
       if (err?.code !== 'ERR_ABORTED' && this.state.phase === 'loading' && this._navSeq === mySeq) {
@@ -698,6 +806,9 @@ export class ResilientViewController extends EventEmitter {
   }
 
   async reloadCurrent({ hard = false } = {}) {
+    if (!this.profileStore.getActiveProfile()) {
+      return this.connectActiveProfile({ resetRetry: true });
+    }
     if (!this.activeView || this.state.phase === 'offline' || this.state.phase === 'crashed') {
       return this.connectActiveProfile({ resetRetry: true });
     }
@@ -713,7 +824,10 @@ export class ResilientViewController extends EventEmitter {
       throw new Error('没有待确认的证书');
     }
     this.profileStore.trustCert(pending.hostPort, pending);
-    this._recordEvent('info', `已信任证书 ${pending.hostPort} (${pending.fingerprint.slice(0, 24)}…)`);
+    this._recordEvent(
+      'info',
+      `已信任证书 ${pending.hostPort} (${pending.fingerprint.slice(0, 24)}…)`
+    );
     await this.connectActiveProfile({ resetRetry: true });
   }
 

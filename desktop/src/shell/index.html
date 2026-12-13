@@ -1,166 +1,250 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kuro Hub Desktop</title>
+  <title>Kuro Hub</title>
   <link rel="stylesheet" href="./shell.css" />
 </head>
 <body>
-  <!-- Permanent 44px Native App Chrome (never depends on remote network) -->
-  <header class="topbar" id="topbar">
-    <div class="topbar-left">
-      <div class="brand-dot" aria-hidden="true">K</div>
-      <button class="hub-pill" id="hubSwitcherBtn" title="切换本地单机或远端 Kuro Hub (Ctrl+Shift+S)">
-        <span class="status-dot" id="statusDot"></span>
-        <span class="hub-name" id="activeHubName">Kuro Hub</span>
-        <span class="mode-badge" id="activeModeBadge">本地单机</span>
-        <span class="chevron">▾</span>
-      </button>
-      <span class="status-text" id="statusText">初始化中…</span>
-    </div>
+  <!-- Invisible top drag strip (zero chrome; leaves 146px on the right for native window controls) -->
+  <div class="drag-strip" aria-hidden="true"></div>
 
-    <div class="topbar-right">
-      <button class="icon-btn" id="btnReload" title="刷新当前页面">↻ 刷新</button>
-      <button class="icon-btn" id="btnSwitchLocal" title="一键切换到离线可用的本地单机模式" hidden>⚡ 本地单机</button>
-      <button class="icon-btn" id="btnDiagnostics" title="查看本地 Node 24 后端与网络诊断">诊断</button>
-      <button class="icon-btn" id="btnExtensions" title="打开本机外部扩展目录 (extensions/)">扩展目录</button>
-    </div>
-  </header>
+  <!-- Subtle theme toggle pill (ONLY shown on the Onboarding screen) -->
+  <button
+    type="button"
+    class="theme-pill"
+    id="themeToggleBtn"
+    title="切换浅色 / 深色液态玻璃外观"
+    hidden
+  >
+    <span class="theme-pill-icon" id="themeToggleIcon" aria-hidden="true"></span>
+    <span id="themeToggleLabel">浅色</span>
+  </button>
 
-  <!-- Degraded heartbeat notice (shown when remote drops mid-session) -->
-  <div class="degraded-banner" id="degradedBanner" hidden>
-    <span id="degradedMsg">连接暂时中断，正在后台自动重连…</span>
-    <div class="degraded-actions">
-      <button class="mini-btn" id="degradedRetryBtn">立即重连</button>
-      <button class="mini-btn ghost" id="degradedLocalBtn">切换本地单机</button>
-    </div>
+  <!-- Minimal floating Liquid Glass toast when connection briefly fluctuates -->
+  <div class="degraded-toast" id="degradedToast" role="status" aria-live="polite" hidden>
+    <span class="pulse-dot" aria-hidden="true"></span>
+    <span class="degraded-text" id="degradedMsg">连接暂时波动，正在后台重连…</span>
+    <button type="button" class="toast-btn" id="degradedRetryBtn">重试</button>
   </div>
 
-  <!-- Main Stage (visible whenever WebContentsView is hidden during loading/fault/drawer) -->
+  <!-- Full-viewport Liquid Glass stage (covered 100% by WebContentsView when online with no overlay) -->
   <main class="stage" id="stage">
-    <!-- Loading Card -->
-    <section class="card center-card" id="loadingView">
-      <div class="spinner"></div>
-      <h1 id="loadingTitle">正在启动 Kuro Hub…</h1>
-      <p class="muted" id="loadingDetail">正在通过内置 Node 24 独立进程初始化服务…</p>
+    <!-- 1. First-Launch Remote Connection Onboarding Card -->
+    <section class="glass-card onboarding-card" id="onboardingView" hidden>
+      <header class="onboarding-header">
+        <div class="brand-squircle">
+          <img src="../../build-resources/icon.png" alt="Kuro Hub" class="brand-logo" />
+        </div>
+        <h1>连接 Kuro Hub</h1>
+        <p class="subtitle">输入你自托管的 Kuro Hub 服务器地址，即可直连工作区</p>
+      </header>
+
+      <form class="connect-form" id="onboardForm" novalidate>
+        <label class="field">
+          <span class="field-label">服务器地址</span>
+          <input
+            type="text"
+            id="onboardUrl"
+            class="glass-input"
+            placeholder="https://hub.example.com 或 http://192.168.1.10:8787"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+        </label>
+
+        <label class="field">
+          <span class="field-label">服务器名称 <span class="field-optional">（可选）</span></span>
+          <input
+            type="text"
+            id="onboardName"
+            class="glass-input"
+            placeholder="例如：家庭中枢"
+            autocomplete="off"
+          />
+        </label>
+
+        <div class="probe-pill" id="onboardProbeStatus" hidden></div>
+        <div class="inline-error" id="onboardError" role="alert" hidden></div>
+
+        <div class="form-actions">
+          <button type="button" class="btn tonal pill" id="btnOnboardProbe">检测连通性</button>
+          <button type="submit" class="btn primary pill" id="btnOnboardSubmit">
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label">连接并进入 Kuro Hub →</span>
+          </button>
+        </div>
+      </form>
     </section>
 
-    <!-- Fault / Offline / Unresponsive / Crashed Takeover Card -->
-    <section class="card center-card fault-card" id="faultView" hidden>
-      <div class="fault-icon" id="faultIcon">!</div>
-      <h1 id="faultTitle">无法连接到服务器</h1>
-      <p class="muted" id="faultDetail"></p>
-      <div class="fault-meta">
-        <span class="code-pill" id="faultCode"></span>
-        <span class="retry-pill" id="retryCountdown" hidden></span>
+    <!-- 2. Loading Card -->
+    <section class="glass-card center-card loading-card" id="loadingView" hidden>
+      <div class="brand-squircle brand-squircle-sm">
+        <img src="../../build-resources/icon.png" alt="Kuro Hub" class="brand-logo" />
+      </div>
+      <div class="ring-spinner" aria-hidden="true"></div>
+      <h1 id="loadingTitle">正在连接 Kuro Hub…</h1>
+      <p class="subtitle" id="loadingDetail">正在建立连接并加载工作区…</p>
+    </section>
+
+    <!-- 3. Fault Takeover Card (Offline / Unresponsive / Crashed) -->
+    <section class="glass-card center-card fault-card" id="faultView" hidden>
+      <div class="status-emblem danger" id="faultIcon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v5" />
+          <circle cx="12" cy="16.2" r="0.6" fill="currentColor" />
+        </svg>
+      </div>
+      <h1 id="faultTitle">无法连接到 Kuro Hub</h1>
+      <p class="subtitle" id="faultDetail"></p>
+      <div class="meta-pills">
+        <span class="meta-pill code" id="faultCode" hidden></span>
+        <span class="meta-pill retry" id="retryCountdown" hidden></span>
       </div>
       <div class="actions-row">
-        <button class="btn primary" id="btnFaultRetry">立即重试</button>
-        <button class="btn accent" id="btnFaultLocal">切换到本地单机模式（离线可用）</button>
-        <button class="btn" id="btnFaultSwitch">切换其他服务器</button>
-        <button class="btn ghost" id="btnFaultDiag">查看诊断日志</button>
+        <button type="button" class="btn primary pill" id="btnFaultRetry">立即重试</button>
+        <button type="button" class="btn tonal pill" id="btnFaultEditRemote">修改服务器地址</button>
+        <button type="button" class="btn ghost pill" id="btnFaultDiag">查看连接诊断</button>
       </div>
     </section>
 
-    <!-- Self-Signed Certificate TOFU Prompt Card -->
-    <section class="card center-card cert-card" id="certView" hidden>
-      <div class="fault-icon cert-icon">🔒</div>
+    <!-- 4. Self-Signed Certificate TOFU Card -->
+    <section class="glass-card center-card cert-card" id="certView" hidden>
+      <div class="status-emblem warn" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="5" y="11" width="14" height="9" rx="2.5" />
+          <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
+        </svg>
+      </div>
       <h1>检测到自签名或私有 HTTPS 证书</h1>
-      <p class="muted" id="certDetail"></p>
+      <p class="subtitle" id="certDetail"></p>
       <dl class="cert-grid" id="certGrid"></dl>
       <div class="actions-row">
-        <button class="btn primary" id="btnTrustCert">信任此服务器指纹并继续</button>
-        <button class="btn" id="btnCertCancel">切换其他服务器</button>
+        <button type="button" class="btn primary pill" id="btnTrustCert">信任此证书并继续</button>
+        <button type="button" class="btn tonal pill" id="btnCertEditRemote">修改服务器地址</button>
       </div>
     </section>
 
-    <!-- Profile Switcher & Manager Overlay -->
-    <section class="overlay-panel" id="switcherPanel" hidden>
+    <!-- 5. Edit Remote Server Modal Card -->
+    <section class="glass-card modal-card" id="editRemoteView" hidden>
       <div class="panel-header">
         <div>
-          <h2>Kuro Hub 实例切换与管理</h2>
-          <p class="muted small">每个实例拥有独立会话隔离；断网时可随时一键切回本地单机模式。</p>
+          <h2>修改服务器地址</h2>
+          <p class="subtitle small">更新 Kuro Hub 服务器地址并测试连通性</p>
         </div>
-        <button class="btn ghost" id="btnCloseSwitcher">返回工作区</button>
+        <button type="button" class="btn ghost pill" id="btnCloseEditRemote">取消返回</button>
       </div>
 
-      <div class="panel-grid">
-        <div class="panel-col">
-          <h3>已保存的 Hub 实例</h3>
-          <div class="profile-list" id="profileList"></div>
+      <form class="connect-form" id="editRemoteForm" novalidate>
+        <label class="field">
+          <span class="field-label">服务器地址</span>
+          <input
+            type="text"
+            id="editRemoteUrl"
+            class="glass-input"
+            placeholder="https://hub.example.com 或 http://192.168.1.10:8787"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+        </label>
 
-          <div class="prefs-box">
-            <label class="checkbox-row">
-              <input type="checkbox" id="prefMinimizeToTray" />
-              <span>关闭窗口时最小化到系统托盘</span>
-            </label>
-            <label class="checkbox-row">
-              <input type="checkbox" id="prefAutoReconnect" />
-              <span>断网或故障时自动后台探测并无缝重连</span>
-            </label>
-            <label class="checkbox-row">
-              <input type="checkbox" id="prefLaunchAtLogin" />
-              <span>开机自动启动 Kuro Hub</span>
-            </label>
-          </div>
+        <label class="field">
+          <span class="field-label">服务器名称 <span class="field-optional">（可选）</span></span>
+          <input
+            type="text"
+            id="editRemoteName"
+            class="glass-input"
+            placeholder="例如：家庭中枢"
+            autocomplete="off"
+          />
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="editBlockSlowFonts" />
+          <span>屏蔽慢速外部字体 CDN（改善内网环境首屏加载速度）</span>
+        </label>
+
+        <div class="probe-pill" id="editProbeStatus" hidden></div>
+        <div class="inline-error" id="editRemoteError" role="alert" hidden></div>
+
+        <div class="form-actions">
+          <button type="button" class="btn tonal pill" id="btnEditProbe">检测连通性</button>
+          <button type="submit" class="btn primary pill" id="btnEditRemoteSave">
+            <span class="btn-spinner" aria-hidden="true" hidden></span>
+            <span class="btn-label">保存并重新连接</span>
+          </button>
         </div>
-
-        <div class="panel-col">
-          <h3>添加远端自托管 Hub</h3>
-          <form class="remote-form" id="remoteForm">
-            <label>
-              <span>服务器名称</span>
-              <input type="text" id="inputName" placeholder="例如：家里 NAS / 公司 Homelab" required />
-            </label>
-            <label>
-              <span>服务器地址（支持内网 IP、域名或自签名 HTTPS）</span>
-              <input type="text" id="inputUrl" placeholder="例如：https://hub.home.lan 或 http://192.168.31.10:8787" required />
-            </label>
-            <label>
-              <span>备注（可选）</span>
-              <input type="text" id="inputDesc" placeholder="例如：飞牛 NAS Docker 版" />
-            </label>
-            <label class="checkbox-row">
-              <input type="checkbox" id="inputActivateNow" checked />
-              <span>保存后立即连接</span>
-            </label>
-            <div class="form-error" id="formError" hidden></div>
-            <button type="submit" class="btn primary">保存远端 Hub</button>
-          </form>
-
-          <div class="trusted-certs-box" id="trustedCertsBox" hidden>
-            <h3>已信任的自签名证书（TOFU）</h3>
-            <div id="trustedCertsList"></div>
-          </div>
-        </div>
-      </div>
+      </form>
     </section>
 
-    <!-- Diagnostics Overlay -->
-    <section class="overlay-panel" id="diagPanel" hidden>
+    <!-- 6. Connection Diagnostics Overlay Panel -->
+    <section class="glass-card diag-panel" id="diagPanel" hidden>
       <div class="panel-header">
         <div>
-          <h2>运行状态与容错诊断</h2>
-          <p class="muted small" id="runtimeSummary"></p>
+          <h2>连接诊断与偏好设置</h2>
+          <p class="subtitle small" id="diagSubtitle">查看连接状态、事件日志与已信任证书</p>
         </div>
-        <div class="actions-row compact">
-          <button class="btn" id="btnRestartLocal">重启本地后端</button>
-          <button class="btn" id="btnOpenDataDir">打开数据目录</button>
-          <button class="btn" id="btnOpenExtDir">打开扩展目录</button>
-          <button class="btn" id="btnDevTools">页面 DevTools</button>
-          <button class="btn ghost" id="btnCloseDiag">返回工作区</button>
+        <div class="header-actions">
+          <button type="button" class="btn tonal pill" id="btnDiagEditRemote">修改服务器地址</button>
+          <button type="button" class="btn tonal pill" id="btnDevTools">页面 DevTools</button>
+          <button type="button" class="btn primary pill" id="btnCloseDiag">返回工作区</button>
         </div>
       </div>
 
-      <div class="diag-grid">
-        <div class="diag-card">
-          <h3>本地单机后端（内置 Node 24 + node:sqlite）</h3>
-          <pre class="log-box" id="localBackendLogs"></pre>
+      <!-- Runtime & Connection Summary Strip -->
+      <div class="summary-cards">
+        <div class="summary-tile">
+          <span class="tile-label">当前服务器</span>
+          <span class="tile-value" id="diagServerValue">未配置</span>
         </div>
-        <div class="diag-card">
-          <h3>客户端连接与容错事件流</h3>
+        <div class="summary-tile">
+          <span class="tile-label">Electron / Chrome 版本</span>
+          <span class="tile-value mono" id="diagVersionValue">-</span>
+        </div>
+        <div class="summary-tile">
+          <span class="tile-label">连接状态</span>
+          <span class="tile-status">
+            <span class="status-dot" id="diagStatusDot"></span>
+            <span class="tile-value" id="diagStatusValue">-</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- 2-Section Body: Event Logs + Preferences & Trusted Certs -->
+      <div class="diag-body">
+        <div class="diag-section diag-logs-section">
+          <h3>客户端连接事件日志</h3>
           <pre class="log-box" id="clientEventLogs"></pre>
+        </div>
+
+        <div class="diag-section diag-side-section">
+          <div class="side-block">
+            <h3>客户端偏好设置</h3>
+            <div class="prefs-list">
+              <label class="toggle-row">
+                <input type="checkbox" id="prefMinimizeToTray" />
+                <span>关闭窗口时最小化到托盘</span>
+              </label>
+              <label class="toggle-row">
+                <input type="checkbox" id="prefAutoReconnect" />
+                <span>断网自动后台重连</span>
+              </label>
+              <label class="toggle-row">
+                <input type="checkbox" id="prefLaunchAtLogin" />
+                <span>开机自动启动</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="side-block certs-block">
+            <h3>已信任的自签名证书（TOFU）</h3>
+            <div class="cert-list" id="diagTrustedCertsList"></div>
+            <p class="empty-hint" id="diagTrustedCertsEmpty">暂未信任任何私有或自签名证书</p>
+          </div>
         </div>
       </div>
     </section>

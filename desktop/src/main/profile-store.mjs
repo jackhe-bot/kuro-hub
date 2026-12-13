@@ -1,21 +1,13 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const DEFAULT_STATE = Object.freeze({
-  version: 1,
-  activeProfileId: 'local-standalone',
-  profiles: [
-    {
-      id: 'local-standalone',
-      name: '本地单机模式',
-      mode: 'local',
-      url: '',
-      description: '零 Docker · 内置 Node 24 + SQLite · 断网离线可用',
-      blockSlowExternalFonts: true,
-      createdAt: '2026-12-13T00:00:00.000Z',
-    },
-  ],
+  version: 2,
+  setupCompleted: false,
+  remoteUrl: '',
+  remoteName: '',
+  blockSlowExternalFonts: true,
+  theme: 'light', // 'light' | 'dark'
   trustedCerts: {},
   windowBounds: {
     width: 1380,
@@ -67,6 +59,40 @@ export function extractHostPortKey(rawUrl) {
   }
 }
 
+function tryNormalizeHubUrl(rawUrl) {
+  try {
+    return normalizeHubUrl(rawUrl);
+  } catch {
+    return '';
+  }
+}
+
+export function extractHostLabel(rawUrl) {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeCommonFields(parsed) {
+  return {
+    trustedCerts:
+      parsed.trustedCerts && typeof parsed.trustedCerts === 'object' ? parsed.trustedCerts : {},
+    windowBounds: {
+      width: Number(parsed.windowBounds?.width) || 1380,
+      height: Number(parsed.windowBounds?.height) || 880,
+      x: Number.isFinite(parsed.windowBounds?.x) ? parsed.windowBounds.x : undefined,
+      y: Number.isFinite(parsed.windowBounds?.y) ? parsed.windowBounds.y : undefined,
+    },
+    preferences: {
+      minimizeToTray: parsed.preferences?.minimizeToTray ?? true,
+      autoReconnect: parsed.preferences?.autoReconnect ?? true,
+      launchAtLogin: parsed.preferences?.launchAtLogin ?? false,
+    },
+  };
+}
+
 export class ProfileStore {
   constructor(userDataDir) {
     this.userDataDir = userDataDir;
@@ -84,29 +110,54 @@ export class ProfileStore {
     if (!parsed || typeof parsed !== 'object') {
       return structuredClone(DEFAULT_STATE);
     }
-    const profiles = Array.isArray(parsed.profiles) ? parsed.profiles.filter(Boolean) : [];
-    const hasLocal = profiles.some((p) => p.id === 'local-standalone' || p.mode === 'local');
-    if (!hasLocal) {
-      profiles.unshift(structuredClone(DEFAULT_STATE.profiles[0]));
+
+    const common = normalizeCommonFields(parsed);
+
+    // Native v2 schema (remote-only)
+    if (parsed.version === 2 || (!Array.isArray(parsed.profiles) && 'setupCompleted' in parsed)) {
+      const normalizedRemoteUrl = tryNormalizeHubUrl(parsed.remoteUrl);
+      const wasLocalOnly = parsed.mode === 'local';
+      const setupCompleted = !wasLocalOnly && Boolean(parsed.setupCompleted) && Boolean(normalizedRemoteUrl);
+      return {
+        version: 2,
+        setupCompleted,
+        remoteUrl: normalizedRemoteUrl,
+        remoteName: String(parsed.remoteName || '').trim().slice(0, 60),
+        blockSlowExternalFonts: parsed.blockSlowExternalFonts !== false,
+        theme: parsed.theme === 'dark' ? 'dark' : 'light',
+        ...common,
+      };
     }
-    const activeExists = profiles.some((p) => p.id === parsed.activeProfileId);
+
+    // Legacy v1 migration: migrate saved remote profile if present; otherwise show remote onboarding
+    const profiles = Array.isArray(parsed.profiles) ? parsed.profiles.filter(Boolean) : [];
+    const activeProfile = profiles.find((p) => p.id === parsed.activeProfileId) || null;
+    const candidateRemote =
+      activeProfile && activeProfile.mode === 'remote' && tryNormalizeHubUrl(activeProfile.url)
+        ? activeProfile
+        : profiles.find((p) => p.mode === 'remote' && Boolean(tryNormalizeHubUrl(p.url))) || null;
+
+    if (candidateRemote) {
+      const normalizedUrl = tryNormalizeHubUrl(candidateRemote.url);
+      return {
+        version: 2,
+        setupCompleted: true,
+        remoteUrl: normalizedUrl,
+        remoteName: String(candidateRemote.name || '').trim().slice(0, 60),
+        blockSlowExternalFonts: candidateRemote.blockSlowExternalFonts !== false,
+        theme: parsed.theme === 'dark' ? 'dark' : 'light',
+        ...common,
+      };
+    }
+
     return {
-      version: 1,
-      activeProfileId: activeExists ? parsed.activeProfileId : profiles[0].id,
-      profiles,
-      trustedCerts:
-        parsed.trustedCerts && typeof parsed.trustedCerts === 'object' ? parsed.trustedCerts : {},
-      windowBounds: {
-        width: Number(parsed.windowBounds?.width) || 1380,
-        height: Number(parsed.windowBounds?.height) || 880,
-        x: Number.isFinite(parsed.windowBounds?.x) ? parsed.windowBounds.x : undefined,
-        y: Number.isFinite(parsed.windowBounds?.y) ? parsed.windowBounds.y : undefined,
-      },
-      preferences: {
-        minimizeToTray: parsed.preferences?.minimizeToTray ?? true,
-        autoReconnect: parsed.preferences?.autoReconnect ?? true,
-        launchAtLogin: parsed.preferences?.launchAtLogin ?? false,
-      },
+      version: 2,
+      setupCompleted: false,
+      remoteUrl: '',
+      remoteName: '',
+      blockSlowExternalFonts: true,
+      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      ...common,
     };
   }
 
@@ -121,72 +172,49 @@ export class ProfileStore {
     return structuredClone(this.state);
   }
 
-  getProfile(id) {
-    return this.state.profiles.find((p) => p.id === id) || null;
-  }
-
   getActiveProfile() {
-    return this.getProfile(this.state.activeProfileId) || this.state.profiles[0];
-  }
-
-  setActiveProfile(id) {
-    const profile = this.getProfile(id);
-    if (!profile) {
-      throw new Error(`未找到服务器配置: ${id}`);
+    if (!this.state.setupCompleted || !this.state.remoteUrl) {
+      return null;
     }
-    this.state.activeProfileId = profile.id;
-    this._save();
-    return structuredClone(profile);
-  }
-
-  upsertRemoteProfile(input) {
-    const name = String(input?.name || '').trim();
-    if (!name) {
-      throw new Error('请输入服务器名称');
-    }
-    const url = normalizeHubUrl(input?.url);
-    const description = String(input?.description || '').trim();
-    const blockSlowExternalFonts = input?.blockSlowExternalFonts !== false;
-    const id = input?.id ? String(input.id) : `remote-${crypto.randomBytes(4).toString('hex')}`;
-
-    const existingIdx = this.state.profiles.findIndex((p) => p.id === id);
-    if (existingIdx >= 0 && this.state.profiles[existingIdx].mode === 'local') {
-      throw new Error('内置本地单机模式不可修改为远端配置');
-    }
-
-    const record = {
-      id,
-      name: name.slice(0, 60),
+    const host = extractHostLabel(this.state.remoteUrl);
+    return {
+      id: 'remote-hub',
       mode: 'remote',
-      url,
-      description: description.slice(0, 120),
-      blockSlowExternalFonts,
-      createdAt:
-        existingIdx >= 0 ? this.state.profiles[existingIdx].createdAt : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      name: this.state.remoteName || host || '远端 Kuro Hub',
+      url: this.state.remoteUrl,
+      blockSlowExternalFonts: this.state.blockSlowExternalFonts !== false,
     };
-
-    if (existingIdx >= 0) {
-      this.state.profiles[existingIdx] = record;
-    } else {
-      this.state.profiles.push(record);
-    }
-    this._save();
-    return structuredClone(record);
   }
 
-  deleteRemoteProfile(id) {
-    const idx = this.state.profiles.findIndex((p) => p.id === id);
-    if (idx < 0) return false;
-    if (this.state.profiles[idx].mode === 'local') {
-      throw new Error('不能删除内置的本地单机模式');
-    }
-    this.state.profiles.splice(idx, 1);
-    if (this.state.activeProfileId === id) {
-      this.state.activeProfileId = this.state.profiles[0].id;
+  setRemoteMode({ url, name = '', blockSlowExternalFonts } = {}) {
+    const normalizedUrl = normalizeHubUrl(url);
+    const trimmedName = String(name || '').trim().slice(0, 60);
+    this.state.version = 2;
+    this.state.setupCompleted = true;
+    this.state.remoteUrl = normalizedUrl;
+    this.state.remoteName = trimmedName || extractHostLabel(normalizedUrl);
+    if (typeof blockSlowExternalFonts === 'boolean') {
+      this.state.blockSlowExternalFonts = blockSlowExternalFonts;
     }
     this._save();
-    return true;
+    return this.getSnapshot();
+  }
+
+  resetConnection() {
+    this.state.version = 2;
+    this.state.setupCompleted = false;
+    // Preserve remoteUrl & remoteName as convenience defaults when re-configuring
+    this._save();
+    return this.getSnapshot();
+  }
+
+  setTheme(theme) {
+    const normalized = theme === 'dark' ? 'dark' : 'light';
+    if (this.state.theme !== normalized) {
+      this.state.theme = normalized;
+      this._save();
+    }
+    return this.state.theme;
   }
 
   isCertTrusted(hostPort, fingerprint) {
@@ -228,7 +256,7 @@ export class ProfileStore {
   }
 
   updatePreferences(patch) {
-    if (!patch || typeof patch !== 'object') return this.state.preferences;
+    if (!patch || typeof patch !== 'object') return structuredClone(this.state.preferences);
     this.state.preferences = {
       ...this.state.preferences,
       ...(typeof patch.minimizeToTray === 'boolean'
