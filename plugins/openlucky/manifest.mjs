@@ -11,7 +11,7 @@ export default {
   name: '反代与证书 OpenLucky',
   description: 'OpenLucky 公网/内网配对反代规则管理、SSL 证书自动续期监测、DDNS 状态与写前自动快照回滚。',
   category: 'infra',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['reverse-proxy', 'reverse-proxy.openlucky'],
   consumes: ['secret-store'],
@@ -72,7 +72,7 @@ export default {
   ],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'openlucky',
     systemHint: '用于巡检 OpenLucky 反向代理规则、SSL 证书有效期与 DDNS 状态。所有规则变更前必须先触发写前快照备份。',

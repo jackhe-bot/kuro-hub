@@ -4759,7 +4759,7 @@ function renderWorkSidebarPaneHtml(state) {
       title="插件配置中心 · 管理内置与自定义插件"
     >
       <span class="nav-group-icon-box tone-indigo">${PLUGINS_NAV_ITEM.icon}</span>
-      <span class="nav-label">🧩 插件中心</span>
+      <span class="nav-label">插件中心</span>
       <span class="nav-badge" data-nav-badge="plugins" style="display:none;"></span>
     </button>
   `;
@@ -5065,7 +5065,7 @@ function buildShellHtml(state) {
                   <div class="user-dropdown-name">${esc(username)}</div>
                   <div class="user-dropdown-sub">${esc(user.role || 'admin')} · ${esc(user.authMethod || 'local')}</div>
                 </div>
-                <button class="dropdown-item" type="button" id="menuGoPlugins">🧩 插件中心</button>
+                <button class="dropdown-item" type="button" id="menuGoPlugins">插件中心</button>
                 <button class="dropdown-item" type="button" id="menuGoSettings">系统设置</button>
                 <button class="dropdown-item" type="button" id="menuForceRefresh">刷新当前模块</button>
                 <button class="dropdown-item danger" type="button" id="menuLogout">退出登录</button>

@@ -58,41 +58,15 @@ export async function renderView(hostEl, ctx = {}) {
   const initialPluginId = resolveInitialPluginId(ctx);
 
   hostEl.innerHTML = `
-    <div class="plugins-center-page" style="display:flex;flex-direction:column;gap:14px;width:100%;max-width:1380px;margin:0 auto;">
-      <header class="bento-card" style="padding:16px 20px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
-        <div style="min-width:0;">
-          <h1 style="margin:0;font-size:18px;font-weight:750;letter-spacing:-0.015em;display:flex;align-items:center;gap:8px;">
-            <span aria-hidden="true">🧩</span>
-            <span>插件配置中心</span>
-          </h1>
-          <p class="muted" style="margin:4px 0 0;font-size:12.5px;line-height:1.5;">
-            统一管理内置插件与自定义扩展、参数与 Vault 凭据、Panel 导航编排、AI / MCP 工具授权及物理隔离存储
-          </p>
+    <div class="plugins-center-page" style="display:flex;flex-direction:column;gap:12px;width:100%;max-width:1440px;margin:0 auto;">
+      <div id="pluginsCenterMount">
+        <div class="bento-card" style="padding:18px;display:flex;flex-direction:column;gap:10px;">
+          <div class="skeleton-row" style="width:32%;height:18px;border-radius:8px;"></div>
+          <div class="skeleton-row" style="width:100%;height:480px;border-radius:16px;"></div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-          <button type="button" class="btn btn-ghost btn-sm" id="btnPluginsGoSystemSettings">系统设置</button>
-        </div>
-      </header>
-
-      <section class="bento-card" style="padding:18px 20px;">
-        <div id="pluginsCenterMount">
-          <div style="display:flex;flex-direction:column;gap:10px;padding:8px 0;">
-            <div class="skeleton-row" style="width:32%;height:16px;border-radius:8px;"></div>
-            <div class="skeleton-row" style="width:100%;height:110px;border-radius:16px;"></div>
-            <div class="skeleton-row" style="width:100%;height:110px;border-radius:16px;"></div>
-          </div>
-        </div>
-      </section>
+      </div>
     </div>
   `;
-
-  hostEl.querySelector('#btnPluginsGoSystemSettings')?.addEventListener('click', () => {
-    if (typeof ctx?.openSettings === 'function') {
-      ctx.openSettings();
-    } else {
-      window.dispatchEvent(new CustomEvent('homenet:open-settings'));
-    }
-  });
 
   const innerEl = hostEl.querySelector('#pluginsCenterMount');
   try {

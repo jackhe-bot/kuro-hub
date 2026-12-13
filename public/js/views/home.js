@@ -294,6 +294,16 @@ export async function renderView(hostEl, ctx) {
   let homeEditMode = false;
   let layoutSaving = false;
   let draggedWidgetId = '';
+  let armedDragWid = '';
+  let isCanvasInteracting = false;
+  let activeResizeCancel = null;
+  let persistTimer = null;
+  let persistSeq = 0;
+  let layoutRev = 0;
+  let pendingPveRefreshAfterEdit = false;
+  let editDelegatedBound = false;
+  const editAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const flipTimers = new WeakMap();
   const dynamicWidgetData = new Map();
   const dynamicWidgetErrors = new Map();
   const nativeWidgetCleanups = new Map(); // widgetId -> cleanupFn
@@ -626,39 +636,219 @@ export async function renderView(hostEl, ctx) {
   }
 
   async function persistHomeLayout(nextLayout, { silent = false } = {}) {
+    const seq = ++persistSeq;
+    const reqRev = layoutRev;
     layoutSaving = true;
     try {
       const res = await apiPut('/api/home-layout', { layout: nextLayout });
-      if (destroyed) return;
-      homeLayout = normalizeLocalHomeLayout(res?.layout || nextLayout);
-      if (pluginsBootstrap) {
-        pluginsBootstrap = { ...pluginsBootstrap, homeLayout };
+      if (destroyed || seq !== persistSeq) return;
+      // Only adopt server response if no newer local edits occurred while request was in flight
+      if (reqRev === layoutRev && !persistTimer) {
+        homeLayout = normalizeLocalHomeLayout(res?.layout || nextLayout);
+        if (pluginsBootstrap) {
+          pluginsBootstrap = { ...pluginsBootstrap, homeLayout };
+        }
       }
       if (!silent) toast('首页布局已保存', 'ok');
     } catch (err) {
-      toast(err?.message || '保存首页布局失败', 'danger');
+      if (seq === persistSeq) {
+        toast(err?.message || '保存首页布局失败', 'danger');
+      }
       throw err;
     } finally {
-      layoutSaving = false;
+      if (seq === persistSeq) {
+        layoutSaving = false;
+      }
+    }
+  }
+
+  function schedulePersistHomeLayout() {
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      if (destroyed) return;
+      persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+    }, 320);
+  }
+
+  function flushPersistHomeLayout() {
+    if (!persistTimer) return;
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+  }
+
+  // Smooth FLIP layout transition for every visible card (Android-launcher style glide)
+  function captureCardRects() {
+    const map = new Map();
+    hostEl.querySelectorAll('[data-canvas-wid]').forEach((el) => {
+      if (el.offsetParent === null) return;
+      const wid = el.getAttribute('data-canvas-wid');
+      if (wid) map.set(wid, el.getBoundingClientRect());
+    });
+    return map;
+  }
+
+  function playFlipTransition(prevRects) {
+    if (!prevRects || prevRects.size === 0) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+      return;
+    }
+    const animated = [];
+    hostEl.querySelectorAll('[data-canvas-wid]').forEach((el) => {
+      if (el.offsetParent === null) return;
+      const wid = el.getAttribute('data-canvas-wid');
+      const prev = wid ? prevRects.get(wid) : null;
+      if (!prev) return;
+      const next = el.getBoundingClientRect();
+      if (!next.width || !next.height) return;
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      const sx = prev.width / next.width;
+      const sy = prev.height / next.height;
+      const changed = Math.abs(dx) > 1 || Math.abs(dy) > 1 || Math.abs(sx - 1) > 0.015 || Math.abs(sy - 1) > 0.015;
+      if (!changed) return;
+      const prevTimer = flipTimers.get(el);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        flipTimers.delete(el);
+      }
+      el.classList.remove('is-flip-animating');
+      el.style.transformOrigin = 'top left';
+      el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+      animated.push(el);
+    });
+    if (!animated.length) return;
+    // Force single layout flush before enabling transition
+    void hostEl.offsetHeight;
+    requestAnimationFrame(() => {
+      for (const el of animated) {
+        el.classList.add('is-flip-animating');
+        el.style.transform = '';
+        const cleanupEl = () => {
+          const t = flipTimers.get(el);
+          if (t) {
+            clearTimeout(t);
+            flipTimers.delete(el);
+          }
+          el.classList.remove('is-flip-animating');
+          el.style.transformOrigin = '';
+        };
+        const tid = setTimeout(cleanupEl, 300);
+        flipTimers.set(el, tid);
+        el.addEventListener(
+          'transitionend',
+          (ev) => {
+            if (ev.target === el && ev.propertyName === 'transform') cleanupEl();
+          },
+          { once: true }
+        );
+      }
+    });
+  }
+
+  function withFlipTransition(mutateFn) {
+    const before = captureCardRects();
+    mutateFn();
+    playFlipTransition(before);
+  }
+
+  function getWidgetMetaById(wid) {
+    return getCatalogWidgets().find((w) => w.id === wid) || null;
+  }
+
+  function applyCardSizeAndOrderInPlace() {
+    const catalog = getCatalogWidgets();
+    const metaById = new Map(catalog.map((w) => [w.id, w]));
+
+    // 1. Apply discrete size & rowSpan classes to ALL visible canvas cards (core + plugin)
+    hostEl.querySelectorAll('[data-canvas-wid]').forEach((cardEl) => {
+      const wid = cardEl.getAttribute('data-canvas-wid');
+      if (!wid) return;
+      const meta = metaById.get(wid);
+      const allowed = Array.isArray(meta?.allowedSizes) && meta.allowedSizes.length ? meta.allowedSizes : ['sm', 'md', 'lg', 'full'];
+      const fallback = meta?.size || 'md';
+      let sz = getWidgetSize(wid, fallback);
+      if (!allowed.includes(sz)) sz = allowed.includes(fallback) ? fallback : allowed[0];
+      const rowSpan = getWidgetRowSpan(wid);
+
+      cardEl.classList.remove('size-sm', 'size-md', 'size-lg', 'size-full');
+      cardEl.classList.add(`size-${sz}`);
+      cardEl.classList.toggle('row-span-2', rowSpan >= 2);
+      cardEl.setAttribute('data-allowed-sizes', allowed.join(','));
+
+      const innerHbw = cardEl.querySelector(':scope > .hbw-card');
+      if (innerHbw) {
+        innerHbw.classList.remove('size-sm', 'size-md', 'size-lg', 'size-full');
+        innerHbw.classList.add(`size-${sz}`);
+      }
+
+      // Sync overlay active chips in-place without rebuilding card DOM
+      cardEl.querySelectorAll('[data-home-quick-size]').forEach((btn) => {
+        if (btn.getAttribute('data-home-size-wid') === wid) {
+          btn.classList.toggle('active', btn.getAttribute('data-home-quick-size') === sz);
+        }
+      });
+      cardEl.querySelectorAll('[data-home-rowspan-toggle]').forEach((btn) => {
+        if (btn.getAttribute('data-home-rowspan-toggle') === wid) {
+          btn.classList.toggle('active', rowSpan >= 2);
+          btn.textContent = `${rowSpan}x`;
+        }
+      });
+    });
+
+    // 2. Apply order inside #homeColLeft (core left cards)
+    const leftOrder = Array.isArray(homeLayout.slots?.['main-left']) ? homeLayout.slots['main-left'] : [];
+    const colLeft = hostEl.querySelector('#homeColLeft');
+    if (colLeft && leftOrder.length) {
+      const rank = new Map(leftOrder.map((id, i) => [id, i]));
+      Array.from(colLeft.children).forEach((el, idx) => {
+        const wid = el.getAttribute('data-canvas-wid');
+        el.style.order = String(wid && rank.has(wid) ? rank.get(wid) : 100 + idx);
+      });
+    }
+
+    // 3. Apply order inside #homeTopRow (portal-quick-links & quick-notes)
+    const rightOrder = Array.isArray(homeLayout.slots?.['main-right']) ? homeLayout.slots['main-right'] : [];
+    const topRow = hostEl.querySelector('#homeTopRow');
+    if (topRow) {
+      const rank = new Map(rightOrder.map((id, i) => [id, i]));
+      const svcEl = topRow.querySelector('#homeSvcCard');
+      const notesEl = topRow.querySelector('#homeNotesCard');
+      const svcVis = svcEl && svcEl.style.display !== 'none';
+      const notesVis = notesEl && notesEl.style.display !== 'none';
+      if (svcEl) svcEl.style.order = String(rank.has('portal-quick-links') ? rank.get('portal-quick-links') : 0);
+      if (notesEl) {
+        notesEl.style.order = String(rank.has('quick-notes') ? rank.get('quick-notes') : 1);
+        notesEl.classList.toggle('is-solo', !svcVis && Boolean(notesVis));
+      }
+      topRow.classList.toggle('is-hidden', !svcVis && !notesVis);
+      topRow.classList.toggle('is-single-col', Boolean(svcVis) !== Boolean(notesVis));
     }
   }
 
   async function resetHomeLayoutAll() {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const seq = ++persistSeq;
+    layoutRev += 1;
     layoutSaving = true;
     try {
       const res = await apiDelete('/api/home-layout');
-      if (destroyed) return;
+      if (destroyed || seq !== persistSeq) return;
       homeLayout = normalizeLocalHomeLayout(res?.layout || {});
       if (pluginsBootstrap) {
         pluginsBootstrap = { ...pluginsBootstrap, homeLayout };
       }
       toast('已恢复默认首页布局', 'ok');
-      render();
+      withFlipTransition(() => render());
     } catch (err) {
       toast(err?.message || '恢复默认布局失败', 'danger');
       throw err;
     } finally {
-      layoutSaving = false;
+      if (seq === persistSeq) layoutSaving = false;
     }
   }
 
@@ -689,50 +879,109 @@ export async function renderView(hostEl, ctx) {
     homeLayout.slots = nextSlots;
   }
 
-  async function moveWidgetToSlot(wid, targetSlot, beforeWidgetId = '') {
+  function moveWidgetToSlot(wid, targetSlot, refWidgetId = '', position = 'before') {
     if (!wid || !VALID_SLOTS.has(targetSlot)) return;
+    layoutRev += 1;
     syncDraftLayoutSlotsWithAllWidgets();
     for (const s of HOME_BENTO_SLOTS) {
       homeLayout.slots[s.id] = homeLayout.slots[s.id].filter((id) => id !== wid);
     }
     const targetArr = homeLayout.slots[targetSlot];
-    if (beforeWidgetId && beforeWidgetId !== wid) {
-      const idx = targetArr.indexOf(beforeWidgetId);
-      if (idx >= 0) targetArr.splice(idx, 0, wid);
-      else targetArr.push(wid);
+    if (refWidgetId && refWidgetId !== wid) {
+      const idx = targetArr.indexOf(refWidgetId);
+      if (idx >= 0) {
+        targetArr.splice(position === 'after' ? idx + 1 : idx, 0, wid);
+      } else {
+        targetArr.push(wid);
+      }
     } else {
       targetArr.push(wid);
     }
-    render();
-    await persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+
+    const isCore = BUILTIN_NATIVE_WIDGET_IDS.has(wid);
+    withFlipTransition(() => {
+      if (isCore) {
+        applyCardSizeAndOrderInPlace();
+      } else {
+        // Move dynamic card DOM node directly in-place (zero unmount/remount flicker!)
+        const cardEl = hostEl.querySelector(`[data-canvas-wid="${CSS.escape(wid)}"]`);
+        const slotEl = hostEl.querySelector(`[data-home-slot="${CSS.escape(targetSlot)}"]`);
+        if (cardEl && slotEl) {
+          const refEl = refWidgetId ? slotEl.querySelector(`[data-canvas-wid="${CSS.escape(refWidgetId)}"]`) : null;
+          if (refEl && refEl !== cardEl) {
+            if (position === 'after') refEl.after(cardEl);
+            else slotEl.insertBefore(cardEl, refEl);
+          } else {
+            slotEl.appendChild(cardEl);
+          }
+          applyCardSizeAndOrderInPlace();
+        } else {
+          renderDynamicSlots();
+          applyCardSizeAndOrderInPlace();
+        }
+      }
+    });
+    schedulePersistHomeLayout();
   }
 
-  async function updateWidgetSizeAndSpan(wid, { size, rowSpan } = {}) {
+  function updateWidgetSizeAndSpan(wid, { size, rowSpan } = {}) {
     if (!wid) return;
-    if (size && ['sm', 'md', 'lg', 'full'].includes(size)) {
-      homeLayout.widgetSizes[wid] = size;
-      homeLayout.widgetProps[wid] = {
-        ...(homeLayout.widgetProps[wid] || {}),
-        colSpan: SIZE_META[size]?.colSpan || 4,
-      };
+    const meta = getWidgetMetaById(wid);
+    const allowed = Array.isArray(meta?.allowedSizes) && meta.allowedSizes.length ? meta.allowedSizes : ['sm', 'md', 'lg', 'full'];
+    const curSize = getWidgetSize(wid, meta?.size || 'md');
+    const curRow = getWidgetRowSpan(wid);
+    let nextSize = curSize;
+    let nextRow = curRow;
+
+    if (size && allowed.includes(size)) {
+      nextSize = size;
     }
     if (rowSpan !== undefined) {
-      homeLayout.widgetProps[wid] = {
-        ...(homeLayout.widgetProps[wid] || {}),
-        rowSpan: Number(rowSpan) >= 2 ? 2 : 1,
-      };
+      nextRow = Number(rowSpan) >= 2 ? 2 : 1;
     }
-    render();
-    await persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+    if (nextSize === curSize && nextRow === curRow) return;
+
+    layoutRev += 1;
+    homeLayout.widgetSizes[wid] = nextSize;
+    homeLayout.widgetProps[wid] = {
+      ...(homeLayout.widgetProps[wid] || {}),
+      colSpan: SIZE_META[nextSize]?.colSpan || 4,
+      rowSpan: nextRow,
+    };
+
+    withFlipTransition(() => {
+      applyCardSizeAndOrderInPlace();
+    });
+    schedulePersistHomeLayout();
   }
 
-  async function hideSingleWidget(wid) {
+  function hideSingleWidget(wid) {
     if (!wid) return;
+    layoutRev += 1;
     if (!homeLayout.hiddenWidgets.includes(wid)) {
       homeLayout.hiddenWidgets = [...homeLayout.hiddenWidgets, wid];
     }
-    render();
-    await persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
+    if (!BUILTIN_NATIVE_WIDGET_IDS.has(wid)) {
+      const cleanupFn = nativeWidgetCleanups.get(wid);
+      if (typeof cleanupFn === 'function') {
+        try {
+          cleanupFn();
+        } catch {}
+        nativeWidgetCleanups.delete(wid);
+      }
+    }
+    withFlipTransition(() => {
+      const cardEl = hostEl.querySelector(`[data-canvas-wid="${CSS.escape(wid)}"]`);
+      if (cardEl) {
+        if (BUILTIN_NATIVE_WIDGET_IDS.has(wid)) {
+          cardEl.style.display = 'none';
+        } else {
+          cardEl.remove();
+        }
+      }
+      applyCardSizeAndOrderInPlace();
+    });
+    schedulePersistHomeLayout();
     toast('已从首页隐藏该卡片（可在「选择展示卡片」随时恢复）', 'info');
   }
 
@@ -1152,12 +1401,37 @@ export async function renderView(hostEl, ctx) {
       ctx.openSettings?.({ tab: 'plugins' });
     });
     hostEl.querySelector('#btnHomeToggleEdit')?.addEventListener('click', () => {
-      homeEditMode = !homeEditMode;
-      render();
+      const nextMode = !homeEditMode;
+      homeEditMode = nextMode;
+      if (!homeEditMode) {
+        activeResizeCancel?.();
+        isCanvasInteracting = false;
+        draggedWidgetId = '';
+        armedDragWid = '';
+        flushPersistHomeLayout();
+      }
+      withFlipTransition(() => render());
+      if (!homeEditMode && pendingPveRefreshAfterEdit) {
+        pendingPveRefreshAfterEdit = false;
+        renderLeftCol();
+        renderPveCard();
+        applyCardSizeAndOrderInPlace();
+      }
     });
     hostEl.querySelector('#btnHomeExitEdit')?.addEventListener('click', () => {
       homeEditMode = false;
-      render();
+      activeResizeCancel?.();
+      isCanvasInteracting = false;
+      draggedWidgetId = '';
+      armedDragWid = '';
+      flushPersistHomeLayout();
+      withFlipTransition(() => render());
+      if (pendingPveRefreshAfterEdit) {
+        pendingPveRefreshAfterEdit = false;
+        renderLeftCol();
+        renderPveCard();
+        applyCardSizeAndOrderInPlace();
+      }
     });
     hostEl.querySelector('#btnHomeCardPicker')?.addEventListener('click', () => {
       openPluginCardPicker({
@@ -1165,11 +1439,13 @@ export async function renderView(hostEl, ctx) {
         hiddenWidgets: homeLayout.hiddenWidgets,
         toast,
         onToggleWidget: async (_wid, _visible, nextHidden) => {
+          layoutRev += 1;
           homeLayout.hiddenWidgets = nextHidden;
           render();
           await persistHomeLayout(homeLayout, { silent: true });
         },
         onBatchApply: async (nextHidden) => {
+          layoutRev += 1;
           homeLayout.hiddenWidgets = nextHidden;
           render();
           await persistHomeLayout(homeLayout, { silent: true });
@@ -1194,32 +1470,417 @@ export async function renderView(hostEl, ctx) {
       resetHomeLayoutAll();
     });
 
-    // Bind drag-and-drop drop targets on the 4 slot containers
-    hostEl.querySelectorAll('[data-home-slot]').forEach((slotEl) => {
-      slotEl.addEventListener('dragover', (e) => {
-        if (!homeEditMode || !draggedWidgetId) return;
-        e.preventDefault();
-        slotEl.classList.add('is-drag-over');
-      });
-      slotEl.addEventListener('dragleave', (e) => {
-        if (!slotEl.contains(e.relatedTarget)) {
-          slotEl.classList.remove('is-drag-over');
+    // Bind single delegated drag/drop/click/resize handlers ONCE on hostEl with AbortController cleanup
+    if (!editDelegatedBound) {
+      editDelegatedBound = true;
+      const listenerOpts = editAbortController ? { signal: editAbortController.signal } : undefined;
+      let dropHintEl = null;
+      let dropHintPos = 'before';
+      let dragOverRaf = 0;
+
+      const clearDropHints = () => {
+        if (dropHintEl) {
+          dropHintEl.classList.remove('is-drop-before', 'is-drop-after');
+          dropHintEl = null;
         }
-      });
-      slotEl.addEventListener('drop', (e) => {
-        if (!homeEditMode || !draggedWidgetId) return;
+        hostEl.querySelectorAll('.is-drag-over, .is-drop-before, .is-drop-after').forEach((el) => {
+          el.classList.remove('is-drag-over', 'is-drop-before', 'is-drop-after');
+        });
+      };
+
+      const isValidDropTarget = (movingId, targetCard, targetSlotEl) => {
+        if (!movingId) return { ok: false };
+        const movingIsCore = BUILTIN_NATIVE_WIDGET_IDS.has(movingId);
+        if (movingIsCore) {
+          // Core cards can only reorder among sibling core cards inside the same container (#homeColLeft or #homeTopRow)
+          if (!targetCard) return { ok: false };
+          const refWid = targetCard.getAttribute('data-canvas-wid') || '';
+          if (!refWid || refWid === movingId || !BUILTIN_NATIVE_WIDGET_IDS.has(refWid)) return { ok: false };
+          const movingEl = hostEl.querySelector(`[data-canvas-wid="${CSS.escape(movingId)}"]`);
+          if (!movingEl || !movingEl.parentElement || movingEl.parentElement !== targetCard.parentElement) {
+            return { ok: false };
+          }
+          const parentId = movingEl.parentElement.id;
+          if (parentId !== 'homeColLeft' && parentId !== 'homeTopRow') return { ok: false };
+          return { ok: true, kind: 'card', targetCard, slot: parentId === 'homeColLeft' ? 'main-left' : 'main-right' };
+        }
+        // Dynamic plugin cards can drop onto dynamic cards inside a slot or directly onto any [data-home-slot]
+        if (targetCard) {
+          const refWid = targetCard.getAttribute('data-canvas-wid') || '';
+          const parentSlotEl = targetCard.closest('[data-home-slot]');
+          if (refWid && refWid !== movingId && !BUILTIN_NATIVE_WIDGET_IDS.has(refWid) && parentSlotEl) {
+            return { ok: true, kind: 'card', targetCard, slot: parentSlotEl.getAttribute('data-home-slot') };
+          }
+        }
+        if (targetSlotEl) {
+          const slot = targetSlotEl.getAttribute('data-home-slot');
+          if (slot && VALID_SLOTS.has(slot)) {
+            return { ok: true, kind: 'slot', targetSlotEl, slot };
+          }
+        }
+        return { ok: false };
+      };
+
+      // Handle-gated dragging: arm draggable on pointerdown over .home-drag-handle (keep armed across pointercancel until pointerup/dragend)
+      hostEl.addEventListener('pointerdown', (e) => {
+        if (destroyed || !homeEditMode) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (!target) return;
+
+        // 1. Handle-gated drag arm
+        const dragHandle = target.closest('.home-drag-handle');
+        if (dragHandle) {
+          const cardEl = dragHandle.closest('[data-canvas-wid]');
+          const wid = cardEl?.getAttribute('data-canvas-wid') || '';
+          if (cardEl && wid) {
+            armedDragWid = wid;
+            cardEl.setAttribute('draggable', 'true');
+            const disarmOnUp = () => {
+              if (!draggedWidgetId) {
+                armedDragWid = '';
+                cardEl.setAttribute('draggable', 'false');
+              }
+            };
+            window.addEventListener('pointerup', disarmOnUp, { once: true });
+          }
+          return;
+        }
+
+        // 2. Android-launcher style corner pointer resize with smooth rubber-band ghost & discrete snap
+        const handleEl = target.closest('[data-home-resize-handle]');
+        if (!handleEl) return;
         e.preventDefault();
-        slotEl.classList.remove('is-drag-over');
-        const targetSlot = slotEl.getAttribute('data-home-slot');
-        const targetCard = e.target instanceof Element ? e.target.closest('[data-canvas-wid]') : null;
-        const beforeWid = targetCard?.getAttribute('data-canvas-wid') || '';
-        const wid = draggedWidgetId;
+        e.stopPropagation();
+        const wid = handleEl.getAttribute('data-home-resize-handle');
+        const cardEl = handleEl.closest('[data-canvas-wid]');
+        if (!wid || !cardEl) return;
+
+        isCanvasInteracting = true;
+        cardEl.setAttribute('draggable', 'false');
+        try {
+          handleEl.setPointerCapture(e.pointerId);
+        } catch {}
+
+        const stackEl = hostEl.querySelector('#homePageStack');
+        stackEl?.classList.add('is-resizing-active');
+
+        const rect = cardEl.getBoundingClientRect();
+        const containerEl = cardEl.parentElement || hostEl;
+        const containerW = Math.max(320, containerEl.getBoundingClientRect().width || 900);
+        const isSingleColParent = containerEl.id === 'homeColLeft' || containerEl.classList.contains('home-slot-main-left');
+        const meta = getWidgetMetaById(wid);
+        const filteredAllowed = Array.isArray(meta?.allowedSizes)
+          ? ['sm', 'md', 'lg', 'full'].filter((s) => meta.allowedSizes.includes(s))
+          : [];
+        const allowed = filteredAllowed.length ? filteredAllowed : ['sm', 'md', 'lg', 'full'];
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startSize = getWidgetSize(wid, meta?.size || 'md');
+        const startRow = getWidgetRowSpan(wid);
+        let previewSize = allowed.includes(startSize) ? startSize : allowed[0];
+        let previewRow = startRow;
+
+        // Smooth rubber-band ghost outline
+        const ghost = document.createElement('div');
+        ghost.className = 'home-resize-ghost';
+        ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+        ghost.style.width = `${rect.width}px`;
+        ghost.style.height = `${rect.height}px`;
+        document.body.appendChild(ghost);
+
+        const pill = document.createElement('div');
+        pill.className = 'home-resize-preview-pill';
+        document.body.appendChild(pill);
+
+        const updateVisuals = (cx, cy, gw, gh) => {
+          ghost.style.width = `${gw}px`;
+          ghost.style.height = `${gh}px`;
+          const sm = SIZE_META[previewSize] || SIZE_META.md;
+          pill.textContent = `${sm.label} (${sm.colSpan}格) · ${previewRow}行`;
+          const px = Math.min(window.innerWidth - 165, cx + 14);
+          const py = Math.max(12, cy - 38);
+          pill.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+        };
+        updateVisuals(e.clientX, e.clientY, rect.width, rect.height);
+
+        let rafId = 0;
+        let lastEv = null;
+        let finished = false;
+
+        const processMove = () => {
+          rafId = 0;
+          if (finished || !lastEv) return;
+          const ev = lastEv;
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          const nextW = Math.max(160, Math.min(containerW, rect.width + dx));
+          const nextH = Math.max(120, Math.min(560, rect.height + dy));
+
+          let candidateSize = previewSize;
+          let candidateRow = startRow;
+          if (isSingleColParent) {
+            // Single-column rail: smooth vertical steps sm (1x) -> md (1x) -> lg (1x) -> lg (2x)
+            if (nextH < 218 && allowed.includes('sm')) {
+              candidateSize = 'sm';
+              candidateRow = 1;
+            } else if (nextH < 274 && allowed.includes('md')) {
+              candidateSize = 'md';
+              candidateRow = 1;
+            } else if (nextH < 342 && allowed.includes('lg')) {
+              candidateSize = 'lg';
+              candidateRow = 1;
+            } else {
+              candidateSize = allowed.includes('lg') ? 'lg' : allowed[allowed.length - 1];
+              candidateRow = 2;
+            }
+          } else {
+            // Map horizontal ratio cleanly onto the widget's discrete allowedSizes
+            const ratio = Math.max(0, Math.min(1, nextW / containerW));
+            if (allowed.length === 1) {
+              candidateSize = allowed[0];
+            } else {
+              const sizeAnchor = { sm: 0.28, md: 0.45, lg: 0.68, full: 0.94 };
+              let best = allowed[0];
+              let bestDist = Infinity;
+              for (const s of allowed) {
+                const dist = Math.abs(ratio - (sizeAnchor[s] ?? 0.5));
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  best = s;
+                }
+              }
+              candidateSize = best;
+            }
+            if (startRow === 1 && dy > 62) candidateRow = 2;
+            else if (startRow === 2 && dy < -52) candidateRow = 1;
+          }
+
+          if (candidateSize !== previewSize || candidateRow !== previewRow) {
+            previewSize = candidateSize;
+            previewRow = candidateRow;
+            withFlipTransition(() => {
+              cardEl.classList.remove('size-sm', 'size-md', 'size-lg', 'size-full');
+              cardEl.classList.add(`size-${previewSize}`);
+              cardEl.classList.toggle('row-span-2', previewRow >= 2);
+              const innerHbw = cardEl.querySelector(':scope > .hbw-card');
+              if (innerHbw) {
+                innerHbw.classList.remove('size-sm', 'size-md', 'size-lg', 'size-full');
+                innerHbw.classList.add(`size-${previewSize}`);
+              }
+            });
+          }
+          updateVisuals(ev.clientX, ev.clientY, nextW, nextH);
+        };
+
+        const onMove = (ev) => {
+          lastEv = ev;
+          if (!rafId) rafId = requestAnimationFrame(processMove);
+        };
+
+        const finishResize = (commit = true) => {
+          if (finished) return;
+          finished = true;
+          activeResizeCancel = null;
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          try {
+            handleEl.releasePointerCapture(e.pointerId);
+          } catch {}
+          ghost.remove();
+          pill.remove();
+          stackEl?.classList.remove('is-resizing-active');
+          isCanvasInteracting = false;
+
+          if (!destroyed && commit && (previewSize !== startSize || previewRow !== startRow)) {
+            updateWidgetSizeAndSpan(wid, { size: previewSize, rowSpan: previewRow });
+          } else if (!destroyed) {
+            withFlipTransition(() => applyCardSizeAndOrderInPlace());
+          }
+        };
+
+        activeResizeCancel = () => finishResize(false);
+        const onUp = () => finishResize(true);
+        const onCancel = () => finishResize(false);
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+      }, listenerOpts);
+
+      // Delegated click handler for edit overlay controls (size chips, 1x/2x, hide)
+      hostEl.addEventListener('click', (e) => {
+        if (destroyed || !homeEditMode) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (!target) return;
+
+        const sizeBtn = target.closest('[data-home-quick-size]');
+        if (sizeBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const sz = sizeBtn.getAttribute('data-home-quick-size');
+          const wid = sizeBtn.getAttribute('data-home-size-wid');
+          if (wid && sz) updateWidgetSizeAndSpan(wid, { size: sz });
+          return;
+        }
+
+        const rowBtn = target.closest('[data-home-rowspan-toggle]');
+        if (rowBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const wid = rowBtn.getAttribute('data-home-rowspan-toggle');
+          if (wid) {
+            const nextRow = getWidgetRowSpan(wid) >= 2 ? 1 : 2;
+            updateWidgetSizeAndSpan(wid, { rowSpan: nextRow });
+          }
+          return;
+        }
+
+        const hideBtn = target.closest('[data-home-hide-card]');
+        if (hideBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const wid = hideBtn.getAttribute('data-home-hide-card');
+          if (wid) hideSingleWidget(wid);
+        }
+      }, listenerOpts);
+
+      // Delegated smooth HTML5 drag & drop with strict target validation & directional indicator
+      hostEl.addEventListener('dragstart', (e) => {
+        if (destroyed || !homeEditMode) return;
+        const cardEl = e.target instanceof Element ? e.target.closest('[data-canvas-wid]') : null;
+        const wid = cardEl?.getAttribute('data-canvas-wid') || '';
+        if (!cardEl || !wid || (armedDragWid !== wid && cardEl.getAttribute('draggable') !== 'true')) {
+          e.preventDefault();
+          return;
+        }
+        draggedWidgetId = wid;
+        isCanvasInteracting = true;
+        cardEl.classList.add('is-dragging');
+        try {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', wid);
+        } catch {}
+      }, listenerOpts);
+
+      hostEl.addEventListener('dragend', () => {
+        if (dragOverRaf) {
+          cancelAnimationFrame(dragOverRaf);
+          dragOverRaf = 0;
+        }
+        hostEl.querySelectorAll('.is-dragging, [data-canvas-wid]').forEach((el) => {
+          el.classList.remove('is-dragging');
+          el.setAttribute('draggable', 'false');
+        });
+        clearDropHints();
         draggedWidgetId = '';
-        if (targetSlot) {
-          moveWidgetToSlot(wid, targetSlot, beforeWid);
+        armedDragWid = '';
+        isCanvasInteracting = false;
+      }, listenerOpts);
+
+      hostEl.addEventListener('dragover', (e) => {
+        if (destroyed || !homeEditMode || !draggedWidgetId) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (!target) return;
+
+        const targetCard = target.closest('[data-canvas-wid]');
+        const targetSlotEl = target.closest('[data-home-slot]');
+        const check = isValidDropTarget(draggedWidgetId, targetCard, targetSlotEl);
+        if (!check.ok) {
+          clearDropHints();
+          return;
         }
-      });
-    });
+
+        e.preventDefault();
+        try {
+          e.dataTransfer.dropEffect = 'move';
+        } catch {}
+
+        const cx = e.clientX;
+        const cy = e.clientY;
+        if (dragOverRaf) cancelAnimationFrame(dragOverRaf);
+        dragOverRaf = requestAnimationFrame(() => {
+          dragOverRaf = 0;
+          if (destroyed || !draggedWidgetId) return;
+          if (check.kind === 'card' && check.targetCard) {
+            hostEl.querySelectorAll('.home-bento-slot.is-drag-over').forEach((s) => s.classList.remove('is-drag-over'));
+            const r = check.targetCard.getBoundingClientRect();
+            const isVerticalList =
+              check.targetCard.parentElement?.id === 'homeColLeft' ||
+              check.targetCard.parentElement?.classList.contains('home-slot-main-left');
+            const pos = isVerticalList
+              ? cy > r.top + r.height / 2
+                ? 'after'
+                : 'before'
+              : cx > r.left + r.width / 2
+                ? 'after'
+                : 'before';
+            if (dropHintEl !== check.targetCard || dropHintPos !== pos) {
+              if (dropHintEl) dropHintEl.classList.remove('is-drop-before', 'is-drop-after');
+              dropHintEl = check.targetCard;
+              dropHintPos = pos;
+              check.targetCard.classList.add(pos === 'after' ? 'is-drop-after' : 'is-drop-before');
+            }
+          } else if (check.kind === 'slot' && check.targetSlotEl) {
+            if (dropHintEl) {
+              dropHintEl.classList.remove('is-drop-before', 'is-drop-after');
+              dropHintEl = null;
+            }
+            hostEl.querySelectorAll('.home-bento-slot.is-drag-over').forEach((s) => {
+              if (s !== check.targetSlotEl) s.classList.remove('is-drag-over');
+            });
+            check.targetSlotEl.classList.add('is-drag-over');
+          }
+        });
+      }, listenerOpts);
+
+      hostEl.addEventListener('dragleave', (e) => {
+        if (destroyed || !homeEditMode || !draggedWidgetId) return;
+        const rel = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+        if (!rel || !hostEl.contains(rel)) {
+          clearDropHints();
+        }
+      }, listenerOpts);
+
+      hostEl.addEventListener('drop', (e) => {
+        if (destroyed || !homeEditMode || !draggedWidgetId) return;
+        const target = e.target instanceof Element ? e.target : null;
+        const targetCard = target?.closest('[data-canvas-wid]') || null;
+        const targetSlotEl = target?.closest('[data-home-slot]') || null;
+        const check = isValidDropTarget(draggedWidgetId, targetCard, targetSlotEl);
+        if (!check.ok) {
+          clearDropHints();
+          return;
+        }
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const movingId = draggedWidgetId;
+        const pos = check.kind === 'card' && dropHintEl === check.targetCard ? dropHintPos : 'before';
+        clearDropHints();
+        draggedWidgetId = '';
+        armedDragWid = '';
+        isCanvasInteracting = false;
+
+        if (check.kind === 'card' && check.targetCard) {
+          const refWid = check.targetCard.getAttribute('data-canvas-wid') || '';
+          if (refWid && refWid !== movingId) {
+            moveWidgetToSlot(movingId, check.slot, refWid, pos);
+          }
+          return;
+        }
+
+        if (check.kind === 'slot') {
+          moveWidgetToSlot(movingId, check.slot, '', 'after');
+        }
+      }, listenerOpts);
+    }
 
     const notesCard = hostEl.querySelector('#homeNotesCard');
     const quickForm = hostEl.querySelector('#homeNotesQuickForm');
@@ -1950,139 +2611,11 @@ export async function renderView(hostEl, ctx) {
       editBtn.classList.toggle('btn-tonal', !homeEditMode);
     }
 
-    // Apply draggable & drag/resize bindings on every visible canvas card
+    // Keep draggable false until pointerdown on .home-drag-handle (prevents accidental drag on chips/resize)
     hostEl.querySelectorAll('[data-canvas-wid]').forEach((cardEl) => {
-      const wid = cardEl.getAttribute('data-canvas-wid');
-      if (!wid) return;
-      cardEl.setAttribute('draggable', homeEditMode ? 'true' : 'false');
-
-      if (!homeEditMode) return;
-
-      cardEl.ondragstart = (e) => {
-        if (!homeEditMode) return;
-        draggedWidgetId = wid;
-        cardEl.classList.add('is-dragging');
-        try {
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', wid);
-        } catch {}
-      };
-      cardEl.ondragend = () => {
-        cardEl.classList.remove('is-dragging');
-        hostEl.querySelectorAll('.is-drag-over').forEach((el) => el.classList.remove('is-drag-over'));
-        draggedWidgetId = '';
-      };
-      cardEl.ondragover = (e) => {
-        if (!homeEditMode || !draggedWidgetId || draggedWidgetId === wid) return;
-        e.preventDefault();
-        cardEl.classList.add('is-drag-over');
-      };
-      cardEl.ondragleave = () => {
-        cardEl.classList.remove('is-drag-over');
-      };
-      cardEl.ondrop = (e) => {
-        if (!homeEditMode || !draggedWidgetId || draggedWidgetId === wid) return;
-        e.preventDefault();
-        e.stopPropagation();
-        cardEl.classList.remove('is-drag-over');
-        const parentSlot = cardEl.closest('[data-home-slot]')?.getAttribute('data-home-slot');
-        const catalogTarget = getCatalogWidgets().find((x) => x.id === wid);
-        const targetSlot = parentSlot || (catalogTarget ? resolveWidgetSlot(catalogTarget) : 'main-right');
-        const movingId = draggedWidgetId;
-        draggedWidgetId = '';
-        moveWidgetToSlot(movingId, targetSlot, wid);
-      };
+      cardEl.setAttribute('draggable', 'false');
     });
-
-    if (!homeEditMode) return;
-
-    // Quick size chips
-    hostEl.querySelectorAll('[data-home-quick-size]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const sz = btn.getAttribute('data-home-quick-size');
-        const wid = btn.getAttribute('data-home-size-wid');
-        if (wid && sz) updateWidgetSizeAndSpan(wid, { size: sz });
-      });
-    });
-
-    // RowSpan 1x/2x toggle
-    hostEl.querySelectorAll('[data-home-rowspan-toggle]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const wid = btn.getAttribute('data-home-rowspan-toggle');
-        if (!wid) return;
-        const nextRow = getWidgetRowSpan(wid) >= 2 ? 1 : 2;
-        updateWidgetSizeAndSpan(wid, { rowSpan: nextRow });
-      });
-    });
-
-    // Subtle × hide card button
-    hostEl.querySelectorAll('[data-home-hide-card]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const wid = btn.getAttribute('data-home-hide-card');
-        if (wid) hideSingleWidget(wid);
-      });
-    });
-
-    // Bottom-right corner pointer resize handle (snaps smoothly between sm / md / lg / full + rowSpan 1~2)
-    hostEl.querySelectorAll('[data-home-resize-handle]').forEach((handleEl) => {
-      handleEl.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wid = handleEl.getAttribute('data-home-resize-handle');
-        const cardEl = handleEl.closest('[data-canvas-wid]');
-        if (!wid || !cardEl) return;
-
-        const rect = cardEl.getBoundingClientRect();
-        const parentW = Math.max(320, cardEl.parentElement?.getBoundingClientRect().width || 900);
-        const startX = e.clientX;
-        const startY = e.clientY;
-        let previewSize = getWidgetSize(wid, 'md');
-        let previewRow = getWidgetRowSpan(wid);
-
-        const pill = document.createElement('div');
-        pill.className = 'home-resize-preview-pill';
-        document.body.appendChild(pill);
-
-        const updatePill = (cx, cy) => {
-          const meta = SIZE_META[previewSize] || SIZE_META.md;
-          pill.textContent = `${meta.label} (${meta.colSpan}列) · ${previewRow}行`;
-          pill.style.left = `${Math.min(window.innerWidth - 150, cx + 12)}px`;
-          pill.style.top = `${Math.max(12, cy - 34)}px`;
-        };
-        updatePill(e.clientX, e.clientY);
-
-        const onMove = (ev) => {
-          const nextW = Math.max(160, rect.width + (ev.clientX - startX));
-          const nextH = Math.max(110, rect.height + (ev.clientY - startY));
-          const ratio = nextW / parentW;
-          if (ratio < 0.32) previewSize = 'sm';
-          else if (ratio < 0.52) previewSize = 'md';
-          else if (ratio < 0.78) previewSize = 'lg';
-          else previewSize = 'full';
-          previewRow = nextH >= 320 ? 2 : 1;
-
-          cardEl.classList.remove('size-sm', 'size-md', 'size-lg', 'size-full');
-          cardEl.classList.add(`size-${previewSize}`);
-          cardEl.classList.toggle('row-span-2', previewRow === 2);
-          updatePill(ev.clientX, ev.clientY);
-        };
-
-        const onUp = () => {
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-          window.removeEventListener('pointercancel', onUp);
-          pill.remove();
-          updateWidgetSizeAndSpan(wid, { size: previewSize, rowSpan: previewRow });
-        };
-
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
-        window.addEventListener('pointercancel', onUp);
-      });
-    });
+    applyCardSizeAndOrderInPlace();
   }
 
   function render() {
@@ -2110,7 +2643,7 @@ export async function renderView(hostEl, ctx) {
   }, 15000);
 
   // Zero-404 protected PVE telemetry polling: ONLY started when `pve` plugin is enabled,
-  // and paused automatically while `document.hidden` is true!
+  // and paused automatically while `document.hidden` or Home Edit Mode is active!
   let poller = null;
   if (isPluginEnabled('pve')) {
     poller = createPollingLoop({
@@ -2122,6 +2655,10 @@ export async function renderView(hostEl, ctx) {
         if (destroyed || !next) return;
         pveData = next;
         if (next.summary) ctx.store.set({ pveSummary: next.summary });
+        if (homeEditMode || isCanvasInteracting) {
+          pendingPveRefreshAfterEdit = true;
+          return;
+        }
         ensureShell();
         renderLeftCol();
         renderPveCard();
@@ -2192,6 +2729,9 @@ export async function renderView(hostEl, ctx) {
   window.addEventListener('kuro:plugins-updated', onPluginsUpdated);
 
   return () => {
+    activeResizeCancel?.();
+    editAbortController?.abort();
+    flushPersistHomeLayout();
     destroyed = true;
     document.removeEventListener('paste', onDocHoverPaste);
     window.removeEventListener('kuro:plugins-updated', onPluginsUpdated);

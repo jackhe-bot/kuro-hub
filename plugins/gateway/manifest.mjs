@@ -11,7 +11,7 @@ export default {
   name: '服务网关 Service Gateway',
   description: '内置同域反向代理与统一登录网关，将后端自托管 Web 服务挂载至受控路由并统计访问流量。',
   category: 'infra',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['service-gateway'],
   consumes: [],
@@ -53,7 +53,7 @@ export default {
   ],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'gateway',
     systemHint: '用于查看或管理内置 Service Gateway 代理路由表；增删修改网关路由属于高危网络变更。',

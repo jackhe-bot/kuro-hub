@@ -522,3 +522,68 @@ test('Phase 2: One-click installer scripts & README homepage index exist', () =>
   assert.match(readme, /plugins\/vault\/README\.md/);
   assert.match(readme, /plugins\/model-gateway\/README\.md/);
 });
+
+test('All original built-in plugins are enabled by default in bootstrap and preserve per-item nav zones', async () => {
+  const tmpDataDir = makeTmpDir('kuro-p2-defaults-');
+  const token = 'phase2-defaults-token';
+  const app = createApp({
+    skipDotEnv: true,
+    DATA_DIR: tmpDataDir,
+    DEMO_MODE: 'false',
+    ENABLE_SCHEDULER: 'false',
+    ADMIN_TOKEN: token,
+    DSH_URL: '',
+    MODEL_GATEWAY_URL: '',
+  });
+  await app.pluginHostReady;
+  const baseUrl = await startServer(app.server);
+
+  try {
+    const bootRes = await reqJson(baseUrl, '/api/plugins/bootstrap', { token });
+    assert.equal(bootRes.status, 200);
+    const enabled = new Set(bootRes.json.enabledPluginIds || []);
+    for (const id of [
+      'portal',
+      'iconhub',
+      'personal-notes',
+      'personal-ledger',
+      'pve',
+      'vps-sub',
+      'mesh',
+      'openlucky',
+      'gateway',
+      'waf',
+      'logs',
+      'backup',
+      'vault',
+      'model-gateway',
+      'agent-chat',
+    ]) {
+      assert.ok(enabled.has(id), `expected built-in plugin "${id}" to be enabled by default`);
+    }
+
+    const viewsById = new Map((bootRes.json.views || []).map((v) => [v.viewId, v]));
+    for (const viewId of ['homepage', 'iconhub', 'notes', 'ledger', 'pve', 'vps-sub', 'mesh', 'openlucky']) {
+      const v = viewsById.get(viewId);
+      assert.ok(v, `expected built-in work view "${viewId}" in bootstrap`);
+      assert.equal(v.hiddenInNav, false, `expected "${viewId}" to be visible in nav`);
+    }
+
+    assert.equal(viewsById.get('settings-model-gateway')?.zone, 'settings-tab');
+    assert.equal(viewsById.get('agent-usage')?.zone, 'chat-sidebar');
+
+    // Disabling a default-enabled built-in plugin still persists and removes it from bootstrap
+    const offRes = await reqJson(baseUrl, '/api/plugins/pve/toggle', {
+      method: 'POST',
+      token,
+      body: { enabled: false },
+    });
+    assert.equal(offRes.status, 200);
+    const bootAfter = await reqJson(baseUrl, '/api/plugins/bootstrap', { token });
+    assert.equal((bootAfter.json.enabledPluginIds || []).includes('pve'), false);
+    assert.equal((bootAfter.json.views || []).some((v) => v.viewId === 'pve'), false);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
+});

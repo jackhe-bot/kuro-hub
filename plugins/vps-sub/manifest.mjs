@@ -11,7 +11,7 @@ export default {
   name: '订阅与规则 VPS Sub',
   description: 'VPS 节点连通性探针、月度流量配额采集、Clash 订阅聚合分发与可视化分流规则工坊。',
   category: 'infra',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['vps.nodes', 'clash.subscriptions'],
   consumes: ['secret-store'],
@@ -72,7 +72,7 @@ export default {
   ],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'vps_sub',
     systemHint: '用于巡检 VPS 节点在线状态、流量配额、Clash 订阅链接与分流规则模板；删除节点或重置订阅属于高危操作。',

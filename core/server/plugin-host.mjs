@@ -196,7 +196,7 @@ function normalizeNav(rawNav, { pluginId, name, shortName, tone }) {
     const gid = String(rawNav.group.id || 'default').trim().toLowerCase();
     group = {
       id: gid || 'default',
-      label: String(rawNav.group.label || gid || '通用').trim(),
+      label: String(rawNav.group.label || rawNav.group.title || gid || '通用').trim(),
       order: Number.isFinite(Number(rawNav.group.order)) ? Number(rawNav.group.order) : 50,
     };
   }
@@ -209,9 +209,12 @@ function normalizeNav(rawNav, { pluginId, name, shortName, tone }) {
       const view = String(item.view || item.viewId || item.id || pluginId).trim();
       const itemId = String(item.id || view || `${pluginId}-${idx}`).trim();
       const itemLabel = String(item.label || item.name || name || pluginId).trim();
+      const itemZoneRaw = String(item.zone || '').trim().toLowerCase();
+      const itemZone = NAV_ZONE_SET.has(itemZoneRaw) ? itemZoneRaw : '';
       return {
         id: itemId,
         view,
+        zone: itemZone || null,
         label: itemLabel,
         shortLabel: String(item.shortLabel || item.shortName || shortName || itemLabel).trim(),
         aliases: normalizeStringArray(item.aliases, { lower: true }),
@@ -257,7 +260,11 @@ function normalizeHomeWidgets(rawWidgets, { pluginId, name }) {
     const refresh =
       w.refresh && typeof w.refresh === 'object'
         ? {
-            intervalSec: Number.isFinite(Number(w.refresh.intervalSec)) ? Math.max(0, Number(w.refresh.intervalSec)) : 0,
+            intervalSec: Number.isFinite(Number(w.refresh.intervalSec))
+              ? Math.max(0, Number(w.refresh.intervalSec))
+              : Number.isFinite(Number(w.refresh.intervalMs))
+                ? Math.max(0, Math.round(Number(w.refresh.intervalMs) / 1000))
+                : 0,
             manual: w.refresh.manual !== false,
           }
         : {
@@ -270,6 +277,7 @@ function normalizeHomeWidgets(rawWidgets, { pluginId, name }) {
       pluginId,
       title: String(w.title || name || id).trim(),
       description: String(w.description || '').trim(),
+      defaultEnabled: w.defaultEnabled !== false,
       slot,
       size,
       allowedSizes: allowedSizes.length > 0 ? allowedSizes : [size],
@@ -963,7 +971,11 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
   }
 
   function parseEnvEnabledPlugins() {
-    const raw = String(process.env.KURO_ENABLED_PLUGINS ?? config?.enabledPlugins ?? '').trim();
+    const raw = String(
+      config?.enabledPlugins !== undefined && config?.enabledPlugins !== null && config?.enabledPlugins !== ''
+        ? config.enabledPlugins
+        : process.env.KURO_ENABLED_PLUGINS ?? ''
+    ).trim();
     if (!raw) return null;
     const items = raw
       .split(',')
@@ -2353,9 +2365,8 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       enabledPluginIds.push(manifest.id);
 
       // 1. Navigation & views (with UI override merge)
-      const effectiveZone = uiOverride?.customZone || manifest.nav.zone || 'hidden';
-      const hiddenInNav = Boolean(uiOverride?.hiddenInNav) || effectiveZone === 'hidden';
-      const baseGroupId = uiOverride?.customGroupId || manifest.nav.group?.id || effectiveZone;
+      const pluginEffectiveZone = uiOverride?.customZone || manifest.nav.zone || 'hidden';
+      const baseGroupId = uiOverride?.customGroupId || manifest.nav.group?.id || pluginEffectiveZone;
       const baseGroupLabel =
         (manifest.nav.group && manifest.nav.group.id === baseGroupId && manifest.nav.group.label) ||
         manifest.category ||
@@ -2365,6 +2376,21 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       for (let i = 0; i < manifest.nav.items.length; i += 1) {
         const item = manifest.nav.items[i];
         const isPrimary = i === 0;
+        const effectiveZone =
+          isPrimary || !item.zone
+            ? uiOverride?.customZone || item.zone || manifest.nav.zone || 'hidden'
+            : item.zone;
+        const hiddenInNav = Boolean(uiOverride?.hiddenInNav) || effectiveZone === 'hidden';
+        const itemGroupId =
+          effectiveZone === pluginEffectiveZone
+            ? baseGroupId
+            : uiOverride?.customGroupId || effectiveZone;
+        const zoneFallbackLabel =
+          effectiveZone === 'chat-sidebar'
+            ? 'Chat 侧边栏'
+            : effectiveZone === 'settings-tab'
+              ? '系统设置'
+              : itemGroupId;
         const label = isPrimary && uiOverride?.customName ? uiOverride.customName : item.label;
         const shortLabel = isPrimary && uiOverride?.customShortName ? uiOverride.customShortName : item.shortLabel;
         const icon = isPrimary && uiOverride?.customIcon ? uiOverride.customIcon : item.icon;
@@ -2380,7 +2406,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
           pluginId: manifest.id,
           protocol: manifest.protocol,
           zone: effectiveZone,
-          groupId: baseGroupId,
+          groupId: itemGroupId,
           label,
           name: label,
           shortLabel,
@@ -2399,12 +2425,12 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
         }
 
         if (!hiddenInNav) {
-          const groupKey = `${effectiveZone}:${baseGroupId}`;
+          const groupKey = `${effectiveZone}:${itemGroupId}`;
           if (!navGroupsMap.has(groupKey)) {
             navGroupsMap.set(groupKey, {
-              id: baseGroupId,
+              id: itemGroupId,
               zone: effectiveZone,
-              label: baseGroupLabel,
+              label: effectiveZone === pluginEffectiveZone ? baseGroupLabel : zoneFallbackLabel,
               order: baseGroupOrder,
               items: [],
             });

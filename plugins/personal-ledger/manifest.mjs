@@ -11,7 +11,7 @@ export default {
   name: '往来账 Personal Ledger',
   description: '个人人情、借贷与分组往来账本，强制受二级 PIN 锁与防爆破退避机制保护。',
   category: 'personal',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['personal.ledger'],
   consumes: [],
@@ -44,7 +44,7 @@ export default {
   homeWidgets: [],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'personal_ledger',
     systemHint: '用于管理受二级 PIN 锁保护的个人往来账。未解锁会话不得读写明细；所有修改需确认金额与往来对象。',

@@ -33,10 +33,18 @@ const ALL_SIZES = ['sm', 'md', 'lg', 'full'];
 export function ensureHomeBentoStyles() {
   if (typeof document === 'undefined') return;
   if (document.getElementById(PM_CSS_ID)) return;
+  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
+  const manifestMap =
+    manifest && typeof manifest === 'object'
+      ? manifest.assets && typeof manifest.assets === 'object'
+        ? manifest.assets
+        : manifest
+      : null;
+  const cssVer = manifestMap && typeof manifestMap[PM_CSS_HREF] === 'string' ? manifestMap[PM_CSS_HREF] : '';
   const link = document.createElement('link');
   link.id = PM_CSS_ID;
   link.rel = 'stylesheet';
-  link.href = PM_CSS_HREF;
+  link.href = cssVer ? `${PM_CSS_HREF}?v=${encodeURIComponent(cssVer)}` : PM_CSS_HREF;
   document.head.appendChild(link);
 }
 

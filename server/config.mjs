@@ -332,6 +332,9 @@ export function loadConfig(overrides = {}) {
 
     timezone,
 
+    extensionsDir: String(get('KURO_EXTENSIONS_DIR', '') || get('EXTENSIONS_DIR', '')).trim(),
+    enabledPlugins: String(get('KURO_ENABLED_PLUGINS', '')).trim(),
+
     webhookSecret: String(get('WEBHOOK_SECRET', '')).trim(),
     probeIntervalMin: Math.max(0, parseIntSafe(get('PROBE_INTERVAL_MIN', '15'), 15)),
     enableScheduler: parseBool(get('ENABLE_SCHEDULER', 'true'), true),

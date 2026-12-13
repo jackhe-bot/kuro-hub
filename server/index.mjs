@@ -118,8 +118,21 @@ export function createApp(configOverrides = {}) {
     ...(configOverrides?.pluginsDir || configOverrides?.PLUGINS_DIR || process.env.PLUGINS_DIR
       ? { pluginsDir: configOverrides?.pluginsDir || configOverrides?.PLUGINS_DIR || process.env.PLUGINS_DIR }
       : {}),
-    ...(configOverrides?.extensionsDir || configOverrides?.EXTENSIONS_DIR || process.env.EXTENSIONS_DIR
-      ? { extensionsDir: configOverrides?.extensionsDir || configOverrides?.EXTENSIONS_DIR || process.env.EXTENSIONS_DIR }
+    ...(configOverrides?.extensionsDir ||
+    configOverrides?.EXTENSIONS_DIR ||
+    configOverrides?.KURO_EXTENSIONS_DIR ||
+    process.env.KURO_EXTENSIONS_DIR ||
+    process.env.EXTENSIONS_DIR ||
+    config.extensionsDir
+      ? {
+          extensionsDir:
+            configOverrides?.extensionsDir ||
+            configOverrides?.EXTENSIONS_DIR ||
+            configOverrides?.KURO_EXTENSIONS_DIR ||
+            process.env.KURO_EXTENSIONS_DIR ||
+            process.env.EXTENSIONS_DIR ||
+            config.extensionsDir,
+        }
       : {}),
     ...(configOverrides?.pluginDbStorageMode || configOverrides?.PLUGIN_DB_STORAGE_MODE || process.env.PLUGIN_DB_STORAGE_MODE
       ? {

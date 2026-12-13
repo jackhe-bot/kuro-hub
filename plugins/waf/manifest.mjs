@@ -11,7 +11,7 @@ export default {
   name: '应用防火墙 WAF',
   description: 'ModSecurity / Coraza 边缘安全防护状态监测、路由保护同步与高频攻击拦截异常主动告警。',
   category: 'infra',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['waf.modsecurity'],
   consumes: ['secret-store'],
@@ -53,7 +53,7 @@ export default {
   ],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'waf',
     systemHint: '用于查询 WAF 健康状态、受保护站点映射及攻击拦截事件；关闭或绕过 WAF 防护属于高危安全变更。',

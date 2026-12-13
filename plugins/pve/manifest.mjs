@@ -11,7 +11,7 @@ export default {
   name: '虚拟机 PVE',
   description: 'Proxmox VE 多主机集群监控、VM/LXC 电源与快照管理、存储池巡检以及内置 VNC/终端控制台。',
   category: 'infra',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['pve.cluster', 'pve.console'],
   consumes: ['secret-store'],
@@ -97,7 +97,7 @@ export default {
   clientActions: ['pve.open_vnc', 'pve.open_terminal', 'pve.guest_power'],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'pve',
     systemHint: '用于巡检 Proxmox VE 宿主机、VM/LXC 状态与创建备份快照；电源开关与销毁操作受保护列表与高危审批约束。',

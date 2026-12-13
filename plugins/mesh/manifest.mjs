@@ -11,7 +11,7 @@ export default {
   name: '组网 Mesh',
   description: 'Headscale / Tailscale 设备在线拓扑、子网路由审批、策略分流预览、Split DNS 与 Pre-Auth Key 管理。',
   category: 'infra',
-  defaultEnabled: false,
+  defaultEnabled: true,
 
   provides: ['mesh.headscale'],
   consumes: ['secret-store'],
@@ -70,7 +70,7 @@ export default {
   ],
 
   mcp: {
-    enabledByDefault: false,
+    enabledByDefault: true,
     mode: 'native',
     namespace: 'mesh',
     systemHint: '用于查看 Headscale 节点在线状态、IP 分配、路由审批与 Pre-Auth Key；删除节点或修改全局路由属高危操作。',
