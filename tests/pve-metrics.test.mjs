@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import nodeVm from 'node:vm';
 import { applyGuestTelemetry } from '../server/adapters/pve-metrics.mjs';
-import { PveAdapter, parseQgaFsInfo } from '../server/adapters/pve.mjs';
+import { PveAdapter, parseQgaFsInfo, parseQemuStatusTelemetry } from '../server/adapters/pve.mjs';
 
 const GiB = 1024 ** 3;
 const vm = {vmid: 102, type: 'qemu', status: 'running', mem: Math.round(15.2 * GiB), maxmem: 16 * GiB, maxdisk: 512 * GiB};
@@ -222,4 +222,149 @@ test('Home PVE card and pve-usage compact cards fall back cleanly when guest tel
   assert.match(compactHtml, /width:95\.0%/);
   assert.doesNotMatch(compactHtml.replace(/title="[^"]*"/, ''), /未上报/);
   assert.doesNotMatch(compactHtml, /progress-fill danger/);
+});
+
+test('PVE /status/current ballooninfo populates reported guest memory without SSH and caches for 25s', async () => {
+  const prevHost = process.env.PVE_ISO_RENAME_HOST;
+  delete process.env.PVE_ISO_RENAME_HOST;
+  try {
+    const adapter = new PveAdapter({ mode: 'demo' });
+    const host = { id: 'pve-bal', name: 'pve-bal', url: 'https://192.0.2.20:8006', protectedVmids: [], vmIpHints: {} };
+    const calls = [];
+    adapter._requestHost = async (_h, _m, path) => {
+      calls.push(path);
+      if (path === '/api2/json/nodes') return [{ node: 'pve', status: 'online' }];
+      if (path.endsWith('/qemu')) {
+        return [
+          { vmid: 201, name: 'ubuntu-bal', status: 'running', cpu: 0.05, cpus: 4, mem: Math.round(14 * GiB), maxmem: 16 * GiB, disk: 0, maxdisk: 100 * GiB, uptime: 5000 },
+          { vmid: 202, name: 'no-balloon', status: 'running', cpu: 0.02, cpus: 2, mem: 0, maxmem: 0, disk: 0, maxdisk: 0, uptime: 3000 },
+        ];
+      }
+      if (path.endsWith('/qemu/201/status/current')) {
+        return {
+          vmid: 201,
+          status: 'running',
+          mem: Math.round(14 * GiB),
+          maxmem: 16 * GiB,
+          maxdisk: 100 * GiB,
+          balloon_min: 8 * GiB,
+          ballooninfo: {
+            total_mem: 16 * GiB,
+            free_mem: 10 * GiB,
+            actual: 12 * GiB,
+            max_mem: 16 * GiB,
+          },
+        };
+      }
+      if (path.endsWith('/qemu/202/status/current')) {
+        return {
+          vmid: 202,
+          status: 'running',
+          mem: 3 * GiB,
+          maxmem: 8 * GiB,
+          maxdisk: 64 * GiB,
+        };
+      }
+      if (path.includes('/agent/get-fsinfo')) throw new Error('QGA unavailable');
+      if (path.endsWith('/status')) return { memory: { used: 20 * GiB, total: 64 * GiB }, cpuinfo: { cpus: 16 }, rootfs: { used: GiB, total: 10 * GiB } };
+      if (path.includes('/access/permissions')) return { '/': { 'VM.Audit': 1 } };
+      if (path.endsWith('/version')) return { version: '8.3.2' };
+      return [];
+    };
+
+    const overview = await adapter._fetchSingleHostOverview(host);
+    const balVm = overview.vms.find((v) => v.vmid === 201);
+    const fallbackVm = overview.vms.find((v) => v.vmid === 202);
+
+    assert.equal(balVm.memoryUsage.status, 'reported');
+    assert.equal(balVm.memoryUsage.source, 'pve-ballooninfo');
+    assert.equal(balVm.memoryUsage.totalBytes, 16 * GiB);
+    assert.equal(balVm.memoryUsage.availableBytes, 10 * GiB);
+    assert.equal(balVm.memoryUsage.usedBytes, 6 * GiB);
+    assert.equal(balVm.memoryUsage.usedPct, 37.5);
+    assert.equal(balVm.memoryUsage.currentBytes, 12 * GiB);
+    assert.equal(balVm.memoryUsage.minBytes, 8 * GiB);
+    assert.equal(balVm.memoryUsage.dynamic, true);
+    assert.equal(balVm.memoryUsage.hostBytes, Math.round(14 * GiB));
+
+    // VM without ballooninfo enriches 0 list fields from /status/current and falls back cleanly to hostBytes/allocatedBytes
+    assert.equal(fallbackVm.memoryUsage.status, 'unavailable');
+    assert.equal(fallbackVm.memoryUsage.source, 'host-only');
+    assert.equal(fallbackVm.memoryUsage.hostBytes, 3 * GiB);
+    assert.equal(fallbackVm.memoryUsage.allocatedBytes, 8 * GiB);
+    assert.equal(fallbackVm.mem, 3 * GiB);
+    assert.equal(fallbackVm.maxmem, 8 * GiB);
+    assert.equal(fallbackVm.diskUsage.status, 'unavailable');
+    assert.equal(fallbackVm.diskUsage.allocatedBytes, 64 * GiB);
+    assert.equal(fallbackVm.maxdisk, 64 * GiB);
+
+    // Second immediate overview call reuses 25s status cache without extra /status/current requests
+    const statusCallsBefore = calls.filter((p) => p.endsWith('/status/current')).length;
+    assert.equal(statusCallsBefore, 2);
+    await adapter._fetchSingleHostOverview(host);
+    const statusCallsAfter = calls.filter((p) => p.endsWith('/status/current')).length;
+    assert.equal(statusCallsAfter, 2);
+  } finally {
+    if (prevHost !== undefined) process.env.PVE_ISO_RENAME_HOST = prevHost;
+  }
+});
+
+test('parseQgaFsInfo accepts direct arrays and case-insensitive Windows C root variants', () => {
+  const checkedAt = new Date().toISOString();
+  const directLower = parseQgaFsInfo(
+    [{ name: '\\\\?\\Volume{win}\\', mountpoint: 'c:/', type: 'NTFS', 'total-bytes': 200 * GiB, 'used-bytes': 80 * GiB }],
+    checkedAt
+  );
+  assert.ok(directLower);
+  assert.equal(directLower.sourceType, 'qga-fsinfo');
+  assert.equal(directLower.rootFilesystem.mountpoint, 'C:\\');
+  assert.equal(directLower.rootFilesystem.device, 'C:');
+  assert.equal(directLower.filesystems.length, 1);
+
+  const upperSlash = parseQgaFsInfo(
+    { result: [{ name: '\\\\?\\Volume{win}\\', mountpoint: 'C:/', type: 'NTFS', 'total-bytes': 250 * GiB, 'used-bytes': 100 * GiB }] },
+    checkedAt
+  );
+  assert.ok(upperSlash);
+  assert.equal(upperSlash.rootFilesystem.mountpoint, 'C:\\');
+
+  // Verify applyGuestTelemetry + normalizeGuestFilesystem accepts normalized C:\ payload
+  const applied = applyGuestTelemetry(vm, { checkedAt, filesystem: directLower });
+  assert.equal(applied.diskUsage.status, 'reported');
+  assert.equal(applied.diskUsage.source, 'qga-fsinfo');
+  assert.equal(applied.diskUsage.filesystem.mountpoint, 'C:\\');
+  assert.equal(applied.diskUsage.filesystem.usedBytes, 80 * GiB);
+
+  // Direct array for Linux also works
+  const directLinux = parseQgaFsInfo(
+    [{ name: 'sda2', mountpoint: '/', type: 'ext4', 'total-bytes': 100 * GiB, 'used-bytes': 30 * GiB }],
+    checkedAt
+  );
+  assert.ok(directLinux);
+  assert.equal(directLinux.rootFilesystem.mountpoint, '/');
+  assert.equal(directLinux.rootFilesystem.usedBytes, 30 * GiB);
+});
+
+test('parseQemuStatusTelemetry ignores missing or invalid ballooninfo while preserving host fallback', () => {
+  assert.equal(parseQemuStatusTelemetry(null), null);
+  assert.equal(parseQemuStatusTelemetry([]), null);
+
+  const invalidFree = parseQemuStatusTelemetry({
+    mem: 4 * GiB,
+    maxmem: 8 * GiB,
+    maxdisk: 50 * GiB,
+    ballooninfo: { total_mem: 8 * GiB, free_mem: 9 * GiB },
+  });
+  assert.equal(invalidFree.memory, undefined);
+  assert.equal(invalidFree.hostMemoryBytes, 4 * GiB);
+  assert.equal(invalidFree.statusMaxMem, 8 * GiB);
+  assert.equal(invalidFree.statusMaxDisk, 50 * GiB);
+
+  const missingFree = parseQemuStatusTelemetry({
+    mem: 4 * GiB,
+    maxmem: 8 * GiB,
+    ballooninfo: { total_mem: 8 * GiB },
+  });
+  assert.equal(missingFree.memory, undefined);
+  assert.equal(missingFree.hostMemoryBytes, 4 * GiB);
 });

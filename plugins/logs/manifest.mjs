@@ -117,7 +117,19 @@ export default {
     },
   },
 
-  configSchema: [],
+  configSchema: [
+    {
+      key: 'logRetentionDays',
+      label: '普通异常日志保留天数',
+      type: 'number',
+      required: false,
+      secret: false,
+      default: 7,
+      min: 1,
+      max: 30,
+      description: '自动清理超出天数的普通异常（1~30 天），安全攻击记录永久留存。',
+    },
+  ],
 
   backupPaths: [],
 

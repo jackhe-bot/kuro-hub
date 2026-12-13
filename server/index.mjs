@@ -33,7 +33,7 @@ import { handleMeshRoutes } from './routes/mesh.mjs';
 import { handleOpenLuckyRoutes } from './routes/openlucky.mjs';
 import { handleLogsRoutes } from './routes/logs.mjs';
 import { handlePveRoutes } from './routes/pve.mjs';
-import { handlePortalRoutes } from './routes/portal.mjs';
+import { handlePortalRoutes, listPortalIconRefs, rewritePortalIconRefs } from './routes/portal.mjs';
 import { handleIconHubEmbed, handleIconHubPublic, handleIconHubRoutes } from './routes/iconhub.mjs';
 import { handleGatewayRoutes } from './routes/gateway.mjs';
 import { createPersonalLockManager, handlePersonalRoutes } from './routes/personal.mjs';
@@ -54,7 +54,12 @@ import { createModelGatewayManager } from './lib/model-gateway/registry.mjs';
 import { handleModelGatewayRoutes } from './routes/model-gateway.mjs';
 import { createPluginHost } from '../core/server/plugin-host.mjs';
 import { handlePluginRoutes } from '../core/server/plugin-routes.mjs';
-import { createAssetVersionCache, rewriteHtmlAssetVersions } from '../core/server/asset-manifest.mjs';
+import {
+  ASSET_MANIFEST_SCRIPT_PATH,
+  createAssetVersionCache,
+  renderAssetManifestScript,
+  rewriteHtmlAssetVersions,
+} from '../core/server/asset-manifest.mjs';
 import { handleCliUpdaterRoutes } from './routes/cli-updater.mjs';
 import { createCliUpdaterController } from './lib/cli-updater.mjs';
 import { startBackupScheduler } from './lib/backup-manager.mjs';
@@ -134,16 +139,244 @@ export function createApp(configOverrides = {}) {
   pluginHost.capabilityBus.register('secret-broker', vault, { pluginId: 'vault', priority: 100 });
   pluginHost.capabilityBus.register('llm-gateway', modelGateway, { pluginId: 'model-gateway', priority: 100 });
   pluginHost.capabilityBus.register('quota-hub', modelGateway, { pluginId: 'model-gateway', priority: 100 });
-  const pluginHostReady = pluginHost.loadAllPlugins().catch((err) => {
-    console.error('[Kuro Hub] PluginHost boot failed:', err?.message || err);
-    return { loaded: [], errors: [{ error: err?.message || String(err) }] };
-  });
+  const pluginHostReady = pluginHost
+    .loadAllPlugins()
+    .then((result) => {
+      syncOptionalCapabilities();
+      return result;
+    })
+    .catch((err) => {
+      console.error('[Kuro Hub] PluginHost boot failed:', err?.message || err);
+      return { loaded: [], errors: [{ error: err?.message || String(err) }] };
+    });
   const auth = new AuthManager(config, db);
   const headscale = new HeadscaleAdapter(config);
   const headscaleDns = new HeadscaleDnsAdapter(config);
   const openlucky = new OpenLuckyAdapter(config);
   const waf = new WafAdapter(config);
   const pve = new PveAdapter(config, db);
+
+  const portalIconRefsProvider = {
+    listServices: () => (pluginHost.isPluginEnabled('portal') ? listPortalIconRefs(db) : []),
+    rewriteIconRefs: (oldUrls, newUrl) =>
+      pluginHost.isPluginEnabled('portal') ? rewritePortalIconRefs(db, oldUrls, newUrl) : 0,
+  };
+  const reverseProxyProvider = {
+    getOverview: () => {
+      if (!pluginHost.isPluginEnabled('openlucky')) return null;
+      return openlucky.getOverview();
+    },
+  };
+  function syncOptionalCapabilities() {
+    if (pluginHost.isPluginEnabled('portal')) {
+      pluginHost.capabilityBus.register('portal-icon-refs', portalIconRefsProvider, {
+        pluginId: 'portal',
+        priority: 100,
+      });
+    } else {
+      pluginHost.capabilityBus.unregister('portal-icon-refs', 'portal');
+    }
+    if (pluginHost.isPluginEnabled('openlucky')) {
+      pluginHost.capabilityBus.register('reverse-proxy', reverseProxyProvider, {
+        pluginId: 'openlucky',
+        priority: 100,
+      });
+    } else {
+      pluginHost.capabilityBus.unregister('reverse-proxy', 'openlucky');
+    }
+  }
+  const origSetPluginEnabled = pluginHost.setPluginEnabled;
+  if (typeof origSetPluginEnabled === 'function') {
+    pluginHost.setPluginEnabled = async (...args) => {
+      const result = await origSetPluginEnabled(...args);
+      syncOptionalCapabilities();
+      return result;
+    };
+  }
+
+  // Live propagation of plugin config/secret updates into runtime config & adapters
+  const toTrimmedUrl = (val) => String(val ?? '').trim().replace(/\/+$/, '');
+  const toBoolLoose = (val) => {
+    if (typeof val === 'boolean') return val;
+    const norm = String(val ?? '').trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(norm)) return true;
+    if (['0', 'false', 'no', 'off'].includes(norm)) return false;
+    return undefined;
+  };
+
+  pluginHost.capabilityBus?.on?.('plugin:config:updated', (payload = {}) => {
+    const pluginId = String(payload.pluginId || '').trim().toLowerCase();
+    const cfg = payload.config && typeof payload.config === 'object' ? payload.config : {};
+    const clearSecret = Boolean(payload.clearSecret);
+    const getSecret = () => {
+      try {
+        return typeof payload.resolveSecret === 'function' ? String(payload.resolveSecret() || '').trim() : '';
+      } catch {
+        return '';
+      }
+    };
+
+    try {
+      if (pluginId === 'logs') {
+        if (cfg.logRetentionDays !== undefined && cfg.logRetentionDays !== null && cfg.logRetentionDays !== '') {
+          const n = Number(cfg.logRetentionDays);
+          if (Number.isFinite(n)) {
+            const clamped = Math.min(30, Math.max(1, Math.round(n)));
+            db.updateSettings({ logRetentionDays: clamped });
+          }
+        }
+        return;
+      }
+
+      if (pluginId === 'pve') {
+        config.pve = config.pve || {};
+        const nextUrl = toTrimmedUrl(cfg.pveUrl ?? cfg.url);
+        if (nextUrl) config.pve.url = nextUrl;
+        const nextPublicUrl = toTrimmedUrl(cfg.pvePublicUrl ?? cfg.publicUrl);
+        if (nextPublicUrl) config.pve.publicUrl = nextPublicUrl;
+        const nextTokenId = String(cfg.tokenId ?? '').trim();
+        if (nextTokenId) config.pve.tokenId = nextTokenId;
+        const nextTls = toBoolLoose(cfg.pveTlsInsecure ?? cfg.allowInsecureTls);
+        if (nextTls !== undefined) {
+          config.pve.tlsInsecure = nextTls;
+          config.pve.allowInsecureTls = nextTls;
+        }
+        if (cfg.protectedVmids !== undefined) {
+          const rawList = Array.isArray(cfg.protectedVmids)
+            ? cfg.protectedVmids
+            : String(cfg.protectedVmids || '').split(',');
+          const parsedVmids = [];
+          const seen = new Set();
+          for (const item of rawList) {
+            const s = String(item ?? '').trim();
+            if (!/^\d+$/.test(s)) continue;
+            const n = Number.parseInt(s, 10);
+            if (Number.isInteger(n) && n >= 100 && n <= 999999999 && !seen.has(n)) {
+              seen.add(n);
+              parsedVmids.push(n);
+            }
+          }
+          config.pve.protectedVmids = parsedVmids;
+        }
+        const secret = getSecret();
+        if (secret) {
+          config.pve.tokenSecret = secret;
+          config.pve.apiToken =
+            nextTokenId && !secret.includes('=') ? `${nextTokenId}=${secret}` : secret;
+        } else if (clearSecret) {
+          config.pve.tokenSecret = '';
+          config.pve.apiToken = '';
+        }
+        return;
+      }
+
+      if (pluginId === 'mesh') {
+        config.headscale = config.headscale || {};
+        const nextUrl = toTrimmedUrl(cfg.headscaleUrl ?? cfg.url);
+        if (nextUrl) {
+          config.headscale.url = nextUrl;
+          headscale.url = nextUrl;
+        }
+        const nextControlUrl = toTrimmedUrl(cfg.headscaleControlUrl ?? cfg.controlUrl);
+        if (nextControlUrl) {
+          config.headscale.controlUrl = nextControlUrl;
+          headscale.controlUrl = nextControlUrl;
+        } else if (nextUrl && !headscale.controlUrl) {
+          headscale.controlUrl = nextUrl;
+        }
+        const nextPublicUrl = toTrimmedUrl(cfg.headplanePublicUrl ?? cfg.publicUrl);
+        if (nextPublicUrl) {
+          config.headscale.headplanePublicUrl = nextPublicUrl;
+          config.headscale.publicUrl = nextPublicUrl;
+          headscale.headplanePublicUrl = nextPublicUrl;
+        }
+        const secret = getSecret();
+        if (secret) {
+          config.headscale.apiKey = secret;
+          headscale.apiKey = secret;
+        } else if (clearSecret) {
+          config.headscale.apiKey = '';
+          headscale.apiKey = '';
+        }
+        headscale.isUnconfigured = !headscale.isDemo && !headscale.url;
+        return;
+      }
+
+      if (pluginId === 'openlucky') {
+        config.openlucky = config.openlucky || {};
+        const nextUrl = toTrimmedUrl(cfg.openluckyUrl ?? cfg.url);
+        if (nextUrl) {
+          config.openlucky.url = nextUrl;
+          openlucky.url = nextUrl;
+        }
+        const nextPublicUrl = toTrimmedUrl(cfg.openluckyPublicUrl ?? cfg.publicUrl);
+        if (nextPublicUrl) {
+          config.openlucky.publicUrl = nextPublicUrl;
+          openlucky.publicUrl = nextPublicUrl;
+        }
+        const nextUser = String(cfg.openluckyUsername ?? cfg.username ?? '').trim();
+        if (nextUser) {
+          config.openlucky.username = nextUser;
+          openlucky.username = nextUser;
+        }
+        const nextLanHeader = String(cfg.lanAuthHeader ?? '').trim();
+        if (nextLanHeader) {
+          config.openlucky.lanAuthHeader = nextLanHeader;
+          openlucky.lanAuthHeader = nextLanHeader;
+        }
+        const secret = getSecret();
+        if (secret) {
+          config.openlucky.password = secret;
+          config.openlucky.token = secret;
+          openlucky.password = secret;
+          openlucky._sessionCookie = '';
+        } else if (clearSecret) {
+          config.openlucky.password = '';
+          config.openlucky.token = '';
+          openlucky.password = '';
+          openlucky._sessionCookie = '';
+        }
+        openlucky.isUnconfigured = !openlucky.isDemo && !openlucky.url;
+        return;
+      }
+
+      if (pluginId === 'waf') {
+        config.waf = config.waf || {};
+        const nextHealthUrl = String(cfg.wafHealthUrl ?? cfg.healthUrl ?? '').trim();
+        if (nextHealthUrl) {
+          config.waf.healthUrl = nextHealthUrl;
+          waf.healthUrl = nextHealthUrl;
+        }
+        const nextPublicUrl = toTrimmedUrl(cfg.wafPublicUrl ?? cfg.publicUrl);
+        if (nextPublicUrl) {
+          config.waf.publicUrl = nextPublicUrl;
+          waf.publicUrl = nextPublicUrl;
+        }
+        const nextRoutesFile = String(cfg.wafRoutesFile ?? cfg.routesFile ?? '').trim();
+        if (nextRoutesFile) {
+          config.waf.routesFile = nextRoutesFile;
+          waf.routesFile = nextRoutesFile;
+        }
+        const nextSyncUrl = String(cfg.wafSyncUrl ?? cfg.syncUrl ?? '').trim();
+        if (nextSyncUrl) {
+          config.waf.syncUrl = nextSyncUrl;
+          waf.syncUrl = nextSyncUrl;
+        }
+        const secret = getSecret();
+        if (secret) {
+          config.waf.syncToken = secret;
+          waf.syncToken = secret;
+        } else if (clearSecret) {
+          config.waf.syncToken = '';
+          waf.syncToken = '';
+        }
+        waf.isLiveConfigured = Boolean(waf.healthUrl || waf.routesFile || waf.syncUrl);
+        waf.isDemo = !waf.isLiveConfigured && Boolean(config.demoMode);
+      }
+    } catch (err) {
+      console.error(`[Kuro Hub] Failed to propagate plugin config for "${pluginId}":`, err?.message || err);
+    }
+  });
   const dsh = new DshAdapter(config, db, { vault, modelGateway });
   const vncProxy = new VncProxyManager(config);
   const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh });
@@ -654,6 +887,35 @@ export function createApp(configOverrides = {}) {
             res.writeHead = origWriteHead;
           }
         };
+
+        if (pathname === ASSET_MANIFEST_SCRIPT_PATH) {
+          const manifest = assetVersionCache.get();
+          const jsBody = renderAssetManifestScript(manifest);
+          const buf = Buffer.from(jsBody, 'utf8');
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Content-Length': buf.length,
+            'Cache-Control': 'no-cache',
+          });
+          res.end(req.method === 'HEAD' ? undefined : buf);
+          return;
+        }
+
+        if (pathname === '/asset-manifest.json') {
+          const manifest = assetVersionCache.get();
+          if (manifest) {
+            const buf = Buffer.from(`${JSON.stringify(manifest)}\n`, 'utf8');
+            res.writeHead(200, {
+              ...SECURITY_HEADERS,
+              'Content-Type': 'application/json; charset=utf-8',
+              'Content-Length': buf.length,
+              'Cache-Control': 'no-cache',
+            });
+            res.end(req.method === 'HEAD' ? undefined : buf);
+            return;
+          }
+        }
 
         if (pathname === '/' || pathname === '/index.html') {
           if (serveHtmlNoCache('index.html', { rewriteAssets: true })) return;

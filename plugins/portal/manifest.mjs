@@ -13,8 +13,8 @@ export default {
   category: 'workspace',
   defaultEnabled: true,
 
-  provides: ['portal-nav'],
-  consumes: ['icon-provider'],
+  provides: ['portal-nav', 'portal-icon-refs'],
+  consumes: ['icon-provider', 'reverse-proxy'],
   requires: [],
 
   nav: {

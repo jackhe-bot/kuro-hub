@@ -90,16 +90,25 @@ export async function renderView(hostEl, ctx) {
   let dropTargetGroupId = null;
   let justDragged = false;
 
+  function isPluginEnabled(pluginId) {
+    const enabledIds = ctx?.getPluginsBootstrap?.()?.enabledPluginIds;
+    if (!Array.isArray(enabledIds)) return true;
+    return enabledIds.includes(pluginId);
+  }
+
   function syncStoreSummary() {
     ctx.store.set({ portalSummary: { total: portal.services?.length || 0 } });
   }
 
   async function loadData() {
+    const iconhubEnabled = isPluginEnabled('iconhub');
+    const openluckyEnabled = isPluginEnabled('openlucky');
+    const gatewayEnabled = isPluginEnabled('gateway');
     const [pRes, iRes, olRes, gwRes] = await Promise.allSettled([
       apiGet('/api/portal'),
-      apiGet('/api/iconhub/icons'),
-      apiGet('/api/openlucky/overview'),
-      apiGet('/api/gateway/routes'),
+      iconhubEnabled ? apiGet('/api/iconhub/icons') : Promise.resolve(null),
+      openluckyEnabled ? apiGet('/api/openlucky/overview') : Promise.resolve(null),
+      gatewayEnabled ? apiGet('/api/gateway/routes') : Promise.resolve(null),
     ]);
     if (destroyed) return;
 
@@ -118,14 +127,16 @@ export async function renderView(hostEl, ctx) {
       syncStoreSummary();
     }
 
-    if (iRes.status === 'fulfilled' && Array.isArray(iRes.value?.icons)) {
+    if (iconhubEnabled && iRes.status === 'fulfilled' && Array.isArray(iRes.value?.icons)) {
       iconList = iRes.value.icons;
       ctx.store.set({ iconhubSummary: { total: iconList.length } });
+    } else {
+      iconList = [];
     }
 
     olPairs = [];
     olPairByDomain = new Map();
-    if (olRes.status === 'fulfilled' && olRes.value) {
+    if (openluckyEnabled && olRes.status === 'fulfilled' && olRes.value) {
       const rawPairs = Array.isArray(olRes.value.pairedDomains) ? olRes.value.pairedDomains : [];
       if (rawPairs.length) {
         for (const p of rawPairs) {
@@ -153,7 +164,7 @@ export async function renderView(hostEl, ctx) {
     }
 
     gwByDomain = new Map();
-    if (gwRes.status === 'fulfilled' && gwRes.value) {
+    if (gatewayEnabled && gwRes.status === 'fulfilled' && gwRes.value) {
       for (const rt of Array.isArray(gwRes.value.routes) ? gwRes.value.routes : []) {
         const dom = normalizeDomainHost(rt?.domain);
         if (dom) gwByDomain.set(dom, rt);
@@ -222,7 +233,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function jumpToOpenLuckyEdit(host) {
-    if (!host) return;
+    if (!host || !isPluginEnabled('openlucky')) return;
     try {
       sessionStorage.setItem(OPENLUCKY_PREFILL_KEY, JSON.stringify({ editDomain: host }));
     } catch {}
@@ -230,7 +241,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function jumpToOpenLuckyCreateFromService(svc) {
-    if (!svc) return;
+    if (!svc || !isPluginEnabled('openlucky')) return;
     try {
       sessionStorage.setItem(
         OPENLUCKY_PREFILL_KEY,
@@ -441,9 +452,13 @@ export async function renderView(hostEl, ctx) {
   async function deleteService(serviceId) {
     const svc = portal.services.find((s) => s.id === serviceId);
     if (!svc) return false;
+    const notes = [];
+    if (isPluginEnabled('openlucky')) notes.push('OpenLucky 反代规则');
+    if (isPluginEnabled('iconhub')) notes.push('IconHub 图标');
+    const noteSuffix = notes.length ? `（不会影响${notes.join('或')}）` : '';
     const yes = await confirmAction({
       title: '删除服务入口',
-      message: `确定从 Homepage 中移除「${svc.name}」吗？（不会影响 OpenLucky 反代规则或 IconHub 图标）`,
+      message: `确定从 Homepage 中移除「${svc.name}」吗？${noteSuffix}`,
       confirmLabel: '确认删除',
       danger: true,
     });
@@ -501,6 +516,7 @@ export async function renderView(hostEl, ctx) {
   function openIconPickerDrawer(serviceId) {
     const svc = portal.services.find((s) => s.id === serviceId);
     if (!svc) return;
+    const iconhubEnabled = isPluginEnabled('iconhub');
     let q = '';
     let sourceFilter = 'all'; // all | custom | builtin
 
@@ -511,7 +527,11 @@ export async function renderView(hostEl, ctx) {
         <div class="hp-drawer-stack">
           <div class="hp-drawer-row">
             <input class="input" id="hpIconPickSearch" type="text" placeholder="搜索图标名称、分组或标识…" style="flex:1;" />
-            <button type="button" class="btn btn-tonal btn-sm" id="hpGoIconHubFromPicker">去 IconHub 上传</button>
+            ${
+              iconhubEnabled
+                ? `<button type="button" class="btn btn-tonal btn-sm" id="hpGoIconHubFromPicker">去 IconHub 上传</button>`
+                : ''
+            }
           </div>
           <div class="hp-icon-picker-meta">
             <div class="ios-segmented" role="tablist" aria-label="图标来源筛选">
@@ -549,7 +569,11 @@ export async function renderView(hostEl, ctx) {
           if (countEl) countEl.textContent = `${list.length} 项`;
 
           if (!list.length) {
-            gridEl.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:26px;">未找到匹配的图标</div>`;
+            gridEl.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:26px;">${
+              iconhubEnabled
+                ? '未找到匹配的图标'
+                : 'IconHub 图标库插件未启用，当前可使用文字首字母图标'
+            }</div>`;
             return;
           }
 
@@ -581,7 +605,7 @@ export async function renderView(hostEl, ctx) {
               );
               if (ok) {
                 const host = normalizeDomainHost(svc.href);
-                if (host && gwByDomain.has(host)) {
+                if (isPluginEnabled('gateway') && host && gwByDomain.has(host)) {
                   try {
                     const gwRes = await syncGatewayRouteFields(
                       host,
@@ -624,7 +648,7 @@ export async function renderView(hostEl, ctx) {
           );
           if (ok) {
             const host = normalizeDomainHost(svc.href);
-            if (host && gwByDomain.has(host)) {
+            if (isPluginEnabled('gateway') && host && gwByDomain.has(host)) {
               try {
                 const gwRes = await syncGatewayRouteFields(
                   host,
@@ -729,6 +753,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function openServiceIconModal({ currentIcon = '', serviceName = '', onSelect, onJumpIconHub } = {}) {
+    const iconhubEnabled = isPluginEnabled('iconhub');
     const categories = Array.from(
       new Set(iconList.map((i) => String(i.category || '').trim()).filter(Boolean))
     );
@@ -760,7 +785,11 @@ export async function renderView(hostEl, ctx) {
           <div class="hp-icon-modal-grid" id="hpIconModalGrid"></div>
           <div class="hp-icon-modal-foot">
             <div class="hp-drawer-row">
-              <button type="button" class="btn btn-ghost btn-sm" id="hpIconModalUpload">去 IconHub 上传 ↗</button>
+              ${
+                iconhubEnabled
+                  ? `<button type="button" class="btn btn-ghost btn-sm" id="hpIconModalUpload">去 IconHub 上传 ↗</button>`
+                  : ''
+              }
               ${
                 currentIcon
                   ? `<button type="button" class="btn btn-ghost btn-sm" id="hpIconModalClear">不使用图标（显示首字母）</button>`
@@ -796,7 +825,11 @@ export async function renderView(hostEl, ctx) {
           }
 
           if (!filtered.length) {
-            gridEl.innerHTML = `<div class="hp-icon-modal-empty">未找到匹配的图标，可尝试更换关键词或前往 IconHub 上传</div>`;
+            gridEl.innerHTML = `<div class="hp-icon-modal-empty">${
+              iconhubEnabled
+                ? '未找到匹配的图标，可尝试更换关键词或前往 IconHub 上传'
+                : 'IconHub 图标库插件未启用，当前将使用文字首字母作为服务图标'
+            }</div>`;
             return;
           }
 
@@ -862,6 +895,9 @@ export async function renderView(hostEl, ctx) {
   }
 
   function openServiceDrawer(serviceId = null, presetGroupId = null) {
+    const openluckyEnabled = isPluginEnabled('openlucky');
+    const iconhubEnabled = isPluginEnabled('iconhub');
+    const gatewayEnabled = isPluginEnabled('gateway');
     const editing = serviceId ? portal.services.find((s) => s.id === serviceId) : null;
     const validPreset =
       presetGroupId && portal.groups.some((g) => g.id === presetGroupId) ? presetGroupId : null;
@@ -871,6 +907,7 @@ export async function renderView(hostEl, ctx) {
     let selectedIcon = editing?.icon || '';
 
     const { list: proxyOptions, byDomain: proxyByDomain } = buildProxyDomainOptions(editing);
+    const showProxyAddrOption = openluckyEnabled || proxyOptions.length > 0;
     const editingProxyDomain = editing ? normalizeDomainHost(editing.proxyDomain || '') : '';
     const editingHost = editing ? normalizeDomainHost(editing.href || '') : '';
     const matchedProxyOpt =
@@ -878,13 +915,15 @@ export async function renderView(hostEl, ctx) {
       (editingHost && proxyByDomain.get(editingHost)) ||
       null;
 
-    let addrMode = editing
-      ? matchedProxyOpt
-        ? 'proxy'
-        : 'direct'
-      : proxyOptions.length
-        ? 'proxy'
-        : 'direct';
+    let addrMode = !showProxyAddrOption
+      ? 'direct'
+      : editing
+        ? matchedProxyOpt
+          ? 'proxy'
+          : 'direct'
+        : proxyOptions.length
+          ? 'proxy'
+          : 'direct';
     let selectedProxyDomain = matchedProxyOpt ? matchedProxyOpt.domain : '';
 
     let proxyModeUseBackend = (() => {
@@ -924,6 +963,9 @@ export async function renderView(hostEl, ctx) {
               <span class="hp-form-section-label">访问地址 *</span>
             </div>
 
+            ${
+              showProxyAddrOption
+                ? `
             <div class="hp-seg-control" role="tablist" aria-label="访问地址来源">
               <button type="button" class="hp-seg-btn ${addrMode === 'proxy' ? 'active' : ''}" data-addr-mode="proxy" role="tab" aria-selected="${addrMode === 'proxy' ? 'true' : 'false'}">选择我的反代域名</button>
               <button type="button" class="hp-seg-btn ${addrMode === 'direct' ? 'active' : ''}" data-addr-mode="direct" role="tab" aria-selected="${addrMode === 'direct' ? 'true' : 'false'}">手动填写直连地址</button>
@@ -944,9 +986,15 @@ export async function renderView(hostEl, ctx) {
                   <span class="hp-proxy-state-text" id="hpProxyInfoState"></span>
                   <span class="hp-proxy-upstream mono" id="hpProxyInfoUpstream"></span>
                 </div>
-                <button type="button" class="hp-inline-link" id="hpProxyGoEditBtn">前往反代配置 ↗</button>
+                ${
+                  openluckyEnabled
+                    ? `<button type="button" class="hp-inline-link" id="hpProxyGoEditBtn">前往反代配置 ↗</button>`
+                    : ''
+                }
               </div>
-            </div>
+            </div>`
+                : ''
+            }
 
             <div class="hp-addr-panel" id="hpAddrDirectPanel" ${addrMode === 'direct' ? '' : 'hidden'}>
               <input class="input mono hp-input" id="hpSvcHref" name="href" type="url" placeholder="https://192.168.31.12:4400/ui/" value="${esc(editing?.href || '')}" />
@@ -984,7 +1032,9 @@ export async function renderView(hostEl, ctx) {
           </div>
 
           <div class="hp-settings-group">
-            <label class="hp-setting-row" for="hpUseBackendProxy">
+            <label class="hp-setting-row" id="hpBackendProxyRow" for="hpUseBackendProxy" ${
+              (addrMode === 'proxy' && !gatewayEnabled) || (addrMode === 'direct' && !openluckyEnabled) ? 'hidden' : ''
+            }>
               <div class="hp-setting-meta">
                 <span class="hp-setting-title">后端代理</span>
                 <span class="hp-setting-desc" id="hpProxyToggleDesc"></span>
@@ -995,10 +1045,14 @@ export async function renderView(hostEl, ctx) {
               </span>
             </label>
 
-            <div class="hp-setting-subpanel" id="hpDirectProxySubpanel" hidden>
+            ${
+              openluckyEnabled
+                ? `<div class="hp-setting-subpanel" id="hpDirectProxySubpanel" hidden>
               <span>保存后可一键预填此直连地址到 OpenLucky 创建 HTTPS 反代</span>
               <button type="button" class="btn btn-tonal btn-sm" id="hpSaveAndGenProxyBtn">保存并前往生成反代 ↗</button>
-            </div>
+            </div>`
+                : ''
+            }
 
             <label class="hp-setting-row" for="hpSvcPinned">
               <div class="hp-setting-meta">
@@ -1015,13 +1069,17 @@ export async function renderView(hostEl, ctx) {
           <div class="field">
             <label>服务图标</label>
             <div class="hp-icon-picker-card" id="hpFormIconCard">
-              <button type="button" class="hp-icon-card-preview" id="hpFormIconPreviewBtn" title="点击选择或更换图标"></button>
+              <button type="button" class="hp-icon-card-preview" id="hpFormIconPreviewBtn" title="${iconhubEnabled ? '点击选择或更换图标' : '服务图标预览'}" ${iconhubEnabled ? '' : 'disabled'}></button>
               <div class="hp-icon-card-meta">
                 <div class="hp-icon-card-title" id="hpFormIconTitle"></div>
                 <div class="hp-icon-card-sub" id="hpFormIconSub"></div>
               </div>
               <div class="hp-icon-card-actions">
-                <button type="button" class="btn btn-tonal btn-sm" id="hpFormIconPickBtn">选择图标</button>
+                ${
+                  iconhubEnabled
+                    ? `<button type="button" class="btn btn-tonal btn-sm" id="hpFormIconPickBtn">选择图标</button>`
+                    : ''
+                }
                 <button type="button" class="btn btn-ghost btn-sm" id="hpFormIconClear" hidden>清除</button>
               </div>
             </div>
@@ -1056,6 +1114,7 @@ export async function renderView(hostEl, ctx) {
         const proxyInfoState = bodyEl.querySelector('#hpProxyInfoState');
         const proxyInfoUpstream = bodyEl.querySelector('#hpProxyInfoUpstream');
         const proxyGoEditBtn = bodyEl.querySelector('#hpProxyGoEditBtn');
+        const backendProxyRow = bodyEl.querySelector('#hpBackendProxyRow');
         const proxyToggleDesc = bodyEl.querySelector('#hpProxyToggleDesc');
         const directSubpanel = bodyEl.querySelector('#hpDirectProxySubpanel');
         const iconPreviewBtn = bodyEl.querySelector('#hpFormIconPreviewBtn');
@@ -1160,8 +1219,12 @@ export async function renderView(hostEl, ctx) {
             iconSubEl.textContent = safe
               ? matched?.category
                 ? `IconHub · ${matched.category}`
-                : '来自 IconHub 图标库'
-              : `未设置时将显示首字母 · 图标库共 ${iconList.length} 个`;
+                : iconhubEnabled
+                  ? '来自 IconHub 图标库'
+                  : '已配置图标（内置或自定义路径）'
+              : iconhubEnabled
+                ? `未设置时将显示首字母 · 图标库共 ${iconList.length} 个`
+                : '未设置时将显示文字首字母（IconHub 未启用）';
           }
           if (iconPickBtn) {
             iconPickBtn.textContent = safe ? '更换图标' : '选择图标';
@@ -1248,18 +1311,24 @@ export async function renderView(hostEl, ctx) {
             }
           }
 
+          if (backendProxyRow) {
+            backendProxyRow.hidden = (isProxy && !gatewayEnabled) || (!isProxy && !openluckyEnabled);
+          }
+
           if (proxyToggleDesc) {
             if (isProxy) {
               proxyToggleDesc.textContent = opt
                 ? `同步 ${opt.domain} 的网关代理路由启用状态与元信息`
                 : '选择反代域名后，自动同步关联后端代理路由状态';
             } else {
-              proxyToggleDesc.textContent = '开启后可将此直连地址配置为 OpenLucky 反代规则';
+              proxyToggleDesc.textContent = openluckyEnabled
+                ? '开启后可将此直连地址配置为 OpenLucky 反代规则'
+                : '记录此服务使用后端代理状态';
             }
           }
 
           if (directSubpanel) {
-            directSubpanel.hidden = isProxy || !useProxyChk?.checked;
+            directSubpanel.hidden = !openluckyEnabled || isProxy || !useProxyChk?.checked;
           }
         };
 
@@ -1511,6 +1580,7 @@ export async function renderView(hostEl, ctx) {
         });
 
         const triggerOpenIconModal = () => {
+          if (!iconhubEnabled) return;
           closeDomainPopover();
           openServiceIconModal({
             currentIcon: selectedIcon,
@@ -1608,7 +1678,7 @@ export async function renderView(hostEl, ctx) {
 
           if (!ok) return;
 
-          if (addrMode === 'proxy' && proxyDomain) {
+          if (gatewayEnabled && addrMode === 'proxy' && proxyDomain) {
             const existingGw = gwByDomain.get(proxyDomain) || null;
             const opt = proxyByDomain.get(proxyDomain) || null;
             if (existingGw || useBackendProxy) {
@@ -1635,7 +1705,7 @@ export async function renderView(hostEl, ctx) {
           }
 
           closeDrawer(false);
-          if (jumpToCreateProxy) {
+          if (jumpToCreateProxy && openluckyEnabled) {
             jumpToOpenLuckyCreateFromService(item);
           }
         };
@@ -1798,6 +1868,7 @@ export async function renderView(hostEl, ctx) {
    * Drawer 4: OpenLucky Import Drawer (GET /api/openlucky/overview)
    * -------------------------------------------------------------------------- */
   async function openOpenLuckyImportDrawer() {
+    if (!isPluginEnabled('openlucky')) return;
     openDrawer({
       title: '从 OpenLucky 反代规则导入',
       width: 580,
@@ -2185,7 +2256,9 @@ export async function renderView(hostEl, ctx) {
               ${
                 kw || pinnedOnly
                   ? '可尝试清空搜索词或关闭「仅看首页固定」筛选'
-                  : '点击右上角「+ 新增服务」或「从 OpenLucky 导入」添加你的常用服务'
+                  : isPluginEnabled('openlucky')
+                    ? '点击右上角「+ 新增服务」或「从 OpenLucky 导入」添加你的常用服务'
+                    : '点击右上角「+ 新增服务」添加你的常用服务'
               }
             </div>
             ${
@@ -2276,9 +2349,13 @@ export async function renderView(hostEl, ctx) {
                       <button type="button" class="hp-act-btn ${svc.pinned ? 'is-pinned' : ''}" data-act-pin="${esc(svc.id)}" title="${svc.pinned ? '取消固定到首页' : '固定到首页'}" aria-label="${svc.pinned ? '取消固定到首页' : '固定到首页'}">
                         ${svc.pinned ? SVG_STAR_FILLED : SVG_STAR_OUTLINE}
                       </button>
-                      <button type="button" class="hp-act-btn" data-act-icon="${esc(svc.id)}" title="更换 IconHub 图标" aria-label="更换图标">
+                      ${
+                        isPluginEnabled('iconhub')
+                          ? `<button type="button" class="hp-act-btn" data-act-icon="${esc(svc.id)}" title="更换 IconHub 图标" aria-label="更换图标">
                         ${SVG_IMAGE}
-                      </button>
+                      </button>`
+                          : ''
+                      }
                       <button type="button" class="hp-act-btn" data-act-edit="${esc(svc.id)}" title="编辑服务" aria-label="编辑服务">
                         ${SVG_EDIT}
                       </button>
@@ -2453,7 +2530,11 @@ export async function renderView(hostEl, ctx) {
             <div class="hp-header-actions">
               <button type="button" class="btn btn-primary btn-sm" id="hpNewSvcBtn">+ 新增服务</button>
               <button type="button" class="btn btn-tonal btn-sm" id="hpManageGroupsBtn">管理分组</button>
-              <button type="button" class="btn btn-tonal btn-sm" id="hpImportOlBtn">从 OpenLucky 导入</button>
+              ${
+                isPluginEnabled('openlucky')
+                  ? `<button type="button" class="btn btn-tonal btn-sm" id="hpImportOlBtn">从 OpenLucky 导入</button>`
+                  : ''
+              }
             </div>
           </div>
         </header>

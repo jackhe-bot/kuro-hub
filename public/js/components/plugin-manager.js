@@ -32,10 +32,18 @@ export function ensurePluginManagerStyles() {
   ensureHomeBentoStyles();
   if (typeof document === 'undefined') return;
   if (document.getElementById(PM_CSS_ID)) return;
+  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
+  const manifestMap =
+    manifest && typeof manifest === 'object'
+      ? manifest.assets && typeof manifest.assets === 'object'
+        ? manifest.assets
+        : manifest
+      : null;
+  const cssVer = manifestMap && typeof manifestMap[PM_CSS_HREF] === 'string' ? manifestMap[PM_CSS_HREF] : '';
   const link = document.createElement('link');
   link.id = PM_CSS_ID;
   link.rel = 'stylesheet';
-  link.href = PM_CSS_HREF;
+  link.href = cssVer ? `${PM_CSS_HREF}?v=${encodeURIComponent(cssVer)}` : PM_CSS_HREF;
   document.head.appendChild(link);
 }
 
@@ -421,7 +429,7 @@ function getAvailableRoles(ctx) {
   return [...map.values()];
 }
 
-export function renderPluginManagerPanel(hostEl, ctx = {}) {
+export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   ensurePluginManagerStyles();
 
   let destroyed = false;
@@ -433,6 +441,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
   let plugins = [];
   let capabilities = [];
   const togglingIds = new Set();
+  let pendingInitialPluginId = String(options?.initialPluginId || '').trim().toLowerCase();
+  const initialDrawerTab = String(options?.initialTab || 'config').trim().toLowerCase() || 'config';
 
   // Quick add link/embed form state inside Panel Layout tab
   let quickLinkOpen = false;
@@ -445,6 +455,16 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
       } catch {
         // non-blocking bootstrap refresh
       }
+    }
+  }
+
+  function tryOpenPendingInitialPlugin() {
+    if (!pendingInitialPluginId || destroyed) return;
+    const targetId = pendingInitialPluginId;
+    const match = plugins.find((p) => String(p.id || '').toLowerCase() === targetId);
+    pendingInitialPluginId = '';
+    if (match) {
+      openPluginDetailDrawer(match.id, initialDrawerTab);
     }
   }
 
@@ -462,6 +482,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
       loading = false;
       loadError = '';
       render();
+      tryOpenPendingInitialPlugin();
     } catch (err) {
       if (destroyed) return;
       loading = false;
@@ -593,11 +614,12 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * Plugin Detail Drawer (4 Tabs)
+   * Plugin Detail Drawer (5 Tabs: config | overview | nav | mcp | agent)
    * ========================================================================== */
-  async function openPluginDetailDrawer(pluginId, initialTab = 'overview') {
+  async function openPluginDetailDrawer(pluginId, initialTab = 'config') {
     const summary = plugins.find((p) => p.id === pluginId);
-    let detailTab = initialTab; // 'overview' | 'nav' | 'mcp' | 'agent'
+    const validTabs = new Set(['config', 'overview', 'nav', 'mcp', 'agent']);
+    let detailTab = validTabs.has(initialTab) ? initialTab : 'config';
     let detail = null;
     let readme = null;
     let loadingDetail = true;
@@ -710,13 +732,182 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
           }
         }
 
-        function renderOverviewTab() {
+        function renderConfigTab() {
           const p = detail;
           const storage = p.storage || p.dbStats || null;
           const dbPath = storage?.dbPath || `<DATA_DIR>/plugins/${p.id}/${p.id}.sqlite`;
           const storageMode = storage?.storageMode || 'data-root';
           const sizeStr = storage?.exists ? fmtBytes(storage.sizeBytes || 0) : storage ? '尚未初始化 (0 B)' : '独立 WAL 隔离模式';
           const schemaList = Array.isArray(p.manifest?.configSchema) ? p.manifest.configSchema : [];
+
+          return `
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <div>
+                  <h4 class="pm-section-title">基础配置与 Vault 凭据</h4>
+                  <p class="pm-section-sub">所有连接地址、运行参数与密钥均归属本插件独立管理</p>
+                </div>
+                <span class="pm-pill">${p.secretConfigured ? '🔒 已托管密钥' : '未配置密钥'}</span>
+              </div>
+              ${
+                schemaList.length
+                  ? `
+                <div class="pm-form-grid">
+                  ${schemaList
+                    .map((field) => {
+                      const fKey = field.key || '';
+                      if (!fKey) return '';
+                      const envHint = field.env ? ` <span class="muted mono" style="font-size:10.5px;">(${esc(field.env)})</span>` : '';
+                      if (field.secret) {
+                        return `
+                          <div class="pm-field is-full">
+                            <label>${esc(field.label || fKey)}${envHint} <span class="muted">(AES-256-GCM Vault 加密保存)</span></label>
+                            <input type="password" class="pm-input" data-cfg-secret="1" placeholder="${p.secretConfigured ? '已配置，留空保持不变，输入新值将覆盖' : '输入密钥/Token'}" value="${esc(secretDraft)}" />
+                            ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                          </div>
+                        `;
+                      }
+                      if (field.type === 'boolean') {
+                        const checked =
+                          configDraft[fKey] !== undefined ? Boolean(configDraft[fKey]) : Boolean(field.default);
+                        return `
+                          <div class="pm-field">
+                            <label class="pm-check-row">
+                              <input type="checkbox" data-cfg-bool="${esc(fKey)}" ${checked ? 'checked' : ''} />
+                              <span>${esc(field.label || fKey)}${envHint}</span>
+                            </label>
+                            ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                          </div>
+                        `;
+                      }
+                      if (field.type === 'number') {
+                        const numVal = configDraft[fKey] ?? field.default ?? '';
+                        return `
+                          <div class="pm-field">
+                            <label>${esc(field.label || fKey)}${envHint}</label>
+                            <input type="number" class="pm-input mono" data-cfg-num="${esc(fKey)}" value="${esc(numVal)}" ${field.min !== undefined ? `min="${esc(field.min)}"` : ''} ${field.max !== undefined ? `max="${esc(field.max)}"` : ''} placeholder="${esc(field.description || '')}" />
+                            ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                          </div>
+                        `;
+                      }
+                      if (field.type === 'select' && Array.isArray(field.options) && field.options.length) {
+                        const curVal = String(configDraft[fKey] ?? field.default ?? '');
+                        return `
+                          <div class="pm-field">
+                            <label>${esc(field.label || fKey)}${envHint}</label>
+                            <select class="pm-select" data-cfg-select="${esc(fKey)}">
+                              ${field.options
+                                .map((opt) => {
+                                  const optVal = typeof opt === 'object' ? String(opt.value ?? '') : String(opt);
+                                  const optLbl = typeof opt === 'object' ? String(opt.label ?? optVal) : String(opt);
+                                  return `<option value="${esc(optVal)}" ${curVal === optVal ? 'selected' : ''}>${esc(optLbl)}</option>`;
+                                })
+                                .join('')}
+                            </select>
+                            ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                          </div>
+                        `;
+                      }
+                      if (field.type === 'textarea') {
+                        const rawVal = configDraft[fKey] ?? field.default ?? '';
+                        const textVal = Array.isArray(rawVal) ? rawVal.join('\n') : String(rawVal);
+                        const previewUrls = field.previewImages
+                          ? textVal
+                              .split(/\r?\n/)
+                              .map((s) => s.trim())
+                              .filter((s) => /^(\/|https?:\/\/)/i.test(s))
+                              .slice(0, 12)
+                          : [];
+                        return `
+                          <div class="pm-field is-full">
+                            <label>${esc(field.label || fKey)}${envHint}</label>
+                            <textarea class="pm-textarea mono" rows="4" data-cfg-key="${esc(fKey)}" placeholder="${esc(field.description || '')}">${esc(textVal)}</textarea>
+                            ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                            ${
+                              previewUrls.length
+                                ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
+                                    ${previewUrls
+                                      .map(
+                                        (u, idx) =>
+                                          `<div style="position:relative;width:64px;height:64px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:rgba(0,0,0,0.18);" title="${esc(u)}">
+                                            <img src="${esc(u)}" alt="插图 ${idx + 1}" style="width:100%;height:100%;object-fit:cover;display:block;" loading="lazy" />
+                                            <span style="position:absolute;right:3px;bottom:2px;font-size:10px;padding:0 4px;border-radius:6px;background:rgba(0,0,0,0.62);color:#fff;">${idx + 1}</span>
+                                          </div>`
+                                      )
+                                      .join('')}
+                                  </div>`
+                                : ''
+                            }
+                          </div>
+                        `;
+                      }
+                      return `
+                        <div class="pm-field">
+                          <label>${esc(field.label || fKey)}${envHint}</label>
+                          <input type="text" class="pm-input" data-cfg-key="${esc(fKey)}" value="${esc(configDraft[fKey] ?? field.default ?? '')}" placeholder="${esc(field.description || '')}" />
+                          ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
+                <div class="pm-form-footer" style="margin-top:4px;padding-top:10px;">
+                  <span class="muted" style="font-size:11.5px;">密钥仅以 vault:// 引用存储，永不回显明文</span>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSavePluginBasicConfig" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存配置'}</button>
+                </div>
+              `
+                  : `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:12px;background:var(--bg-tonal);border:1px solid var(--border);">
+                  <div class="muted" style="font-size:12px;line-height:1.5;">
+                    该插件当前无需额外基础参数（配置项可在对应功能页内或通过下方标签页调整导航外观与 MCP 权限）。
+                  </div>
+                  <div style="display:flex;gap:6px;flex-shrink:0;">
+                    <button type="button" class="btn btn-tonal btn-sm" data-pm-jump-dtab="nav">Tab 导航与外观</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-pm-jump-dtab="mcp">AI 与 MCP</button>
+                  </div>
+                </div>
+              `
+              }
+            </div>
+
+            <div class="pm-section">
+              <div class="pm-section-head">
+                <h4 class="pm-section-title">物理隔离 SQLite 存储</h4>
+                <span class="pm-pill is-db mono">${esc(storageMode)}</span>
+              </div>
+              <div class="pm-kv-grid">
+                <div class="pm-kv-box" style="grid-column:1 / -1;">
+                  <span class="pm-kv-k">隔离库路径</span>
+                  <span class="pm-kv-v mono" title="${esc(dbPath)}">${esc(dbPath)}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">存储模式</span>
+                  <span class="pm-kv-v mono">${esc(storageMode)}</span>
+                </div>
+                <div class="pm-kv-box">
+                  <span class="pm-kv-k">磁盘占用</span>
+                  <span class="pm-kv-v mono">${esc(sizeStr)}</span>
+                </div>
+              </div>
+              ${
+                !p.enabled
+                  ? `
+                <div class="pm-danger-zone">
+                  <div style="min-width:0;">
+                    <div style="font-size:12.5px;font-weight:700;color:var(--danger-text);">清空插件隔离数据</div>
+                    <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">仅当插件停用时允许清空其独立 SQLite 数据库与附件目录，不影响核心库。</div>
+                  </div>
+                  <button type="button" class="btn btn-danger btn-sm" id="btnPurgePluginStorage" ${saving ? 'disabled' : ''}>清空插件隔离数据</button>
+                </div>
+              `
+                  : `<div class="muted" style="font-size:11.5px;">提示：如需清空该插件的物理隔离 SQLite 数据，请先停用该插件。</div>`
+              }
+            </div>
+          `;
+        }
+
+        function renderOverviewTab() {
+          const p = detail;
 
           return `
             <div class="pm-section">
@@ -753,89 +944,6 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
                 <span class="muted" style="font-size:11px;">${readme?.exists ? '已加载文档' : '无独立文档'}</span>
               </div>
               <div class="pm-readme-md">${renderSafeReadmeMarkdown(readme?.content || p.description || '')}</div>
-            </div>
-
-            ${
-              schemaList.length
-                ? `
-              <div class="pm-section">
-                <div class="pm-section-head">
-                  <h4 class="pm-section-title">基础配置与 Vault 凭据</h4>
-                  <span class="pm-pill">${p.secretConfigured ? '🔒 已托管密钥' : '未配置密钥'}</span>
-                </div>
-                <div class="pm-form-grid">
-                  ${schemaList
-                    .map((field) => {
-                      const fKey = field.key || '';
-                      if (!fKey) return '';
-                      if (field.secret) {
-                        return `
-                          <div class="pm-field is-full">
-                            <label>${esc(field.label || fKey)} <span class="muted">(AES-256-GCM Vault 加密保存)</span></label>
-                            <input type="password" class="pm-input" data-cfg-secret="1" placeholder="${p.secretConfigured ? '已配置，留空保持不变，输入新值将覆盖' : '输入密钥/Token'}" value="${esc(secretDraft)}" />
-                          </div>
-                        `;
-                      }
-                      if (field.type === 'boolean') {
-                        return `
-                          <div class="pm-field">
-                            <label class="pm-check-row">
-                              <input type="checkbox" data-cfg-bool="${esc(fKey)}" ${configDraft[fKey] ? 'checked' : ''} />
-                              <span>${esc(field.label || fKey)}</span>
-                            </label>
-                          </div>
-                        `;
-                      }
-                      return `
-                        <div class="pm-field">
-                          <label>${esc(field.label || fKey)}</label>
-                          <input type="text" class="pm-input" data-cfg-key="${esc(fKey)}" value="${esc(configDraft[fKey] ?? field.default ?? '')}" placeholder="${esc(field.description || '')}" />
-                        </div>
-                      `;
-                    })
-                    .join('')}
-                </div>
-                <div class="pm-form-footer" style="margin-top:4px;padding-top:10px;">
-                  <span class="muted" style="font-size:11.5px;">密钥仅以 vault:// 引用存储，永不回显明文</span>
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSavePluginBasicConfig" ${saving ? 'disabled' : ''}>保存配置</button>
-                </div>
-              </div>
-            `
-                : ''
-            }
-
-            <div class="pm-section">
-              <div class="pm-section-head">
-                <h4 class="pm-section-title">物理隔离 SQLite 存储</h4>
-                <span class="pm-pill is-db mono">${esc(storageMode)}</span>
-              </div>
-              <div class="pm-kv-grid">
-                <div class="pm-kv-box" style="grid-column:1 / -1;">
-                  <span class="pm-kv-k">隔离库路径</span>
-                  <span class="pm-kv-v mono" title="${esc(dbPath)}">${esc(dbPath)}</span>
-                </div>
-                <div class="pm-kv-box">
-                  <span class="pm-kv-k">存储模式</span>
-                  <span class="pm-kv-v mono">${esc(storageMode)}</span>
-                </div>
-                <div class="pm-kv-box">
-                  <span class="pm-kv-k">磁盘占用</span>
-                  <span class="pm-kv-v mono">${esc(sizeStr)}</span>
-                </div>
-              </div>
-              ${
-                !p.enabled
-                  ? `
-                <div class="pm-danger-zone">
-                  <div style="min-width:0;">
-                    <div style="font-size:12.5px;font-weight:700;color:var(--danger-text);">清空插件隔离数据</div>
-                    <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">仅当插件停用时允许清空其独立 SQLite 数据库与附件目录，不影响核心库。</div>
-                  </div>
-                  <button type="button" class="btn btn-danger btn-sm" id="btnPurgePluginStorage" ${saving ? 'disabled' : ''}>清空插件隔离数据</button>
-                </div>
-              `
-                  : `<div class="muted" style="font-size:11.5px;">提示：如需清空该插件的物理隔离 SQLite 数据，请先停用该插件。</div>`
-              }
             </div>
           `;
         }
@@ -1177,6 +1285,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
 
           container.innerHTML = `
             <div class="pm-detail-tabs" role="tablist">
+              <button type="button" class="pm-detail-tab ${detailTab === 'config' ? 'active' : ''}" data-pm-dtab="config">⚙️ 配置与存储</button>
               <button type="button" class="pm-detail-tab ${detailTab === 'overview' ? 'active' : ''}" data-pm-dtab="overview">概览与说明书</button>
               <button type="button" class="pm-detail-tab ${detailTab === 'nav' ? 'active' : ''}" data-pm-dtab="nav">Tab 导航与外观</button>
               <button type="button" class="pm-detail-tab ${detailTab === 'mcp' ? 'active' : ''}" data-pm-dtab="mcp">AI 与 MCP 能力</button>
@@ -1184,13 +1293,15 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
             </div>
             <div class="pm-detail-pane">
               ${
-                detailTab === 'overview'
-                  ? renderOverviewTab()
-                  : detailTab === 'nav'
-                    ? renderNavTab()
-                    : detailTab === 'mcp'
-                      ? renderMcpTab()
-                      : renderAgentTab()
+                detailTab === 'config'
+                  ? renderConfigTab()
+                  : detailTab === 'overview'
+                    ? renderOverviewTab()
+                    : detailTab === 'nav'
+                      ? renderNavTab()
+                      : detailTab === 'mcp'
+                        ? renderMcpTab()
+                        : renderAgentTab()
               }
             </div>
           `;
@@ -1198,15 +1309,32 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
           // Tab switching
           container.querySelectorAll('[data-pm-dtab]').forEach((btn) => {
             btn.addEventListener('click', () => {
-              detailTab = btn.getAttribute('data-pm-dtab') || 'overview';
+              detailTab = btn.getAttribute('data-pm-dtab') || 'config';
+              renderDrawer();
+            });
+          });
+          container.querySelectorAll('[data-pm-jump-dtab]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              detailTab = btn.getAttribute('data-pm-jump-dtab') || 'nav';
               renderDrawer();
             });
           });
 
-          // Tab 1 bindings: basic config + purge storage
+          // Config tab bindings: basic config + purge storage
           container.querySelectorAll('[data-cfg-key]').forEach((el) => {
             el.addEventListener('input', () => {
               configDraft[el.getAttribute('data-cfg-key')] = el.value;
+            });
+          });
+          container.querySelectorAll('[data-cfg-select]').forEach((el) => {
+            el.addEventListener('change', () => {
+              configDraft[el.getAttribute('data-cfg-select')] = el.value;
+            });
+          });
+          container.querySelectorAll('[data-cfg-num]').forEach((el) => {
+            el.addEventListener('input', () => {
+              const n = Number(el.value);
+              configDraft[el.getAttribute('data-cfg-num')] = Number.isFinite(n) ? n : el.value;
             });
           });
           container.querySelectorAll('[data-cfg-bool]').forEach((el) => {
@@ -1229,6 +1357,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
               initDrafts(detail);
               toast('插件配置已安全保存', 'ok');
               await loadPlugins({ silent: true });
+              await ctx.refreshPluginsBootstrap?.().catch?.(() => {});
+              window.dispatchEvent(new CustomEvent('kuro:plugins-updated', { detail: { pluginId } }));
             } catch (err) {
               toast(err?.message || '保存插件配置失败', 'danger');
             } finally {
@@ -2337,8 +2467,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
                                            <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger-text);" data-pm-del-custom="${esc(p.id)}">删除</button>`
                                         : ''
                                     }
-                                    <button type="button" class="btn btn-ghost btn-sm" data-pm-readme="${esc(p.id)}">说明书</button>
-                                    <button type="button" class="btn btn-tonal btn-sm" data-pm-config="${esc(p.id)}">配置</button>
+                                    <button type="button" class="btn btn-ghost btn-sm" data-pm-readme="${esc(p.id)}">详情 / README</button>
+                                    <button type="button" class="btn btn-tonal btn-sm" data-pm-config="${esc(p.id)}">⚙️ 配置</button>
                                   </div>
                                 </div>
                               </article>
@@ -2407,7 +2537,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
     hostEl.querySelectorAll('[data-pm-config]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-pm-config');
-        if (id) openPluginDetailDrawer(id, 'nav');
+        if (id) openPluginDetailDrawer(id, 'config');
       });
     });
 
@@ -2586,9 +2716,29 @@ export function renderPluginManagerPanel(hostEl, ctx = {}) {
     });
   }
 
+  const onExternalOpenPlugin = (e) => {
+    if (destroyed) return;
+    const pid = String(e?.detail?.pluginId || e?.detail?.plugin || '').trim().toLowerCase();
+    const tab = String(e?.detail?.tab || 'config').trim().toLowerCase() || 'config';
+    if (!pid) return;
+    const match = plugins.find((p) => String(p.id || '').toLowerCase() === pid);
+    if (match) {
+      openPluginDetailDrawer(match.id, tab);
+    } else {
+      pendingInitialPluginId = pid;
+      if (!loading) loadPlugins({ silent: true });
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('kuro:open-plugin-config', onExternalOpenPlugin);
+  }
+
   loadPlugins();
 
   return () => {
     destroyed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('kuro:open-plugin-config', onExternalOpenPlugin);
+    }
   };
 }

@@ -853,6 +853,45 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
   const extensionsDir = path.resolve(config?.extensionsDir || path.join(resolvedRootDir, 'extensions'));
 
   const capabilityBus = createCapabilityBus();
+  const busListeners = new Map();
+  if (typeof capabilityBus.on !== 'function') {
+    capabilityBus.on = (eventName, listener) => {
+      const key = String(eventName || '').trim();
+      if (!key || typeof listener !== 'function') return () => {};
+      let bucket = busListeners.get(key);
+      if (!bucket) {
+        bucket = new Set();
+        busListeners.set(key, bucket);
+      }
+      bucket.add(listener);
+      return () => bucket.delete(listener);
+    };
+  }
+  if (typeof capabilityBus.off !== 'function') {
+    capabilityBus.off = (eventName, listener) => {
+      const key = String(eventName || '').trim();
+      const bucket = busListeners.get(key);
+      if (!bucket) return false;
+      return bucket.delete(listener);
+    };
+  }
+  if (typeof capabilityBus.emit !== 'function') {
+    capabilityBus.emit = (eventName, payload) => {
+      const key = String(eventName || '').trim();
+      const bucket = busListeners.get(key);
+      if (!bucket || bucket.size === 0) return 0;
+      let invoked = 0;
+      for (const fn of [...bucket]) {
+        try {
+          fn(payload);
+          invoked += 1;
+        } catch {
+          // isolate subscriber errors
+        }
+      }
+      return invoked;
+    };
+  }
   const migrationLedger = createMigrationLedger(db);
   const pluginDbManager = createPluginDbManager({
     dataDir: config?.dataDir,
@@ -1021,6 +1060,16 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     return handle.db;
   }
 
+  function ensurePluginKvTable(pluginSqlite) {
+    pluginSqlite.exec(`
+      CREATE TABLE IF NOT EXISTS plugin_kv (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL DEFAULT 'null',
+        updated_at TEXT NOT NULL
+      );
+    `);
+  }
+
   function getPluginStorage(pluginId) {
     const id = String(pluginId ?? '').trim().toLowerCase();
     const rec = plugins.get(id);
@@ -1028,10 +1077,225 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
     }
     const opts = resolveStorageOptsForRecord(rec);
-    return pluginDbManager.getPluginDbStats(toStoragePluginId(id), {
+    const storageId = toStoragePluginId(id);
+    const stats = pluginDbManager.getPluginDbStats(storageId, {
       pluginDir: opts.pluginDir,
       storageMode: opts.storageMode,
     });
+
+    Object.defineProperties(stats, {
+      setKv: {
+        enumerable: false,
+        configurable: true,
+        value(key, value) {
+          const kvKey = String(key ?? '').trim();
+          if (!kvKey || rec.manifest.storage?.sharedCoreDb) return false;
+          const wasOpen = Boolean(pluginDbManager.getOpenHandle(storageId));
+          const handle = pluginDbManager.openPluginDb(storageId, opts);
+          const pluginSqlite = handle?.db;
+          if (!pluginSqlite) return false;
+          ensurePluginKvTable(pluginSqlite);
+          pluginSqlite
+            .prepare(
+              `INSERT INTO plugin_kv (key, value_json, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET
+                 value_json = excluded.value_json,
+                 updated_at = excluded.updated_at`
+            )
+            .run(kvKey, JSON.stringify(value ?? null), nowIso());
+          if (!wasOpen && !rec.state.enabled) {
+            pluginDbManager.closePluginDb(storageId);
+          }
+          return true;
+        },
+      },
+      getKv: {
+        enumerable: false,
+        configurable: true,
+        value(key, fallback = null) {
+          const kvKey = String(key ?? '').trim();
+          if (!kvKey || rec.manifest.storage?.sharedCoreDb) return fallback;
+          const wasOpen = Boolean(pluginDbManager.getOpenHandle(storageId));
+          const curStats = pluginDbManager.getPluginDbStats(storageId, {
+            pluginDir: opts.pluginDir,
+            storageMode: opts.storageMode,
+          });
+          if (!wasOpen && !curStats?.exists) return fallback;
+          const handle = pluginDbManager.openPluginDb(storageId, opts);
+          const pluginSqlite = handle?.db;
+          if (!pluginSqlite) return fallback;
+          try {
+            const tbl = pluginSqlite
+              .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'plugin_kv' LIMIT 1")
+              .get();
+            if (!tbl) return fallback;
+            const row = pluginSqlite.prepare('SELECT value_json FROM plugin_kv WHERE key = ? LIMIT 1').get(kvKey);
+            if (!row) return fallback;
+            return safeJsonParse(row.value_json, fallback);
+          } finally {
+            if (!wasOpen && !rec.state.enabled) {
+              pluginDbManager.closePluginDb(storageId);
+            }
+          }
+        },
+      },
+    });
+
+    return stats;
+  }
+
+  function readRuntimeEnvRaw(envName) {
+    const key = String(envName || '').trim();
+    if (!key) return undefined;
+    switch (key) {
+      case 'PVE_URL':
+        return config?.pve?.url;
+      case 'PVE_API_TOKEN':
+        return config?.pve?.apiToken;
+      case 'PVE_TLS_INSECURE':
+        return config?.pve?.tlsInsecure;
+      case 'PVE_PUBLIC_URL':
+        return config?.pve?.publicUrl;
+      case 'PVE_PROTECTED_VMIDS':
+        return Array.isArray(config?.pve?.protectedVmids) && config.pve.protectedVmids.length > 0
+          ? config.pve.protectedVmids.join(',')
+          : '';
+      case 'HEADSCALE_URL':
+        return config?.headscale?.url;
+      case 'HEADSCALE_CONTROL_URL':
+        return config?.headscale?.controlUrl;
+      case 'HEADSCALE_API_KEY':
+        return config?.headscale?.apiKey;
+      case 'HEADPLANE_PUBLIC_URL':
+        return config?.headscale?.headplanePublicUrl;
+      case 'OPENLUCKY_URL':
+        return config?.openlucky?.url;
+      case 'OPENLUCKY_USERNAME':
+        return config?.openlucky?.username;
+      case 'OPENLUCKY_PASSWORD':
+        return config?.openlucky?.password;
+      case 'OPENLUCKY_PUBLIC_URL':
+        return config?.openlucky?.publicUrl;
+      case 'OPENLUCKY_LAN_AUTH_HEADER':
+        return config?.openlucky?.lanAuthHeader;
+      case 'WAF_HEALTH_URL':
+        return config?.waf?.healthUrl;
+      case 'WAF_PUBLIC_URL':
+        return config?.waf?.publicUrl;
+      case 'WAF_ROUTES_FILE':
+        return config?.waf?.routesFile;
+      case 'WAF_SYNC_URL':
+        return config?.waf?.syncUrl;
+      case 'WAF_SYNC_TOKEN':
+        return config?.waf?.syncToken;
+      case 'DSH_URL':
+        return config?.dsh?.url;
+      case 'DSH_API_TOKEN':
+        return config?.dsh?.apiToken;
+      case 'DSH_TLS_INSECURE':
+        return config?.dsh?.tlsInsecure;
+      case 'MODEL_GATEWAY_URL':
+        return config?.dsh?.modelGatewayUrl;
+      case 'MODEL_GATEWAY_API_KEY':
+        return config?.dsh?.modelGatewayKey;
+      case 'DEEPSEEK_API_KEY':
+        return config?.dsh?.deepseekApiKey;
+      case 'ICONHUB_ENGINE_URL':
+        return config?.iconhub?.engineUrl;
+      case 'ICONHUB_ENGINE_TOKEN':
+        return config?.iconhub?.engineToken;
+      case 'CLI_UPDATER_URL':
+        return config?.cliUpdater?.url;
+      case 'CLI_UPDATER_TOKEN':
+        return config?.cliUpdater?.token;
+      case 'GMAIL_CONTROL_PLANE_URL':
+        return config?.gmailControlPlane?.url;
+      default:
+        return process.env[key];
+    }
+  }
+
+  function coerceSchemaRuntimeValue(raw, field) {
+    if (raw === undefined || raw === null) return undefined;
+    if (field?.type === 'boolean') {
+      if (typeof raw === 'boolean') return raw;
+      const norm = String(raw).trim().toLowerCase();
+      if (['1', 'true', 'yes', 'on'].includes(norm)) return true;
+      if (['0', 'false', 'no', 'off'].includes(norm)) return false;
+      return undefined;
+    }
+    if (field?.type === 'number') {
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : undefined;
+    }
+    const str = String(raw).trim();
+    return str ? str : undefined;
+  }
+
+  function stripSecretConfigFields(manifest, rawConfig = {}) {
+    const out = rawConfig && typeof rawConfig === 'object' ? { ...rawConfig } : {};
+    delete out.secretValue;
+    delete out.rawSecret;
+    const schema = Array.isArray(manifest?.configSchema) ? manifest.configSchema : [];
+    for (const field of schema) {
+      if (field?.secret && field.key) {
+        delete out[field.key];
+      }
+    }
+    return out;
+  }
+
+  function resolvePluginConfigView(record) {
+    const { manifest, state, secretRef } = record;
+    const schema = Array.isArray(manifest.configSchema) ? manifest.configSchema : [];
+    const sanitizedConfig = stripSecretConfigFields(manifest, {
+      ...manifest.defaultConfig,
+      ...(state.config || {}),
+    });
+
+    let hasRuntimeSecret = false;
+    for (const field of schema) {
+      if (!field || !field.key) continue;
+      if (field.secret) {
+        delete sanitizedConfig[field.key];
+        if (field.env) {
+          const rawSecret = readRuntimeEnvRaw(field.env);
+          if (typeof rawSecret === 'string' && rawSecret.trim().length > 0) {
+            hasRuntimeSecret = true;
+          }
+        }
+        continue;
+      }
+
+      const persistedVal = state.config?.[field.key];
+      const hasPersisted = persistedVal !== undefined && persistedVal !== null && persistedVal !== '';
+      if (!hasPersisted) {
+        let runtimeVal = undefined;
+        if (manifest.id === 'logs' && field.key === 'logRetentionDays') {
+          try {
+            const dbVal = db?.getSettings?.()?.logRetentionDays;
+            if (Number.isFinite(Number(dbVal))) {
+              runtimeVal = Number(dbVal);
+            }
+          } catch {
+            // ignore settings read errors
+          }
+        } else if (field.env) {
+          runtimeVal = coerceSchemaRuntimeValue(readRuntimeEnvRaw(field.env), field);
+        }
+
+        if (runtimeVal !== undefined) {
+          sanitizedConfig[field.key] = runtimeVal;
+        } else if (sanitizedConfig[field.key] === undefined && field.default !== undefined) {
+          sanitizedConfig[field.key] = field.default;
+        }
+      }
+    }
+
+    const hasSecret = Boolean(secretRef || hasRuntimeSecret);
+    const secretMask = hasSecret ? '••••••••' : '';
+    return { sanitizedConfig, hasSecret, secretMask };
   }
 
   function purgePluginStorage(pluginId) {
@@ -1275,6 +1539,26 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     }
 
     syncRecordToMcpHub(record);
+
+    if (savedState) {
+      const savedKeys = Object.keys(savedState.config || {}).filter((k) => k !== 'secretRef');
+      if (savedKeys.length > 0 || effectiveSecretRef) {
+        const { sanitizedConfig: hydratedConfig } = resolvePluginConfigView(record);
+        try {
+          capabilityBus.emit('plugin:config:updated', {
+            pluginId: manifest.id,
+            config: { ...hydratedConfig },
+            rawConfig: { ...(savedState.config || {}) },
+            secretRef: effectiveSecretRef,
+            clearSecret: false,
+            resolveSecret: () => (effectiveSecretRef ? resolveSecret(effectiveSecretRef) : ''),
+          });
+        } catch {
+          // isolate capabilityBus hydration errors
+        }
+      }
+    }
+
     return record;
   }
 
@@ -1412,10 +1696,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
 
   function serializePluginSummary(record, { detailed = false } = {}) {
     const { manifest, state, uiOverride, secretRef, hasReadme } = record;
-    const effectiveConfig = { ...manifest.defaultConfig, ...state.config };
-    const sanitizedConfig = { ...effectiveConfig };
-    delete sanitizedConfig.secretValue;
-    delete sanitizedConfig.rawSecret;
+    const { sanitizedConfig, hasSecret, secretMask } = resolvePluginConfigView(record);
 
     const rawMcpSummary = mcpHub.getPluginMcpSummary(manifest.id);
     const mcpSummary =
@@ -1479,7 +1760,9 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       mcpSummary,
       agentSummary,
       hasReadme,
-      secretConfigured: Boolean(secretRef),
+      secretConfigured: hasSecret,
+      hasSecret,
+      secretMask,
       secretRef: secretRef || '',
       updatedAt: state.updatedAt || '',
     };
@@ -1705,12 +1988,29 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
     }
 
+    let extractedSecretValue = secretValue;
     if (nextConfig !== undefined) {
       if (!nextConfig || typeof nextConfig !== 'object' || Array.isArray(nextConfig)) {
         throw makeHttpError(400, 'config must be a JSON object', 'INVALID_CONFIG');
       }
       const cleaned = { ...nextConfig };
       delete cleaned.secretValue;
+      delete cleaned.rawSecret;
+      const schema = Array.isArray(rec.manifest.configSchema) ? rec.manifest.configSchema : [];
+      for (const field of schema) {
+        if (field?.secret && field.key && Object.prototype.hasOwnProperty.call(cleaned, field.key)) {
+          const candidate = cleaned[field.key];
+          if (
+            (!extractedSecretValue || typeof extractedSecretValue !== 'string') &&
+            typeof candidate === 'string' &&
+            candidate.length > 0 &&
+            !candidate.startsWith('vault://')
+          ) {
+            extractedSecretValue = candidate;
+          }
+          delete cleaned[field.key];
+        }
+      }
       rec.state.config = { ...rec.state.config, ...cleaned };
     }
 
@@ -1743,8 +2043,8 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       if (rec.manifest.source === 'custom') {
         sqlite.prepare('UPDATE custom_plugins SET secret_ref = ?, updated_at = ? WHERE id = ?').run('', nowIso(), id);
       }
-    } else if (typeof secretValue === 'string' && secretValue.length > 0) {
-      const vaultRef = storePluginSecret(id, secretValue, `${rec.manifest.name} 凭据`);
+    } else if (typeof extractedSecretValue === 'string' && extractedSecretValue.length > 0) {
+      const vaultRef = storePluginSecret(id, extractedSecretValue, `${rec.manifest.name} 凭据`);
       rec.secretRef = vaultRef;
       rec.state.config = { ...rec.state.config, secretRef: vaultRef };
       if (rec.manifest.source === 'custom') {
@@ -1752,8 +2052,36 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       }
     }
 
+    const nonSecretConfig = stripSecretConfigFields(rec.manifest, rec.state.config);
+    rec.state.config = nonSecretConfig;
+
     savePluginState(id, rec.state);
+    try {
+      const storage = getPluginStorage(id);
+      if (storage && typeof storage.setKv === 'function') {
+        const kvConfig = { ...nonSecretConfig };
+        delete kvConfig.secretRef;
+        storage.setKv('plugin_config', kvConfig);
+      }
+    } catch {
+      // keep plugins_state update intact if isolated storage is unavailable
+    }
     syncRecordToMcpHub(rec);
+
+    const activeSecretRef = rec.secretRef || '';
+    const { sanitizedConfig: effectiveConfig } = resolvePluginConfigView(rec);
+    try {
+      capabilityBus.emit('plugin:config:updated', {
+        pluginId: id,
+        config: { ...effectiveConfig },
+        rawConfig: { ...nonSecretConfig },
+        secretRef: activeSecretRef,
+        clearSecret: Boolean(clearSecret),
+        resolveSecret: () => (activeSecretRef ? resolveSecret(activeSecretRef) : ''),
+      });
+    } catch {
+      // isolate capabilityBus listener errors
+    }
 
     if (rec.state.enabled && typeof rec.manifest.onConfigChange === 'function') {
       await rec.manifest.onConfigChange(
@@ -2085,6 +2413,19 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
         }
       }
 
+      // Collect non-secret plugin config defaults + persisted values for widget rendering
+      const publicPluginConfig = {};
+      const cfgSchema = Array.isArray(manifest.configSchema) ? manifest.configSchema : [];
+      const savedCfg = rec.state?.config && typeof rec.state.config === 'object' ? rec.state.config : {};
+      for (const field of cfgSchema) {
+        if (!field || !field.key || field.secret) continue;
+        if (savedCfg[field.key] !== undefined && savedCfg[field.key] !== '') {
+          publicPluginConfig[field.key] = savedCfg[field.key];
+        } else if (field.default !== undefined) {
+          publicPluginConfig[field.key] = field.default;
+        }
+      }
+
       // 2. Home widgets (merged with homeLayout sizes/props/hidden)
       for (const w of manifest.homeWidgets) {
         const { fetchData: _fn, ...cleanWidget } = w;
@@ -2094,6 +2435,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
           ...cleanWidget,
           size: customSize || cleanWidget.size,
           userProps: { ...(cleanWidget.defaultProps || {}), ...(customProps || {}) },
+          pluginConfig: publicPluginConfig,
           hidden: hiddenWidgetSet.has(w.id),
         });
       }

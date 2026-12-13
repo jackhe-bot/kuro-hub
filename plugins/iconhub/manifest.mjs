@@ -14,7 +14,7 @@ export default {
   defaultEnabled: true,
 
   provides: ['icon-provider'],
-  consumes: [],
+  consumes: ['portal-icon-refs'],
   requires: [],
 
   nav: {

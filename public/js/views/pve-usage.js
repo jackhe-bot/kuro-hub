@@ -45,11 +45,12 @@ export function guestResourceDetailHtml(vm) {
 // Compact list/card surfaces retain the original density; full accounting stays in details.
 export function guestMemoryCompactHtml(vm, {table = false} = {}) {
   const m = vm.memoryUsage, known = m?.status === 'reported';
-  const maximum = Number(m?.allocatedBytes ?? vm.maxmem ?? 0);
-  const allocated = Number(m?.currentBytes ?? maximum);
-  const hostRaw = m?.hostBytes ?? vm.mem;
+  const maximum = Number((m?.allocatedBytes > 0 ? m.allocatedBytes : vm.maxmem) ?? 0);
+  const allocated = Number((m?.currentBytes > 0 ? m.currentBytes : maximum) || (known ? m?.totalBytes : 0) || 0);
+  const hostRaw = m?.hostBytes !== null && m?.hostBytes !== undefined && Number(m.hostBytes) > 0 ? m.hostBytes : vm.mem;
   const hostBytes = hostRaw !== null && hostRaw !== undefined && Number.isFinite(Number(hostRaw)) ? Number(hostRaw) : null;
   const hasHost = !known && vm.status === 'running' && hostBytes !== null && hostBytes > 0 && allocated > 0;
+  const hasHostOnly = !known && vm.status === 'running' && hostBytes !== null && hostBytes > 0 && allocated <= 0;
   const range = m?.dynamic ? `；动态范围 ${fmtBytes(m.minBytes)}–${fmtBytes(maximum)}` : '';
   const percent = known && allocated > 0
     ? Math.min(100, Math.max(0, m.usedBytes / allocated * 100))
@@ -60,17 +61,21 @@ export function guestMemoryCompactHtml(vm, {table = false} = {}) {
     ? `${bytes(m.usedBytes)} <span class="muted">/ ${bytes(allocated)}</span>`
     : hasHost
       ? `${table ? '<span class="muted" style="font-size:10px;">宿主 </span>' : ''}${bytes(hostBytes)} <span class="muted">/ ${bytes(allocated)}</span>`
-      : `<span class="muted">${vm.status === 'running' ? '未上报' : '—'} / ${bytes(allocated)}</span>`;
+      : hasHostOnly
+        ? `${table ? '<span class="muted" style="font-size:10px;">宿主 </span>' : ''}${bytes(hostBytes)}`
+        : allocated > 0
+          ? `<span class="muted">${vm.status === 'running' ? '分配 ' : '— / '}${bytes(allocated)}</span>`
+          : `<span class="muted">${vm.status === 'running' ? '未上报' : '—'} / ${bytes(allocated)}</span>`;
   const title = known
     ? `系统已用 ${fmtBytes(m.usedBytes)}；系统可用 ${fmtBytes(m.availableBytes)}；系统总量 ${fmtBytes(m.totalBytes)}；当前分配 ${fmtBytes(allocated)}；上限 ${fmtBytes(maximum)}${range}。进度条按已用 / 当前分配计算。`
     : `客户机未上报内部用量；虚拟机分配 ${fmtBytes(allocated)}。宿主侧占用 ${fmtBytes(hostBytes ?? 0)} 包括缓存和虚拟机开销（不按系统用满告警）。`;
-  const label = hasHost ? `宿主内存${m?.dynamic ? ' ↕' : ''}` : `内存${m?.dynamic ? ' ↕' : ''}`;
+  const label = (hasHost || hasHostOnly) ? `宿主内存${m?.dynamic ? ' ↕' : ''}` : `内存${m?.dynamic ? ' ↕' : ''}`;
   return `<div class="pve-compact-memory" title="${esc(title)}">${table ? `<div class="mono" style="font-size:12px;">${value}</div>` : `<div class="pve-metric-head"><span>${label}</span><span class="mono">${value}</span></div>`}<div class="progress-bar"${table ? ' style="width:92px;margin-top:4px;"' : ''}><div class="progress-fill ${known ? tone(percent) : ''}" style="width:${percent.toFixed(1)}%;"></div></div></div>`;
 }
 
 export function guestDiskCompactHtml(vm, {inlineSource = true} = {}) {
   const d = vm.diskUsage, fs = d?.filesystem;
-  const allocated = Number(d?.allocatedBytes ?? vm.maxdisk ?? 0);
+  const allocated = Number((d?.allocatedBytes > 0 ? d.allocatedBytes : vm.maxdisk) ?? 0);
   const gi = (n) => (Number(n) / 1024 ** 3).toFixed(Number(n) < 10 * 1024 ** 3 ? 2 : 1).replace(/\.0$/, '');
   const pair = (used) => `${gi(used)} <span class="muted">/ ${gi(allocated)} GiB</span>`;
   if (fs) return `<span title="系统盘 ${esc(fs.mountpoint || '/')} 文件已用 / 虚拟盘分配；文件系统容量 ${esc(fmtBytes(fs.totalBytes))}。独立挂载盘见详情。">${pair(fs.usedBytes)}</span>`;
@@ -88,7 +93,7 @@ export function guestDiskMeterHtml(vm, {table = false} = {}) {
   const d = vm.diskUsage;
   const rawDisk = vm.disk !== null && vm.disk !== undefined && Number.isFinite(Number(vm.disk)) && Number(vm.disk) > 0 ? Number(vm.disk) : null;
   const used = d?.filesystem?.usedBytes ?? d?.mappedBytes ?? rawDisk;
-  const capacity = Number(d?.allocatedBytes ?? vm.maxdisk ?? 0);
+  const capacity = Number((d?.allocatedBytes > 0 ? d.allocatedBytes : vm.maxdisk) ?? 0);
   const known = used !== null && used !== undefined && capacity > 0;
   const percent = known ? Math.min(100, Math.max(0, used / capacity * 100)) : 0;
   const value = guestDiskCompactHtml(vm, {inlineSource:table});

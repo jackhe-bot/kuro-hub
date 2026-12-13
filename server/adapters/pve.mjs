@@ -479,7 +479,8 @@ function isIgnoredQgaMount(mountpoint, fsType) {
 }
 
 export function parseQgaFsInfo(agentFsData, checkedAt = new Date().toISOString()) {
-  const list = Array.isArray(agentFsData?.result) ? agentFsData.result : [];
+  const rawList = Array.isArray(agentFsData) ? agentFsData : agentFsData?.result;
+  const list = Array.isArray(rawList) ? rawList : [];
   if (list.length === 0) return null;
 
   const validEntries = [];
@@ -487,8 +488,22 @@ export function parseQgaFsInfo(agentFsData, checkedAt = new Date().toISOString()
     if (!entry || typeof entry !== 'object') continue;
     const mountpoint = String(entry.mountpoint || '').trim();
     const fsType = String(entry.type || '').trim();
-    const totalBytes = Number(entry['total-bytes']);
-    const usedBytes = Number(entry['used-bytes']);
+    const rawTotal = entry['total-bytes'];
+    const rawUsed = entry['used-bytes'];
+    if (
+      typeof rawTotal === 'boolean' ||
+      typeof rawUsed === 'boolean' ||
+      rawTotal === null ||
+      rawTotal === undefined ||
+      rawTotal === '' ||
+      rawUsed === null ||
+      rawUsed === undefined ||
+      rawUsed === ''
+    ) {
+      continue;
+    }
+    const totalBytes = Number(rawTotal);
+    const usedBytes = Number(rawUsed);
     if (!mountpoint || !Number.isSafeInteger(totalBytes) || !Number.isSafeInteger(usedBytes)) continue;
     if (totalBytes <= 0 || usedBytes < 0 || usedBytes > totalBytes) continue;
     const freeBytes = totalBytes - usedBytes;
@@ -507,9 +522,9 @@ export function parseQgaFsInfo(agentFsData, checkedAt = new Date().toISOString()
   if (validEntries.length === 0) return null;
 
   // Windows QGA: strictly report only the single C:\ volume (matches normalizeGuestFilesystem contract)
-  const winRoot = validEntries.find((e) => e.mountpoint === 'C:\\');
+  const winRoot = validEntries.find((e) => /^c:[\\/]$/i.test(e.mountpoint));
   if (winRoot) {
-    const row = { ...winRoot, device: 'C:' };
+    const row = { ...winRoot, mountpoint: 'C:\\', device: 'C:' };
     return {
       checkedAt,
       sourceType: 'qga-fsinfo',
@@ -554,6 +569,76 @@ export function parseQgaFsInfo(agentFsData, checkedAt = new Date().toISOString()
     rootFilesystem: root,
     filesystems: rows.slice(0, 64),
   };
+}
+
+export function parseQemuStatusTelemetry(statusRes, checkedAt = new Date().toISOString()) {
+  if (!statusRes || typeof statusRes !== 'object' || Array.isArray(statusRes)) return null;
+
+  const b =
+    statusRes.ballooninfo && typeof statusRes.ballooninfo === 'object' && !Array.isArray(statusRes.ballooninfo)
+      ? statusRes.ballooninfo
+      : null;
+
+  let memory = null;
+  let allocation = null;
+
+  if (b) {
+    const totalBytes = Number(b.total_mem || b.actual || b.max_mem || 0);
+    const rawFree = b.free_mem;
+    const hasFreeMem =
+      rawFree !== null && rawFree !== undefined && rawFree !== '' && typeof rawFree !== 'boolean';
+    const freeBytes = hasFreeMem ? Number(rawFree) : NaN;
+    if (
+      Number.isSafeInteger(totalBytes) &&
+      Number.isSafeInteger(freeBytes) &&
+      freeBytes >= 0 &&
+      totalBytes > 0 &&
+      freeBytes <= totalBytes
+    ) {
+      memory = {
+        totalBytes,
+        availableBytes: freeBytes,
+        source: 'pve-ballooninfo',
+      };
+    }
+    const rawCurrent = Number(b.actual || statusRes.maxmem || 0);
+    const rawMin = Number(statusRes.balloon_min || b.min_mem || 0);
+    const currentBytes = Number.isSafeInteger(rawCurrent) && rawCurrent > 0 ? rawCurrent : 0;
+    const minBytes = Number.isSafeInteger(rawMin) && rawMin > 0 ? rawMin : 0;
+    if (currentBytes > 0 || minBytes > 0) {
+      allocation = { currentBytes, minBytes };
+    }
+  } else {
+    const rawCurrent = Number(statusRes.maxmem || 0);
+    const rawMin = Number(statusRes.balloon_min || 0);
+    const currentBytes = Number.isSafeInteger(rawCurrent) && rawCurrent > 0 ? rawCurrent : 0;
+    const minBytes = Number.isSafeInteger(rawMin) && rawMin > 0 ? rawMin : 0;
+    if (minBytes > 0) {
+      allocation = { currentBytes, minBytes };
+    }
+  }
+
+  const rawMem = Number(statusRes.mem || 0);
+  const rawMaxMem = Number(statusRes.maxmem || b?.max_mem || b?.total_mem || 0);
+  const rawMaxDisk = Number(statusRes.maxdisk || 0);
+  const statusMem = Number.isSafeInteger(rawMem) && rawMem > 0 ? rawMem : 0;
+  const statusMaxMem = Number.isSafeInteger(rawMaxMem) && rawMaxMem > 0 ? rawMaxMem : 0;
+  const statusMaxDisk = Number.isSafeInteger(rawMaxDisk) && rawMaxDisk > 0 ? rawMaxDisk : 0;
+
+  if (!memory && !allocation && !statusMem && !statusMaxMem && !statusMaxDisk) {
+    return null;
+  }
+
+  const out = { checkedAt };
+  if (memory) out.memory = memory;
+  if (allocation) out.allocation = allocation;
+  if (statusMem > 0) {
+    out.hostMemoryBytes = statusMem;
+    out.statusMem = statusMem;
+  }
+  if (statusMaxMem > 0) out.statusMaxMem = statusMaxMem;
+  if (statusMaxDisk > 0) out.statusMaxDisk = statusMaxDisk;
+  return out;
 }
 
 function normalizeSnapshots(rawSnapshots) {
@@ -649,6 +734,7 @@ export class PveAdapter {
     this._insecureAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: false });
     this._guestTelemetryCache = createTelemetryCache((context, operation) => this._loadGuestTelemetrySnapshot(context.host, context.node, operation));
     this._qgaFsCache = new Map();
+    this._qemuStatusCache = new Map();
     this._lastGuestHostIndex = new Map();
     this._lastNodeHostIndex = new Map();
     this._initDemoState();
@@ -1568,6 +1654,53 @@ export class PveAdapter {
     return entry.inFlight;
   }
 
+  _seedQemuStatusCache(host, node, vmid, statusRes) {
+    const parsed = parseQemuStatusTelemetry(statusRes, new Date().toISOString());
+    if (!parsed) return;
+    const cacheKey = `${host.id}:${host.url}:${node}:${vmid}`;
+    let entry = this._qemuStatusCache.get(cacheKey);
+    if (!entry) {
+      if (this._qemuStatusCache.size >= 256) {
+        this._qemuStatusCache.delete(this._qemuStatusCache.keys().next().value);
+      }
+      entry = { at: 0, value: null, inFlight: null };
+      this._qemuStatusCache.set(cacheKey, entry);
+    }
+    entry.at = Date.now();
+    entry.value = parsed;
+  }
+
+  async _getQemuStatusForVm(host, node, vmid) {
+    const cacheKey = `${host.id}:${host.url}:${node}:${vmid}`;
+    const now = Date.now();
+    let entry = this._qemuStatusCache.get(cacheKey);
+    if (entry?.inFlight) return entry.inFlight;
+    if (entry && now - entry.at < 25000) return entry.value;
+    if (!entry) {
+      if (this._qemuStatusCache.size >= 256) {
+        this._qemuStatusCache.delete(this._qemuStatusCache.keys().next().value);
+      }
+      entry = { at: 0, value: null, inFlight: null };
+      this._qemuStatusCache.set(cacheKey, entry);
+    }
+    entry.inFlight = this._requestHost(
+      host,
+      'GET',
+      `/api2/json/nodes/${encodeURIComponent(node)}/qemu/${vmid}/status/current`,
+      null,
+      1800
+    )
+      .then((res) => parseQemuStatusTelemetry(res, new Date().toISOString()))
+      .catch(() => null)
+      .then((parsed) => {
+        entry.at = Date.now();
+        entry.value = parsed;
+        entry.inFlight = null;
+        return parsed;
+      });
+    return entry.inFlight;
+  }
+
   async _getGuestTelemetry(host, node, runningQemuVmids = []) {
     if (host.isDemo) return new Map();
     const target = String(process.env.PVE_ISO_RENAME_HOST || '').trim();
@@ -1584,16 +1717,20 @@ export class PveAdapter {
       }
     }
 
-    const vmidsToProbe = Array.isArray(runningQemuVmids)
-      ? runningQemuVmids.filter((id) => Number.isInteger(id) && !sshMap.get(id)?.filesystem).slice(0, 16)
+    const validVmids = Array.isArray(runningQemuVmids)
+      ? runningQemuVmids.filter((id) => Number.isInteger(id))
       : [];
-    if (vmidsToProbe.length === 0) return sshMap;
+    const fsVmids = validVmids.filter((id) => !sshMap.get(id)?.filesystem).slice(0, 16);
+    const statusVmids = validVmids.filter((id) => !sshMap.get(id)?.memory).slice(0, 16);
+    if (fsVmids.length === 0 && statusVmids.length === 0) return sshMap;
 
-    const probed = await Promise.all(
-      vmidsToProbe.map(async (vmid) => [vmid, await this._getQgaFilesystemForVm(host, node, vmid)])
-    );
+    const [fsProbed, statusProbed] = await Promise.all([
+      Promise.all(fsVmids.map(async (vmid) => [vmid, await this._getQgaFilesystemForVm(host, node, vmid)])),
+      Promise.all(statusVmids.map(async (vmid) => [vmid, await this._getQemuStatusForVm(host, node, vmid)])),
+    ]);
+
     let merged = null;
-    for (const [vmid, fsInfo] of probed) {
+    for (const [vmid, fsInfo] of fsProbed) {
       if (!fsInfo) continue;
       if (!merged) merged = new Map(sshMap);
       const existing = merged.get(vmid);
@@ -1602,6 +1739,24 @@ export class PveAdapter {
         checkedAt: existing?.checkedAt || fsInfo.checkedAt,
         filesystem: fsInfo,
       });
+    }
+    for (const [vmid, statusInfo] of statusProbed) {
+      if (!statusInfo) continue;
+      if (!merged) merged = new Map(sshMap);
+      const existing = merged.get(vmid);
+      const next = {
+        ...(existing || { vmid, node }),
+        checkedAt: existing?.checkedAt || statusInfo.checkedAt,
+      };
+      if (statusInfo.memory && !next.memory) next.memory = statusInfo.memory;
+      if (statusInfo.allocation && !next.allocation) next.allocation = statusInfo.allocation;
+      if (statusInfo.hostMemoryBytes > 0 && !(next.hostMemoryBytes > 0)) {
+        next.hostMemoryBytes = statusInfo.hostMemoryBytes;
+      }
+      if (statusInfo.statusMem > 0) next.statusMem = statusInfo.statusMem;
+      if (statusInfo.statusMaxMem > 0) next.statusMaxMem = statusInfo.statusMaxMem;
+      if (statusInfo.statusMaxDisk > 0) next.statusMaxDisk = statusInfo.statusMaxDisk;
+      merged.set(vmid, next);
     }
     return merged || sshMap;
   }
@@ -1703,8 +1858,13 @@ export class PveAdapter {
           const vmid = Number(g.vmid);
           if (!Number.isInteger(vmid)) return null;
           this._lastGuestHostIndex.set(`${nodeName}:${type}:${vmid}`, host.id);
-          const gMem = Number(g.mem || 0);
-          const gMaxMem = Number(g.maxmem || 0);
+          const sample = telemetry.get(vmid);
+          const listMem = Number(g.mem || 0);
+          const listMaxMem = Number(g.maxmem || 0);
+          const listMaxDisk = Number(g.maxdisk || 0);
+          const gMem = listMem > 0 ? listMem : (sample?.statusMem > 0 ? sample.statusMem : 0);
+          const gMaxMem = listMaxMem > 0 ? listMaxMem : (sample?.statusMaxMem > 0 ? sample.statusMaxMem : 0);
+          const gMaxDisk = listMaxDisk > 0 ? listMaxDisk : (sample?.statusMaxDisk > 0 ? sample.statusMaxDisk : 0);
           return applyGuestTelemetry({
             hostId: host.id,
             hostName: host.name,
@@ -1720,11 +1880,11 @@ export class PveAdapter {
             uptimeSec: Number(g.uptime || 0),
             maxmem: gMaxMem,
             mem: gMem,
-            maxdisk: Number(g.maxdisk || 0),
+            maxdisk: gMaxDisk,
             disk: g.disk,
             cpus: Number(g.cpus || 0),
             tags: String(g.tags || ''),
-          }, telemetry.get(vmid));
+          }, sample);
         };
 
         for (const q of Array.isArray(qemuRes) ? qemuRes : []) {
@@ -2112,7 +2272,15 @@ export class PveAdapter {
     const maxmem = Number(statusRes?.maxmem || 0);
 
     const isRunningQemu = type === 'qemu' && String(statusRes?.status || '').toLowerCase() === 'running';
+    if (isRunningQemu && statusRes && typeof statusRes === 'object' && !Array.isArray(statusRes)) {
+      this._seedQemuStatusCache(host, node, vmid, statusRes);
+    }
     const telemetry = await this._getGuestTelemetry(host, node, isRunningQemu ? [vmid] : []);
+    const sample = telemetry.get(vmid);
+    const resolvedMem = mem > 0 ? mem : (sample?.statusMem > 0 ? sample.statusMem : 0);
+    const resolvedMaxMem = maxmem > 0 ? maxmem : (sample?.statusMaxMem > 0 ? sample.statusMaxMem : 0);
+    const rawMaxDisk = Number(statusRes?.maxdisk || 0);
+    const resolvedMaxDisk = rawMaxDisk > 0 ? rawMaxDisk : (sample?.statusMaxDisk > 0 ? sample.statusMaxDisk : 0);
     return applyGuestTelemetry({
       hostId: host.id,
       hostName: host.name,
@@ -2126,17 +2294,17 @@ export class PveAdapter {
       ips,
       cpus: Number(statusRes?.cpus || parsedCfg.cores || 0),
       cpuPct: round1(Number(statusRes?.cpu || 0) * 100),
-      mem,
-      maxmem,
-      memPct: maxmem > 0 ? round1((mem / maxmem) * 100) : 0,
-      maxdisk: Number(statusRes?.maxdisk || 0),
+      mem: resolvedMem,
+      maxmem: resolvedMaxMem,
+      memPct: resolvedMaxMem > 0 ? round1((resolvedMem / resolvedMaxMem) * 100) : 0,
+      maxdisk: resolvedMaxDisk,
       disk: statusRes?.disk,
       uptimeSec: Number(statusRes?.uptime || 0),
       tags: String(statusRes?.tags || cfgRes?.tags || ''),
       ...parsedCfg,
       snapshots: normalizeSnapshots(snapRes),
       capabilities: parseCapabilities(permsRes, vmid),
-    }, telemetry.get(vmid));
+    }, sample);
   }
 
   async _getLiveGuestMetaAndCaps(host, node, type, vmid) {

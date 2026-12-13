@@ -74,6 +74,7 @@ const BUILTIN_VIEW_PLUGIN_MAP = Object.freeze({
 const ALWAYS_SAFE_CORE_VIEWS = new Set([
   'home',
   'logs',
+  'plugins',
   'settings',
   'agent-chat',
   'agent-inbox',
@@ -82,6 +83,44 @@ const ALWAYS_SAFE_CORE_VIEWS = new Set([
   'agent-usage',
   'agent-settings',
 ]);
+
+const FALLBACK_ASSET_VERSION = '20261214v162';
+
+function versionedAssetUrl(relPath, { bust = false } = {}) {
+  const raw = String(relPath || '').trim();
+  if (!raw) return raw;
+  const hashIdx = raw.indexOf('#');
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const hashSuffix = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+  const qIdx = withoutHash.indexOf('?');
+  const basePath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+
+  let absPath = basePath;
+  if (basePath.startsWith('./')) {
+    absPath = `/js/${basePath.slice(2)}`;
+  } else if (basePath.startsWith('../')) {
+    absPath = `/${basePath.replace(/^(?:\.\.\/)+/, '')}`;
+  } else if (!basePath.startsWith('/')) {
+    absPath = `/js/${basePath}`;
+  }
+
+  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
+  const manifestMap =
+    manifest && typeof manifest === 'object'
+      ? manifest.assets && typeof manifest.assets === 'object'
+        ? manifest.assets
+        : manifest
+      : null;
+  const ver =
+    manifestMap && typeof manifestMap[absPath] === 'string' && manifestMap[absPath].trim()
+      ? manifestMap[absPath].trim()
+      : FALLBACK_ASSET_VERSION;
+
+  const params = new URLSearchParams();
+  params.set('v', ver);
+  if (bust) params.set('retry', String(Date.now()));
+  return `${basePath}?${params.toString()}${hashSuffix}`;
+}
 
 const DYNAMIC_GROUP_META = Object.freeze({
   workspace: { id: 'portal-assets', title: '导航与图标', tone: 'teal' },
@@ -171,6 +210,9 @@ function renderDynamicPluginIconHtml(iconSpec, fallbackSvg = GENERIC_PLUGIN_ICON
 
 function normalizeAppViewName(raw) {
   const key = String(raw || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+  if (key === 'plugins' || key === 'plugin-center' || key === 'plugin-manager') {
+    return 'plugins';
+  }
   if (key === 'agent-vault' || key === 'secret-vault' || key === 'secrets') {
     return 'agent-vault';
   }
@@ -190,6 +232,24 @@ if (typeof store.navigate === 'function' && !store.__vaultNavigatePatched) {
   const origNavigate = store.navigate.bind(store);
   store.navigate = (view, params = null) => {
     const key = String(view || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+    if (key === 'plugins' || key === 'plugin-center' || key === 'plugin-manager') {
+      const target = 'plugins';
+      const spacePatch = buildSpaceStateForView(target, store.get());
+      const pluginId = String(params?.pluginId || params?.plugin || '').trim();
+      const nextHash = pluginId ? `#/${target}?plugin=${encodeURIComponent(pluginId)}` : `#/${target}`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+      store.set({
+        ...spacePatch,
+        currentView: target,
+        routeParams: params || null,
+      });
+      if (renderedViewKey === 'plugins' && pluginId) {
+        window.dispatchEvent(new CustomEvent('kuro:open-plugin-config', { detail: { pluginId, tab: params?.tab || 'config' } }));
+      }
+      return;
+    }
     if (key === 'agent-vault' || key === 'secret-vault' || key === 'secrets') {
       const target = 'agent-vault';
       const spacePatch = buildSpaceStateForView(target, store.get());
@@ -243,9 +303,9 @@ if (typeof store.navigate === 'function' && !store.__vaultNavigatePatched) {
 
 {
   const initTarget = normalizeAppViewName(window.location.hash || '');
-  if (initTarget === 'agent-vault' && store.get().currentView !== 'agent-vault') {
-    const spacePatch = buildSpaceStateForView('agent-vault', store.get());
-    store.set({ ...spacePatch, currentView: 'agent-vault' });
+  if ((initTarget === 'agent-vault' || initTarget === 'plugins') && store.get().currentView !== initTarget) {
+    const spacePatch = buildSpaceStateForView(initTarget, store.get());
+    store.set({ ...spacePatch, currentView: initTarget });
   }
 }
 
@@ -318,6 +378,14 @@ const LOGS_NAV_ITEM = {
   label: '日志中心',
   desc: '统一日志管理中心：安全与反代报错、模块任务执行、工具与密钥调用及门户操作审计',
   icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.3-2.6 2 5.2 1.3-2.6h2.2"/></svg>`,
+};
+
+const PLUGINS_NAV_ITEM = {
+  id: 'plugins',
+  groupTitle: 'Panel · 插件中心',
+  label: '插件中心',
+  desc: '管理内置与自定义插件、参数与 Vault 凭据、Panel 导航编排、AI/MCP 权限与首页卡片',
+  icon: GENERIC_PLUGIN_ICON_SVG,
 };
 
 /* Work (Infra) Control Plane Navigation Groups */
@@ -454,6 +522,7 @@ const ALL_NAV_ITEMS = [
   HOME_NAV_ITEM,
   ...NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, groupId: g.id, groupTitle: g.title }))),
   LOGS_NAV_ITEM,
+  PLUGINS_NAV_ITEM,
   ...AI_NAV_ITEMS,
 ];
 
@@ -463,6 +532,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
   notes: ['帮我记一条随手记：', '查看最近保存的运维随手记'],
   openlucky: ['检查站点与 SSL 证书到期状态', '排查近期反代 502/504 异常'],
   logs: ['分析近 24h 安全异常摘要', '统计高频攻击源 IP 与拦截路径'],
+  plugins: ['列出当前已启用的插件和 MCP 工具', '如何新增自定义 Webhook 或 iframe 插件'],
   'vps-sub': ['探测节点状态与订阅配额', '检查流量即将耗尽的 VPS 节点'],
   mesh: ['检查组网节点在线与延迟状态', '查看子网路由审批与 DERP 状态'],
   homepage: ['巡检门户服务卡片可达性', '检查首页分组与快捷入口状态'],
@@ -488,7 +558,8 @@ const VIEW_MODULE_SPECS = {
   mesh: './views/mesh.js?v=20261209v107',
   openlucky: './views/openlucky.js?v=20261212v153',
   logs: './views/logs.js?v=20261213v156',
-  settings: './views/settings.js?v=20261206v67',
+  plugins: './views/plugins.js',
+  settings: './views/settings.js',
 };
 
 const VIEW_LOADING_SPECS = {
@@ -512,6 +583,12 @@ const VIEW_LOADING_SPECS = {
   notes: { layout: 'table', tone: 'indigo' },
   ledger: { layout: 'table', tone: 'indigo' },
   logs: { layout: 'table', tone: 'green' },
+  plugins: {
+    label: '插件配置中心',
+    desc: '管理内置与自定义插件、配置参数、Panel 布局与 AI/MCP 权限',
+    layout: 'cards',
+    tone: 'indigo',
+  },
   homepage: { layout: 'cards', tone: 'teal' },
   iconhub: { layout: 'cards', tone: 'teal' },
 };
@@ -679,7 +756,7 @@ function getEffectiveAllNavItems() {
     const pid = BUILTIN_VIEW_PLUGIN_MAP[it.id];
     return !pid || isBootstrapPluginEnabled(pid);
   });
-  return [HOME_NAV_ITEM, ...dynamicFlat, LOGS_NAV_ITEM, ...aiItems];
+  return [HOME_NAV_ITEM, ...dynamicFlat, LOGS_NAV_ITEM, PLUGINS_NAV_ITEM, ...aiItems];
 }
 
 function getViewLoadingMeta(viewKey) {
@@ -699,8 +776,7 @@ function getViewLoadingMeta(viewKey) {
 const VIEW_LOADERS = Object.fromEntries(
   Object.entries(VIEW_MODULE_SPECS).map(([key, spec]) => [
     key,
-    (bust = false) =>
-      import(bust ? `${spec}${spec.includes('?') ? '&' : '?'}retry=${Date.now()}` : spec),
+    (bust = false) => import(versionedAssetUrl(spec, { bust })),
   ])
 );
 
@@ -856,6 +932,7 @@ async function refreshPluginsBootstrap() {
 function buildViewCtx() {
   return {
     store,
+    routeParams: store.get().routeParams,
     navigate: (v, params) => store.navigate(v, params),
     consumeRouteParams: () => store.consumeRouteParams(),
     refreshAuth,
@@ -865,6 +942,7 @@ function buildViewCtx() {
     getPluginsBootstrap,
     openCommandPalette,
     openSettings,
+    versionedAssetUrl,
     getTheme,
     applyTheme,
     toggleTheme,
@@ -4157,13 +4235,20 @@ function toggleAssistantDrawer() {
 
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
+  const requestedTab = typeof options === 'string' ? options : options?.tab;
+  if (String(requestedTab || '').trim().toLowerCase() === 'plugins') {
+    const pid = typeof options === 'object' ? options?.pluginId || options?.plugin || '' : '';
+    store.navigate('plugins', pid ? { pluginId: pid } : null);
+    return;
+  }
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261206v67');
+    settingsModPromise = settingsModPromise || import(versionedAssetUrl('./views/settings.js'));
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
     }
   } catch (err) {
+    settingsModPromise = null;
     console.error('[app] failed to open settings modal:', err);
     toast(err?.message || '打开系统设置失败', 'danger');
   }
@@ -4290,9 +4375,16 @@ function openCommandPalette() {
       run: () => store.navigate('agent-settings', { section: 'mcp' }),
     },
     {
+      id: 'act:plugins',
+      title: '插件配置中心',
+      sub: '管理内置与自定义插件、配置参数与 Vault 凭据、Panel 导航布局与 AI/MCP 权限',
+      tag: 'PLUGINS',
+      run: () => store.navigate('plugins'),
+    },
+    {
       id: 'act:settings',
       title: '系统设置',
-      sub: '外观主题、订阅策略、管理员密码、OIDC/Webhook 与审计导出',
+      sub: '账号安全、模型网关、主题外观、核心运行状态与快照备份',
       tag: 'SETTINGS',
       run: () => openSettings(),
     },
@@ -4658,6 +4750,18 @@ function renderWorkSidebarPaneHtml(state) {
       <span class="nav-label">${esc(LOGS_NAV_ITEM.label)}</span>
       <span class="nav-badge" data-nav-badge="logs" style="display:none;"></span>
     </button>
+
+    <button
+      type="button"
+      class="nav-home-solo nav-plugins-solo ${state.currentView === 'plugins' ? 'active' : ''}"
+      id="navPanelPlugins"
+      data-nav-view="plugins"
+      title="插件配置中心 · 管理内置与自定义插件"
+    >
+      <span class="nav-group-icon-box tone-indigo">${PLUGINS_NAV_ITEM.icon}</span>
+      <span class="nav-label">🧩 插件中心</span>
+      <span class="nav-badge" data-nav-badge="plugins" style="display:none;"></span>
+    </button>
   `;
 }
 
@@ -4961,6 +5065,7 @@ function buildShellHtml(state) {
                   <div class="user-dropdown-name">${esc(username)}</div>
                   <div class="user-dropdown-sub">${esc(user.role || 'admin')} · ${esc(user.authMethod || 'local')}</div>
                 </div>
+                <button class="dropdown-item" type="button" id="menuGoPlugins">🧩 插件中心</button>
                 <button class="dropdown-item" type="button" id="menuGoSettings">系统设置</button>
                 <button class="dropdown-item" type="button" id="menuForceRefresh">刷新当前模块</button>
                 <button class="dropdown-item danger" type="button" id="menuLogout">退出登录</button>
@@ -5735,6 +5840,13 @@ function mountShell(state) {
   window.addEventListener('scroll', shellScrollHandler, { passive: true });
   shellScrollHandler();
 
+  document.getElementById('menuGoPlugins')?.addEventListener('click', () => {
+    dropdown?.classList.remove('open');
+    userBtn?.setAttribute('aria-expanded', 'false');
+    closeSettings(true);
+    store.navigate('plugins');
+  });
+
   document.getElementById('menuGoSettings')?.addEventListener('click', () => {
     dropdown?.classList.remove('open');
     userBtn?.setAttribute('aria-expanded', 'false');
@@ -5759,7 +5871,7 @@ function mountShell(state) {
 }
 
 async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
-  const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
+  const { ensureHomeBentoStyles } = await import(versionedAssetUrl('./components/home-bento-widgets.js'));
   ensureHomeBentoStyles();
   const rawUrl = viewDef?.iframe?.url || viewDef?.render?.url || '';
   const safeHref = safeUrl(rawUrl, { allowRelative: true });
@@ -5773,7 +5885,9 @@ async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
         </div>
       </div>
     `;
-    viewHost.querySelector('#btnFixIframePlugin')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+    viewHost.querySelector('#btnFixIframePlugin')?.addEventListener('click', () =>
+      store.navigate('plugins', viewDef?.pluginId ? { pluginId: viewDef.pluginId } : null)
+    );
     return null;
   }
 
@@ -5827,14 +5941,18 @@ async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
   viewHost.querySelector('#btnReloadPluginIframe')?.addEventListener('click', () => {
     if (iframeEl) iframeEl.src = buildThemeUrl();
   });
-  viewHost.querySelector('#btnCfgPluginIframe')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+  viewHost.querySelector('#btnCfgPluginIframe')?.addEventListener('click', () =>
+    store.navigate('plugins', viewDef?.pluginId ? { pluginId: viewDef.pluginId } : null)
+  );
   return () => {
     window.removeEventListener('homenet:theme-change', syncTheme);
   };
 }
 
 async function renderDeclarativePluginView(viewHost, viewDef, ctx) {
-  const { ensureHomeBentoStyles, renderTemplateCardHtml } = await import('./components/home-bento-widgets.js');
+  const { ensureHomeBentoStyles, renderTemplateCardHtml } = await import(
+    versionedAssetUrl('./components/home-bento-widgets.js')
+  );
   ensureHomeBentoStyles();
   let destroyed = false;
   const pluginId = viewDef?.pluginId || '';
@@ -5894,7 +6012,9 @@ async function renderDeclarativePluginView(viewHost, viewDef, ctx) {
       await Promise.all(widgets.map((w) => fetchWidget(w)));
       renderPage(false);
     });
-    viewHost.querySelector('#btnCfgDeclPage')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+    viewHost.querySelector('#btnCfgDeclPage')?.addEventListener('click', () =>
+      store.navigate('plugins', pluginId ? { pluginId } : null)
+    );
     viewHost.querySelectorAll('[data-hbw-nav]').forEach((el) => {
       el.addEventListener('click', () => store.navigate(el.getAttribute('data-hbw-nav')));
     });
@@ -5955,7 +6075,7 @@ async function mountCurrentView(force = false, opts = {}) {
   // 1. Explicitly disabled plugin guard (Zero 404 + clean empty card)
   if (disabledInfo) {
     try {
-      const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
+      const { ensureHomeBentoStyles } = await import(versionedAssetUrl('./components/home-bento-widgets.js'));
       ensureHomeBentoStyles();
     } catch {}
     if (seq !== renderSeq) return;
@@ -5975,7 +6095,9 @@ async function mountCurrentView(force = false, opts = {}) {
       </div>
     `;
     viewHost.querySelector('#btnDisabledBackHome')?.addEventListener('click', () => store.navigate('home'));
-    viewHost.querySelector('#btnDisabledOpenPlugins')?.addEventListener('click', () => openSettings({ tab: 'plugins' }));
+    viewHost.querySelector('#btnDisabledOpenPlugins')?.addEventListener('click', () =>
+      store.navigate('plugins', disabledInfo?.pluginId ? { pluginId: disabledInfo.pluginId } : null)
+    );
     return;
   }
 
@@ -6895,6 +7017,22 @@ window.addEventListener('hashchange', () => {
   closeSettings(true);
   const target = normalizeAppViewName(window.location.hash || '');
   const cur = store.get();
+  if (target === 'plugins' && cur.currentView === 'plugins') {
+    try {
+      const h = String(window.location.hash || '');
+      const qIdx = h.indexOf('?');
+      if (qIdx >= 0) {
+        const sp = new URLSearchParams(h.slice(qIdx + 1));
+        const pid = String(sp.get('plugin') || sp.get('pluginId') || '').trim();
+        if (pid) {
+          window.dispatchEvent(new CustomEvent('kuro:open-plugin-config', { detail: { pluginId: pid, tab: 'config' } }));
+        }
+      }
+    } catch {
+      // ignore hash query parse errors
+    }
+    return;
+  }
   if (isKnownAppView(target) && cur.currentView !== target) {
     const dynBv = findBootstrapView(target);
     const spacePatch =

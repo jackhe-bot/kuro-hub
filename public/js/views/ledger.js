@@ -2303,6 +2303,98 @@ export async function renderView(hostEl) {
   }
 
   /* ==========================================================================
+   * Change Secondary PIN Modal (Owned 100% by Personal Ledger Plugin)
+   * ========================================================================== */
+  function openChangePinModal() {
+    const isConfigured = Boolean(lockState.pinConfigured);
+    openModal({
+      title: isConfigured ? '修改往来账二级密码' : '设置往来账二级密码',
+      subtitle: '4–20 位非空白字符，修改后其他设备的往来账会话将自动重新锁定',
+      width: 440,
+      contentHtml: `
+        <form id="psChangePinForm" style="display:flex;flex-direction:column;gap:12px;">
+          ${
+            isConfigured
+              ? `
+            <div class="field">
+              <label for="psChangePinCurrent">原二级密码</label>
+              <input id="psChangePinCurrent" type="password" required autocomplete="current-password" placeholder="输入当前二级密码" />
+            </div>
+          `
+              : ''
+          }
+          <div class="field">
+            <label for="psChangePinNew">${isConfigured ? '新二级密码' : '二级密码'} <span class="hint mono">4–20 位非空白</span></label>
+            <input id="psChangePinNew" type="password" required minlength="4" maxlength="20" autocomplete="new-password" placeholder="输入新二级密码" />
+          </div>
+          <div class="field">
+            <label for="psChangePinConfirm">确认新二级密码</label>
+            <input id="psChangePinConfirm" type="password" required minlength="4" maxlength="20" autocomplete="new-password" placeholder="再次输入确认" />
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+            <button type="button" class="btn btn-ghost btn-sm" id="btnCancelChangePin">取消</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btnSubmitChangePin">${isConfigured ? '更新二级密码' : '设置二级密码'}</button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl, { close }) {
+        bodyEl.querySelector('#btnCancelChangePin')?.addEventListener('click', close);
+        const firstInput = bodyEl.querySelector(isConfigured ? '#psChangePinCurrent' : '#psChangePinNew');
+        setTimeout(() => firstInput?.focus(), 40);
+
+        bodyEl.querySelector('#psChangePinForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const currentPin = bodyEl.querySelector('#psChangePinCurrent')?.value || '';
+          const newPin = bodyEl.querySelector('#psChangePinNew')?.value || '';
+          const confirmPin = bodyEl.querySelector('#psChangePinConfirm')?.value || '';
+
+          if (isConfigured && !currentPin) {
+            toast('请输入原二级密码', 'warn');
+            bodyEl.querySelector('#psChangePinCurrent')?.focus();
+            return;
+          }
+          if (!validatePinInput(newPin)) {
+            toast('二级密码须为 4–20 位非空白字符', 'warn');
+            bodyEl.querySelector('#psChangePinNew')?.focus();
+            return;
+          }
+          if (newPin !== confirmPin) {
+            toast('两次输入的二级密码不一致', 'warn');
+            bodyEl.querySelector('#psChangePinConfirm')?.focus();
+            return;
+          }
+
+          const btn = bodyEl.querySelector('#btnSubmitChangePin');
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = '提交中…';
+          }
+          try {
+            const payload = isConfigured ? { currentPin, pin: newPin } : { pin: newPin };
+            const res = await apiPost('/api/personal/ledger/pin', payload);
+            if (destroyed) return;
+            lockState = {
+              pinConfigured: true,
+              unlocked: res?.unlocked !== false,
+              expiresAt: res?.expiresAt || lockState.expiresAt,
+            };
+            close();
+            toast(isConfigured ? '往来账二级密码已更新，其他设备会话已自动锁定' : '往来账二级密码已设置并自动解锁', 'ok');
+            render();
+          } catch (err) {
+            if (destroyed) return;
+            if (handleLedgerError(err, '更新往来账二级密码失败')) return;
+            if (btn) {
+              btn.disabled = false;
+              btn.textContent = isConfigured ? '更新二级密码' : '设置二级密码';
+            }
+          }
+        });
+      },
+    });
+  }
+
+  /* ==========================================================================
    * Render Lock / Setup Screens
    * ========================================================================== */
   function renderLockView() {
@@ -2341,7 +2433,7 @@ export async function renderView(hostEl) {
               </button>
             </form>
             <div class="ps-lock-hint">
-              <span>后续可在「系统设置 → 账号与集成」中随时修改</span>
+              <span>进入往来账后，可随时点击顶部「🔐 修改二级密码」进行更新</span>
             </div>
           </section>
         </div>
@@ -2818,6 +2910,7 @@ export async function renderView(hostEl) {
           <div class="ps-ledger-topbar-actions">
             <button type="button" class="btn btn-primary btn-sm" id="btnLedgerNewEntry">+ 记一笔</button>
             <button type="button" class="btn btn-tonal btn-sm" id="btnLedgerExportCsv">导出 CSV</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnLedgerChangePin">🔐 修改二级密码</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btnLedgerLockNow">🔒 立即锁定</button>
           </div>
         </div>
@@ -2913,6 +3006,10 @@ export async function renderView(hostEl) {
       } catch (err) {
         handleLedgerError(err, '导出 CSV 失败');
       }
+    });
+
+    hostEl.querySelector('#btnLedgerChangePin')?.addEventListener('click', () => {
+      openChangePinModal();
     });
 
     hostEl.querySelector('#btnLedgerLockNow')?.addEventListener('click', async () => {

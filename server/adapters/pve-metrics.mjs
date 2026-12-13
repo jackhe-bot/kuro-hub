@@ -76,7 +76,15 @@ export function applyGuestTelemetry(vm, sample = null, now = Date.now()) {
       currentBytes, minBytes, dynamic: minBytes < maximum,
       allocatedBytes: maximum, hostBytes: finiteBytes((fresh ? sample.hostMemoryBytes : null) ?? vm.memhost ?? vm.mem),
       usedPct: used !== null ? pct(used, memoryTotal) : null,
-      source: memoryReported ? (m.source === 'windows-available-physical' ? 'virtio-balloon-windows-available' : 'virtio-balloon-available') : lxc ? 'pve-lxc' : 'host-only',
+      source: memoryReported
+        ? (m.source === 'pve-ballooninfo'
+            ? 'pve-ballooninfo'
+            : m.source === 'windows-available-physical'
+              ? 'virtio-balloon-windows-available'
+              : 'virtio-balloon-available')
+        : lxc
+          ? 'pve-lxc'
+          : 'host-only',
       checkedAt: fresh ? sample.checkedAt : null,
       sampledAt: memoryReported ? (sampledAt === null ? sample.checkedAt : new Date(sampledAt).toISOString()) : null,
     },

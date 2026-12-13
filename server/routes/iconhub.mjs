@@ -12,6 +12,10 @@ import {
   sendError,
   sendJson,
 } from '../http-utils.mjs';
+import {
+  listPortalIconRefs as fallbackListPortalIconRefs,
+  rewritePortalIconRefs as fallbackRewritePortalIconRefs,
+} from './portal.mjs';
 
 const MAX_ICON_BYTES = 1536 * 1024; // 1.5 MiB raw icon payload
 const MAX_UPLOAD_JSON_BYTES = 2560 * 1024; // ~2.5 MiB base64 JSON envelope
@@ -281,57 +285,49 @@ function decodeBase64Payload(dataBase64, mimeType = '') {
   return detectAndValidateImage(buf, inferredMime);
 }
 
-function readPortalServices(db) {
+function resolvePortalRefProvider(db, pluginHost) {
+  if (pluginHost) {
+    if (typeof pluginHost.isPluginEnabled === 'function' && !pluginHost.isPluginEnabled('portal')) {
+      return null;
+    }
+    const provider = pluginHost.capabilityBus?.get?.('portal-icon-refs') || null;
+    if (provider && typeof provider === 'object') {
+      return provider;
+    }
+    return null;
+  }
+  // Safe fallback ONLY when pluginHost is not passed (e.g. isolated legacy unit tests)
+  return {
+    listServices: () => fallbackListPortalIconRefs(db),
+    rewriteIconRefs: (oldUrls, newUrl) => fallbackRewritePortalIconRefs(db, oldUrls, newUrl),
+  };
+}
+
+function readPortalServicesViaProvider(portalRefProvider) {
+  if (!portalRefProvider || typeof portalRefProvider.listServices !== 'function') return [];
   try {
-    const tableExists = db.db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='portal_config'")
-      .get();
-    if (!tableExists) return [];
-    const row = db.db.prepare('SELECT body FROM portal_config WHERE id=1').get();
-    if (!row?.body) return [];
-    const parsed = JSON.parse(row.body);
-    return Array.isArray(parsed?.services) ? parsed.services : [];
+    const services = portalRefProvider.listServices();
+    return Array.isArray(services) ? services : [];
   } catch {
     return [];
   }
 }
 
-function rewritePortalIconRefs(db, oldUrls, newUrl) {
+function rewritePortalIconRefsViaProvider(portalRefProvider, oldUrls, newUrl) {
+  if (!portalRefProvider || typeof portalRefProvider.rewriteIconRefs !== 'function') return 0;
   try {
-    const tableExists = db.db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='portal_config'")
-      .get();
-    if (!tableExists) return 0;
-    const row = db.db.prepare('SELECT revision, body FROM portal_config WHERE id=1').get();
-    if (!row?.body) return 0;
-    const parsed = JSON.parse(row.body);
-    if (!Array.isArray(parsed?.services)) return 0;
-    const oldSet = new Set(oldUrls);
-    let updated = 0;
-    for (const svc of parsed.services) {
-      if (svc && oldSet.has(svc.icon)) {
-        svc.icon = newUrl;
-        updated++;
-      }
-    }
-    if (updated > 0) {
-      const nextRev = Number(row.revision || 0) + 1;
-      parsed.revision = nextRev;
-      db.db
-        .prepare('UPDATE portal_config SET revision=?, body=? WHERE id=1')
-        .run(nextRev, JSON.stringify(parsed));
-    }
-    return updated;
+    const count = Number(portalRefProvider.rewriteIconRefs(oldUrls, newUrl) || 0);
+    return Number.isFinite(count) ? count : 0;
   } catch {
     return 0;
   }
 }
 
-function listAllIcons(db, config) {
+function listAllIcons(db, config, portalRefProvider = null) {
   ensureSchema(db);
   const customRows = db.db.prepare('SELECT * FROM iconhub_icons ORDER BY updated_at DESC').all();
   const customByLower = new Map(customRows.map((r) => [r.slug.toLowerCase(), r]));
-  const portalServices = readPortalServices(db);
+  const portalServices = readPortalServicesViaProvider(portalRefProvider);
 
   const refsFor = (slug, builtinFile = '') => {
     const encodedUrl = iconUrlForSlug(slug);
@@ -758,7 +754,7 @@ function inferGroupMimeAndSize(g) {
   };
 }
 
-async function listEngineIcons(db, config, engineUrl, engineToken) {
+async function listEngineIcons(db, config, engineUrl, engineToken, portalRefProvider = null) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), PUBLIC_PROXY_TIMEOUT_MS);
   let data;
@@ -797,7 +793,7 @@ async function listEngineIcons(db, config, engineUrl, engineToken) {
         ? data
         : [];
   const categoryMap = buildCategoryLabelMap(data?.categories);
-  const portalServices = readPortalServices(db);
+  const portalServices = readPortalServicesViaProvider(portalRefProvider);
 
   const refsFor = (slug, builtinFile = '', extraUrl = '') => {
     const encodedUrl = iconUrlForSlug(slug);
@@ -1179,10 +1175,11 @@ export async function handleIconHubEmbed({ req, res, url, pathname, config, user
 /**
  * Authenticated IconHub management API: /api/iconhub/*
  */
-export async function handleIconHubRoutes({ req, res, pathname, db, config, user }) {
+export async function handleIconHubRoutes({ req, res, pathname, db, config, user, pluginHost }) {
   if (!pathname.startsWith('/api/iconhub/')) return false;
   if (!user) return sendError(res, 401, 'Authentication required');
 
+  const portalRefProvider = resolvePortalRefProvider(db, pluginHost);
   const { engineUrl, engineToken } = getEngineConfig(config);
 
   // GET /api/iconhub/status
@@ -1196,11 +1193,11 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
   // GET /api/iconhub/icons
   if (pathname === '/api/iconhub/icons' && req.method === 'GET') {
     if (engineUrl) {
-      const payload = await listEngineIcons(db, config, engineUrl, engineToken);
+      const payload = await listEngineIcons(db, config, engineUrl, engineToken, portalRefProvider);
       return sendJson(res, 200, payload);
     }
     ensureSchema(db);
-    return sendJson(res, 200, listAllIcons(db, config));
+    return sendJson(res, 200, listAllIcons(db, config, portalRefProvider));
   }
 
   ensureSchema(db);
@@ -1375,7 +1372,7 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
     if (existingRow && nextSlug !== existingRow.slug && body.updatePortalRefs !== false) {
       const oldIconUrls = [iconUrlForSlug(existingRow.slug), `/i/${existingRow.slug}`];
       const nextIconUrl = iconUrlForSlug(nextSlug);
-      portalUpdated = rewritePortalIconRefs(db, oldIconUrls, nextIconUrl);
+      portalUpdated = rewritePortalIconRefsViaProvider(portalRefProvider, oldIconUrls, nextIconUrl);
       gatewayUpdated =
         typeof db.rewriteGatewayIconRefs === 'function'
           ? db.rewriteGatewayIconRefs(oldIconUrls, nextIconUrl)
@@ -1428,7 +1425,7 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
     let gatewayCleared = 0;
     if (!builtin) {
       const oldIconUrls = [iconUrlForSlug(existingRow.slug), `/i/${existingRow.slug}`];
-      portalCleared = rewritePortalIconRefs(db, oldIconUrls, '');
+      portalCleared = rewritePortalIconRefsViaProvider(portalRefProvider, oldIconUrls, '');
       gatewayCleared =
         typeof db.rewriteGatewayIconRefs === 'function'
           ? db.rewriteGatewayIconRefs(oldIconUrls, '')

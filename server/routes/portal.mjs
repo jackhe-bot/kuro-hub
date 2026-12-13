@@ -181,6 +181,57 @@ export function portalFromRules(overview) {
 
 export const EMPTY_PORTAL = { revision: 0, groups: [{ id: 'default', name: '常用服务' }], services: [] };
 
+export function listPortalIconRefs(db) {
+  try {
+    const sqlite = db?.db ?? db;
+    if (!sqlite || typeof sqlite.prepare !== 'function') return [];
+    const tableExists = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='portal_config'")
+      .get();
+    if (!tableExists) return [];
+    const row = sqlite.prepare('SELECT body FROM portal_config WHERE id=1').get();
+    if (!row?.body) return [];
+    const parsed = JSON.parse(row.body);
+    return Array.isArray(parsed?.services) ? parsed.services : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rewritePortalIconRefs(db, oldUrls, newUrl) {
+  try {
+    const sqlite = db?.db ?? db;
+    if (!sqlite || typeof sqlite.prepare !== 'function') return 0;
+    const tableExists = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='portal_config'")
+      .get();
+    if (!tableExists) return 0;
+    const row = sqlite.prepare('SELECT revision, body FROM portal_config WHERE id=1').get();
+    if (!row?.body) return 0;
+    const parsed = JSON.parse(row.body);
+    if (!Array.isArray(parsed?.services)) return 0;
+    const oldSet = new Set(Array.isArray(oldUrls) ? oldUrls : []);
+    if (!oldSet.size) return 0;
+    let updated = 0;
+    for (const svc of parsed.services) {
+      if (svc && oldSet.has(svc.icon)) {
+        svc.icon = newUrl;
+        updated++;
+      }
+    }
+    if (updated > 0) {
+      const nextRev = Number(row.revision || 0) + 1;
+      parsed.revision = nextRev;
+      sqlite
+        .prepare('UPDATE portal_config SET revision=?, body=? WHERE id=1')
+        .run(nextRev, JSON.stringify(parsed));
+    }
+    return updated;
+  } catch {
+    return 0;
+  }
+}
+
 export function validatePortal(input) {
   if (
     !input ||
@@ -262,7 +313,7 @@ export function validatePortal(input) {
   return { revision: input.revision, groups, services };
 }
 
-export async function handlePortalRoutes({ req, res, pathname, url, config, db, user, openlucky }) {
+export async function handlePortalRoutes({ req, res, pathname, url, config, db, user, openlucky, pluginHost }) {
   if (pathname !== '/api/portal' && pathname !== '/api/portal/status') return false;
   if (!user) return sendError(res, 401, 'Authentication required');
   db.db.exec('CREATE TABLE IF NOT EXISTS portal_config (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, body TEXT NOT NULL)');
@@ -285,13 +336,23 @@ export async function handlePortalRoutes({ req, res, pathname, url, config, db, 
   }
   if (req.method === 'GET') {
     const saved = read();
-    if (saved.revision === 0 && openlucky) {
-      try {
-        const source = await openlucky.getOverview();
-        if (source.status === 'error') throw new Error('source unavailable');
-        return sendJson(res, 200, portalFromRules(source));
-      } catch {
-        return sendJson(res, 200, { ...saved, sourceWarning: '暂时无法读取反代服务。可稍后刷新，或手动添加入口。' });
+    if (saved.revision === 0) {
+      const reverseProxyProvider = pluginHost?.capabilityBus?.get?.('reverse-proxy') || null;
+      const openluckyEnabled =
+        pluginHost && typeof pluginHost.isPluginEnabled === 'function'
+          ? pluginHost.isPluginEnabled('openlucky')
+          : pluginHost?.capabilityBus
+            ? Boolean(reverseProxyProvider)
+            : Boolean(openlucky);
+      const seedSource = openluckyEnabled ? reverseProxyProvider || openlucky : null;
+      if (seedSource && typeof seedSource.getOverview === 'function') {
+        try {
+          const source = await seedSource.getOverview();
+          if (!source || source.status === 'error') throw new Error('source unavailable');
+          return sendJson(res, 200, portalFromRules(source));
+        } catch {
+          return sendJson(res, 200, { ...saved, sourceWarning: '暂时无法读取反代服务。可稍后刷新，或手动添加入口。' });
+        }
       }
     }
     return sendJson(res, 200, saved);

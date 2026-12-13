@@ -502,9 +502,10 @@ function renderServiceIdentityHtml({
   portalSvc = null,
   portalGroupName = '',
   allowIconPick = true,
+  allowIconImg = allowIconPick,
 }) {
   const av = getServiceAvatarSpec(title, domain);
-  const iconUrl = resolveServiceIconUrl(title, domain);
+  const iconUrl = allowIconImg ? resolveServiceIconUrl(title, domain) : '';
   const fallbackMarkup = av.icon
     ? `<span class="ol-svc-glyph">${av.icon}</span>`
     : `<span class="ol-svc-mono">${esc(av.label)}</span>`;
@@ -853,6 +854,12 @@ export async function renderView(containerEl, ctx = {}) {
   let anomalyPreviewCleanup = null;
   const togglingWafRuleIds = new Set();
   const togglingCertIds = new Set();
+
+  function isPluginEnabled(pluginId) {
+    const enabledIds = ctx?.getPluginsBootstrap?.()?.enabledPluginIds;
+    if (!Array.isArray(enabledIds)) return true;
+    return enabledIds.includes(pluginId);
+  }
 
   const state = {
     activeTab: ['rules', 'waf', 'certs', 'ddns'].includes(ctx?.tab) ? ctx.tab : 'rules',
@@ -1229,7 +1236,7 @@ export async function renderView(containerEl, ctx = {}) {
         p.homeRule?.wafRealUpstream,
         gw?.upstreamUrl,
         isGwProtected ? '面板登录代理 gateway 登录代理' : '',
-        state.portalByDomain.has(p.domain) ? '已上首页 homepage' : '',
+        isPluginEnabled('portal') && state.portalByDomain.has(p.domain) ? '已上首页 homepage' : '',
         defSec.waf || homeSec.waf ? 'waf 防护' : '',
         defSec.sso || gw?.authMode === 'oidc' ? 'sso oidc' : '',
         defSec.sanitize ? '防伪造鉴权 sanitize' : '',
@@ -1447,18 +1454,21 @@ export async function renderView(containerEl, ctx = {}) {
       state.error = null;
     }
     try {
+      const portalEnabled = isPluginEnabled('portal');
+      const iconhubEnabled = isPluginEnabled('iconhub');
+      const gatewayEnabled = isPluginEnabled('gateway');
       const [overviewResult, portalResult, iconhubResult, gatewayResult] = await Promise.allSettled([
         apiGet('/api/openlucky/overview'),
-        apiGet('/api/portal'),
-        apiGet('/api/iconhub/icons'),
-        apiGet('/api/gateway/routes'),
+        portalEnabled ? apiGet('/api/portal') : Promise.resolve(null),
+        iconhubEnabled ? apiGet('/api/iconhub/icons') : Promise.resolve(null),
+        gatewayEnabled ? apiGet('/api/gateway/routes') : Promise.resolve(null),
       ]);
       if (destroyed) return;
       if (overviewResult.status !== 'fulfilled') throw overviewResult.reason;
       const res = overviewResult.value;
-      const portalVal = portalResult.status === 'fulfilled' ? portalResult.value : null;
-      const iconhubVal = iconhubResult.status === 'fulfilled' ? iconhubResult.value : null;
-      const gatewayVal = gatewayResult.status === 'fulfilled' ? gatewayResult.value : null;
+      const portalVal = portalEnabled && portalResult.status === 'fulfilled' ? portalResult.value : null;
+      const iconhubVal = iconhubEnabled && iconhubResult.status === 'fulfilled' ? iconhubResult.value : null;
+      const gatewayVal = gatewayEnabled && gatewayResult.status === 'fulfilled' ? gatewayResult.value : null;
 
       state.gatewayByDomain = new Map();
       if (gatewayVal && typeof gatewayVal === 'object') {
@@ -1474,6 +1484,7 @@ export async function renderView(containerEl, ctx = {}) {
         }
       }
 
+      state.portalData = { revision: 0, groups: [], services: [] };
       state.portalByDomain = new Map();
       state.portalGroupNameById = new Map();
       if (portalVal && typeof portalVal === 'object') {
@@ -2459,8 +2470,9 @@ export async function renderView(containerEl, ctx = {}) {
     const cert = certMap.get(cid);
     const sec = getRuleSecurity(rule);
     const gwRoute = state.gatewayByDomain.get(domain) || null;
-    const portalSvc = state.portalByDomain.get(domain) || null;
+    const portalSvc = isPluginEnabled('portal') ? state.portalByDomain.get(domain) || null : null;
     const portalGroupName = portalSvc ? state.portalGroupNameById.get(portalSvc.groupId) || '默认分组' : '';
+    const iconhubEnabled = isPluginEnabled('iconhub');
     const selected = state.selectedRuleIds.has(String(rule.id));
 
     const hasSibling = isHome ? Boolean(pair?.defaultRule) : Boolean(pair?.homeRule);
@@ -2491,6 +2503,7 @@ export async function renderView(containerEl, ctx = {}) {
           showDomain: false,
           portalSvc,
           portalGroupName,
+          allowIconPick: iconhubEnabled,
         })}
         <div class="ol-cell-domain ol-domain-row">
           <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(domain)||domain)}" title="点击复制 ${esc(domain)}">${renderFormattedDomainHtml(domain)}</button>
@@ -2699,8 +2712,9 @@ export async function renderView(containerEl, ctx = {}) {
     const { prefix, title } = parseDisplayName(def?.name || home?.name || '', pair.domain);
     const defSec = getRuleSecurity(def);
     const gwRoute = state.gatewayByDomain.get(pair.domain) || null;
-    const portalSvc = state.portalByDomain.get(pair.domain) || null;
+    const portalSvc = isPluginEnabled('portal') ? state.portalByDomain.get(pair.domain) || null : null;
     const portalGroupName = portalSvc ? state.portalGroupNameById.get(portalSvc.groupId) || '默认分组' : '';
+    const iconhubEnabled = isPluginEnabled('iconhub');
     const isSameTarget =
       Boolean(def && home) &&
       normalizeTargetCompare(getEffectiveUpstream(def)) === normalizeTargetCompare(getEffectiveUpstream(home));
@@ -2724,6 +2738,7 @@ export async function renderView(containerEl, ctx = {}) {
           dotAttr: 'data-card-dot',
           portalSvc,
           portalGroupName,
+          allowIconPick: iconhubEnabled,
           soloTagHtml:
             def && !home
               ? '<span class="ol-solo-tag wan">仅公网</span>'
@@ -2970,12 +2985,14 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function renderServiceCardHtml(pair) {
+    const iconhubEnabled = isPluginEnabled('iconhub');
+    const portalEnabled = isPluginEnabled('portal');
     const { prefix, title } = parseDisplayName(pair.defaultRule?.name || pair.homeRule?.name || '', pair.domain);
     const gStyle = getGroupStyle(pair.ungrouped ? '' : pair.groupName, pair.domain || title);
-    const cardIconUrl = resolveServiceIconUrl(title, pair.domain);
-    const portalSvc = state.portalByDomain.get(pair.domain) || null;
+    const cardIconUrl = iconhubEnabled ? resolveServiceIconUrl(title, pair.domain) : '';
+    const portalSvc = portalEnabled ? state.portalByDomain.get(pair.domain) || null : null;
     const portalGroupName = portalSvc ? state.portalGroupNameById.get(portalSvc.groupId) || '默认分组' : '';
-    const canPickIcon = Boolean(pair.domain && !pair.domain.includes('*'));
+    const canPickIcon = Boolean(iconhubEnabled && pair.domain && !pair.domain.includes('*'));
     const rulesPresent = [pair.defaultRule, pair.homeRule].filter(Boolean);
     const enabledCount = rulesPresent.filter((r) => r.enabled).length;
     const allOff = rulesPresent.length > 0 && enabledCount === 0;
@@ -3411,6 +3428,7 @@ export async function renderView(containerEl, ctx = {}) {
                             domain: item.domain,
                             dotTone: r?.viaWaf && r?.enabled ? 'ok' : r ? 'warn' : 'muted',
                             dotAttr: '',
+                            allowIconPick: isPluginEnabled('iconhub'),
                           })}
 
                           <div class="ol-cell-target">
@@ -4195,6 +4213,7 @@ export async function renderView(containerEl, ctx = {}) {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (!isPluginEnabled('iconhub')) return;
         const domain = btn.getAttribute('data-pick-domain-icon') || '';
         if (domain) openDomainIconPickerDrawer(domain, pairByDomain.get(domain) || null);
       });
@@ -4205,6 +4224,7 @@ export async function renderView(containerEl, ctx = {}) {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (!isPluginEnabled('portal')) return;
         const serviceId = btn.getAttribute('data-jump-homepage-svc') || '';
         const domain = btn.getAttribute('data-jump-homepage-domain') || '';
         try {
@@ -4618,11 +4638,14 @@ export async function renderView(containerEl, ctx = {}) {
    * Quick IconHub Icon Picker Drawer (syncs Gateway Route + Homepage Card)
    * -------------------------------------------------------------------------- */
   function openDomainIconPickerDrawer(domain, pair = null) {
+    if (!isPluginEnabled('iconhub')) return;
+    const portalEnabled = isPluginEnabled('portal');
+    const gatewayEnabled = isPluginEnabled('gateway');
     const cleanDomain = normalizeDomainHost(domain);
     if (!cleanDomain) return;
     const title = pair ? cleanServiceTitle(pair) : cleanDomain;
-    const existingGw = state.gatewayByDomain.get(cleanDomain) || null;
-    const existingPortal = state.portalByDomain.get(cleanDomain) || null;
+    const existingGw = gatewayEnabled ? state.gatewayByDomain.get(cleanDomain) || null : null;
+    const existingPortal = portalEnabled ? state.portalByDomain.get(cleanDomain) || null : null;
     const currentIcon = existingGw?.icon || existingPortal?.icon || resolveServiceIconUrl(title, cleanDomain) || '';
     const realUpstream = sanitizeGatewayUpstream(
       existingGw?.upstreamUrl ||
@@ -4635,9 +4658,15 @@ export async function renderView(containerEl, ctx = {}) {
     let q = '';
     let sourceFilter = 'all';
 
+    const syncTargets = [];
+    if (gatewayEnabled) syncTargets.push('Web 代理');
+    if (portalEnabled) syncTargets.push('Homepage 卡片');
+
     openDrawer({
       title: `为「${title}」更换图标`,
-      subtitle: `${cleanDomain} · 选图后自动同步至 Web 代理与 Homepage 卡片`,
+      subtitle: syncTargets.length
+        ? `${cleanDomain} · 选图后自动同步至${syncTargets.join('与')}`
+        : cleanDomain,
       width: 560,
       contentHtml: `
         <div class="hp-drawer-stack">
@@ -4667,18 +4696,20 @@ export async function renderView(containerEl, ctx = {}) {
 
         const applyPickedIcon = async (nextUrl) => {
           try {
-            await syncGatewayRouteFields(
-              cleanDomain,
-              {
-                serviceName: existingGw?.serviceName || title,
-                upstreamUrl: realUpstream,
-                authMode: existingGw?.authMode || (defSec.sso ? 'oidc' : 'direct'),
-                icon: nextUrl,
-              },
-              existingGw
-            );
+            if (gatewayEnabled) {
+              await syncGatewayRouteFields(
+                cleanDomain,
+                {
+                  serviceName: existingGw?.serviceName || title,
+                  upstreamUrl: realUpstream,
+                  authMode: existingGw?.authMode || (defSec.sso ? 'oidc' : 'direct'),
+                  icon: nextUrl,
+                },
+                existingGw
+              );
+            }
             let portalCount = 0;
-            if (state.portalByDomain.has(cleanDomain)) {
+            if (portalEnabled && state.portalByDomain.has(cleanDomain)) {
               const pRes = await syncPortalIconForDomain(cleanDomain, nextUrl);
               portalCount = pRes.count || 0;
               if (pRes.portal?.services) {
@@ -4766,8 +4797,8 @@ export async function renderView(containerEl, ctx = {}) {
 
   function confirmDeleteWithLinkage({ title, message, confirmLabel, domain, isFinalRule }) {
     const cleanDomain = normalizeDomainHost(domain);
-    const portalSvc = isFinalRule && cleanDomain ? state.portalByDomain.get(cleanDomain) : null;
-    const gwRoute = isFinalRule && cleanDomain ? state.gatewayByDomain.get(cleanDomain) : null;
+    const portalSvc = isPluginEnabled('portal') && isFinalRule && cleanDomain ? state.portalByDomain.get(cleanDomain) : null;
+    const gwRoute = isPluginEnabled('gateway') && isFinalRule && cleanDomain ? state.gatewayByDomain.get(cleanDomain) : null;
 
     if (!portalSvc && !gwRoute) {
       return confirmAction({ title, message, confirmLabel, danger: true }).then((ok) => ({
@@ -4834,7 +4865,7 @@ export async function renderView(containerEl, ctx = {}) {
     let gwDeleted = false;
     let portalRemoved = 0;
 
-    if (state.gatewayByDomain.has(cleanDomain)) {
+    if (isPluginEnabled('gateway') && state.gatewayByDomain.has(cleanDomain)) {
       try {
         await apiDelete(`/api/gateway/routes/${encodeURIComponent(cleanDomain)}`);
         gwDeleted = true;
@@ -4843,7 +4874,7 @@ export async function renderView(containerEl, ctx = {}) {
       }
     }
 
-    if (removePortal) {
+    if (removePortal && isPluginEnabled('portal')) {
       try {
         const res = await removePortalCardsByDomain(cleanDomain);
         portalRemoved = res.removed || 0;
@@ -4930,6 +4961,9 @@ export async function renderView(containerEl, ctx = {}) {
    * Unified Dual-Route / Single-Side Visual Config Drawer
    * -------------------------------------------------------------------------- */
   function openRouteDrawer({ mode = 'create', pair = null, completeSide = '', focusSide = '', prefill = {} } = {}) {
+    const portalEnabled = isPluginEnabled('portal');
+    const iconhubEnabled = isPluginEnabled('iconhub');
+    const gatewayEnabled = isPluginEnabled('gateway');
     const isEdit = mode === 'edit' && Boolean(pair);
     const groups = getSortedGroups();
     const certs = Array.isArray(state.data?.certificates) ? state.data.certificates : [];
@@ -4965,7 +4999,7 @@ export async function renderView(containerEl, ctx = {}) {
     const lanAutologinConfigured = Boolean(state.gatewayMeta.lanAutologinConfigured);
 
     const initAuthMode =
-      existingGw?.authMode === 'gateway' && existingGw?.enabled
+      gatewayEnabled && existingGw?.authMode === 'gateway' && existingGw?.enabled
         ? 'gateway'
         : existingGw?.authMode === 'oidc' || defSec.sso
           ? 'oidc'
@@ -5010,12 +5044,13 @@ export async function renderView(containerEl, ctx = {}) {
     const portalGroups = state.portalData?.groups?.length
       ? state.portalData.groups
       : [{ id: 'default', name: '常用服务' }];
-    const linkedPortalSvc =
-      (prefill.portalServiceId &&
-        (state.portalData?.services || []).find((s) => s.id === prefill.portalServiceId)) ||
-      (initialDomain ? state.portalByDomain.get(normalizeDomainHost(initialDomain)) : null) ||
-      null;
-    const initSyncPortal = !isEdit || Boolean(linkedPortalSvc) || Boolean(prefill.portalServiceId);
+    const linkedPortalSvc = portalEnabled
+      ? (prefill.portalServiceId &&
+          (state.portalData?.services || []).find((s) => s.id === prefill.portalServiceId)) ||
+        (initialDomain ? state.portalByDomain.get(normalizeDomainHost(initialDomain)) : null) ||
+        null
+      : null;
+    const initSyncPortal = portalEnabled && (!isEdit || Boolean(linkedPortalSvc) || Boolean(prefill.portalServiceId));
     const initPortalGroupId =
       linkedPortalSvc?.groupId ||
       (prefill.portalGroupId && portalGroups.some((g) => g.id === prefill.portalGroupId)
@@ -5046,15 +5081,18 @@ export async function renderView(containerEl, ctx = {}) {
         : '/';
 
     // Initial IconHub icon
-    const autoMatchedIcon = findBestIconMatch(state.iconhubIcons, {
-      name: initialTitle,
-      domain: initialDomain,
-    });
-    let selectedIconUrl =
-      safeUrl(prefill.icon || existingGw?.icon || linkedPortalSvc?.icon || '', { allowRelative: true }) ||
-      safeUrl(autoMatchedIcon?.url || '', { allowRelative: true }) ||
-      '';
-    let userTouchedIcon = Boolean(prefill.icon || existingGw?.icon || linkedPortalSvc?.icon);
+    const autoMatchedIcon = iconhubEnabled
+      ? findBestIconMatch(state.iconhubIcons, {
+          name: initialTitle,
+          domain: initialDomain,
+        })
+      : null;
+    let selectedIconUrl = iconhubEnabled
+      ? safeUrl(prefill.icon || existingGw?.icon || linkedPortalSvc?.icon || '', { allowRelative: true }) ||
+        safeUrl(autoMatchedIcon?.url || '', { allowRelative: true }) ||
+        ''
+      : '';
+    let userTouchedIcon = Boolean(iconhubEnabled && (prefill.icon || existingGw?.icon || linkedPortalSvc?.icon));
     let currentAuthMode = initAuthMode;
     let inlineIconPickerOpen = false;
 
@@ -5248,7 +5286,9 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
-        <!-- 3.5 IconHub Icon Selector -->
+        ${
+          iconhubEnabled
+            ? `<!-- 3.5 IconHub Icon Selector -->
         <div class="ol-drawer-section-box" id="ol-drawer-icon-box">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
@@ -5272,7 +5312,9 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
             <div class="icon-picker-grid" id="ol-drawer-icon-grid" style="max-height:190px;"></div>
           </div>
-        </div>
+        </div>`
+            : ''
+        }
 
         <!-- 3.6 Access & Login Protection (3-way Segmented Control) -->
         <div class="ol-drawer-section-box" id="ol-auth-protect-box">
@@ -5282,7 +5324,11 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
           <div class="ios-segmented ol-auth-seg" id="ol-auth-mode-seg" role="tablist" aria-label="访问与登录保护模式">
             <button type="button" class="ios-seg-btn ${initAuthMode === 'direct' ? 'active' : ''}" data-auth-mode="direct">${OL_SVG_GLOBE}<span>直通</span></button>
-            <button type="button" class="ios-seg-btn ${initAuthMode === 'gateway' ? 'active' : ''}" data-auth-mode="gateway">${OL_SVG_SHIELD}<span>面板后端登录代理</span></button>
+            ${
+              gatewayEnabled
+                ? `<button type="button" class="ios-seg-btn ${initAuthMode === 'gateway' ? 'active' : ''}" data-auth-mode="gateway">${OL_SVG_SHIELD}<span>面板后端登录代理</span></button>`
+                : ''
+            }
             <button type="button" class="ios-seg-btn ${initAuthMode === 'oidc' ? 'active' : ''}" data-auth-mode="oidc">${OL_SVG_KEY}<span>应用原生 SSO</span></button>
           </div>
 
@@ -5398,7 +5444,9 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </details>
 
-        <!-- 5.5 Homepage Linkage Section -->
+        ${
+          portalEnabled
+            ? `<!-- 5.5 Homepage Linkage Section -->
         <div class="ol-drawer-section-box" id="ol-portal-sync-box">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
             <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:650;color:var(--text-primary);cursor:pointer;">
@@ -5447,7 +5495,9 @@ export async function renderView(containerEl, ctx = {}) {
               <input name="portalPath" class="mono" value="${esc(initPortalPath)}" placeholder="/" />
             </div>
           </div>
-        </div>
+        </div>`
+            : ''
+        }
 
         <!-- 6. Drawer Footer -->
         <div class="drawer-foot" style="margin:4px -20px -18px;justify-content:space-between;">
@@ -5573,7 +5623,7 @@ export async function renderView(containerEl, ctx = {}) {
         };
 
         const tryAutoMatchIcon = () => {
-          if (userTouchedIcon) return;
+          if (!iconhubEnabled || userTouchedIcon) return;
           const match = findBestIconMatch(state.iconhubIcons, {
             name: serviceNameInput?.value || '',
             domain: domainInput?.value || '',
@@ -5946,7 +5996,7 @@ export async function renderView(containerEl, ctx = {}) {
             return;
           }
 
-          const shouldSyncPortal = Boolean(syncPortalChk?.checked) && !isWildcardDomain;
+          const shouldSyncPortal = portalEnabled && Boolean(syncPortalChk?.checked) && !isWildcardDomain;
           const portalGroupId = form.querySelector('[name="portalGroupId"]')?.value || initPortalGroupId;
           const portalPinned = Boolean(form.querySelector('[name="portalPinned"]')?.checked);
           const portalDesc = form.querySelector('[name="portalDesc"]')?.value.trim() || '';
@@ -5964,7 +6014,7 @@ export async function renderView(containerEl, ctx = {}) {
             let portalSyncedMode = '';
 
             // Step 1: When gateway mode is chosen, persist gateway_routes BEFORE OpenLucky rules
-            if (!isWildcardDomain && currentAuthMode === 'gateway') {
+            if (gatewayEnabled && !isWildcardDomain && currentAuthMode === 'gateway') {
               await apiPut(`/api/gateway/routes/${encodeURIComponent(domain)}`, {
                 serviceName,
                 upstreamUrl: sanitizeGatewayUpstream(gwReal),
@@ -6093,7 +6143,7 @@ export async function renderView(containerEl, ctx = {}) {
             }
 
             // Step 3: For direct/oidc mode, persist gateway route metadata (authMode, icon, real upstream)
-            if (!isWildcardDomain && currentAuthMode !== 'gateway') {
+            if (gatewayEnabled && !isWildcardDomain && currentAuthMode !== 'gateway') {
               const fallbackReal = sanitizeGatewayUpstream(
                 defTarget || homeTarget || existingGw?.upstreamUrl || ''
               );

@@ -13,7 +13,7 @@ export default {
   category: 'infra',
   defaultEnabled: false,
 
-  provides: ['reverse-proxy.openlucky'],
+  provides: ['reverse-proxy', 'reverse-proxy.openlucky'],
   consumes: ['secret-store'],
   requires: [],
 

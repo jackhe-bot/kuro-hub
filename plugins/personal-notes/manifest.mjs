@@ -58,6 +58,19 @@ export default {
         intervalMs: 60000,
         onFocus: true,
       },
+      defaultProps: {
+        maxItems: 5,
+        pinnedFirst: true,
+        coverCarouselEnabled: true,
+        coverIntervalSec: 6,
+        coverImages: [
+          '/assets/bg-xiaohei-notes.jpg',
+          '/assets/bg-xiaohei-notes-2.jpg',
+          '/assets/bg-xiaohei-notes-3.jpg',
+          '/assets/bg-xiaohei-notes-4.jpg',
+          '/assets/bg-xiaohei-notes-5.jpg',
+        ],
+      },
       userPropsSchema: [
         {
           key: 'maxItems',
@@ -72,6 +85,20 @@ export default {
           label: '置顶笔记优先',
           type: 'boolean',
           default: true,
+        },
+        {
+          key: 'coverCarouselEnabled',
+          label: '启用首页罗小黑封面轮播',
+          type: 'boolean',
+          default: true,
+        },
+        {
+          key: 'coverIntervalSec',
+          label: '封面自动轮播间隔（秒）',
+          type: 'number',
+          default: 6,
+          min: 3,
+          max: 60,
         },
       ],
     },
@@ -117,7 +144,38 @@ export default {
     },
   },
 
-  configSchema: [],
+  configSchema: [
+    {
+      key: 'coverCarouselEnabled',
+      label: '启用首页封面插图自动轮播',
+      type: 'boolean',
+      default: true,
+      description: '开启后，首页「快速随手记」封面将按设定间隔平滑轮播多张罗小黑插图（悬停录入时自动暂停）。',
+    },
+    {
+      key: 'coverIntervalSec',
+      label: '封面轮播间隔（秒）',
+      type: 'number',
+      default: 6,
+      min: 3,
+      max: 60,
+      description: '建议 4 ~ 15 秒，平滑淡入淡出切换。',
+    },
+    {
+      key: 'coverImages',
+      label: '首页封面罗小黑插图列表（每行一张图片路径或 URL）',
+      type: 'textarea',
+      previewImages: true,
+      default: [
+        '/assets/bg-xiaohei-notes.jpg',
+        '/assets/bg-xiaohei-notes-2.jpg',
+        '/assets/bg-xiaohei-notes-3.jpg',
+        '/assets/bg-xiaohei-notes-4.jpg',
+        '/assets/bg-xiaohei-notes-5.jpg',
+      ].join('\n'),
+      description: '支持本地 /assets/... 静态插图路径或外部图片 URL；留空将自动回退默认 5 张罗小黑插图。',
+    },
+  ],
 
   backupPaths: ['personal-attachments/'],
 

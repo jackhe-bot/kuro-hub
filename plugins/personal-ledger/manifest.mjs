@@ -79,7 +79,19 @@ export default {
     },
   },
 
-  configSchema: [],
+  configSchema: [
+    {
+      key: 'pinAutoLockMinutes',
+      label: '二级密码自动锁定时间（分钟）',
+      type: 'number',
+      required: false,
+      secret: false,
+      default: 15,
+      min: 1,
+      max: 240,
+      description: '往来账解锁后自动重新锁定时间（分钟）；二级密码本身请在「往来账」页面顶部安全按钮中设置或修改。',
+    },
+  ],
 
   backupPaths: [],
 

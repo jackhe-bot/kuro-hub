@@ -9,13 +9,16 @@
  *   automatically pick up fresh builds without restarting the server.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const MANIFEST_FILENAME = 'asset-manifest.json';
+export const ASSET_MANIFEST_SCRIPT_PATH = '/js/asset-manifest.js';
 
 const HTML_URL_ATTR_RE = /\b(href|src)=(["'])([^"']+)\2/gi;
 const EXTERNAL_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const CLOSING_HEAD_RE = /<\/head>/i;
 
 function isRewriteableLocalAssetPath(assetPath) {
   return (
@@ -69,10 +72,59 @@ export function loadAssetManifest(publicDir) {
 }
 
 /**
+ * Computes a deterministic 8-char content fingerprint for the asset manifest
+ * so `/js/asset-manifest.js?v=<hash>` is cache-busted whenever any asset changes.
+ *
+ * @param {{ assets?: Record<string, string> } | null | undefined} manifest
+ * @returns {string}
+ */
+export function computeManifestFingerprint(manifest) {
+  const assets = manifest && typeof manifest === 'object' ? manifest.assets : null;
+  if (!assets || typeof assets !== 'object' || Array.isArray(assets)) {
+    return '';
+  }
+  const keys = Object.keys(assets).sort();
+  if (keys.length === 0) return '';
+  const canonical = keys.map((k) => `${k}=${assets[k]}`).join('\n');
+  return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 8);
+}
+
+/**
+ * Renders the CSP-safe external JavaScript payload for `/js/asset-manifest.js`.
+ * Escapes HTML-sensitive characters so serialized JSON is always safe.
+ *
+ * @param {{ assets?: Record<string, string> } | null | undefined} manifest
+ * @returns {string}
+ */
+export function renderAssetManifestScript(manifest) {
+  const rawAssets = manifest && typeof manifest === 'object' ? manifest.assets : null;
+  const cleanAssets = {};
+  if (rawAssets && typeof rawAssets === 'object' && !Array.isArray(rawAssets)) {
+    for (const key of Object.keys(rawAssets).sort()) {
+      const val = rawAssets[key];
+      if (typeof key === 'string' && key.startsWith('/') && typeof val === 'string' && val.trim()) {
+        cleanAssets[key] = val.trim();
+      }
+    }
+  }
+  const safeJson = JSON.stringify(cleanAssets)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  return `window.__KURO_ASSET_MANIFEST__=${safeJson};\n`;
+}
+
+/**
  * Rewrites local `/js/*`, `/styles/*`, `/favicon*`, and `/manifest.webmanifest`
  * `href`/`src` attributes in HTML with exact content hashes from `manifest`.
  * External CDN URLs, non-matching paths, and paths absent from `manifest.assets`
  * are preserved untouched.
+ *
+ * Also injects a CSP-safe (`script-src 'self'`) external `<script src="/js/asset-manifest.js?v=...">`
+ * tag before `</head>` when `manifest.assets` is non-empty and not already present,
+ * avoiding inline `<script>` tags blocked by strict CSP.
  *
  * @param {string} html
  * @param {{ assets?: Record<string, string> } | null | undefined} manifest
@@ -85,7 +137,7 @@ export function rewriteHtmlAssetVersions(html, manifest) {
     return html;
   }
 
-  return html.replace(HTML_URL_ATTR_RE, (fullMatch, attr, quote, rawUrl) => {
+  let rewritten = html.replace(HTML_URL_ATTR_RE, (fullMatch, attr, quote, rawUrl) => {
     if (!rawUrl || EXTERNAL_URL_RE.test(rawUrl) || !rawUrl.startsWith('/')) {
       return fullMatch;
     }
@@ -122,6 +174,23 @@ export function rewriteHtmlAssetVersions(html, manifest) {
 
     return `${attr}=${quote}${assetPath}?${nextQuery}${hashSuffix}${quote}`;
   });
+
+  // Inject CSP-safe external script tag before </head> so window.__KURO_ASSET_MANIFEST__
+  // is synchronously available before module scripts without violating `script-src 'self'`.
+  const manifestVersion = computeManifestFingerprint(manifest);
+  if (
+    manifestVersion &&
+    CLOSING_HEAD_RE.test(rewritten) &&
+    !rewritten.includes(ASSET_MANIFEST_SCRIPT_PATH) &&
+    !rewritten.includes('__KURO_ASSET_MANIFEST__')
+  ) {
+    rewritten = rewritten.replace(
+      CLOSING_HEAD_RE,
+      (match) => `  <script src="${ASSET_MANIFEST_SCRIPT_PATH}?v=${manifestVersion}"></script>\n${match}`
+    );
+  }
+
+  return rewritten;
 }
 
 /**

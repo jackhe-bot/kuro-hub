@@ -166,6 +166,11 @@ function finiteNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+function positiveNum(v) {
+  const n = finiteNum(v);
+  return n !== null && n > 0 ? n : null;
+}
+
 function extractVmMetrics(vm) {
   const running = vm.status === 'running';
   const rawCpuPct = finiteNum(vm.cpuPct);
@@ -180,10 +185,10 @@ function extractVmMetrics(vm) {
   let memIsHostOnly = false;
   let memSub = '未上报';
   let memTitle = '';
-  const maxMem = finiteNum(m?.allocatedBytes) ?? finiteNum(vm.maxmem);
-  const allocMem = finiteNum(m?.currentBytes) ?? maxMem;
+  const maxMem = positiveNum(m?.allocatedBytes) ?? positiveNum(vm.maxmem) ?? finiteNum(m?.allocatedBytes) ?? finiteNum(vm.maxmem);
+  const allocMem = positiveNum(m?.currentBytes) ?? maxMem;
   const rawMem = finiteNum(vm.mem);
-  const hostMem = finiteNum(m?.hostBytes) ?? rawMem;
+  const hostMem = positiveNum(m?.hostBytes) ?? positiveNum(rawMem) ?? finiteNum(m?.hostBytes) ?? rawMem;
   if (running) {
     const usedMem = finiteNum(m?.usedBytes);
     const totalMem = finiteNum(m?.totalBytes);
@@ -206,6 +211,12 @@ function extractVmMetrics(vm) {
       memIsHostOnly = m?.status === 'unavailable';
       memSub = `${fmtShortGiB((memPct / 100) * denom)}/${fmtShortGiB(denom)}`;
       memTitle = `宿主机视角占比 ${memPct.toFixed(1)}% / 分配 ${fmtBytes(denom)}`;
+    } else if (hostMem !== null && hostMem > 0) {
+      memPct = null;
+      memLabel = m?.status === 'unavailable' ? '宿主内存' : '内存';
+      memIsHostOnly = m?.status === 'unavailable';
+      memSub = fmtShortGiB(hostMem);
+      memTitle = `宿主机视角占用 ${fmtBytes(hostMem)}（客户机内部内存及分配上限未上报）`;
     } else if (denom !== null && denom > 0) {
       memPct = null;
       memSub = `分配 ${fmtShortGiB(denom)}`;
@@ -222,7 +233,7 @@ function extractVmMetrics(vm) {
   let diskLabel = '磁盘';
   let diskSub = '未上报';
   let diskTitle = '';
-  const allocatedDisk = finiteNum(d?.allocatedBytes) ?? finiteNum(vm.maxdisk);
+  const allocatedDisk = positiveNum(d?.allocatedBytes) ?? positiveNum(vm.maxdisk) ?? finiteNum(d?.allocatedBytes) ?? finiteNum(vm.maxdisk);
   const fsUsed = finiteNum(fs?.usedBytes);
   const fsTotal = finiteNum(fs?.totalBytes);
   const mappedDisk = finiteNum(d?.mappedBytes);
@@ -316,6 +327,126 @@ export async function renderView(hostEl, ctx) {
       widgetSizes: src.widgetSizes && typeof src.widgetSizes === 'object' ? { ...src.widgetSizes } : {},
       widgetProps: src.widgetProps && typeof src.widgetProps === 'object' ? { ...src.widgetProps } : {},
     };
+  }
+
+  const DEFAULT_NOTES_COVER_IMAGES = [
+    '/assets/bg-xiaohei-notes.jpg',
+    '/assets/bg-xiaohei-notes-2.jpg',
+    '/assets/bg-xiaohei-notes-3.jpg',
+    '/assets/bg-xiaohei-notes-4.jpg',
+    '/assets/bg-xiaohei-notes-5.jpg',
+  ];
+
+  function parseNotesCoverImages(raw) {
+    const arr = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string'
+        ? raw.split(/\r?\n/)
+        : [];
+    const cleaned = arr
+      .map((s) => String(s || '').trim())
+      .filter((s) => /^(\/|https?:\/\/)/i.test(s) && !/[\x00-\x1f"'<>]/.test(s))
+      .slice(0, 16);
+    return cleaned.length > 0 ? cleaned : [...DEFAULT_NOTES_COVER_IMAGES];
+  }
+
+  function resolveQuickNotesCoverConfig() {
+    const bootWidgets = Array.isArray(pluginsBootstrap?.homeWidgets) ? pluginsBootstrap.homeWidgets : [];
+    const widget = bootWidgets.find((w) => w && w.id === 'quick-notes') || null;
+    const pCfg = widget?.pluginConfig && typeof widget.pluginConfig === 'object' ? widget.pluginConfig : {};
+    const uProps = widget?.userProps && typeof widget.userProps === 'object' ? widget.userProps : {};
+    const images = parseNotesCoverImages(pCfg.coverImages ?? uProps.coverImages);
+    const enabledRaw = pCfg.coverCarouselEnabled ?? uProps.coverCarouselEnabled;
+    const enabled = enabledRaw === undefined ? true : Boolean(enabledRaw);
+    const intervalSecRaw = Number(pCfg.coverIntervalSec ?? uProps.coverIntervalSec ?? 6);
+    const intervalSec = Number.isFinite(intervalSecRaw)
+      ? Math.max(3, Math.min(60, Math.round(intervalSecRaw)))
+      : 6;
+    return { images, enabled, intervalSec };
+  }
+
+  let notesCarouselTimer = null;
+  let notesCarouselIndex = 0;
+
+  function renderNotesCoverSlides(coverConfig) {
+    const slidesHost = hostEl.querySelector('#homeNotesCoverSlides');
+    const dotsHost = hostEl.querySelector('#homeNotesCoverDots');
+    if (!slidesHost || !dotsHost) return;
+    const imgs = coverConfig.images;
+    if (notesCarouselIndex >= imgs.length) notesCarouselIndex = 0;
+
+    slidesHost.innerHTML = imgs
+      .map(
+        (src, idx) => `
+          <img
+            src="${esc(src)}"
+            alt="快速随手记 · 罗小黑插图 ${idx + 1}"
+            class="home-notes-cover-img${idx === notesCarouselIndex ? ' is-active' : ''}"
+            data-slide-idx="${idx}"
+            loading="${idx === 0 ? 'eager' : 'lazy'}"
+          />
+        `
+      )
+      .join('');
+
+    if (imgs.length > 1) {
+      dotsHost.hidden = false;
+      dotsHost.innerHTML = imgs
+        .map(
+          (_src, idx) =>
+            `<button type="button" class="home-notes-cover-dot${idx === notesCarouselIndex ? ' is-active' : ''}" data-slide-dot="${idx}" aria-label="切换到第 ${idx + 1} 张罗小黑插图"></button>`
+        )
+        .join('');
+      dotsHost.querySelectorAll('[data-slide-dot]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const idx = Number(btn.getAttribute('data-slide-dot'));
+          if (Number.isInteger(idx) && idx >= 0 && idx < imgs.length) {
+            setNotesCoverSlide(idx);
+          }
+          btn.blur?.();
+        });
+      });
+    } else {
+      dotsHost.hidden = true;
+      dotsHost.innerHTML = '';
+    }
+  }
+
+  function setNotesCoverSlide(nextIdx) {
+    const slides = hostEl.querySelectorAll('#homeNotesCoverSlides .home-notes-cover-img');
+    const dots = hostEl.querySelectorAll('#homeNotesCoverDots .home-notes-cover-dot');
+    if (!slides.length) return;
+    const safeIdx = ((nextIdx % slides.length) + slides.length) % slides.length;
+    notesCarouselIndex = safeIdx;
+    slides.forEach((img, idx) => img.classList.toggle('is-active', idx === safeIdx));
+    dots.forEach((dot, idx) => dot.classList.toggle('is-active', idx === safeIdx));
+  }
+
+  function setupNotesCoverCarousel() {
+    if (notesCarouselTimer) {
+      clearInterval(notesCarouselTimer);
+      notesCarouselTimer = null;
+    }
+    const cfg = resolveQuickNotesCoverConfig();
+    renderNotesCoverSlides(cfg);
+    if (!cfg.enabled || cfg.images.length <= 1) return;
+
+    notesCarouselTimer = setInterval(() => {
+      if (destroyed || document.hidden) return;
+      const card = hostEl.querySelector('#homeNotesCard');
+      if (
+        !card ||
+        card.matches(':hover') ||
+        card.matches(':focus-within') ||
+        card.classList.contains('is-draft-active') ||
+        card.classList.contains('is-dragover')
+      ) {
+        return;
+      }
+      setNotesCoverSlide(notesCarouselIndex + 1);
+    }, cfg.intervalSec * 1000);
   }
 
   function isPluginEnabled(pluginId) {
@@ -952,14 +1083,17 @@ export async function renderView(hostEl, ctx) {
                 aria-label="快速随手记"
               >
                 <div class="home-notes-edit-slot" id="homeNotesEditSlot"></div>
-                <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
+                <!-- Cover Layer: Full-bleed Luo Xiaohei illustration carousel + frosted bottom bar -->
                 <div class="home-notes-cover">
-                  <img
-                    src="/assets/bg-xiaohei-notes.jpg?v=20261205v9"
-                    alt="快速随手记"
-                    class="home-notes-cover-img"
-                    loading="eager"
-                  />
+                  <div class="home-notes-cover-slides" id="homeNotesCoverSlides">
+                    <img
+                      src="/assets/bg-xiaohei-notes.jpg"
+                      alt="快速随手记"
+                      class="home-notes-cover-img is-active"
+                      loading="eager"
+                    />
+                  </div>
+                  <div class="home-notes-cover-dots" id="homeNotesCoverDots" hidden></div>
                   <div class="home-notes-cover-bar">
                     <div class="home-notes-cover-left">
                       <span class="pulse-dot ok"></span>
@@ -1011,6 +1145,7 @@ export async function renderView(hostEl, ctx) {
       </div>
     `;
     shellMounted = true;
+    setupNotesCoverCarousel();
 
     // Bind header & edit mode toolbar controls
     hostEl.querySelector('#btnHomeOpenPlugins')?.addEventListener('click', () => {
@@ -2046,9 +2181,24 @@ export async function renderView(hostEl, ctx) {
   };
   document.addEventListener('paste', onDocHoverPaste);
 
+  const onPluginsUpdated = async () => {
+    if (destroyed) return;
+    const fresh = ctx.getPluginsBootstrap?.() || (await apiGet('/api/plugins/bootstrap').catch(() => null));
+    if (fresh && !destroyed) {
+      pluginsBootstrap = fresh;
+      setupNotesCoverCarousel();
+    }
+  };
+  window.addEventListener('kuro:plugins-updated', onPluginsUpdated);
+
   return () => {
     destroyed = true;
     document.removeEventListener('paste', onDocHoverPaste);
+    window.removeEventListener('kuro:plugins-updated', onPluginsUpdated);
+    if (notesCarouselTimer) {
+      clearInterval(notesCarouselTimer);
+      notesCarouselTimer = null;
+    }
     clearInterval(clockTimer);
     poller?.stop?.();
     cleanupNativeWidgets();

@@ -1,10 +1,10 @@
 /**
  * HomeNet Hub — macOS Sequoia / iOS 26 Liquid Glass Global System Settings
- * 4 Global Tabs: 账号与安全 (default) · 模型网关 · 系统与状态 · 数据与备份
+ * 4 Pure Core Tabs: 账号与安全 (default) · 模型网关 · 系统与状态 · 数据与备份
+ * (All plugin-specific settings live in first-class `#/plugins` Plugin Configuration Center)
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js';
-import { validatePinInput } from '../personal-utils.js';
+import { apiDelete, apiGet, apiPost, apiPut } from '../api.js';
 import {
   esc,
   badgeHtml,
@@ -30,12 +30,6 @@ const SECTIONS = [
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
   },
   {
-    id: 'plugins',
-    label: '插件配置中心',
-    desc: '管理内置插件与自定义扩展、Panel 导航布局编排、AI/MCP 权限、Agent 主动接入与首页卡片',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/></svg>`,
-  },
-  {
     id: 'system',
     label: '系统与状态',
     desc: '',
@@ -56,10 +50,41 @@ const LEGACY_TAB_MAP = {
   gateway: 'model-gateway',
   providers: 'model-gateway',
   models: 'model-gateway',
-  plugin: 'plugins',
-  extensions: 'plugins',
-  integrations: 'plugins',
 };
+
+const PLUGIN_TAB_ALIASES = new Set(['plugins', 'plugin', 'extensions', 'integrations']);
+
+function isPluginCenterRedirectTab(rawTab) {
+  const key = String(rawTab || '').trim().toLowerCase();
+  return PLUGIN_TAB_ALIASES.has(key);
+}
+
+function resolveComponentImportUrl(relPath, absPath) {
+  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
+  const manifestMap =
+    manifest && typeof manifest === 'object'
+      ? manifest.assets && typeof manifest.assets === 'object'
+        ? manifest.assets
+        : manifest
+      : null;
+  const ver =
+    manifestMap && typeof manifestMap[absPath] === 'string' && manifestMap[absPath].trim()
+      ? manifestMap[absPath].trim()
+      : '20261214v162';
+  return `${relPath}?v=${encodeURIComponent(ver)}`;
+}
+
+function redirectToPluginsCenter(ctx = {}, pluginId = '') {
+  const pid = String(pluginId || '').trim();
+  const params = pid ? { pluginId: pid } : null;
+  if (typeof ctx?.navigate === 'function') {
+    ctx.navigate('plugins', params);
+  } else if (typeof ctx?.store?.navigate === 'function') {
+    ctx.store.navigate('plugins', params);
+  } else {
+    window.location.hash = pid ? `#/plugins?plugin=${encodeURIComponent(pid)}` : '#/plugins';
+  }
+}
 
 function normalizeSettingsTab(rawTab) {
   const key = String(rawTab || '').trim().toLowerCase();
@@ -114,34 +139,36 @@ function formatUptime(sec) {
 }
 
 function statusTone(st) {
-  if (st === 'connected' || st === 'live' || st === 'ok' || st === 'online') return 'ok';
+  if (st === 'connected' || st === 'live' || st === 'ok' || st === 'online' || st === 'healthy') return 'ok';
   if (st === 'demo') return 'indigo';
-  if (st === 'unconfigured') return 'neutral';
+  if (st === 'degraded' || st === 'warn') return 'warn';
+  if (st === 'unconfigured' || st === 'disabled') return 'neutral';
   return 'danger';
+}
+
+function renderDynamicPluginHealthBadge(plugin, healthEntry) {
+  const rawStatus = String(healthEntry?.status || '').trim().toLowerCase();
+  const rawMode = String(healthEntry?.mode || '').trim().toLowerCase();
+  if (rawMode === 'demo' || rawStatus === 'demo') {
+    return badgeHtml('演示模式', 'indigo');
+  }
+  if (rawStatus === 'unconfigured') {
+    return badgeHtml('未配置', 'neutral');
+  }
+  if (rawStatus === 'degraded' || rawStatus === 'warn') {
+    return badgeHtml('降级', 'warn');
+  }
+  if (rawStatus === 'error' || rawStatus === 'offline' || healthEntry?.ok === false) {
+    return badgeHtml('异常', 'danger');
+  }
+  if (rawStatus === 'healthy' || rawStatus === 'ok' || rawStatus === 'connected' || rawStatus === 'online') {
+    return badgeHtml('运行正常', 'ok');
+  }
+  return badgeHtml(plugin?.enabled ? '已启用' : '已停用', plugin?.enabled ? 'ok' : 'neutral');
 }
 
 function currentThemeValue() {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-}
-
-function createDraftFromSettings(settings = {}) {
-  return {
-    logRetentionDays: settings.logRetentionDays ?? 7,
-  };
-}
-
-function sanitizeSystemPayload(draft) {
-  const parsedLogRetention =
-    draft.logRetentionDays === '' || draft.logRetentionDays === undefined
-      ? 7
-      : Number(draft.logRetentionDays);
-  const logRetentionDays = Number.isFinite(parsedLogRetention)
-    ? Math.min(30, Math.max(1, Math.round(parsedLogRetention)))
-    : 7;
-
-  return {
-    logRetentionDays,
-  };
 }
 
 function snapshotKindMeta(kind) {
@@ -160,10 +187,13 @@ function formatHourLabel(hour) {
 function formatSnapshotCountsLine(counts) {
   if (!counts || typeof counts !== 'object') return '';
   const parts = [];
-  if (counts.notes !== undefined) parts.push(`随手记 ${Number(counts.notes) || 0}`);
-  if (counts.ledger !== undefined) parts.push(`账目 ${Number(counts.ledger) || 0}`);
+  if (counts.chatRooms !== undefined) parts.push(`会话 ${Number(counts.chatRooms) || 0}`);
   if (counts.chatMessages !== undefined) parts.push(`消息 ${Number(counts.chatMessages) || 0}`);
   if (counts.memories !== undefined) parts.push(`记忆 ${Number(counts.memories) || 0}`);
+  const mediaTotal = (Number(counts.personalAttachments ?? counts.attachments) || 0) + (Number(counts.artifacts) || 0);
+  if (counts.personalAttachments !== undefined || counts.attachments !== undefined || counts.artifacts !== undefined) {
+    parts.push(`附件/产物 ${mediaTotal}`);
+  }
   return parts.join(' · ');
 }
 
@@ -202,19 +232,18 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
   let gatewayCleanup = null;
   let gatewayMounted = false;
   let gatewayLoadSeq = 0;
-  let pluginsCleanup = null;
-  let pluginsMounted = false;
-  let pluginsLoadSeq = 0;
   let loaded = false;
   let loadError = null;
   let settingsData = null;
-  let draft = createDraftFromSettings();
-  let saving = false;
+
+  // Dynamic enabled plugins & health state (zero hardcoded plugin names)
+  let pluginsList = [];
+  let pluginHealthById = {};
+  let runtimeHealthById = {};
+  let pluginsLoaded = false;
 
   // Inline disclosure toggles inside Account & Security
   let pwdOpen = false;
-  let ledgerPinOpen = false;
-  let ledgerPinConfigured = false;
   let oidcOpen = false;
 
   // Backup & Safe Restore Center state
@@ -395,61 +424,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
       </section>
 
       <section class="codex-settings-section">
-        <h3 class="codex-settings-section-title">个人账本二级密码 (PIN)</h3>
-        <div class="codex-settings-list">
-          <div class="codex-settings-row">
-            <div class="codex-settings-row-info">
-              <div class="codex-settings-row-title">
-                <span>往来账二级密码</span>
-                ${badgeHtml(ledgerPinConfigured ? '已设置' : '未设置', ledgerPinConfigured ? 'ok' : 'neutral')}
-              </div>
-              <div class="codex-settings-row-desc">独立保护「个人空间 · 往来账」的 4–20 位非空白二级密码，修改后其他设备自动锁定</div>
-            </div>
-            <div class="codex-settings-row-ctrl">
-              <button type="button" class="btn btn-tonal btn-sm" id="btnToggleLedgerPinPanel">
-                ${ledgerPinOpen ? '收起' : ledgerPinConfigured ? '修改' : '设置'}
-              </button>
-            </div>
-          </div>
-
-          ${
-            ledgerPinOpen
-              ? `
-            <div class="codex-settings-disclosure">
-              <form id="csLedgerPinForm" class="codex-inline-form">
-                <div class="codex-inline-form-grid">
-                  ${
-                    ledgerPinConfigured
-                      ? `
-                    <div class="field">
-                      <label for="csCurLedgerPin">原二级密码</label>
-                      <input id="csCurLedgerPin" type="password" required autocomplete="current-password" placeholder="输入当前二级密码" />
-                    </div>
-                  `
-                      : ''
-                  }
-                  <div class="field">
-                    <label for="csNewLedgerPin">${ledgerPinConfigured ? '新二级密码' : '二级密码'} <span class="hint mono">4–20 位非空白</span></label>
-                    <input id="csNewLedgerPin" type="password" required minlength="4" maxlength="20" autocomplete="new-password" placeholder="输入新二级密码" />
-                  </div>
-                  <div class="field">
-                    <label for="csConfirmLedgerPin">确认二级密码</label>
-                    <input id="csConfirmLedgerPin" type="password" required minlength="4" maxlength="20" autocomplete="new-password" placeholder="再次输入确认" />
-                  </div>
-                </div>
-                <div class="codex-inline-form-actions">
-                  <button type="button" class="btn btn-ghost btn-sm" id="btnCancelLedgerPin">取消</button>
-                  <button type="submit" class="btn btn-primary btn-sm" id="btnSubmitLedgerPin">${ledgerPinConfigured ? '更新二级密码' : '设置二级密码'}</button>
-                </div>
-              </form>
-            </div>
-          `
-              : ''
-          }
-        </div>
-      </section>
-
-      <section class="codex-settings-section">
         <h3 class="codex-settings-section-title">OIDC 单点登录 (SSO)</h3>
         <div class="codex-settings-list">
           <div class="codex-settings-row">
@@ -487,143 +461,91 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
   }
 
   /* ==========================================================================
-   * Tab 2: 系统与状态
+   * Tab 2: 系统与状态 (Pure Core Runtime + Dynamic Enabled Plugins Status)
    * ========================================================================== */
   function renderSystemSection() {
     const curTheme = currentThemeValue();
-    const integrations = settingsData?.integrations || {};
     const system = settingsData?.system || {};
-    const headscaleInt = integrations.headscale || {};
-    const openluckyInt = integrations.openlucky || {};
-    const pveInt = integrations.pve || null;
-    const wafInt = integrations.waf || null;
     const version = system.version || authState.app?.version || '1.0.0';
-
-    const renderIntegrationStatus = (info) => {
-      const mode = String(info?.mode || '').trim().toLowerCase();
-      const status = String(info?.status || '').trim().toLowerCase();
-      if (status === 'unconfigured' && mode !== 'demo') {
-        return badgeHtml('未配置', 'neutral');
-      }
-      if (mode === 'demo' || status === 'demo') {
-        return badgeHtml('演示模式', 'indigo');
-      }
-      const effectiveStatus = status || mode || 'unconfigured';
-      const statusLabel =
-        effectiveStatus === 'ok' || effectiveStatus === 'online' || effectiveStatus === 'connected'
-          ? '已连接'
-          : effectiveStatus === 'error' || effectiveStatus === 'offline'
-            ? '连接异常'
-            : effectiveStatus === 'unconfigured'
-              ? '未配置'
-              : info?.status || '未知';
-      const showMode = mode && mode !== effectiveStatus && mode !== 'live';
-      return `${showMode ? `<span class="codex-inline-meta mono">${esc(mode.toUpperCase())}</span>` : ''}${badgeHtml(statusLabel, statusTone(effectiveStatus))}`;
-    };
-
-    const pveDesc = pveInt
-      ? pveInt.publicUrl ||
-        (Number(pveInt.hostsTotal) > 0
-          ? `已接入 ${Number(pveInt.hostsTotal)} 台 PVE 主机`
-          : pveInt.mode === 'demo'
-            ? '内置演示沙盒 (Demo)'
-            : '未配置实连主机')
-      : '未配置实连主机';
+    const enabledPlugins = pluginsList.filter((p) => p && p.enabled);
 
     return `
       <section class="codex-settings-section">
-        <h3 class="codex-settings-section-title">常规与日志</h3>
-        <form id="csSystemForm">
-          <div class="codex-settings-list">
-            <div class="codex-settings-row">
-              <div class="codex-settings-row-info">
-                <div class="codex-settings-row-title">主题外观</div>
-              </div>
-              <div class="codex-settings-row-ctrl">
-                <div class="codex-seg-toggle" role="group" aria-label="选择主题外观">
-                  <button type="button" class="codex-seg-btn ${curTheme === 'light' ? 'active' : ''}" data-cs-theme="light" aria-pressed="${curTheme === 'light'}">浅色</button>
-                  <button type="button" class="codex-seg-btn ${curTheme === 'dark' ? 'active' : ''}" data-cs-theme="dark" aria-pressed="${curTheme === 'dark'}">深色</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="codex-settings-row">
-              <div class="codex-settings-row-info">
-                <label class="codex-settings-row-title" for="csLogRetentionDays">普通异常日志保留</label>
-                <div class="codex-settings-row-desc">自动清理超出天数的普通异常（1~30 天），安全攻击记录永久留存</div>
-              </div>
-              <div class="codex-settings-row-ctrl">
-                <div class="codex-num-group">
-                  <input class="codex-input codex-input-num" id="csLogRetentionDays" data-draft-key="logRetentionDays" type="number" min="1" max="30" step="1" value="${esc(draft.logRetentionDays)}" />
-                  <span class="codex-unit">天</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="codex-settings-savebar">
-            <button type="submit" class="btn btn-primary btn-sm" id="btnSaveSystem" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存更改'}</button>
-          </div>
-        </form>
-      </section>
-
-      <section class="codex-settings-section">
-        <h3 class="codex-settings-section-title">运行状态</h3>
+        <h3 class="codex-settings-section-title">外观与主题</h3>
         <div class="codex-settings-list">
           <div class="codex-settings-row">
             <div class="codex-settings-row-info">
-              <div class="codex-settings-row-title">控制平面运行时</div>
+              <div class="codex-settings-row-title">主题外观</div>
+              <div class="codex-settings-row-desc">即时切换全局浅色 / 深色外观并同步所有已打开模块</div>
+            </div>
+            <div class="codex-settings-row-ctrl">
+              <div class="codex-seg-toggle" role="group" aria-label="选择主题外观">
+                <button type="button" class="codex-seg-btn ${curTheme === 'light' ? 'active' : ''}" data-cs-theme="light" aria-pressed="${curTheme === 'light'}">浅色</button>
+                <button type="button" class="codex-seg-btn ${curTheme === 'dark' ? 'active' : ''}" data-cs-theme="dark" aria-pressed="${curTheme === 'dark'}">深色</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="codex-settings-section">
+        <h3 class="codex-settings-section-title">控制平面运行时</h3>
+        <div class="codex-settings-list">
+          <div class="codex-settings-row">
+            <div class="codex-settings-row-info">
+              <div class="codex-settings-row-title">核心服务进程</div>
               <div class="codex-settings-row-desc mono">${esc(system.nodeVersion || 'Node.js')} · 已连续运行 ${esc(formatUptime(system.uptimeSec))}</div>
             </div>
             <div class="codex-settings-row-ctrl">
               ${badgeHtml(`v${version}`, 'accent')}
             </div>
           </div>
+        </div>
+      </section>
 
-          <div class="codex-settings-row">
-            <div class="codex-settings-row-info">
-              <div class="codex-settings-row-title">Headscale 控制面</div>
-              <div class="codex-settings-row-desc mono truncate">${esc(headscaleInt.controlUrl || headscaleInt.url || '未配置实连地址')}</div>
-            </div>
-            <div class="codex-settings-row-ctrl">
-              ${renderIntegrationStatus(headscaleInt)}
-            </div>
-          </div>
-
-          <div class="codex-settings-row">
-            <div class="codex-settings-row-info">
-              <div class="codex-settings-row-title">OpenLucky 网关</div>
-              <div class="codex-settings-row-desc mono truncate">${esc(openluckyInt.url || openluckyInt.publicUrl || (openluckyInt.mode === 'demo' ? '内置演示沙盒 (Demo)' : '未配置实连地址'))}</div>
-            </div>
-            <div class="codex-settings-row-ctrl">
-              ${renderIntegrationStatus(openluckyInt)}
-            </div>
-          </div>
-
-          <div class="codex-settings-row">
-            <div class="codex-settings-row-info">
-              <div class="codex-settings-row-title">Proxmox VE 虚拟化</div>
-              <div class="codex-settings-row-desc mono truncate">${esc(pveDesc)}</div>
-            </div>
-            <div class="codex-settings-row-ctrl">
-              ${renderIntegrationStatus(pveInt || { mode: 'live', status: 'unconfigured' })}
-            </div>
-          </div>
-
+      <section class="codex-settings-section">
+        <div class="codex-settings-section-head">
+          <h3 class="codex-settings-section-title">已启用插件状态（动态渲染 · ${enabledPlugins.length}）</h3>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnSysGoPluginCenter">打开插件中心 ↗</button>
+        </div>
+        <div class="codex-settings-list">
           ${
-            wafInt
-              ? `
-          <div class="codex-settings-row">
-            <div class="codex-settings-row-info">
-              <div class="codex-settings-row-title">WAF 安全防护</div>
-              <div class="codex-settings-row-desc mono truncate">${esc(wafInt.url || wafInt.logPath || (wafInt.mode === 'demo' ? '内置演示沙盒 (Demo)' : '未配置实连地址'))}</div>
-            </div>
-            <div class="codex-settings-row-ctrl">
-              ${renderIntegrationStatus(wafInt)}
-            </div>
-          </div>
-          `
-              : ''
+            !pluginsLoaded
+              ? `<div class="codex-settings-row"><div class="codex-settings-row-info"><div class="codex-settings-row-desc">正在读取已启用插件状态…</div></div></div>`
+              : enabledPlugins.length === 0
+                ? `<div class="codex-settings-row">
+                    <div class="codex-settings-row-info">
+                      <div class="codex-settings-row-title">当前未启用任何插件</div>
+                      <div class="codex-settings-row-desc">前往「插件配置中心」启用所需插件并配置连接参数</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      <button type="button" class="btn btn-tonal btn-sm" id="btnSysEmptyGoPlugins">前往开启 →</button>
+                    </div>
+                  </div>`
+                : enabledPlugins
+                    .map((p) => {
+                      const displayName = p.uiOverride?.customName || p.name || p.id;
+                      const healthInfo = runtimeHealthById[p.id] || pluginHealthById[p.id] || null;
+                      const detailMsg = healthInfo?.error || healthInfo?.message || '';
+                      return `
+                        <div class="codex-settings-row">
+                          <div class="codex-settings-row-info">
+                            <div class="codex-settings-row-title">
+                              <span>${esc(displayName)}</span>
+                              <span class="badge badge-neutral mono">${esc(p.protocol || 'plugin')}</span>
+                            </div>
+                            <div class="codex-settings-row-desc mono truncate" title="${esc(detailMsg || p.description || p.id)}">
+                              ${esc(p.id)}${detailMsg ? ` · ${esc(detailMsg)}` : p.version ? ` · v${esc(p.version)}` : ''}
+                            </div>
+                          </div>
+                          <div class="codex-settings-row-ctrl" style="display:flex;align-items:center;gap:8px;">
+                            ${renderDynamicPluginHealthBadge(p, healthInfo)}
+                            <button type="button" class="btn btn-ghost btn-sm" data-cs-goto-plugin="${esc(p.id)}">去配置 →</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')
           }
         </div>
       </section>
@@ -657,16 +579,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     const compareItems = targetCounts
       ? [
           {
-            label: '随手记',
-            cur: `${Number(currentCounts.notes) || 0} 篇`,
-            next: `${Number(targetCounts.notes) || 0} 篇`,
-          },
-          {
-            label: '往来账',
-            cur: `${Number(currentCounts.ledger) || 0} 条`,
-            next: `${Number(targetCounts.ledger) || 0} 条`,
-          },
-          {
             label: 'AI 会话',
             cur: `${Number(currentCounts.chatRooms) || 0} 房 / ${Number(currentCounts.chatMessages) || 0} 条`,
             next:
@@ -679,15 +591,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
             cur: `${Number(currentCounts.memories) || 0} 条`,
             next: `${Number(targetCounts.memories) || 0} 条`,
           },
-          ...(targetCounts.homepageServices !== undefined
-            ? [
-                {
-                  label: '导航服务',
-                  cur: `${Number(currentCounts.homepageServices) || 0} 项`,
-                  next: `${Number(targetCounts.homepageServices) || 0} 项`,
-                },
-              ]
-            : []),
           ...(hasAttachCount
             ? [
                 {
@@ -844,6 +747,12 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     const snapshots = Array.isArray(backupData?.snapshots) ? backupData.snapshots : [];
 
     const mediaBytes = (Number(fp.attachmentsBytes) || 0) + (Number(fp.artifactsBytes) || 0);
+    const enabledPlugins = pluginsList.filter((p) => p && p.enabled);
+    const pluginStorageBytes = enabledPlugins.reduce(
+      (sum, p) => sum + (p.storage?.exists ? Number(p.storage.sizeBytes || 0) : 0),
+      0
+    );
+    const initializedPluginDbCount = enabledPlugins.filter((p) => p.storage?.exists).length;
     const freqOptions = [
       { value: 'daily', label: '每天' },
       { value: 'every3days', label: '每 3 天' },
@@ -910,9 +819,9 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
               <div class="bk-metric-sub mono">SQLite 主库 ${esc(fmtBytes(fp.dbBytes))}</div>
             </div>
             <div class="bk-metric-card">
-              <div class="bk-metric-label">随手记 &amp; 往来账</div>
-              <div class="bk-metric-value mono">${Number(counts.notes) || 0} 篇 · ${Number(counts.ledger) || 0} 条</div>
-              <div class="bk-metric-sub">导航服务 ${Number(counts.homepageServices) || 0} 项</div>
+              <div class="bk-metric-label">已启用插件隔离库</div>
+              <div class="bk-metric-value mono">${enabledPlugins.length} 个插件 · ${esc(fmtBytes(pluginStorageBytes))}</div>
+              <div class="bk-metric-sub">已初始化独立库 ${initializedPluginDbCount} 个</div>
             </div>
             <div class="bk-metric-card">
               <div class="bk-metric-label">AI 会话 &amp; 长期记忆</div>
@@ -1139,12 +1048,48 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
       ${backupCoreHtml}
 
       <section class="codex-settings-section">
+        <div class="codex-settings-section-head">
+          <h3 class="codex-settings-section-title">已启用插件隔离存储 (SQLite · ${enabledPlugins.length})</h3>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnBackupGoPluginCenter">前往插件中心 ↗</button>
+        </div>
+        <div class="codex-settings-list">
+          ${
+            enabledPlugins.length === 0
+              ? `<div class="codex-settings-row"><div class="codex-settings-row-info"><div class="codex-settings-row-desc">当前未启用插件，暂无独立插件数据库</div></div></div>`
+              : enabledPlugins
+                  .map((p) => {
+                    const displayName = p.uiOverride?.customName || p.name || p.id;
+                    const st = p.storage || {};
+                    const dbPath = st.dbPath || `<DATA_DIR>/plugins/${p.id}/${p.id}.sqlite`;
+                    const sizeText = st.exists ? fmtBytes(st.sizeBytes || 0) : '未初始化 (0 B)';
+                    return `
+                      <div class="codex-settings-row">
+                        <div class="codex-settings-row-info">
+                          <div class="codex-settings-row-title">
+                            <span>${esc(displayName)}</span>
+                            <span class="badge badge-neutral mono">${esc(st.storageMode || 'data-root')}</span>
+                          </div>
+                          <div class="codex-settings-row-desc mono truncate" title="${esc(dbPath)}">${esc(dbPath)}</div>
+                        </div>
+                        <div class="codex-settings-row-ctrl" style="display:flex;align-items:center;gap:8px;">
+                          <span class="mono muted" style="font-size:12px;">${esc(sizeText)}</span>
+                          <button type="button" class="btn btn-ghost btn-sm" data-cs-goto-plugin="${esc(p.id)}">管理 →</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <section class="codex-settings-section">
         <h3 class="codex-settings-section-title">轻量工具与日志审计</h3>
         <div class="codex-settings-list">
           <div class="codex-settings-row">
             <div class="codex-settings-row-info">
               <div class="codex-settings-row-title">导出脱敏配置 JSON</div>
-              <div class="codex-settings-row-desc">导出全局配置、服务导航与路由结构快照，自动剔除密钥与密码</div>
+              <div class="codex-settings-row-desc">导出核心平台脱敏配置快照，自动剔除密钥与密码</div>
             </div>
             <div class="codex-settings-row-ctrl">
               <button type="button" class="btn btn-tonal btn-sm" id="btnExportConfig">导出 JSON</button>
@@ -1440,45 +1385,8 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     }
   }
 
-  async function saveSystemSettings(btnEl) {
-    if (saving) return;
-    saving = true;
-    if (btnEl) {
-      btnEl.disabled = true;
-      btnEl.textContent = '保存中…';
-    }
-    try {
-      const payload = sanitizeSystemPayload(draft);
-      const res = await apiPatch('/api/settings', payload);
-      if (res?.settings) {
-        draft = createDraftFromSettings(res.settings);
-        if (settingsData) settingsData.settings = res.settings;
-      }
-      await ctx.refreshAuth?.();
-      toast('系统设置已保存并生效', 'ok');
-    } catch (err) {
-      toast(err?.message || '保存设置失败', 'danger');
-    } finally {
-      saving = false;
-      if (!destroyed && btnEl) {
-        btnEl.disabled = false;
-        btnEl.textContent = '保存更改';
-      }
-    }
-  }
-
   function bindActiveContent(contentEl) {
-    // Draft input bindings
-    contentEl.querySelectorAll('[data-draft-key]').forEach((el) => {
-      const key = el.getAttribute('data-draft-key');
-      const sync = () => {
-        draft[key] = el.value;
-      };
-      el.addEventListener('input', sync);
-      el.addEventListener('change', sync);
-    });
-
-    // Theme segmented control
+    // Theme segmented control (instant apply)
     contentEl.querySelectorAll('[data-cs-theme]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = btn.getAttribute('data-cs-theme');
@@ -1488,10 +1396,19 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
       });
     });
 
-    // System settings form
-    contentEl.querySelector('#csSystemForm')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      saveSystemSettings(contentEl.querySelector('#btnSaveSystem'));
+    // Dynamic plugin center jump buttons (close Settings modal & navigate to #/plugins?plugin=<id>)
+    const openPluginCenter = (pluginId = '') => {
+      if (typeof onClose === 'function') onClose();
+      redirectToPluginsCenter(ctx, pluginId);
+    };
+    contentEl.querySelector('#btnSysGoPluginCenter')?.addEventListener('click', () => openPluginCenter(''));
+    contentEl.querySelector('#btnSysEmptyGoPlugins')?.addEventListener('click', () => openPluginCenter(''));
+    contentEl.querySelector('#btnBackupGoPluginCenter')?.addEventListener('click', () => openPluginCenter(''));
+    contentEl.querySelectorAll('[data-cs-goto-plugin]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-cs-goto-plugin') || '';
+        openPluginCenter(pid);
+      });
     });
 
     // Account: inline password form
@@ -1534,55 +1451,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
         if (btn) {
           btn.disabled = false;
           btn.textContent = '更新登录密码';
-        }
-      }
-    });
-
-    // Account: inline ledger secondary PIN form
-    contentEl.querySelector('#btnToggleLedgerPinPanel')?.addEventListener('click', () => {
-      ledgerPinOpen = !ledgerPinOpen;
-      renderContent();
-      if (ledgerPinOpen) {
-        hostEl.querySelector(ledgerPinConfigured ? '#csCurLedgerPin' : '#csNewLedgerPin')?.focus();
-      }
-    });
-
-    contentEl.querySelector('#btnCancelLedgerPin')?.addEventListener('click', () => {
-      ledgerPinOpen = false;
-      renderContent();
-    });
-
-    contentEl.querySelector('#csLedgerPinForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const currentPin = contentEl.querySelector('#csCurLedgerPin')?.value || '';
-      const newPin = contentEl.querySelector('#csNewLedgerPin')?.value || '';
-      const confirmPin = contentEl.querySelector('#csConfirmLedgerPin')?.value || '';
-      if (!validatePinInput(newPin)) {
-        toast('二级密码须为 4–20 位非空白字符', 'warn');
-        return;
-      }
-      if (newPin !== confirmPin) {
-        toast('两次输入的二级密码不一致', 'warn');
-        return;
-      }
-      const btn = contentEl.querySelector('#btnSubmitLedgerPin');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = '提交中…';
-      }
-      try {
-        const payload = ledgerPinConfigured ? { currentPin, pin: newPin } : { pin: newPin };
-        await apiPost('/api/personal/ledger/pin', payload);
-        const wasConfigured = ledgerPinConfigured;
-        ledgerPinConfigured = true;
-        ledgerPinOpen = false;
-        toast(wasConfigured ? '往来账二级密码已更新并自动解锁' : '往来账二级密码已设置并自动解锁', 'ok');
-        renderContent();
-      } catch (err) {
-        toast(err?.message || '设置往来账二级密码失败', 'danger');
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = ledgerPinConfigured ? '更新二级密码' : '设置二级密码';
         }
       }
     });
@@ -1799,7 +1667,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     const seq = ++gatewayLoadSeq;
     gatewayMounted = true;
     contentEl.innerHTML = renderLoadingHtml();
-    import('../components/model-gateway-panel.js')
+    import(resolveComponentImportUrl('../components/model-gateway-panel.js', '/js/components/model-gateway-panel.js'))
       .then((mod) => {
         if (destroyed || activeTab !== 'model-gateway' || seq !== gatewayLoadSeq) return;
         if (typeof mod.ensureModelGatewayStyles === 'function') {
@@ -1821,47 +1689,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
       });
   }
 
-  function cleanupPluginsPanel() {
-    pluginsLoadSeq += 1;
-    pluginsMounted = false;
-    if (typeof pluginsCleanup === 'function') {
-      try {
-        pluginsCleanup();
-      } catch {
-        // ignore cleanup errors
-      }
-      pluginsCleanup = null;
-    }
-  }
-
-  function mountPluginsTab(contentEl) {
-    if (pluginsMounted) return;
-    cleanupPluginsPanel();
-    const seq = ++pluginsLoadSeq;
-    pluginsMounted = true;
-    contentEl.innerHTML = renderLoadingHtml();
-    import('../components/plugin-manager.js')
-      .then((mod) => {
-        if (destroyed || activeTab !== 'plugins' || seq !== pluginsLoadSeq) return;
-        if (typeof mod.ensurePluginManagerStyles === 'function') {
-          mod.ensurePluginManagerStyles();
-        }
-        if (typeof mod.renderPluginManagerPanel === 'function') {
-          pluginsCleanup = mod.renderPluginManagerPanel(contentEl, ctx);
-        }
-      })
-      .catch((err) => {
-        if (destroyed || activeTab !== 'plugins' || seq !== pluginsLoadSeq) return;
-        pluginsMounted = false;
-        contentEl.innerHTML = emptyStateHtml({
-          title: '插件配置中心加载失败',
-          desc: err?.message || '无法加载插件管理组件',
-          actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryPluginsMod">重试加载</button>`,
-        });
-        contentEl.querySelector('#btnRetryPluginsMod')?.addEventListener('click', () => mountPluginsTab(contentEl));
-      });
-  }
-
   function renderContent({ preserveScroll = false } = {}) {
     if (destroyed) return;
     const section = SECTIONS.find((s) => s.id === activeTab) || SECTIONS[0];
@@ -1876,7 +1703,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     const modalEl = hostEl.querySelector('.codex-settings-modal');
     if (modalEl) {
       modalEl.classList.toggle('is-wide-gateway', activeTab === 'model-gateway');
-      modalEl.classList.toggle('is-wide-plugins', activeTab === 'plugins');
     }
 
     const titleEl = hostEl.querySelector('#csActiveTitle');
@@ -1897,22 +1723,13 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     if (!contentEl) return;
 
     contentEl.classList.toggle('is-gateway-pane', activeTab === 'model-gateway');
-    contentEl.classList.toggle('is-plugins-pane', activeTab === 'plugins');
 
     if (activeTab === 'model-gateway') {
-      cleanupPluginsPanel();
       mountGatewayTab(contentEl);
       return;
     }
 
-    if (activeTab === 'plugins') {
-      cleanupGatewayPanel();
-      mountPluginsTab(contentEl);
-      return;
-    }
-
     cleanupGatewayPanel();
-    cleanupPluginsPanel();
 
     if (!loaded) {
       if (loadError) {
@@ -1965,6 +1782,17 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
             `
             ).join('')}
           </div>
+          <div style="padding:10px 10px 4px;margin-top:auto;">
+            <button
+              type="button"
+              class="btn btn-tonal btn-sm"
+              id="btnSettingsGoPlugins"
+              style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;"
+            >
+              <span>🧩 插件配置中心</span>
+              <span aria-hidden="true">↗</span>
+            </button>
+          </div>
           <div class="codex-settings-nav-foot mono" id="csNavFoot">Kuro Hub</div>
         </aside>
 
@@ -2004,6 +1832,11 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
       });
     });
 
+    hostEl.querySelector('#btnSettingsGoPlugins')?.addEventListener('click', () => {
+      if (typeof onClose === 'function') onClose();
+      redirectToPluginsCenter(ctx, '');
+    });
+
     if (isModal && typeof onClose === 'function') {
       hostEl.querySelector('#csCloseBtn')?.addEventListener('click', onClose);
     }
@@ -2014,19 +1847,31 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     loadError = null;
     renderContent();
     try {
-      const [settingsRes, pinStatusRes] = await Promise.allSettled([
+      const [settingsRes, pluginsRes, pluginHealthRes, runtimeHealthRes] = await Promise.allSettled([
         apiGet('/api/settings'),
-        apiGet('/api/personal/ledger/lock-status'),
+        apiGet('/api/plugins'),
+        apiGet('/api/plugins/health'),
+        apiGet('/api/health/plugins'),
       ]);
       if (destroyed) return;
       if (settingsRes.status !== 'fulfilled') {
         throw settingsRes.reason;
       }
       settingsData = settingsRes.value || {};
-      draft = createDraftFromSettings(settingsData.settings || {});
-      if (pinStatusRes.status === 'fulfilled' && pinStatusRes.value) {
-        ledgerPinConfigured = Boolean(pinStatusRes.value.pinConfigured);
+      if (pluginsRes.status === 'fulfilled' && Array.isArray(pluginsRes.value?.plugins)) {
+        pluginsList = pluginsRes.value.plugins;
+      } else {
+        pluginsList = [];
       }
+      pluginHealthById =
+        pluginHealthRes.status === 'fulfilled' && pluginHealthRes.value?.byId && typeof pluginHealthRes.value.byId === 'object'
+          ? pluginHealthRes.value.byId
+          : {};
+      runtimeHealthById =
+        runtimeHealthRes.status === 'fulfilled' && runtimeHealthRes.value?.plugins && typeof runtimeHealthRes.value.plugins === 'object'
+          ? runtimeHealthRes.value.plugins
+          : {};
+      pluginsLoaded = true;
       loaded = true;
       renderContent();
       if (activeTab === 'backup' && !backupLoaded && !backupLoading) {
@@ -2045,7 +1890,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
   return () => {
     destroyed = true;
     cleanupGatewayPanel();
-    cleanupPluginsPanel();
     window.removeEventListener('homenet:theme-change', onThemeChange);
   };
 }
@@ -2101,6 +1945,20 @@ export function closeSettingsModal(immediate = false) {
 }
 
 export function openSettingsModal(ctxOrTab = {}, options = {}) {
+  const isTabOnly = typeof ctxOrTab === 'string';
+  const ctx = isTabOnly ? {} : (ctxOrTab || {});
+  const requestedTab = isTabOnly
+    ? ctxOrTab
+    : typeof options === 'string'
+      ? options
+      : options?.tab;
+
+  if (isPluginCenterRedirectTab(requestedTab)) {
+    closeSettingsModal(true);
+    redirectToPluginsCenter(ctx, options?.pluginId || options?.plugin || '');
+    return { close: () => closeSettingsModal(false) };
+  }
+
   closeSettingsModal(true);
   const host = ensureSettingsHost();
 
@@ -2109,14 +1967,7 @@ export function openSettingsModal(ctxOrTab = {}, options = {}) {
   backdrop.id = 'codexSettingsBackdrop';
   host.appendChild(backdrop);
 
-  const isTabOnly = typeof ctxOrTab === 'string';
-  const ctx = isTabOnly ? {} : (ctxOrTab || {});
   const close = () => closeSettingsModal(false);
-  const requestedTab = isTabOnly
-    ? ctxOrTab
-    : typeof options === 'string'
-      ? options
-      : options?.tab;
 
   activeSettingsCleanup = mountSettingsPanel(backdrop, ctx, {
     isModal: true,
@@ -2146,6 +1997,11 @@ export function openSettingsModal(ctxOrTab = {}, options = {}) {
  * Backward-Compatible Full-View Mount (if invoked directly via VIEW_LOADERS)
  * ============================================================================ */
 export async function renderView(containerEl, ctx = {}) {
+  const requested = ctx?.tab || ctx?.routeParams?.tab || '';
+  if (isPluginCenterRedirectTab(requested)) {
+    redirectToPluginsCenter(ctx, ctx?.routeParams?.pluginId || ctx?.routeParams?.plugin || '');
+    return () => {};
+  }
   return mountSettingsPanel(containerEl, ctx, {
     isModal: false,
     initialTab: '',
