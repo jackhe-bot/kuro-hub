@@ -1,8 +1,9 @@
 /**
- * HomeNet Hub — 随手记 (Personal Notes · Desktop 2-Column Glass Workbench)
- * Left Rail (~296px): Search, Status Switch, Interactive Month Calendar, Markdown/JSON Export
- * Right Stage: Compact Top Strip + Full-Height Timeline Stream
- * Right Edge Tab & Top Action: Slide-out Feishu-Style Rich Document Drawer (Create & Edit)
+ * HomeNet Hub — 随手记 (Blinko / flomo Apple Liquid Glass Workbench)
+ * Left Rail (272px Sticky): KPI Strip, 16-Week Interactive Writing Heatmap, Status .ios-seg, #Tag Cloud, Export
+ * Right Stage: Built-in Top Quick-Capture Composer, IME-Safe Search & View Mode .ios-seg (瀑布流 | 时间流),
+ *              Adaptive Masonry Grid / Centered Timeline, Hover-Reveal Card Actions, Smooth Load More,
+ *              and Slide-Out Feishu-Grade Rich Document Drawer (createKuroRichEditor).
  */
 
 import { apiDelete, apiGet, apiPost, apiPut } from '../api.js';
@@ -19,7 +20,6 @@ import {
 } from '../components.js';
 import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
 import {
-  currentYearMonth,
   downloadAuthedFile,
   fmtNoteDateTime,
   isoToLocalDateTimeValue,
@@ -27,22 +27,45 @@ import {
   openImageLightbox,
   todayIsoDate,
 } from '../personal-utils.js';
-import { bindPager, pageInfo, pagerHtml } from '../pagination.js';
+
+const BATCH_SIZE = 24;
+const HEATMAP_WEEKS = 16;
+const MASONRY_CLAMP_HEIGHT = 280;
+const VIEW_MODE_STORAGE_KEY = 'kuro_notes_view_mode';
 
 const MAX_NOTE_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_NOTE_VIDEO_BYTES = 100 * 1024 * 1024;
 const ALLOWED_NOTE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const ALLOWED_NOTE_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg']);
 const ALLOWED_NOTE_VIDEO_EXT_RE = /\.(mp4|webm|mov|ogv)$/i;
-const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const NOTE_TAG_RE =
+  /(^|[\s,，。；;、()（）【】「」>])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？])/g;
 
-const NOTE_SVG_PEN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-const NOTE_SVG_PIN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
-const NOTE_SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
-const NOTE_SVG_CHECK = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-const NOTE_SVG_COPY = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-const NOTE_SVG_VIDEO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>';
+/* ============================================================================
+ * Inline SVG Icons (Every SVG carries explicit width & height)
+ * ============================================================================ */
+const SVG_SPARK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const SVG_PEN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const SVG_PIN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
+const SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
+const SVG_CHECK = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+const SVG_COPY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const SVG_VIDEO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>';
+const SVG_SEARCH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+const SVG_HASH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>';
+const SVG_IMAGE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>';
+const SVG_EXPAND = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+const SVG_MASONRY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>';
+const SVG_TIMELINE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1.5"/><circle cx="4" cy="12" r="1.5"/><circle cx="4" cy="18" r="1.5"/></svg>';
+const SVG_ARCHIVE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1.5"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>';
+const SVG_RESTORE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+const SVG_TRASH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>';
+const SVG_CAL = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+const SVG_DOWNLOAD = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 
+/* ============================================================================
+ * Media Helpers & Uploads (Preserved 100% Backend Contract)
+ * ============================================================================ */
 function isVideoMediaRef(altText = '', url = '') {
   if (/^video:/i.test(String(altText || '').trim())) return true;
   const cleanPath = String(url || '').split(/[?#]/)[0];
@@ -54,7 +77,7 @@ function renderNoteVideoCardHtml(safeSrc, rawTitle = '') {
     String(rawTitle || '')
       .replace(/^video:\s*/i, '')
       .trim() || '视频附件';
-  return `<div class="ps-md-video-card" data-note-media-stop="1"><video class="ps-note-video" controls playsinline preload="metadata" src="${esc(safeSrc)}"></video><div class="ps-md-video-caption">${NOTE_SVG_VIDEO}<span class="truncate">${esc(title)}</span></div></div>`;
+  return `<div class="ps-md-video-card" data-note-media-stop="1"><video class="ps-note-video" controls playsinline preload="metadata" src="${esc(safeSrc)}"></video><div class="ps-md-video-caption">${SVG_VIDEO}<span class="truncate">${esc(title)}</span></div></div>`;
 }
 
 async function uploadNoteImageFile(file) {
@@ -188,6 +211,9 @@ async function uploadNoteVideoFile(file) {
   };
 }
 
+/* ============================================================================
+ * Safe Markdown Renderer (Zero XSS, Preserved Full GFM & Media Support)
+ * ============================================================================ */
 function sanitizeNoteLinkUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed)) return '';
@@ -254,17 +280,11 @@ function extractInlineCodeSpans(input, inlineCodes) {
 
 function applyInlineEmphasis(escapedText) {
   let s = escapedText;
-  // Highlight (==text==)
   s = s.replace(/==([^\s=](?:[^\n=]*?[^\s=])?)==/g, '<mark class="ps-md-mark">$1</mark>');
-  // Underline (++text++)
   s = s.replace(/\+\+([^\s+](?:[^\n+]*?[^\s+])?)\+\+/g, '<u class="ps-md-u">$1</u>');
-  // Bold + Italic (***text***)
   s = s.replace(/\*\*\*([^\s*](?:[^\n*]*?[^\s*])?)\*\*\*/g, '<strong><em>$1</em></strong>');
-  // Bold (**text**)
   s = s.replace(/\*\*([^\s*](?:[^\n*]*?[^\s*])?)\*\*/g, '<strong>$1</strong>');
-  // Strikethrough (~~text~~)
   s = s.replace(/~~([^\s~](?:[^\n~]*?[^\s~])?)~~/g, '<del class="ps-md-del">$1</del>');
-  // Italic (*text*)
   s = s.replace(/(^|[^*])\*([^\s*](?:[^\n*]*?[^\s*])?)\*(?!\*)/g, '$1<em>$2</em>');
   return s;
 }
@@ -278,10 +298,8 @@ function renderNoteInline(rawText) {
   const links = [];
   const autoLinks = [];
 
-  // 1. Protect inline code spans first (never parse images / #tags / emphasis / links inside code)
   let work = extractInlineCodeSpans(clean, inlineCodes);
 
-  // 2. Parse Markdown inline images ![alt](url) and inline videos ![video:title](url)
   work = work.replace(
     /!\[([^\[\]\n]*)\]\(([^\s()\n]+(?:\([^\s()\n]*\)[^\s()\n]*)*)(?:[ \t]+"[^"\n]*")?\)/g,
     (full, alt, rawUrl) => {
@@ -302,7 +320,6 @@ function renderNoteInline(rawText) {
     }
   );
 
-  // 3. Parse Markdown links [text](url) with strict protocol validation
   work = work.replace(
     /\[([^\[\]\n]+)\]\(([^\s()\n]+(?:\([^\s()\n]*\)[^\s()\n]*)*)\)/g,
     (full, label, rawUrl) => {
@@ -317,7 +334,6 @@ function renderNoteInline(rawText) {
     }
   );
 
-  // 3b. Parse GFM angle-bracket autolinks <https://...> and <mailto:...>
   work = work.replace(
     /<((?:https?:\/\/|mailto:)[^\s<>]+)>/gi,
     (full, rawUrl) => {
@@ -332,10 +348,8 @@ function renderNoteInline(rawText) {
     }
   );
 
-  // 4. Strictly HTML-escape all remaining raw text before any HTML emission
   let html = esc(work);
 
-  // 5. Bare http:// and https:// auto-links (protected from #tag / emphasis mangling)
   html = html.replace(
     /(^|[\s(（【「>])(https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s（）【】「」])+)/g,
     (full, prefix, rawMatch) => {
@@ -370,10 +384,8 @@ function renderNoteInline(rawText) {
     }
   );
 
-  // 6. Inline rich-text emphasis (highlight, bold, italic, strikethrough)
   html = applyInlineEmphasis(html);
 
-  // 7. Clickable #tag pills (only in normal text, never inside code or URLs)
   html = html.replace(
     /(^|[\s,，。；;、()（）【】「」>])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？<])/g,
     (full, prefix, tag) => {
@@ -384,7 +396,6 @@ function renderNoteInline(rawText) {
     }
   );
 
-  // 8. Restore protected placeholders in reverse order
   if (autoLinks.length) {
     html = html.replace(/\u0000AL(\d+)\u0000/g, (_, idx) => autoLinks[Number(idx)] || '');
   }
@@ -468,13 +479,11 @@ function renderMdBlocks(lines, depth = 0) {
   while (i < total) {
     const line = lines[i];
 
-    // Skip blank lines
     if (!line.trim()) {
       i++;
       continue;
     }
 
-    // 1. Fenced code block (```lang ... ``` or ~~~lang ... ~~~)
     const fenceOpen = matchMdFenceOpen(line);
     if (fenceOpen) {
       const fenceChar = fenceOpen[1][0];
@@ -491,12 +500,11 @@ function renderMdBlocks(lines, depth = 0) {
       const codeText = codeLines.join('\n').replace(/^\n+|\n+$/g, '');
       const langLabel = lang ? esc(lang) : 'CODE';
       blocks.push(
-        `<div class="ps-md-code-block"><div class="ps-md-code-head"><span class="ps-md-code-lang">${langLabel}</span><button type="button" class="ps-md-code-copy" data-md-copy-code aria-label="复制代码">${NOTE_SVG_COPY}<span>复制</span></button></div><pre class="ps-md-code-pre"><code>${esc(codeText)}</code></pre></div>`
+        `<div class="ps-md-code-block"><div class="ps-md-code-head"><span class="ps-md-code-lang">${langLabel}</span><button type="button" class="ps-md-code-copy" data-md-copy-code aria-label="复制代码">${SVG_COPY}<span>复制</span></button></div><pre class="ps-md-code-pre"><code>${esc(codeText)}</code></pre></div>`
       );
       continue;
     }
 
-    // 2. Headings (# to #### — strictly requires space after # so #tag is never treated as heading)
     const headingMatch = /^[ \t]{0,3}(#{1,4})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -505,14 +513,12 @@ function renderMdBlocks(lines, depth = 0) {
       continue;
     }
 
-    // 3. Horizontal rule (--- / *** / ___)
     if (isMdHrLine(line)) {
       blocks.push('<hr class="ps-md-hr" />');
       i++;
       continue;
     }
 
-    // 4. Blockquote (> ...)
     if (/^[ \t]{0,3}>/.test(line)) {
       const quoteLines = [];
       while (i < total && /^[ \t]{0,3}>/.test(lines[i])) {
@@ -527,7 +533,6 @@ function renderMdBlocks(lines, depth = 0) {
       continue;
     }
 
-    // 5. Simple GFM Table (| a | b | + |---|---|)
     if (line.includes('|') && i + 1 < total) {
       const aligns = parseMdTableSeparator(lines[i + 1]);
       if (aligns) {
@@ -564,7 +569,6 @@ function renderMdBlocks(lines, depth = 0) {
       }
     }
 
-    // 6. Unordered list & GFM Task checkboxes (- / * / +) with recursive nesting support
     if (/^[ \t]*[-*+][ \t]+/.test(line)) {
       const baseIndent = (line.match(/^([ \t]*)/)?.[1] || '').replace(/\t/g, '  ').length;
       const items = [];
@@ -573,7 +577,6 @@ function renderMdBlocks(lines, depth = 0) {
       const firstIsTask = isTaskLine(line);
       while (i < total) {
         if (!lines[i].trim()) {
-          // Coalesce loose task lists (e.g. tiptap-markdown emits blank line between task items)
           if (firstIsTask && i + 1 < total && isTaskLine(lines[i + 1])) {
             i++;
             continue;
@@ -609,7 +612,7 @@ function renderMdBlocks(lines, depth = 0) {
           items.push(
             `<li class="ps-md-task ${checked ? 'is-checked' : ''}"><span class="ps-md-checkbox ${
               checked ? 'is-checked' : ''
-            }" aria-hidden="true">${checked ? NOTE_SVG_CHECK : ''}</span><span class="ps-md-task-text">${renderNoteInline(
+            }" aria-hidden="true">${checked ? SVG_CHECK : ''}</span><span class="ps-md-task-text">${renderNoteInline(
               text
             )}</span></li>`
           );
@@ -623,7 +626,6 @@ function renderMdBlocks(lines, depth = 0) {
       continue;
     }
 
-    // 7. Ordered list (1. ...) with recursive nesting support
     const olFirst = /^([ \t]*)(\d+)\.[ \t]+(.*)$/.exec(line);
     if (olFirst) {
       const baseIndent = (olFirst[1] || '').replace(/\t/g, '  ').length;
@@ -659,7 +661,6 @@ function renderMdBlocks(lines, depth = 0) {
       continue;
     }
 
-    // 8. Paragraph (preserves single newlines as <br /> for plain-text compatibility)
     const paraLines = [];
     while (i < total && lines[i].trim() && (paraLines.length === 0 || !isMdBlockStarter(lines, i))) {
       paraLines.push(lines[i]);
@@ -673,9 +674,7 @@ function renderMdBlocks(lines, depth = 0) {
         (l) => /!\[video:/i.test(l) || /\.(mp4|webm|mov|ogv)(?:[?#][^\s)]*)?\)/i.test(l)
       );
       if (isMediaOnly && hasVideoLine) {
-        blocks.push(
-          `<div class="ps-md-media-block">${paraLines.map((l) => renderNoteInline(l)).join('')}</div>`
-        );
+        blocks.push(`<div class="ps-md-media-block">${paraLines.map((l) => renderNoteInline(l)).join('')}</div>`);
       } else {
         blocks.push(
           `<p class="ps-md-p${isMediaOnly ? ' is-img-only' : ''}">${paraLines.map((l) => renderNoteInline(l)).join(isMediaOnly ? '' : '<br />')}</p>`
@@ -693,33 +692,109 @@ function renderNoteMarkdown(raw) {
   return renderMdBlocks(normalized.split('\n'), 0);
 }
 
-function extractTopNoteTags(noteList, activeQuery = '') {
+/* ============================================================================
+ * Tag Extraction & 16-Week flomo Heatmap Helpers
+ * ============================================================================ */
+function extractTagsFromNote(note) {
+  const raw = `${note?.title || ''}\n${note?.body || ''}`
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ');
+  const seen = new Set();
+  const list = [];
+  NOTE_TAG_RE.lastIndex = 0;
+  let m;
+  while ((m = NOTE_TAG_RE.exec(raw)) !== null) {
+    const tag = m[2];
+    if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(tag)) continue;
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      list.push(tag);
+    }
+  }
+  return list;
+}
+
+function extractTagCountsFromNotes(noteList) {
   const counts = new Map();
-  const tagRe = /(^|[\s,，。；;、()（）【】「」>])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？])/g;
-  for (const n of Array.isArray(noteList) ? noteList : []) {
-    const raw = `${n.title || ''}\n${n.body || ''}`
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/`[^`\n]+`/g, ' ');
-    let m;
-    tagRe.lastIndex = 0;
-    while ((m = tagRe.exec(raw)) !== null) {
-      const tag = m[2];
-      if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(tag)) continue;
+  for (const note of Array.isArray(noteList) ? noteList : []) {
+    const tags = extractTagsFromNote(note);
+    for (const tag of tags) {
       counts.set(tag, (counts.get(tag) || 0) + 1);
     }
   }
-  const sorted = Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([tag]) => tag);
-
-  const activeMatch = /^#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})$/.exec(String(activeQuery || '').trim());
-  if (activeMatch && !sorted.includes(activeMatch[1])) {
-    sorted.unshift(activeMatch[1]);
-  }
-  return sorted.slice(0, 6);
+  return Array.from(counts.entries()).sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0].localeCompare(b[0], 'zh-CN');
+  });
 }
 
+function formatLocalIsoDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function heatmapLevelForCount(cnt) {
+  const n = Number(cnt || 0);
+  if (n <= 0) return 0;
+  if (n === 1) return 1;
+  if (n === 2) return 2;
+  if (n <= 4) return 3;
+  return 4;
+}
+
+function buildHeatmapGridData(calendarCounts = {}, weeks = HEATMAP_WEEKS) {
+  const todayStr = todayIsoDate();
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const todayDate = new Date(ty, tm - 1, td);
+  // Monday = 0 ... Sunday = 6
+  const todayDow = (todayDate.getDay() + 6) % 7;
+  // End on Sunday of the current week so 7 rows align cleanly Mon-Sun
+  const endSunday = new Date(ty, tm - 1, td + (6 - todayDow));
+  const totalDays = weeks * 7;
+  const startMonday = new Date(endSunday.getFullYear(), endSunday.getMonth(), endSunday.getDate() - (totalDays - 1));
+
+  const cells = [];
+  const monthLabels = new Array(weeks).fill('');
+  let lastMonthLabeledCol = -99;
+
+  for (let col = 0; col < weeks; col++) {
+    let colMonthStart = null;
+    for (let row = 0; row < 7; row++) {
+      const d = new Date(startMonday.getFullYear(), startMonday.getMonth(), startMonday.getDate() + col * 7 + row);
+      const iso = formatLocalIsoDate(d);
+      const isFuture = iso > todayStr;
+      const count = isFuture ? 0 : Number(calendarCounts[iso] || 0);
+      cells.push({
+        iso,
+        count,
+        level: heatmapLevelForCount(count),
+        isToday: iso === todayStr,
+        isFuture,
+        col,
+        row,
+      });
+      if (d.getDate() === 1) {
+        colMonthStart = d.getMonth() + 1;
+      }
+    }
+    if (col === 0) {
+      const firstDate = new Date(startMonday.getFullYear(), startMonday.getMonth(), startMonday.getDate());
+      monthLabels[col] = `${firstDate.getMonth() + 1}月`;
+      lastMonthLabeledCol = col;
+    } else if (colMonthStart !== null && col - lastMonthLabeledCol >= 2) {
+      monthLabels[col] = `${colMonthStart}月`;
+      lastMonthLabeledCol = col;
+    }
+  }
+
+  return { cells, monthLabels };
+}
+
+/* ============================================================================
+ * Clipboard & Code Copy Utilities
+ * ============================================================================ */
 async function copyTextSafe(text) {
   const str = String(text ?? '');
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -774,77 +849,74 @@ function bindMdCodeCopyButtons(containerEl) {
   });
 }
 
-function shiftYearMonth(ym, delta) {
-  const [yStr, mStr] = String(ym || currentYearMonth()).split('-');
-  const d = new Date(Number(yStr) || new Date().getFullYear(), (Number(mStr) || 1) - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+function readStoredViewMode() {
+  try {
+    const v = localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (v === 'timeline' || v === 'masonry') return v;
+  } catch {
+    // ignore storage restriction
+  }
+  return 'masonry';
 }
 
-function buildMonthCells(ym) {
-  const [yStr, mStr] = String(ym || currentYearMonth()).split('-');
-  const year = Number(yStr) || new Date().getFullYear();
-  const monthIdx = (Number(mStr) || 1) - 1;
-  const firstDay = new Date(year, monthIdx, 1);
-  const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
-  // Monday = 0 ... Sunday = 6
-  const leadBlanks = (firstDay.getDay() + 6) % 7;
-  const cells = [];
-  for (let i = 0; i < leadBlanks; i++) {
-    cells.push({ empty: true });
+function saveStoredViewMode(mode) {
+  try {
+    localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage restriction
   }
-  for (let day = 1; day <= daysInMonth; day++) {
-    const iso = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    cells.push({ empty: false, day, iso });
-  }
-  return { year, month: monthIdx + 1, cells };
 }
 
+/* ============================================================================
+ * Main View Controller
+ * ============================================================================ */
 export async function renderView(hostEl, ctx) {
   let destroyed = false;
   let reqSeq = 0;
+  let metaSeq = 0;
   let searchTimer = null;
   let activeEditorCleanup = null;
+  let masonryResizeObserver = null;
+  let outsideClickHandler = null;
 
-  // Query & filter state
-  let queryText = '';
-  let statusFilter = 'active'; // active | archived | all
-  let viewMonth = currentYearMonth();
-  let filterByMonth = false;
-  let selectedDate = ''; // '' or 'YYYY-MM-DD'
-  let currentPage = 1;
-  let pageSize = 10;
+  // Query & UI state
+  let searchText = '';
+  let activeTag = '';
+  let selectedDate = '';
+  let statusFilter = 'active'; // active | archived
+  let viewMode = readStoredViewMode(); // masonry | timeline
+  let isSearchComposing = false;
+  let currentMasonryCols = 2;
+  const expandedNoteIds = new Set();
 
-  // Fetched data
+  // Feed data
   let loading = true;
+  let loadingMore = false;
   let loadError = '';
   let notes = [];
   let totalCount = 0;
   let archivedCount = 0;
-  let calendarCounts = {};
 
-  // In-memory unpublished draft for new-note Feishu drawer
+  // Left-rail overview state (preserved stably while searching or filtering a single date/tag)
+  let railTotalNotes = 0;
+  let railCalendarCounts = {};
+  let railTagEntries = []; // Array<[tag, count]>
+
+  // Inline quick-capture composer state
+  let composerTitle = '';
+  let composerBody = '';
+  let composerLocation = '';
+  let composerLocationVisible = false;
+  let composerAttachments = []; // Array<{ kind: 'image' | 'video', url: string, name: string }>
+  let composerUploading = 0;
+  let composerSaving = false;
+  let tagPickerOpen = false;
+
+  // Slide-out rich document drawer unpublished draft
   let draftTitle = '';
   let draftBody = '';
   let draftLocation = '';
   let draftOccurredAt = '';
-
-  function hasDraft() {
-    return Boolean(draftTitle.trim() || draftBody.trim());
-  }
-
-  function syncDraftIndicators() {
-    const active = hasDraft();
-    const tabBtn = hostEl.querySelector('#btnOpenNoteComposerTab');
-    if (tabBtn) {
-      tabBtn.classList.toggle('has-draft', active);
-      tabBtn.setAttribute('title', active ? '继续编辑未发布草稿' : '记一条随手记');
-    }
-    const topBtn = hostEl.querySelector('#btnOpenNoteComposerTop');
-    if (topBtn) {
-      topBtn.classList.toggle('has-draft', active);
-      topBtn.setAttribute('title', active ? '继续编辑未发布草稿' : '打开右侧文档编辑器记一条');
-    }
-  }
 
   function cleanupActiveEditor() {
     if (typeof activeEditorCleanup === 'function') {
@@ -858,53 +930,138 @@ export async function renderView(hostEl, ctx) {
     }
   }
 
-  async function fetchNotes({ silent = false, resetPage = false, scrollTop = false } = {}) {
-    if (resetPage) currentPage = 1;
-    const seq = ++reqSeq;
-    if (!silent) {
-      loading = true;
-      loadError = '';
-      render();
-    }
-    try {
-      const params = new URLSearchParams({
-        status: statusFilter,
-        limit: String(pageSize),
-        offset: String((currentPage - 1) * pageSize),
-      });
-      if (queryText.trim()) params.set('q', queryText.trim());
-      if (selectedDate) {
-        params.set('month', selectedDate.slice(0, 7));
-        params.set('date', selectedDate);
-      } else if (filterByMonth) {
-        params.set('month', viewMonth);
-      }
-      const res = await apiGet(`/api/personal/notes?${params.toString()}`);
-      if (destroyed || seq !== reqSeq) return;
-      totalCount = Number(res?.total || 0);
-      archivedCount = Number(res?.archivedCount || 0);
-      const maxPage = Math.max(1, Math.ceil(totalCount / pageSize));
-      if (currentPage > maxPage) {
-        currentPage = maxPage;
-        return fetchNotes({ silent: true, scrollTop });
-      }
-      notes = Array.isArray(res?.notes) ? res.notes : [];
-      calendarCounts = res?.calendarCounts && typeof res.calendarCounts === 'object' ? res.calendarCounts : {};
+  function hasActiveFilters() {
+    return Boolean(searchText.trim() || activeTag || selectedDate);
+  }
 
-      if (statusFilter === 'active' && !queryText.trim() && !filterByMonth && !selectedDate) {
-        ctx.store.set({ personalNotesSummary: { total: totalCount } });
+  function computeMasonryColumns(widthPx) {
+    const w = Number(widthPx) || 0;
+    if (w >= 920) return 3;
+    if (w >= 540) return 2;
+    return 1;
+  }
+
+  function composeBodyWithAttachments(rawBody, attachments) {
+    const base = String(rawBody || '').trimEnd();
+    if (!attachments.length) return base;
+    const mediaLines = attachments.map((att) =>
+      att.kind === 'video' ? `![video:${att.name || '视频'}](${att.url})` : `![${att.name || '图片'}](${att.url})`
+    );
+    return base ? `${base}\n\n${mediaLines.join('\n')}` : mediaLines.join('\n');
+  }
+
+  /* --------------------------------------------------------------------------
+   * Data Fetching (Feed + Rail Overview + Progressive Load More)
+   * -------------------------------------------------------------------------- */
+  async function refreshRailMetaForStatus(targetStatus = statusFilter) {
+    const seq = ++metaSeq;
+    try {
+      const res = await apiGet(`/api/personal/notes?status=${encodeURIComponent(targetStatus)}&limit=200&offset=0`);
+      if (destroyed || seq !== metaSeq || targetStatus !== statusFilter) return;
+      railTotalNotes = Number(res?.total || 0);
+      archivedCount = Number(res?.archivedCount || 0);
+      railCalendarCounts = res?.calendarCounts && typeof res.calendarCounts === 'object' ? res.calendarCounts : {};
+      railTagEntries = extractTagCountsFromNotes(Array.isArray(res?.notes) ? res.notes : []);
+      if (targetStatus === 'active') {
+        ctx?.store?.set?.({ personalNotesSummary: { total: railTotalNotes } });
       }
-      loading = false;
-      loadError = '';
-      render({ scrollTop });
-    } catch (err) {
-      if (destroyed || seq !== reqSeq) return;
-      loading = false;
-      loadError = err?.message || '加载随手记失败';
-      render({ scrollTop });
+      renderRailDynamic();
+      renderTagPickerPopover();
+    } catch {
+      // ignore background meta refresh error
     }
   }
 
+  async function fetchNotes({ silent = false, append = false, refreshRail = false } = {}) {
+    const seq = ++reqSeq;
+    const isUnfiltered = !searchText.trim() && !activeTag && !selectedDate;
+    const bothSearchAndTag = Boolean(searchText.trim() && activeTag);
+
+    if (append) {
+      loadingMore = true;
+      renderLoadMoreFooter();
+    } else if (!silent) {
+      loading = true;
+      loadError = '';
+      renderFeed();
+    }
+
+    try {
+      const params = new URLSearchParams({
+        status: statusFilter,
+        limit: String(bothSearchAndTag ? 200 : BATCH_SIZE),
+        offset: String(append && !bothSearchAndTag ? notes.length : 0),
+      });
+
+      const effectiveQuery = activeTag ? `#${activeTag}` : searchText.trim();
+      if (effectiveQuery) params.set('q', effectiveQuery);
+      if (selectedDate) params.set('date', selectedDate);
+
+      const res = await apiGet(`/api/personal/notes?${params.toString()}`);
+      if (destroyed || seq !== reqSeq) return;
+
+      archivedCount = Number(res?.archivedCount || 0);
+      let fetched = Array.isArray(res?.notes) ? res.notes : [];
+      let nextTotal = Number(res?.total || 0);
+
+      // If both #tag and free-text search are active simultaneously, apply client refinement cleanly
+      if (bothSearchAndTag) {
+        const kw = searchText.trim().toLowerCase();
+        fetched = fetched.filter((n) => {
+          const hay = `${n.title || ''}\n${n.body || ''}\n${n.location || ''}`.toLowerCase();
+          return hay.includes(kw);
+        });
+        nextTotal = fetched.length;
+      }
+
+      if (append && !bothSearchAndTag) {
+        const seen = new Set(notes.map((x) => x.id));
+        for (const item of fetched) {
+          if (!seen.has(item.id)) {
+            notes.push(item);
+            seen.add(item.id);
+          }
+        }
+      } else {
+        notes = fetched;
+      }
+      totalCount = nextTotal;
+
+      // Sync rail overview from unfiltered fetch with zero extra requests when total <= loaded
+      if (isUnfiltered) {
+        railTotalNotes = nextTotal;
+        railCalendarCounts = res?.calendarCounts && typeof res.calendarCounts === 'object' ? res.calendarCounts : {};
+        if (nextTotal <= notes.length) {
+          railTagEntries = extractTagCountsFromNotes(notes);
+        } else if (refreshRail || !railTagEntries.length) {
+          refreshRailMetaForStatus(statusFilter);
+        }
+        if (statusFilter === 'active') {
+          ctx?.store?.set?.({ personalNotesSummary: { total: railTotalNotes } });
+        }
+      } else if (refreshRail) {
+        refreshRailMetaForStatus(statusFilter);
+      }
+
+      loading = false;
+      loadingMore = false;
+      loadError = '';
+      renderRailDynamic();
+      renderToolbarDynamic();
+      renderFeed();
+      renderTagPickerPopover();
+    } catch (err) {
+      if (destroyed || seq !== reqSeq) return;
+      loading = false;
+      loadingMore = false;
+      loadError = err?.message || '加载随手记失败';
+      renderFeed();
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Slide-Out Full Rich Document Editor Drawer (Preserved 100%)
+   * -------------------------------------------------------------------------- */
   function openNoteEditorDrawer(noteToEdit = null) {
     if (noteToEdit && noteToEdit.archived) return;
     cleanupActiveEditor();
@@ -944,12 +1101,12 @@ export async function renderView(hostEl, ctx) {
 
     const subtitle = isEdit
       ? `创建于 ${fmtNoteDateTime(noteToEdit.createdAt)}`
-      : hasDraft()
-        ? '已恢复未发布草稿 · 关闭抽屉自动暂存'
-        : '飞书式所见即所得文档 · 关闭自动保留草稿';
+      : draftTitle.trim() || draftBody.trim()
+        ? '已承接当前草稿 · 关闭抽屉自动暂存'
+        : '飞书式所见即所得文档 · 支持斜杠指令与多媒体粘贴';
 
     openDrawer({
-      title: isEdit ? '编辑随手记' : '写随手记',
+      title: isEdit ? '编辑随手记' : '大编辑器 · 写随手记',
       subtitle,
       width: 680,
       contentHtml: `
@@ -966,7 +1123,7 @@ export async function renderView(hostEl, ctx) {
             />
             <div class="ps-doc-meta-row">
               <label class="ps-doc-meta-item" title="发生时间（留空默认当前时间）">
-                ${NOTE_SVG_CLOCK}
+                ${SVG_CLOCK}
                 <input
                   id="psDocOccurredAt"
                   class="ps-doc-meta-input is-datetime"
@@ -975,7 +1132,7 @@ export async function renderView(hostEl, ctx) {
                 />
               </label>
               <label class="ps-doc-meta-item is-location" title="记录地点（可选）">
-                ${NOTE_SVG_PIN}
+                ${SVG_PIN}
                 <input
                   id="psDocLocation"
                   class="ps-doc-meta-input"
@@ -1043,7 +1200,6 @@ export async function renderView(hostEl, ctx) {
 
         activeEditorCleanup = disposeEditor;
 
-        // Observe drawer closing / removal so editor & floating menus never leak
         const drawerHostEl = document.getElementById('drawerHost');
         const backdropEl = document.getElementById('activeDrawerBackdrop');
         if (drawerHostEl && typeof MutationObserver !== 'undefined') {
@@ -1142,7 +1298,7 @@ export async function renderView(hostEl, ctx) {
               toast('随手记已更新', 'ok');
               disposeEditor();
               close();
-              await fetchNotes({ silent: true });
+              await fetchNotes({ silent: true, refreshRail: true });
             } else {
               const payload = {
                 title: titleText,
@@ -1158,11 +1314,15 @@ export async function renderView(hostEl, ctx) {
               draftBody = '';
               draftLocation = '';
               draftOccurredAt = '';
-              syncDraftIndicators();
+              resetQuickComposer();
+              if (statusFilter === 'archived') {
+                statusFilter = 'active';
+                syncStatusSegActive();
+              }
               toast('随手记已发布', 'ok');
               disposeEditor();
               close();
-              await fetchNotes({ silent: true, resetPage: true, scrollTop: true });
+              await fetchNotes({ silent: true, refreshRail: true });
             }
           } catch (err) {
             toast(err?.message || (isEdit ? '保存修改失败' : '发布随手记失败'), 'danger');
@@ -1171,28 +1331,19 @@ export async function renderView(hostEl, ctx) {
           }
         };
 
-        // Sync metadata inputs (and persist draft in create mode)
         titleInput?.addEventListener('input', () => {
           currentTitle = titleInput.value;
-          if (!isEdit) {
-            draftTitle = currentTitle;
-            syncDraftIndicators();
-          }
+          if (!isEdit) draftTitle = currentTitle;
         });
         timeInput?.addEventListener('input', () => {
           currentOccurredAt = timeInput.value;
-          if (!isEdit) {
-            draftOccurredAt = currentOccurredAt;
-          }
+          if (!isEdit) draftOccurredAt = currentOccurredAt;
         });
         locInput?.addEventListener('input', () => {
           currentLocation = locInput.value;
-          if (!isEdit) {
-            draftLocation = currentLocation;
-          }
+          if (!isEdit) draftLocation = currentLocation;
         });
 
-        // Ctrl+Enter / Cmd+Enter submit from meta inputs as well
         const onMetaKeyDown = (e) => {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
@@ -1209,7 +1360,6 @@ export async function renderView(hostEl, ctx) {
         });
         submitBtn?.addEventListener('click', submitDoc);
 
-        // Mount Feishu-grade rich text editor
         Promise.resolve()
           .then(() =>
             createKuroRichEditor(editorHost, {
@@ -1217,10 +1367,7 @@ export async function renderView(hostEl, ctx) {
               placeholder: '记录此刻的想法、工作灵感或待办清单，键入 / 呼出指令菜单，支持直接粘贴或拖拽图片与视频…',
               onChange: (md) => {
                 currentBody = String(md ?? '');
-                if (!isEdit) {
-                  draftBody = currentBody;
-                  syncDraftIndicators();
-                }
+                if (!isEdit) draftBody = currentBody;
               },
               onSubmit: () => {
                 submitDoc();
@@ -1278,493 +1425,935 @@ export async function renderView(hostEl, ctx) {
     });
   }
 
-  function render({ scrollTop = false } = {}) {
-    if (destroyed) return;
-
-    const todayStr = todayIsoDate();
-    const curYm = currentYearMonth();
-    const cal = buildMonthCells(viewMonth);
-    const monthPrefix = `${viewMonth}-`;
-    let monthNoteTotal = 0;
-    for (const [dayKey, cnt] of Object.entries(calendarCounts)) {
-      if (dayKey.startsWith(monthPrefix)) monthNoteTotal += Number(cnt || 0);
-    }
-
-    const visibleNotes = notes;
-    const pager = pageInfo(totalCount, currentPage, pageSize);
-    const prevViewportScroll = scrollTop ? 0 : hostEl.querySelector('#psTimelineViewport')?.scrollTop || 0;
-
-    const hasActiveFilter = Boolean(queryText.trim() || selectedDate || filterByMonth);
-    const statusTitle =
-      statusFilter === 'archived' ? '已归档' : statusFilter === 'all' ? '全部随手记' : '随手记';
-    const topTags = extractTopNoteTags(visibleNotes, queryText);
-    const normalizedQuery = queryText.trim();
-    const draftActive = hasDraft();
-
-    const activeFocusId = document.activeElement?.id || '';
-    const prevSelStart = activeFocusId === 'psNotesSearch' ? document.activeElement.selectionStart : null;
-    const prevSelEnd = activeFocusId === 'psNotesSearch' ? document.activeElement.selectionEnd : null;
-
-    hostEl.innerHTML = `
-      <div class="ps-notes-layout">
-        <!-- LEFT RAIL (~296px Sticky Tools) -->
-        <aside class="ps-notes-rail" aria-label="随手记筛选与日历">
-          <section class="bento-card ps-rail-card">
-            <div class="ps-search-box">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input
-                type="text"
-                id="psNotesSearch"
-                placeholder="搜索标题、正文、#标签或地点…"
-                value="${esc(queryText)}"
-                autocomplete="off"
-              />
-              ${queryText ? `<button type="button" class="ps-search-clear" id="btnClearNoteSearch" aria-label="清空搜索">×</button>` : ''}
+  /* --------------------------------------------------------------------------
+   * Persistent Shell Mounting (Search & Composer NEVER lose focus/state)
+   * -------------------------------------------------------------------------- */
+  hostEl.innerHTML = `
+    <div class="fn-layout" id="fnNotesLayout">
+      <!-- LEFT RAIL: flomo-Style Sticky Liquid Glass Panel -->
+      <aside class="fn-rail" aria-label="随手记统计、热力图与标签">
+        <div class="fn-rail-panel">
+          <div class="fn-rail-head">
+            <div class="fn-rail-brand">
+              <span class="fn-rail-icon">${SVG_SPARK}</span>
+              <h2 class="fn-rail-title">随手记</h2>
             </div>
+            <span class="fn-rail-badge" id="fnRailStatusBadge">记录中</span>
+          </div>
 
-            <div class="ios-segmented ps-notes-status-seg" role="tablist" aria-label="状态切换">
-              <button type="button" class="ios-seg-btn ${statusFilter === 'active' ? 'active' : ''}" data-note-status="active">使用中</button>
-              <button type="button" class="ios-seg-btn ${statusFilter === 'archived' ? 'active' : ''}" data-note-status="archived">已归档${archivedCount > 0 ? ` (${archivedCount})` : ''}</button>
-              <button type="button" class="ios-seg-btn ${statusFilter === 'all' ? 'active' : ''}" data-note-status="all">全部</button>
+          <!-- KPI Summary Strip -->
+          <div class="fn-kpi-grid" id="fnKpiGrid" aria-label="写作统计">
+            <div class="fn-kpi-tile">
+              <span class="fn-kpi-val" id="fnKpiNotes">0</span>
+              <span class="fn-kpi-label">总笔记</span>
             </div>
+            <div class="fn-kpi-tile">
+              <span class="fn-kpi-val" id="fnKpiDays">0</span>
+              <span class="fn-kpi-label">活跃天数</span>
+            </div>
+            <div class="fn-kpi-tile">
+              <span class="fn-kpi-val" id="fnKpiTags">0</span>
+              <span class="fn-kpi-label">标签数</span>
+            </div>
+          </div>
+
+          <!-- 16-Week Interactive Writing Heatmap -->
+          <section class="fn-heatmap-section" aria-label="写作热力图">
+            <div class="fn-section-head">
+              <span class="fn-section-title">写作热力图</span>
+              <span class="fn-hm-hover-readout" id="fnHmHoverInfo">近 16 周</span>
+            </div>
+            <div class="fn-hm-wrap" id="fnHeatmapWrap"></div>
+            <div id="fnActiveDateHost"></div>
           </section>
 
-          <!-- Interactive Month Calendar Card -->
-          <section class="bento-card ps-rail-card" aria-label="月份日历筛选">
-            <div class="ps-cal-head">
-              <span class="ps-cal-month-label">${cal.year} 年 ${cal.month} 月</span>
-              <div class="ps-cal-nav">
-                ${viewMonth !== curYm ? `<button type="button" class="btn btn-ghost btn-sm" id="btnCalToday" style="height:26px;padding:0 8px;font-size:11px;">本月</button>` : ''}
-                <button type="button" class="ps-cal-nav-btn" id="btnCalPrev" aria-label="上一月">‹</button>
-                <button type="button" class="ps-cal-nav-btn" id="btnCalNext" aria-label="下一月">›</button>
-              </div>
-            </div>
+          <!-- Status Segmented Switch (.ios-seg gets automatic spring sliding pill) -->
+          <div class="ios-seg fn-rail-status" id="fnStatusSeg" role="tablist" aria-label="随手记状态">
+            <button type="button" class="ios-seg-btn ${statusFilter === 'active' ? 'active' : ''}" data-note-status="active" aria-selected="${statusFilter === 'active'}">
+              <span>全部笔记</span>
+            </button>
+            <button type="button" class="ios-seg-btn ${statusFilter === 'archived' ? 'active' : ''}" data-note-status="archived" aria-selected="${statusFilter === 'archived'}">
+              <span>已归档</span>
+              <span class="fn-seg-count" id="fnArchivedCountBadge"></span>
+            </button>
+          </div>
 
-            <div class="ps-cal-weekdays">
-              ${WEEKDAYS.map((w) => `<span class="ps-cal-weekday">${w}</span>`).join('')}
+          <!-- #Tag Cloud / List -->
+          <section class="fn-tags-section" aria-label="标签筛选">
+            <div class="fn-section-head">
+              <span class="fn-section-title"># 标签</span>
+              <span class="fn-hm-hover-readout" id="fnTagSectionCount">0 个</span>
             </div>
-
-            <div class="ps-cal-grid">
-              ${cal.cells
-                .map((cell) => {
-                  if (cell.empty) {
-                    return `<span class="ps-cal-cell is-empty" aria-hidden="true"></span>`;
-                  }
-                  const cnt = Number(calendarCounts[cell.iso] || 0);
-                  const isToday = cell.iso === todayStr;
-                  const isSelected = cell.iso === selectedDate;
-                  return `
-                    <button
-                      type="button"
-                      class="ps-cal-cell ${isToday ? 'is-today' : ''} ${cnt > 0 ? 'has-notes' : ''} ${isSelected ? 'is-selected' : ''}"
-                      data-cal-date="${esc(cell.iso)}"
-                      title="${esc(cell.iso)}${cnt > 0 ? ` · ${cnt} 条记录` : ''}"
-                    >
-                      <span>${cell.day}</span>
-                      ${
-                        cnt > 0
-                          ? `<span class="ps-cal-dot-row"><span class="ps-cal-dot"></span>${cnt > 1 ? `<span class="ps-cal-cnt">${cnt}</span>` : ''}</span>`
-                          : ''
-                      }
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-
-            <div class="ps-cal-foot">
-              <span>本月有 <strong class="mono">${monthNoteTotal}</strong> 条</span>
-              <div style="display:inline-flex;gap:6px;align-items:center;">
-                ${
-                  selectedDate
-                    ? `<button type="button" class="btn btn-ghost btn-sm" id="btnCalClearDate" style="height:24px;padding:0 7px;font-size:11px;">清除日期</button>`
-                    : `<button type="button" class="btn btn-ghost btn-sm" id="btnCalToggleMonth" style="height:24px;padding:0 7px;font-size:11px;">${filterByMonth ? '显示全部月份' : '仅看本月'}</button>`
-                }
-              </div>
-            </div>
+            <div class="fn-tags-list" id="fnTagsList"></div>
           </section>
 
-          <!-- Export Actions -->
-          <section class="bento-card ps-rail-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <span style="font-size:12.5px;font-weight:650;color:var(--text-primary);">备份与导出</span>
-              <span class="mono muted" style="font-size:11px;">共 ${totalCount} 条</span>
-            </div>
-            <div class="ps-export-row">
-              <button type="button" class="btn btn-tonal btn-sm" id="btnExportNotesMd">导出 Markdown</button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btnExportNotesJson">导出 JSON</button>
-            </div>
-          </section>
-        </aside>
+          <!-- Export Footer -->
+          <div class="fn-rail-footer">
+            <button type="button" class="fn-export-btn" id="btnExportNotesMd" title="导出全部随手记为 Markdown">
+              ${SVG_DOWNLOAD}
+              <span>导出 MD</span>
+            </button>
+            <button type="button" class="fn-export-btn" id="btnExportNotesJson" title="导出全部随手记为 JSON">
+              ${SVG_DOWNLOAD}
+              <span>导出 JSON</span>
+            </button>
+          </div>
+        </div>
+      </aside>
 
-        <!-- RIGHT COLUMN: Compact Top Strip + Full-Height Timeline -->
-        <div class="ps-notes-main">
-          <header class="ps-timeline-top-strip" aria-label="随手记操作栏">
-            <div class="ps-timeline-top-left">
-              <span class="ps-timeline-top-title">
-                <span>${esc(statusTitle)}</span>
-                <span class="ps-timeline-top-sep" aria-hidden="true">·</span>
-                <span class="ps-timeline-top-count mono">${totalCount} 条</span>
-              </span>
-              ${
-                topTags.length
-                  ? `<div class="ps-top-tag-pills" aria-label="快捷标签筛选">
-                      ${topTags
-                        .map((tag) => {
-                          const hashTag = `#${tag}`;
-                          const isActive = normalizedQuery === hashTag;
-                          return `<button type="button" class="ps-top-tag-pill ${isActive ? 'is-active' : ''}" data-top-tag="${esc(tag)}" title="${isActive ? `取消 #${esc(tag)} 筛选` : `按 #${esc(tag)} 筛选`}"><span class="ps-top-tag-hash">#</span>${esc(tag)}</button>`;
-                        })
-                        .join('')}
-                    </div>`
-                  : ''
-              }
+      <!-- RIGHT MAIN STAGE -->
+      <div class="fn-stage" id="fnStage">
+        <!-- Built-in Top Quick-Capture Composer -->
+        <section class="fn-composer-card" id="fnComposerCard" aria-label="快速记录随手记">
+          <input
+            id="fnComposerTitle"
+            class="fn-composer-title"
+            type="text"
+            maxlength="80"
+            placeholder="标题（可选）…"
+            autocomplete="off"
+          />
+          <textarea
+            id="fnComposerBody"
+            class="fn-composer-body"
+            rows="2"
+            placeholder="此刻在想什么？支持 Markdown、#标签 与粘贴/拖拽截图…"
+          ></textarea>
+
+          <div class="fn-composer-media" id="fnComposerMedia"></div>
+
+          <div class="fn-composer-loc-row" id="fnComposerLocRow" hidden>
+            ${SVG_PIN}
+            <input
+              id="fnComposerLocation"
+              class="fn-composer-loc-input"
+              type="text"
+              maxlength="160"
+              placeholder="添加地点（可选，例如：书房 / 上海静安）…"
+              autocomplete="off"
+            />
+          </div>
+
+          <input
+            type="file"
+            id="fnComposerFileInput"
+            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/ogg"
+            multiple
+            hidden
+          />
+
+          <div class="fn-composer-bar">
+            <div class="fn-composer-tools">
+              <button type="button" class="fn-tool-btn" id="btnFnInsertTag" title="插入 #标签">
+                ${SVG_HASH}
+                <span>标签</span>
+              </button>
+              <button type="button" class="fn-tool-btn" id="btnFnPickMedia" title="上传图片或视频（也支持直接粘贴或拖拽）">
+                ${SVG_IMAGE}
+                <span>图片</span>
+              </button>
+              <button type="button" class="fn-tool-btn" id="btnFnToggleLoc" title="添加记录地点">
+                ${SVG_PIN}
+                <span>地点</span>
+              </button>
+              <div class="fn-tag-picker" id="fnTagPicker" hidden></div>
             </div>
-            <div class="ps-timeline-top-right">
-              <button
-                type="button"
-                class="btn btn-primary btn-sm ps-top-compose-btn ${draftActive ? 'has-draft' : ''}"
-                id="btnOpenNoteComposerTop"
-                title="${draftActive ? '继续编辑未发布草稿' : '打开右侧文档编辑器记一条'}"
-              >
-                ${NOTE_SVG_PEN}
-                <span>记一条</span>
-                <span class="ps-top-draft-dot" aria-hidden="true"></span>
+
+            <div class="fn-composer-actions">
+              <span class="fn-composer-status" id="fnComposerStatus"></span>
+              <button type="button" class="fn-expand-editor-btn" id="btnFnExpandEditor" title="展开飞书式富文本大编辑器">
+                ${SVG_EXPAND}
+                <span>展开大编辑器</span>
+              </button>
+              <button type="button" class="fn-save-btn" id="btnFnQuickSave" title="保存随手记 (Ctrl+Enter)">
+                <span>保存</span>
+                <span class="fn-kbd-hint">Ctrl+↵</span>
               </button>
             </div>
-          </header>
+          </div>
+        </section>
 
-          ${
-            hasActiveFilter
-              ? `
-            <div class="ps-filter-banner">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong>当前筛选：</strong>
-                ${selectedDate ? `<span class="badge badge-accent mono">日期 ${esc(selectedDate)}</span>` : ''}
-                ${!selectedDate && filterByMonth ? `<span class="badge badge-accent mono">月份 ${esc(viewMonth)}</span>` : ''}
-                ${queryText.trim() ? `<span class="badge badge-indigo">关键词「${esc(queryText.trim())}」</span>` : ''}
-                <span class="mono">匹配 ${totalCount} 条</span>
-              </div>
-              <button type="button" class="btn btn-ghost btn-sm" id="btnClearAllNoteFilters">清除筛选</button>
+        <!-- Toolbar Strip: IME-Safe Live Search + Active Filter Pills + View Mode .ios-seg -->
+        <div class="fn-toolbar" aria-label="筛选与视图切换">
+          <div class="fn-toolbar-left">
+            <div class="fn-search-wrap">
+              ${SVG_SEARCH}
+              <input
+                type="text"
+                id="fnNotesSearch"
+                class="fn-search-input"
+                placeholder="搜索笔记内容、标题或 #标签…"
+                autocomplete="off"
+              />
+              <button type="button" class="fn-search-clear" id="btnFnClearSearch" aria-label="清空搜索" hidden>×</button>
             </div>
-          `
-              : ''
+            <div class="fn-active-filters" id="fnActiveFilters"></div>
+          </div>
+
+          <div class="fn-toolbar-right">
+            <div class="ios-seg" id="fnViewModeSeg" role="tablist" aria-label="展示视图切换">
+              <button
+                type="button"
+                class="ios-seg-btn ${viewMode === 'masonry' ? 'active' : ''}"
+                data-view-mode="masonry"
+                aria-selected="${viewMode === 'masonry'}"
+              >
+                ${SVG_MASONRY}
+                <span>瀑布流</span>
+              </button>
+              <button
+                type="button"
+                class="ios-seg-btn ${viewMode === 'timeline' ? 'active' : ''}"
+                data-view-mode="timeline"
+                aria-selected="${viewMode === 'timeline'}"
+              >
+                ${SVG_TIMELINE}
+                <span>时间流</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Notes Feed (Masonry Grid or Centered Timeline Stream) -->
+        <div class="fn-feed-container" id="fnFeedContainer"></div>
+
+        <!-- Smooth Load More Footer -->
+        <div class="fn-load-more" id="fnLoadMoreFooter"></div>
+      </div>
+    </div>
+  `;
+
+  /* --------------------------------------------------------------------------
+   * Persistent Shell Element References
+   * -------------------------------------------------------------------------- */
+  const railStatusBadgeEl = hostEl.querySelector('#fnRailStatusBadge');
+  const kpiNotesEl = hostEl.querySelector('#fnKpiNotes');
+  const kpiDaysEl = hostEl.querySelector('#fnKpiDays');
+  const kpiTagsEl = hostEl.querySelector('#fnKpiTags');
+  const hmHoverInfoEl = hostEl.querySelector('#fnHmHoverInfo');
+  const heatmapWrapEl = hostEl.querySelector('#fnHeatmapWrap');
+  const activeDateHostEl = hostEl.querySelector('#fnActiveDateHost');
+  const archivedCountBadgeEl = hostEl.querySelector('#fnArchivedCountBadge');
+  const tagSectionCountEl = hostEl.querySelector('#fnTagSectionCount');
+  const tagsListEl = hostEl.querySelector('#fnTagsList');
+
+  const composerCardEl = hostEl.querySelector('#fnComposerCard');
+  const composerTitleEl = hostEl.querySelector('#fnComposerTitle');
+  const composerBodyEl = hostEl.querySelector('#fnComposerBody');
+  const composerMediaEl = hostEl.querySelector('#fnComposerMedia');
+  const composerLocRowEl = hostEl.querySelector('#fnComposerLocRow');
+  const composerLocInputEl = hostEl.querySelector('#fnComposerLocation');
+  const composerFileInputEl = hostEl.querySelector('#fnComposerFileInput');
+  const composerStatusEl = hostEl.querySelector('#fnComposerStatus');
+  const tagPickerEl = hostEl.querySelector('#fnTagPicker');
+  const btnInsertTagEl = hostEl.querySelector('#btnFnInsertTag');
+  const btnToggleLocEl = hostEl.querySelector('#btnFnToggleLoc');
+  const btnQuickSaveEl = hostEl.querySelector('#btnFnQuickSave');
+
+  const searchInputEl = hostEl.querySelector('#fnNotesSearch');
+  const btnClearSearchEl = hostEl.querySelector('#btnFnClearSearch');
+  const activeFiltersEl = hostEl.querySelector('#fnActiveFilters');
+  const feedContainerEl = hostEl.querySelector('#fnFeedContainer');
+  const loadMoreFooterEl = hostEl.querySelector('#fnLoadMoreFooter');
+
+  /* --------------------------------------------------------------------------
+   * Composer Helpers
+   * -------------------------------------------------------------------------- */
+  function autoResizeComposer() {
+    if (!composerBodyEl) return;
+    composerBodyEl.style.height = 'auto';
+    const nextH = Math.min(280, Math.max(62, composerBodyEl.scrollHeight));
+    composerBodyEl.style.height = `${nextH}px`;
+  }
+
+  function syncComposerUi() {
+    const hasContent = Boolean(
+      composerTitle.trim() || composerBody.trim() || composerAttachments.length || composerLocation.trim()
+    );
+    composerCardEl?.classList.toggle('is-expanded', hasContent || composerLocationVisible);
+    if (btnQuickSaveEl) {
+      btnQuickSaveEl.disabled = composerSaving || composerUploading > 0;
+    }
+    if (composerStatusEl) {
+      if (composerSaving) composerStatusEl.textContent = '保存中…';
+      else if (composerUploading > 0) composerStatusEl.textContent = `正在上传 ${composerUploading} 个附件…`;
+      else composerStatusEl.textContent = '';
+    }
+    if (btnToggleLocEl) {
+      btnToggleLocEl.classList.toggle('is-active', composerLocationVisible || Boolean(composerLocation.trim()));
+    }
+  }
+
+  function renderComposerMedia() {
+    if (!composerMediaEl) return;
+    if (!composerAttachments.length) {
+      composerMediaEl.innerHTML = '';
+      syncComposerUi();
+      return;
+    }
+    composerMediaEl.innerHTML = composerAttachments
+      .map((att, idx) => {
+        const src = sanitizeNoteImageUrl(att.url);
+        if (!src) return '';
+        if (att.kind === 'video') {
+          return `
+            <div class="fn-composer-thumb">
+              <video src="${esc(src)}" muted playsinline preload="metadata"></video>
+              <span class="fn-composer-thumb-video-badge">视频</span>
+              <button type="button" class="fn-composer-thumb-rm" data-comp-rm="${idx}" aria-label="移除视频">×</button>
+            </div>
+          `;
+        }
+        return `
+          <div class="fn-composer-thumb">
+            <img src="${esc(src)}" alt="${esc(att.name || '附件图片')}" />
+            <button type="button" class="fn-composer-thumb-rm" data-comp-rm="${idx}" aria-label="移除图片">×</button>
+          </div>
+        `;
+      })
+      .join('');
+
+    composerMediaEl.querySelectorAll('[data-comp-rm]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-comp-rm'));
+        if (Number.isInteger(idx) && idx >= 0) {
+          composerAttachments.splice(idx, 1);
+          renderComposerMedia();
+        }
+      });
+    });
+    syncComposerUi();
+  }
+
+  function resetQuickComposer() {
+    composerTitle = '';
+    composerBody = '';
+    composerLocation = '';
+    composerLocationVisible = false;
+    composerAttachments = [];
+    if (composerTitleEl) composerTitleEl.value = '';
+    if (composerBodyEl) {
+      composerBodyEl.value = '';
+      composerBodyEl.style.height = '';
+    }
+    if (composerLocInputEl) composerLocInputEl.value = '';
+    if (composerLocRowEl) composerLocRowEl.hidden = true;
+    renderComposerMedia();
+    syncComposerUi();
+  }
+
+  async function handleComposerFiles(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    for (const file of files) {
+      const mime = String(file.type || '').toLowerCase();
+      const isVid =
+        mime.startsWith('video/') || (!mime && ALLOWED_NOTE_VIDEO_EXT_RE.test(file.name || ''));
+      composerUploading++;
+      syncComposerUi();
+      try {
+        if (isVid) {
+          const uploaded = await uploadNoteVideoFile(file);
+          composerAttachments.push({ kind: 'video', url: uploaded.url, name: uploaded.title || file.name || '视频' });
+        } else {
+          const url = await uploadNoteImageFile(file);
+          composerAttachments.push({ kind: 'image', url, name: file.name || '图片' });
+        }
+        renderComposerMedia();
+      } catch (err) {
+        toast(err?.message || '上传附件失败', 'danger');
+      } finally {
+        composerUploading = Math.max(0, composerUploading - 1);
+        syncComposerUi();
+      }
+    }
+  }
+
+  function insertTextAtComposerCursor(snippet) {
+    if (!composerBodyEl) return;
+    const start = composerBodyEl.selectionStart ?? composerBodyEl.value.length;
+    const end = composerBodyEl.selectionEnd ?? composerBodyEl.value.length;
+    const before = composerBodyEl.value.slice(0, start);
+    const after = composerBodyEl.value.slice(end);
+    const needsSpaceBefore = before.length > 0 && !/[\s\n]$/.test(before);
+    const insertStr = `${needsSpaceBefore ? ' ' : ''}${snippet}`;
+    composerBodyEl.value = `${before}${insertStr}${after}`;
+    composerBody = composerBodyEl.value;
+    const nextPos = before.length + insertStr.length;
+    composerBodyEl.focus();
+    try {
+      composerBodyEl.setSelectionRange(nextPos, nextPos);
+    } catch {
+      // ignore
+    }
+    autoResizeComposer();
+    syncComposerUi();
+  }
+
+  function renderTagPickerPopover() {
+    if (!tagPickerEl) return;
+    const topTags = railTagEntries.slice(0, 14);
+    const chipsHtml = topTags
+      .map(
+        ([tag]) =>
+          `<button type="button" class="fn-tag-picker-chip" data-insert-tag="${esc(tag)}">#${esc(tag)}</button>`
+      )
+      .join('');
+    tagPickerEl.innerHTML = `${chipsHtml}<button type="button" class="fn-tag-picker-chip" data-insert-raw="#">+ 新建 #标签</button>`;
+    tagPickerEl.querySelectorAll('[data-insert-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tag = btn.getAttribute('data-insert-tag') || '';
+        if (tag) insertTextAtComposerCursor(`#${tag} `);
+        setTagPickerOpen(false);
+      });
+    });
+    tagPickerEl.querySelector('[data-insert-raw]')?.addEventListener('click', () => {
+      insertTextAtComposerCursor('#');
+      setTagPickerOpen(false);
+    });
+  }
+
+  function setTagPickerOpen(open) {
+    tagPickerOpen = Boolean(open);
+    if (tagPickerEl) tagPickerEl.hidden = !tagPickerOpen;
+    btnInsertTagEl?.classList.toggle('is-active', tagPickerOpen);
+  }
+
+  async function saveQuickComposer() {
+    if (composerSaving) return;
+    if (composerUploading > 0) {
+      toast('附件正在上传中，请稍候…', 'warn');
+      return;
+    }
+    const titleVal = String(composerTitleEl?.value || '').trim();
+    const rawBody = String(composerBodyEl?.value || '');
+    const locationVal = String(composerLocInputEl?.value || '').trim();
+    const finalBody = composeBodyWithAttachments(rawBody, composerAttachments);
+
+    if (titleVal.length > 80) {
+      toast('标题不能超过 80 个字符', 'warn');
+      composerTitleEl?.focus();
+      return;
+    }
+    if (!finalBody.trim()) {
+      toast('先写点什么或粘贴一张图片吧', 'warn');
+      composerBodyEl?.focus();
+      return;
+    }
+
+    composerSaving = true;
+    syncComposerUi();
+
+    try {
+      await apiPost('/api/personal/notes', {
+        title: titleVal,
+        body: finalBody,
+        location: locationVal,
+        images: [],
+      });
+      resetQuickComposer();
+      if (statusFilter === 'archived') {
+        statusFilter = 'active';
+        syncStatusSegActive();
+      }
+      toast('随手记已保存', 'ok');
+      await fetchNotes({ silent: true, refreshRail: true });
+    } catch (err) {
+      toast(err?.message || '保存随手记失败', 'danger');
+    } finally {
+      composerSaving = false;
+      syncComposerUi();
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Surgical Section Renderers (Left Rail, Toolbar, Feed, Load More)
+   * -------------------------------------------------------------------------- */
+  function syncStatusSegActive() {
+    hostEl.querySelectorAll('#fnStatusSeg [data-note-status]').forEach((btn) => {
+      const active = btn.getAttribute('data-note-status') === statusFilter;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+  }
+
+  function syncViewModeSegActive() {
+    hostEl.querySelectorAll('#fnViewModeSeg [data-view-mode]').forEach((btn) => {
+      const active = btn.getAttribute('data-view-mode') === viewMode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+  }
+
+  function renderRailDynamic() {
+    const activeDaysCount = Object.values(railCalendarCounts).filter((cnt) => Number(cnt) > 0).length;
+
+    if (railStatusBadgeEl) {
+      railStatusBadgeEl.textContent = statusFilter === 'archived' ? '归档箱' : '记录中';
+    }
+    if (kpiNotesEl) kpiNotesEl.textContent = String(railTotalNotes);
+    if (kpiDaysEl) kpiDaysEl.textContent = String(activeDaysCount);
+    if (kpiTagsEl) kpiTagsEl.textContent = String(railTagEntries.length);
+    if (archivedCountBadgeEl) {
+      archivedCountBadgeEl.textContent = archivedCount > 0 ? String(archivedCount) : '';
+    }
+
+    // 1. Render 16-week Writing Heatmap
+    if (heatmapWrapEl) {
+      const { cells, monthLabels } = buildHeatmapGridData(railCalendarCounts, HEATMAP_WEEKS);
+      heatmapWrapEl.innerHTML = `
+        <div class="fn-hm-months" aria-hidden="true">
+          ${monthLabels.map((lbl) => `<span class="fn-hm-month-label">${esc(lbl)}</span>`).join('')}
+        </div>
+        <div class="fn-hm-grid" role="grid" aria-label="近 16 周写作热力图">
+          ${cells
+            .map((cell) => {
+              const isSelected = Boolean(selectedDate && cell.iso === selectedDate);
+              const tip = cell.isFuture ? `${cell.iso}` : `${cell.iso} · ${cell.count} 条`;
+              return `
+                <button
+                  type="button"
+                  class="fn-hm-cell ${cell.isToday ? 'is-today' : ''} ${cell.isFuture ? 'is-future' : ''} ${isSelected ? 'is-selected' : ''}"
+                  data-hm-date="${esc(cell.iso)}"
+                  data-hm-count="${cell.count}"
+                  data-hm-level="${cell.level}"
+                  title="${esc(tip)}"
+                  aria-label="${esc(tip)}"
+                  ${cell.isFuture ? 'tabindex="-1" disabled' : ''}
+                ></button>
+              `;
+            })
+            .join('')}
+        </div>
+        <div class="fn-hm-legend">
+          <span>Mon – Sun</span>
+          <span class="fn-hm-legend-scale" aria-hidden="true">
+            <span>少</span>
+            <span class="fn-hm-legend-dot"></span>
+            <span class="fn-hm-legend-dot l1"></span>
+            <span class="fn-hm-legend-dot l2"></span>
+            <span class="fn-hm-legend-dot l3"></span>
+            <span class="fn-hm-legend-dot l4"></span>
+            <span>多</span>
+          </span>
+        </div>
+      `;
+
+      heatmapWrapEl.querySelectorAll('.fn-hm-cell:not(.is-future)').forEach((cellBtn) => {
+        cellBtn.addEventListener('mouseenter', () => {
+          if (hmHoverInfoEl) {
+            const d = cellBtn.getAttribute('data-hm-date') || '';
+            const c = cellBtn.getAttribute('data-hm-count') || '0';
+            hmHoverInfoEl.textContent = `${d} · ${c} 条`;
           }
+        });
+        cellBtn.addEventListener('click', () => {
+          const iso = cellBtn.getAttribute('data-hm-date') || '';
+          if (!iso) return;
+          selectedDate = selectedDate === iso ? '' : iso;
+          fetchNotes({ silent: true });
+        });
+      });
 
-          <!-- Timeline Stage (Full-Height Bounded Viewport + Pager) -->
-          <div class="ps-timeline-stage">
-            <div class="ps-timeline-viewport" id="psTimelineViewport">
-              ${
-                loading
-                  ? renderViewLoadingStageHtml({
-                      title: '正在加载随手记',
-                      subtitle: '读取最近记录与时间线…',
-                      layout: 'table',
-                      tone: 'blue',
-                      compact: true,
-                    })
-                  : loadError
-                    ? `<div class="bento-card">${emptyStateHtml({
-                        title: '加载随手记失败',
-                        desc: loadError,
-                        actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryNotesLoad">重试</button>`,
-                      })}</div>`
-                    : visibleNotes.length
-                      ? `<div class="ps-timeline">
-                          ${visibleNotes
-                            .map((n) => {
-                              const imgs = (Array.isArray(n.images) ? n.images : [])
-                                .map((u) => safeUrl(u, { allowRelative: true }))
-                                .filter(Boolean);
-                              const gridCols = imgs.length === 1 ? '1' : imgs.length === 2 || imgs.length === 4 ? '2' : '3';
-                              return `
-                                <div class="ps-timeline-item ${n.archived ? 'is-archived' : ''}" data-note-item-id="${esc(n.id)}">
-                                  <div class="ps-timeline-node">
-                                    <span class="ps-timeline-time mono">${esc(fmtNoteDateTime(n.occurredAt))}</span>
-                                    <span class="ps-timeline-rel">${esc(fmtRelative(n.occurredAt))}</span>
-                                    ${n.location ? `<span class="ps-timeline-loc">${NOTE_SVG_PIN}<span>${esc(n.location)}</span></span>` : ''}
-                                    ${n.archived ? `<span class="badge badge-neutral">已归档</span>` : ''}
-                                  </div>
-                                  <article class="ps-note-card ${n.archived ? 'is-archived' : ''}" data-note-card-id="${esc(n.id)}">
-                                    <div class="ps-note-card-content">
-                                      ${n.title ? `<h3 class="ps-note-card-title">${esc(n.title)}</h3>` : ''}
-                                      ${n.body ? `<div class="ps-note-card-body is-md">${renderNoteMarkdown(n.body)}</div>` : ''}
-                                      ${
-                                        imgs.length
-                                          ? `<div class="ps-note-images ps-note-images-cols-${gridCols}">
-                                              ${imgs
-                                                .map((rawItem, idx) => {
-                                                  const isObj = rawItem && typeof rawItem === 'object';
-                                                  const src = sanitizeNoteImageUrl(isObj ? rawItem.url || rawItem.src : rawItem);
-                                                  if (!src) return '';
-                                                  const isVid =
-                                                    (isObj && String(rawItem.mimeType || '').toLowerCase().startsWith('video/')) ||
-                                                    isVideoMediaRef('', src);
-                                                  if (isVid) {
-                                                    return renderNoteVideoCardHtml(src, (isObj && rawItem.filename) || `视频附件 ${idx + 1}`);
-                                                  }
-                                                  return `
-                                                <button type="button" class="ps-note-img-btn" data-note-img-note="${esc(n.id)}" data-note-img-idx="${idx}" aria-label="查看大图 ${idx + 1}">
-                                                  <img src="${esc(src)}" alt="附件图片 ${idx + 1}" loading="lazy" />
-                                                </button>
-                                              `;
-                                                })
-                                                .join('')}
-                                            </div>`
-                                          : ''
-                                      }
-                                    </div>
-                                    <footer class="ps-note-card-foot">
-                                      <div class="ps-note-card-actions">
-                                        ${
-                                          n.archived
-                                            ? `
-                                              <button type="button" class="btn btn-tonal btn-sm" data-note-restore="${esc(n.id)}">恢复</button>
-                                              <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger-text);" data-note-delete="${esc(n.id)}" data-note-archived="1">删除</button>
-                                            `
-                                            : `
-                                              <button type="button" class="btn btn-ghost btn-sm" data-note-edit="${esc(n.id)}">编辑</button>
-                                              <button type="button" class="btn btn-ghost btn-sm" data-note-archive="${esc(n.id)}">归档</button>
-                                              <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger-text);" data-note-delete="${esc(n.id)}" data-note-archived="0">删除</button>
-                                            `
-                                        }
-                                      </div>
-                                    </footer>
-                                  </article>
-                                </div>
-                              `;
-                            })
-                            .join('')}
-                        </div>`
-                      : `<div class="bento-card">${emptyStateHtml({
-                          title: hasActiveFilter ? '没有符合筛选条件的随手记' : statusFilter === 'archived' ? '归档箱为空' : '还没有随手记',
-                          desc: hasActiveFilter
-                            ? '尝试清除日期或关键词筛选条件，或切换到「全部」状态查看。'
-                            : '点击右上角或屏幕右侧的「记一条」打开飞书式文档抽屉，写下第一条图文灵感吧。',
-                          actionHtml: hasActiveFilter
-                            ? `<button type="button" class="btn btn-tonal btn-sm" id="btnEmptyClearFilters">清除筛选</button>`
-                            : statusFilter !== 'archived'
-                              ? `<button type="button" class="btn btn-primary btn-sm" id="btnEmptyOpenComposer">${NOTE_SVG_PEN}<span>写第一条随手记</span></button>`
-                              : '',
-                        })}</div>`
-              }
-            </div>
+      heatmapWrapEl.onmouseleave = () => {
+        if (hmHoverInfoEl) {
+          hmHoverInfoEl.textContent = selectedDate ? `${selectedDate}` : '近 16 周';
+        }
+      };
+    }
+
+    // Active Date Chip right under heatmap
+    if (activeDateHostEl) {
+      if (selectedDate) {
+        const dayCnt = Number(railCalendarCounts[selectedDate] || 0);
+        activeDateHostEl.innerHTML = `
+          <button type="button" class="fn-active-date-pill" id="btnFnRailClearDate" title="清除日期筛选">
+            <span class="fn-active-date-pill-left">${SVG_CAL}<span>${esc(selectedDate)} (${dayCnt} 条)</span></span>
+            <span class="fn-active-date-clear" aria-hidden="true">×</span>
+          </button>
+        `;
+        activeDateHostEl.querySelector('#btnFnRailClearDate')?.addEventListener('click', () => {
+          selectedDate = '';
+          fetchNotes({ silent: true });
+        });
+      } else {
+        activeDateHostEl.innerHTML = '';
+      }
+    }
+
+    if (hmHoverInfoEl) {
+      hmHoverInfoEl.textContent = selectedDate ? selectedDate : '近 16 周';
+    }
+
+    // 2. Render #Tag Cloud / List
+    if (tagSectionCountEl) {
+      tagSectionCountEl.textContent = `${railTagEntries.length} 个`;
+    }
+    if (tagsListEl) {
+      const allActive = !activeTag;
+      const itemsHtml = [
+        `
+          <button type="button" class="fn-tag-item ${allActive ? 'is-active' : ''}" data-rail-tag="">
+            <span class="fn-tag-name"><span>全部标签</span></span>
+            <span class="fn-tag-count">${railTotalNotes}</span>
+          </button>
+        `,
+        ...railTagEntries.map(([tag, count]) => {
+          const isActive = activeTag === tag;
+          return `
+            <button type="button" class="fn-tag-item ${isActive ? 'is-active' : ''}" data-rail-tag="${esc(tag)}" title="按 #${esc(tag)} 筛选">
+              <span class="fn-tag-name"><span class="fn-tag-hash">#</span><span>${esc(tag)}</span></span>
+              <span class="fn-tag-count">${count}</span>
+            </button>
+          `;
+        }),
+      ].join('');
+
+      tagsListEl.innerHTML =
+        railTagEntries.length > 0
+          ? itemsHtml
+          : `${itemsHtml}<div class="fn-tags-empty">在正文中输入 <code>#灵感</code> 即可自动归类标签</div>`;
+
+      tagsListEl.querySelectorAll('[data-rail-tag]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tag = btn.getAttribute('data-rail-tag') || '';
+          activeTag = activeTag === tag ? '' : tag;
+          fetchNotes({ silent: true });
+        });
+      });
+    }
+  }
+
+  function renderToolbarDynamic() {
+    if (btnClearSearchEl) {
+      btnClearSearchEl.hidden = !searchText;
+    }
+    if (!activeFiltersEl) return;
+
+    const pills = [];
+    if (activeTag) {
+      pills.push(
+        `<button type="button" class="fn-filter-chip" data-clear-filter="tag" title="清除 #${esc(activeTag)} 筛选">#${esc(activeTag)} <span aria-hidden="true">×</span></button>`
+      );
+    }
+    if (selectedDate) {
+      pills.push(
+        `<button type="button" class="fn-filter-chip" data-clear-filter="date" title="清除日期筛选">${SVG_CAL}<span>${esc(selectedDate)}</span><span aria-hidden="true">×</span></button>`
+      );
+    }
+    pills.push(`<span class="fn-matched-count" id="fnMatchedCount">共 ${totalCount} 条</span>`);
+    activeFiltersEl.innerHTML = pills.join('');
+
+    activeFiltersEl.querySelectorAll('[data-clear-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.getAttribute('data-clear-filter');
+        if (kind === 'tag') activeTag = '';
+        if (kind === 'date') selectedDate = '';
+        fetchNotes({ silent: true });
+      });
+    });
+  }
+
+  function buildNoteCardHtml(note) {
+    const imgs = (Array.isArray(note.images) ? note.images : [])
+      .map((u) => (u && typeof u === 'object' ? u : safeUrl(u, { allowRelative: true })))
+      .filter(Boolean);
+    const gridCols = imgs.length === 1 ? '1' : imgs.length === 2 || imgs.length === 4 ? '2' : '3';
+    const noteTags = extractTagsFromNote(note);
+    const isExpanded = expandedNoteIds.has(note.id);
+
+    return `
+      <article class="fn-card ${note.archived ? 'is-archived' : ''}" data-note-card-id="${esc(note.id)}">
+        <div class="fn-card-head">
+          <div class="fn-card-meta">
+            <span class="fn-card-time">${esc(fmtNoteDateTime(note.occurredAt))}</span>
+            <span class="fn-card-sep" aria-hidden="true">·</span>
+            <span>${esc(fmtRelative(note.occurredAt))}</span>
+            ${note.location ? `<span class="fn-card-loc" title="${esc(note.location)}">${SVG_PIN}<span>${esc(note.location)}</span></span>` : ''}
+            ${note.archived ? `<span class="badge badge-neutral">已归档</span>` : ''}
+          </div>
+
+          <div class="fn-card-actions" role="toolbar" aria-label="笔记操作">
+            <button type="button" class="fn-card-act-btn" data-note-copy="${esc(note.id)}" title="复制内容" aria-label="复制内容">
+              ${SVG_COPY}
+            </button>
             ${
-              !loading && !loadError && totalCount > 0
-                ? `<div class="ps-timeline-pager" id="psNotesPager">${pagerHtml(pager, '随手记分页')}</div>`
-                : ''
+              note.archived
+                ? `
+                  <button type="button" class="fn-card-act-btn" data-note-restore="${esc(note.id)}" title="恢复笔记" aria-label="恢复笔记">
+                    ${SVG_RESTORE}
+                  </button>
+                  <button type="button" class="fn-card-act-btn is-danger" data-note-delete="${esc(note.id)}" data-note-archived="1" title="永久删除" aria-label="永久删除">
+                    ${SVG_TRASH}
+                  </button>
+                `
+                : `
+                  <button type="button" class="fn-card-act-btn" data-note-edit="${esc(note.id)}" title="编辑笔记" aria-label="编辑笔记">
+                    ${SVG_PEN}
+                  </button>
+                  <button type="button" class="fn-card-act-btn" data-note-archive="${esc(note.id)}" title="归档笔记" aria-label="归档笔记">
+                    ${SVG_ARCHIVE}
+                  </button>
+                  <button type="button" class="fn-card-act-btn is-danger" data-note-delete="${esc(note.id)}" data-note-archived="0" title="删除笔记" aria-label="删除笔记">
+                    ${SVG_TRASH}
+                  </button>
+                `
             }
           </div>
         </div>
-      </div>
 
-      <!-- Right-Edge Docked Glass Compose Tab -->
-      <button
-        type="button"
-        class="ps-right-compose-tab ${draftActive ? 'has-draft' : ''}"
-        id="btnOpenNoteComposerTab"
-        title="${draftActive ? '继续编辑未发布草稿' : '记一条随手记'}"
-        aria-label="${draftActive ? '继续编辑随手记草稿' : '打开右侧编辑器记一条随手记'}"
-      >
-        <span class="ps-right-tab-ic">${NOTE_SVG_PEN}</span>
-        <span class="ps-right-tab-text">记一条</span>
-        <span class="ps-right-tab-draft" aria-hidden="true">
-          <span class="ps-right-tab-dot"></span>
-          <span class="ps-right-tab-draft-label">草稿</span>
-        </span>
-      </button>
-    `;
+        ${note.title ? `<h3 class="fn-card-title">${esc(note.title)}</h3>` : ''}
 
-    const vpEl = hostEl.querySelector('#psTimelineViewport');
-    if (vpEl && prevViewportScroll > 0) {
-      vpEl.scrollTop = prevViewportScroll;
-    }
-
-    const pagerHost = hostEl.querySelector('#psNotesPager');
-    if (pagerHost && totalCount > 0) {
-      bindPager(pagerHost, pager, (nextPage, nextSize) => {
-        currentPage = nextPage;
-        pageSize = nextSize;
-        fetchNotes({ silent: true, scrollTop: true });
-      });
-    }
-
-    // Restore focus for search input if re-rendered while typing
-    if (activeFocusId === 'psNotesSearch') {
-      const el = hostEl.querySelector('#psNotesSearch');
-      if (el) {
-        el.focus({ preventScroll: true });
-        if (typeof prevSelStart === 'number' && typeof prevSelEnd === 'number') {
-          try {
-            el.setSelectionRange(prevSelStart, prevSelEnd);
-          } catch {
-            // ignore
+        <div class="fn-card-body-wrap ${isExpanded ? 'is-expanded' : ''}" data-note-body-wrap="${esc(note.id)}">
+          ${note.body ? `<div class="ps-note-card-body is-md">${renderNoteMarkdown(note.body)}</div>` : ''}
+          ${
+            imgs.length
+              ? `<div class="ps-note-images ps-note-images-cols-${gridCols}">
+                  ${imgs
+                    .map((rawItem, idx) => {
+                      const isObj = rawItem && typeof rawItem === 'object';
+                      const src = sanitizeNoteImageUrl(isObj ? rawItem.url || rawItem.src : rawItem);
+                      if (!src) return '';
+                      const isVid =
+                        (isObj && String(rawItem.mimeType || '').toLowerCase().startsWith('video/')) ||
+                        isVideoMediaRef('', src);
+                      if (isVid) {
+                        return renderNoteVideoCardHtml(src, (isObj && rawItem.filename) || `视频附件 ${idx + 1}`);
+                      }
+                      return `
+                        <button type="button" class="ps-note-img-btn" data-note-img-note="${esc(note.id)}" data-note-img-idx="${idx}" aria-label="查看大图 ${idx + 1}">
+                          <img src="${esc(src)}" alt="附件图片 ${idx + 1}" loading="lazy" />
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                </div>`
+              : ''
           }
-        }
-      }
-    }
+          <div class="fn-card-clamp-fade" aria-hidden="true"></div>
+        </div>
 
-    bindEvents();
+        <div class="fn-card-expand-row" data-note-expand-row="${esc(note.id)}" hidden>
+          <button type="button" class="fn-card-expand-btn" data-note-toggle-expand="${esc(note.id)}">
+            ${isExpanded ? '收起' : '展开全文'}
+          </button>
+        </div>
+
+        ${
+          noteTags.length
+            ? `<div class="fn-card-tags" aria-label="笔记标签">
+                ${noteTags
+                  .map((tag) => {
+                    const isAct = activeTag === tag;
+                    return `<button type="button" class="fn-card-tag-pill ${isAct ? 'is-active' : ''}" data-card-tag="${esc(tag)}" title="按 #${esc(tag)} 筛选"># ${esc(tag)}</button>`;
+                  })
+                  .join('')}
+              </div>`
+            : ''
+        }
+      </article>
+    `;
   }
 
-  function bindEvents() {
-    // Open Feishu rich doc drawer (top button, right dock tab, empty CTA)
-    const openNewDrawer = () => openNoteEditorDrawer(null);
-    hostEl.querySelector('#btnOpenNoteComposerTop')?.addEventListener('click', openNewDrawer);
-    hostEl.querySelector('#btnOpenNoteComposerTab')?.addEventListener('click', openNewDrawer);
-    hostEl.querySelector('#btnEmptyOpenComposer')?.addEventListener('click', openNewDrawer);
-
-    // Top quick #tag filter pills
-    hostEl.querySelectorAll('[data-top-tag]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tag = btn.getAttribute('data-top-tag') || '';
-        if (!tag) return;
-        const hashTag = `#${tag}`;
-        queryText = queryText.trim() === hashTag ? '' : hashTag;
-        const searchBox = hostEl.querySelector('#psNotesSearch');
-        if (searchBox) searchBox.value = queryText;
-        fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-      });
-    });
-
-    // Search input
-    const searchEl = hostEl.querySelector('#psNotesSearch');
-    searchEl?.addEventListener('input', () => {
-      queryText = searchEl.value;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => fetchNotes({ silent: true, resetPage: true, scrollTop: true }), 260);
-    });
-
-    hostEl.querySelector('#btnClearNoteSearch')?.addEventListener('click', () => {
-      queryText = '';
-      fetchNotes({ resetPage: true, scrollTop: true });
-    });
-
-    // Status segmented control
-    hostEl.querySelectorAll('[data-note-status]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const next = btn.getAttribute('data-note-status') || 'active';
-        if (next === statusFilter) return;
-        statusFilter = next;
-        fetchNotes({ resetPage: true, scrollTop: true });
-      });
-    });
-
-    // Calendar navigation & date click
-    hostEl.querySelector('#btnCalPrev')?.addEventListener('click', () => {
-      const hadSelected = Boolean(selectedDate);
-      viewMonth = shiftYearMonth(viewMonth, -1);
-      if (selectedDate && !selectedDate.startsWith(viewMonth)) selectedDate = '';
-      if (filterByMonth || hadSelected) fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-      else render();
-    });
-
-    hostEl.querySelector('#btnCalNext')?.addEventListener('click', () => {
-      const hadSelected = Boolean(selectedDate);
-      viewMonth = shiftYearMonth(viewMonth, 1);
-      if (selectedDate && !selectedDate.startsWith(viewMonth)) selectedDate = '';
-      if (filterByMonth || hadSelected) fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-      else render();
-    });
-
-    hostEl.querySelector('#btnCalToday')?.addEventListener('click', () => {
-      const hadSelected = Boolean(selectedDate);
-      viewMonth = currentYearMonth();
-      if (selectedDate && !selectedDate.startsWith(viewMonth)) selectedDate = '';
-      if (filterByMonth || hadSelected) fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-      else render();
-    });
-
-    hostEl.querySelectorAll('[data-cal-date]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const iso = btn.getAttribute('data-cal-date') || '';
-        selectedDate = selectedDate === iso ? '' : iso;
-        fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-      });
-    });
-
-    hostEl.querySelector('#btnCalClearDate')?.addEventListener('click', () => {
-      selectedDate = '';
-      fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-    });
-
-    hostEl.querySelector('#btnCalToggleMonth')?.addEventListener('click', () => {
-      filterByMonth = !filterByMonth;
-      fetchNotes({ resetPage: true, scrollTop: true });
-    });
-
-    const clearAll = () => {
-      queryText = '';
-      selectedDate = '';
-      filterByMonth = false;
-      fetchNotes({ resetPage: true, scrollTop: true });
-    };
-    hostEl.querySelector('#btnClearAllNoteFilters')?.addEventListener('click', clearAll);
-    hostEl.querySelector('#btnEmptyClearFilters')?.addEventListener('click', clearAll);
-    hostEl.querySelector('#btnRetryNotesLoad')?.addEventListener('click', () => fetchNotes());
-
-    // Exports
-    hostEl.querySelector('#btnExportNotesMd')?.addEventListener('click', async () => {
-      try {
-        await downloadAuthedFile('/api/personal/notes/export?format=md', 'personal-notes.md');
-        toast('已导出 Markdown 文件', 'ok');
-      } catch (err) {
-        toast(err?.message || '导出 Markdown 失败', 'danger');
+  function applyMasonryClamping() {
+    if (!feedContainerEl || viewMode !== 'masonry') return;
+    feedContainerEl.querySelectorAll('[data-note-body-wrap]').forEach((wrapEl) => {
+      const id = wrapEl.getAttribute('data-note-body-wrap') || '';
+      const expandRow = feedContainerEl.querySelector(`[data-note-expand-row="${CSS.escape(id)}"]`);
+      const toggleBtn = expandRow?.querySelector('[data-note-toggle-expand]');
+      const isExpanded = expandedNoteIds.has(id);
+      const overflows = wrapEl.scrollHeight > MASONRY_CLAMP_HEIGHT + 24;
+      if (overflows) {
+        wrapEl.classList.toggle('is-clamped', !isExpanded);
+        if (expandRow) expandRow.hidden = false;
+        if (toggleBtn) toggleBtn.textContent = isExpanded ? '收起' : '展开全文';
+      } else {
+        wrapEl.classList.remove('is-clamped');
+        if (expandRow) expandRow.hidden = true;
       }
     });
+  }
 
-    hostEl.querySelector('#btnExportNotesJson')?.addEventListener('click', async () => {
-      try {
-        await downloadAuthedFile('/api/personal/notes/export?format=json', 'personal-notes.json');
-        toast('已导出 JSON 备份文件', 'ok');
-      } catch (err) {
-        toast(err?.message || '导出 JSON 失败', 'danger');
-      }
+  function renderLoadMoreFooter() {
+    if (!loadMoreFooterEl) return;
+    if (loading || loadError || totalCount === 0) {
+      loadMoreFooterEl.innerHTML = '';
+      return;
+    }
+    const remaining = Math.max(0, totalCount - notes.length);
+    if (remaining > 0) {
+      loadMoreFooterEl.innerHTML = `
+        <button type="button" class="fn-load-more-btn" id="btnFnLoadMore" ${loadingMore ? 'disabled' : ''}>
+          <span>${loadingMore ? '加载中…' : `加载更多（剩余 ${remaining} 条）`}</span>
+        </button>
+      `;
+      loadMoreFooterEl.querySelector('#btnFnLoadMore')?.addEventListener('click', () => {
+        if (!loadingMore) fetchNotes({ silent: true, append: true });
+      });
+    } else {
+      loadMoreFooterEl.innerHTML = `<span class="fn-stream-end">已显示全部 ${totalCount} 条随手记</span>`;
+    }
+  }
+
+  function renderFeed() {
+    if (!feedContainerEl) return;
+
+    if (loading) {
+      feedContainerEl.innerHTML = renderViewLoadingStageHtml({
+        title: '正在加载随手记',
+        subtitle: '读取灵感卡片与热力图…',
+        layout: 'table',
+        tone: 'blue',
+        compact: true,
+      });
+      renderLoadMoreFooter();
+      return;
+    }
+
+    if (loadError) {
+      feedContainerEl.innerHTML = `<div class="bento-card">${emptyStateHtml({
+        title: '加载随手记失败',
+        desc: loadError,
+        actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnFnRetryLoad">重试</button>`,
+      })}</div>`;
+      feedContainerEl.querySelector('#btnFnRetryLoad')?.addEventListener('click', () => fetchNotes());
+      renderLoadMoreFooter();
+      return;
+    }
+
+    if (!notes.length) {
+      const filtered = hasActiveFilters();
+      feedContainerEl.innerHTML = `<div class="bento-card">${emptyStateHtml({
+        title: filtered ? '没有符合筛选条件的随手记' : statusFilter === 'archived' ? '归档箱为空' : '还没有随手记',
+        desc: filtered
+          ? '尝试清除日期、标签或关键词筛选，或切换视图状态。'
+          : '在上方快速输入框直接记录你的第一条想法，支持 Markdown、#标签 与截图粘贴。',
+        actionHtml: filtered
+          ? `<button type="button" class="btn btn-tonal btn-sm" id="btnFnEmptyClear">清除筛选</button>`
+          : statusFilter !== 'archived'
+            ? `<button type="button" class="btn btn-primary btn-sm" id="btnFnEmptyFocusComposer">${SVG_PEN}<span>立刻记一条</span></button>`
+            : '',
+      })}</div>`;
+      feedContainerEl.querySelector('#btnFnEmptyClear')?.addEventListener('click', () => {
+        searchText = '';
+        activeTag = '';
+        selectedDate = '';
+        if (searchInputEl) searchInputEl.value = '';
+        fetchNotes({ silent: true });
+      });
+      feedContainerEl.querySelector('#btnFnEmptyFocusComposer')?.addEventListener('click', () => {
+        composerBodyEl?.focus();
+      });
+      renderLoadMoreFooter();
+      return;
+    }
+
+    if (viewMode === 'timeline') {
+      feedContainerEl.innerHTML = `
+        <div class="fn-timeline-stream" id="fnTimelineStream">
+          ${notes
+            .map(
+              (n) => `<div class="fn-timeline-entry ${n.archived ? 'is-archived' : ''}">${buildNoteCardHtml(n)}</div>`
+            )
+            .join('')}
+        </div>
+      `;
+    } else {
+      const stageWidth = feedContainerEl.clientWidth || Math.max(600, window.innerWidth - 360);
+      currentMasonryCols = computeMasonryColumns(stageWidth);
+      const cols = Array.from({ length: currentMasonryCols }, () => []);
+      notes.forEach((n, idx) => {
+        cols[idx % currentMasonryCols].push(buildNoteCardHtml(n));
+      });
+      feedContainerEl.innerHTML = `
+        <div class="fn-masonry-grid" id="fnMasonryGrid" style="--fn-cols:${currentMasonryCols};">
+          ${cols.map((items) => `<div class="fn-masonry-col">${items.join('')}</div>`).join('')}
+        </div>
+      `;
+    }
+
+    bindFeedCardInteractions();
+    if (viewMode === 'masonry') {
+      requestAnimationFrame(() => {
+        if (!destroyed) applyMasonryClamping();
+      });
+    }
+    renderLoadMoreFooter();
+  }
+
+  function bindFeedCardInteractions() {
+    if (!feedContainerEl) return;
+
+    // Copy note content
+    feedContainerEl.querySelectorAll('[data-note-copy]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-note-copy');
+        const note = notes.find((x) => x.id === id);
+        if (!note) return;
+        const text = note.title ? `${note.title}\n\n${note.body || ''}`.trim() : String(note.body || '').trim();
+        const ok = await copyTextSafe(text);
+        if (ok) {
+          toast('已复制随手记内容', 'ok');
+          btn.classList.add('is-copied');
+          clearTimeout(btn._copyTimer);
+          btn._copyTimer = setTimeout(() => btn.classList.remove('is-copied'), 1400);
+        } else {
+          toast('复制失败，请手动复制', 'warn');
+        }
+      });
     });
 
-    // Note item actions
-    hostEl.querySelectorAll('[data-note-edit]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+    // Edit note (opens rich document drawer)
+    feedContainerEl.querySelectorAll('[data-note-edit]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const id = btn.getAttribute('data-note-edit');
         const note = notes.find((x) => x.id === id);
         if (note) openNoteEditorDrawer(note);
       });
     });
 
-    hostEl.querySelectorAll('[data-note-archive]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+    // Archive note
+    feedContainerEl.querySelectorAll('[data-note-archive]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
         const id = btn.getAttribute('data-note-archive');
         try {
           await apiPost(`/api/personal/notes/${encodeURIComponent(id)}/archive`);
           toast('已归档该条随手记', 'ok');
-          await fetchNotes({ silent: true });
+          await fetchNotes({ silent: true, refreshRail: true });
         } catch (err) {
           toast(err?.message || '归档失败', 'danger');
         }
       });
     });
 
-    hostEl.querySelectorAll('[data-note-restore]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+    // Restore note
+    feedContainerEl.querySelectorAll('[data-note-restore]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
         const id = btn.getAttribute('data-note-restore');
         try {
           await apiPost(`/api/personal/notes/${encodeURIComponent(id)}/restore`);
-          toast('已恢复到使用中列表', 'ok');
-          await fetchNotes({ silent: true });
+          toast('已恢复到全部笔记', 'ok');
+          await fetchNotes({ silent: true, refreshRail: true });
         } catch (err) {
           toast(err?.message || '恢复失败', 'danger');
         }
       });
     });
 
-    hostEl.querySelectorAll('[data-note-delete]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+    // Delete note
+    feedContainerEl.querySelectorAll('[data-note-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
         const id = btn.getAttribute('data-note-delete');
         const isArchived = btn.getAttribute('data-note-archived') === '1';
         const ok = await confirmAction({
           title: isArchived ? '删除已归档随手记' : '删除随手记',
           message: isArchived
-            ? '确认删除这条已归档随手记吗？删除后将无法在列表中恢复。'
+            ? '确认删除这条已归档随手记吗？删除后将无法恢复。'
             : '这条随手记仍在使用中，确定要直接删除吗？（也可先归档保留）',
           confirmLabel: '确认删除',
           danger: true,
@@ -1776,15 +2365,26 @@ export async function renderView(hostEl, ctx) {
             : `/api/personal/notes/${encodeURIComponent(id)}?force=1`;
           await apiDelete(url);
           toast('已删除随手记', 'ok');
-          await fetchNotes({ silent: true });
+          await fetchNotes({ silent: true, refreshRail: true });
         } catch (err) {
           toast(err?.message || '删除失败', 'danger');
         }
       });
     });
 
-    // Legacy attachment grid lightbox
-    hostEl.querySelectorAll('[data-note-img-note]').forEach((btn) => {
+    // Masonry expand/collapse long note
+    feedContainerEl.querySelectorAll('[data-note-toggle-expand]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-note-toggle-expand') || '';
+        if (!id) return;
+        if (expandedNoteIds.has(id)) expandedNoteIds.delete(id);
+        else expandedNoteIds.add(id);
+        applyMasonryClamping();
+      });
+    });
+
+    // Legacy attachment image lightbox
+    feedContainerEl.querySelectorAll('[data-note-img-note]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-note-img-note');
         const idx = Number(btn.getAttribute('data-note-img-idx')) || 0;
@@ -1795,16 +2395,14 @@ export async function renderView(hostEl, ctx) {
       });
     });
 
-    // Timeline Markdown interactions: inline image lightbox + code copy + clickable #tag filter
-    const timelineVp = hostEl.querySelector('#psTimelineViewport');
-    bindMdCodeCopyButtons(timelineVp);
+    // Markdown code block copy buttons
+    bindMdCodeCopyButtons(feedContainerEl);
 
-    timelineVp?.querySelectorAll('.ps-note-card').forEach((cardEl) => {
+    // Markdown inline image lightbox
+    feedContainerEl.querySelectorAll('.fn-card').forEach((cardEl) => {
       const inlineBtns = Array.from(cardEl.querySelectorAll('.ps-md-inline-img-btn[data-md-img-src]'));
       if (!inlineBtns.length) return;
-      const urls = inlineBtns
-        .map((b) => b.getAttribute('data-md-img-src') || '')
-        .filter(Boolean);
+      const urls = inlineBtns.map((b) => b.getAttribute('data-md-img-src') || '').filter(Boolean);
       inlineBtns.forEach((btn, idx) => {
         btn.addEventListener('click', (e) => {
           e.preventDefault();
@@ -1814,35 +2412,266 @@ export async function renderView(hostEl, ctx) {
       });
     });
 
-    timelineVp?.querySelectorAll('[data-note-media-stop], .ps-note-video').forEach((mediaEl) => {
-      const stopBubble = (e) => {
-        e.stopPropagation();
-      };
+    // Stop bubble on video players
+    feedContainerEl.querySelectorAll('[data-note-media-stop], .ps-note-video').forEach((mediaEl) => {
+      const stopBubble = (e) => e.stopPropagation();
       mediaEl.addEventListener('click', stopBubble);
       mediaEl.addEventListener('mousedown', stopBubble);
       mediaEl.addEventListener('pointerdown', stopBubble);
     });
 
-    timelineVp?.querySelectorAll('[data-note-tag]').forEach((tagBtn) => {
+    // Clickable #tags (both inline markdown tags & card footer tag pills)
+    const onTagClick = (tag) => {
+      if (!tag) return;
+      activeTag = activeTag === tag ? '' : tag;
+      fetchNotes({ silent: true });
+    };
+
+    feedContainerEl.querySelectorAll('[data-note-tag]').forEach((tagBtn) => {
       tagBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const tag = tagBtn.getAttribute('data-note-tag') || '';
-        if (!tag) return;
-        const hashTag = `#${tag}`;
-        queryText = hashTag;
-        const searchBox = hostEl.querySelector('#psNotesSearch');
-        if (searchBox) searchBox.value = hashTag;
-        fetchNotes({ silent: true, resetPage: true, scrollTop: true });
+        onTagClick(tagBtn.getAttribute('data-note-tag') || '');
+      });
+    });
+
+    feedContainerEl.querySelectorAll('[data-card-tag]').forEach((tagBtn) => {
+      tagBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onTagClick(tagBtn.getAttribute('data-card-tag') || '');
       });
     });
   }
 
+  /* --------------------------------------------------------------------------
+   * Bind Persistent Shell Events (Once on Mount)
+   * -------------------------------------------------------------------------- */
+  // Composer inputs & Ctrl+Enter instant save
+  composerTitleEl?.addEventListener('input', () => {
+    composerTitle = composerTitleEl.value;
+    syncComposerUi();
+  });
+
+  composerBodyEl?.addEventListener('input', () => {
+    composerBody = composerBodyEl.value;
+    autoResizeComposer();
+    syncComposerUi();
+  });
+
+  composerLocInputEl?.addEventListener('input', () => {
+    composerLocation = composerLocInputEl.value;
+    syncComposerUi();
+  });
+
+  const onComposerKeyDown = (e) => {
+    if (e.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      saveQuickComposer();
+    }
+  };
+  composerTitleEl?.addEventListener('keydown', onComposerKeyDown);
+  composerBodyEl?.addEventListener('keydown', onComposerKeyDown);
+  composerLocInputEl?.addEventListener('keydown', onComposerKeyDown);
+
+  // Paste images/videos into quick composer
+  composerCardEl?.addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const mediaFiles = [];
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f && (f.type.startsWith('image/') || f.type.startsWith('video/'))) {
+          mediaFiles.push(f);
+        }
+      }
+    }
+    if (mediaFiles.length) {
+      e.preventDefault();
+      handleComposerFiles(mediaFiles);
+    }
+  });
+
+  // Drag & drop images/videos onto quick composer
+  let dragDepth = 0;
+  composerCardEl?.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    composerCardEl.classList.add('is-dragover');
+  });
+  composerCardEl?.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  composerCardEl?.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) composerCardEl.classList.remove('is-dragover');
+  });
+  composerCardEl?.addEventListener('drop', (e) => {
+    dragDepth = 0;
+    composerCardEl.classList.remove('is-dragover');
+    const files = Array.from(e.dataTransfer?.files || []).filter(
+      (f) => f.type.startsWith('image/') || f.type.startsWith('video/') || ALLOWED_NOTE_VIDEO_EXT_RE.test(f.name || '')
+    );
+    if (files.length) {
+      e.preventDefault();
+      handleComposerFiles(files);
+    }
+  });
+
+  // Composer toolbar buttons
+  btnInsertTagEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setTagPickerOpen(!tagPickerOpen);
+  });
+
+  hostEl.querySelector('#btnFnPickMedia')?.addEventListener('click', () => {
+    composerFileInputEl?.click();
+  });
+
+  composerFileInputEl?.addEventListener('change', () => {
+    const files = composerFileInputEl.files;
+    if (files && files.length) {
+      handleComposerFiles(files);
+    }
+    composerFileInputEl.value = '';
+  });
+
+  btnToggleLocEl?.addEventListener('click', () => {
+    composerLocationVisible = !composerLocationVisible;
+    if (composerLocRowEl) composerLocRowEl.hidden = !composerLocationVisible;
+    syncComposerUi();
+    if (composerLocationVisible) composerLocInputEl?.focus();
+  });
+
+  hostEl.querySelector('#btnFnExpandEditor')?.addEventListener('click', () => {
+    const carriedBody = composeBodyWithAttachments(composerBodyEl?.value || '', composerAttachments);
+    const carriedTitle = String(composerTitleEl?.value || '').trim();
+    const carriedLocation = String(composerLocInputEl?.value || '').trim();
+    if (carriedTitle || carriedBody || carriedLocation) {
+      draftTitle = carriedTitle;
+      draftBody = carriedBody;
+      draftLocation = carriedLocation;
+    }
+    openNoteEditorDrawer(null);
+  });
+
+  btnQuickSaveEl?.addEventListener('click', saveQuickComposer);
+
+  // Close tag picker on outside click
+  outsideClickHandler = (e) => {
+    if (!tagPickerOpen) return;
+    if (!tagPickerEl?.contains(e.target) && !btnInsertTagEl?.contains(e.target)) {
+      setTagPickerOpen(false);
+    }
+  };
+  document.addEventListener('click', outsideClickHandler);
+
+  // IME-safe live search input
+  searchInputEl?.addEventListener('compositionstart', () => {
+    isSearchComposing = true;
+  });
+  searchInputEl?.addEventListener('compositionend', () => {
+    isSearchComposing = false;
+    searchText = searchInputEl.value;
+    if (btnClearSearchEl) btnClearSearchEl.hidden = !searchText;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => fetchNotes({ silent: true }), 180);
+  });
+  searchInputEl?.addEventListener('input', () => {
+    searchText = searchInputEl.value;
+    if (btnClearSearchEl) btnClearSearchEl.hidden = !searchText;
+    if (isSearchComposing) return;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => fetchNotes({ silent: true }), 220);
+  });
+  btnClearSearchEl?.addEventListener('click', () => {
+    searchText = '';
+    if (searchInputEl) {
+      searchInputEl.value = '';
+      searchInputEl.focus();
+    }
+    btnClearSearchEl.hidden = true;
+    fetchNotes({ silent: true });
+  });
+
+  // Left rail status .ios-seg switch
+  hostEl.querySelectorAll('#fnStatusSeg [data-note-status]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-note-status') || 'active';
+      if (next === statusFilter) return;
+      statusFilter = next;
+      selectedDate = '';
+      activeTag = '';
+      syncStatusSegActive();
+      fetchNotes({ refreshRail: true });
+    });
+  });
+
+  // Toolbar view mode .ios-seg switch (瀑布流 | 时间流)
+  hostEl.querySelectorAll('#fnViewModeSeg [data-view-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-view-mode') || 'masonry';
+      if (next === viewMode) return;
+      viewMode = next;
+      saveStoredViewMode(viewMode);
+      syncViewModeSegActive();
+      renderFeed();
+    });
+  });
+
+  // Export Markdown & JSON
+  hostEl.querySelector('#btnExportNotesMd')?.addEventListener('click', async () => {
+    try {
+      await downloadAuthedFile('/api/personal/notes/export?format=md', 'personal-notes.md');
+      toast('已导出 Markdown 文件', 'ok');
+    } catch (err) {
+      toast(err?.message || '导出 Markdown 失败', 'danger');
+    }
+  });
+
+  hostEl.querySelector('#btnExportNotesJson')?.addEventListener('click', async () => {
+    try {
+      await downloadAuthedFile('/api/personal/notes/export?format=json', 'personal-notes.json');
+      toast('已导出 JSON 备份文件', 'ok');
+    } catch (err) {
+      toast(err?.message || '导出 JSON 失败', 'danger');
+    }
+  });
+
+  // Responsive ResizeObserver for adaptive Masonry column count
+  if (typeof ResizeObserver !== 'undefined' && feedContainerEl) {
+    masonryResizeObserver = new ResizeObserver((entries) => {
+      if (destroyed || viewMode !== 'masonry' || loading || !notes.length) return;
+      const w = entries[0]?.contentRect?.width || feedContainerEl.clientWidth;
+      const nextCols = computeMasonryColumns(w);
+      if (nextCols !== currentMasonryCols) {
+        renderFeed();
+      }
+    });
+    masonryResizeObserver.observe(feedContainerEl);
+  }
+
+  // Initial load
+  renderRailDynamic();
+  renderToolbarDynamic();
+  renderTagPickerPopover();
   await fetchNotes();
 
   return () => {
     destroyed = true;
     clearTimeout(searchTimer);
+    if (masonryResizeObserver) {
+      masonryResizeObserver.disconnect();
+      masonryResizeObserver = null;
+    }
+    if (outsideClickHandler) {
+      document.removeEventListener('click', outsideClickHandler);
+      outsideClickHandler = null;
+    }
     cleanupActiveEditor();
     if (document.querySelector('#activeDrawerBody.is-ps-doc-drawer-body')) {
       closeDrawer(true);
