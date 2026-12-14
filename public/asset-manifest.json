@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T08:44:35.456Z",
+  "generatedAt": "2026-12-14T08:48:00.057Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -13,7 +13,7 @@
     "/js/components/home-bento-widgets.js": "697b98a5",
     "/js/components/model-gateway-panel.js": "09c5e9d3",
     "/js/components/plugin-manager.js": "2a260528",
-    "/js/components/role-plugin-matrix.js": "60c86942",
+    "/js/components/role-plugin-matrix.js": "6a4c5e37",
     "/js/components/virtual-list.js": "214ec0e4",
     "/js/effects.js": "d85fe0e1",
     "/js/feishu-md-editor.js": "fa911451",

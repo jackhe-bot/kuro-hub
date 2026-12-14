@@ -32002,7 +32002,7 @@ export async function handleAgentChatRoutes(ctx) {
           r.kind === 'assistant' &&
           r.origin !== 'inbox' &&
           r.origin !== 'inbox_task' &&
-          r.id !== CHIEF_INBOX_ROOM_ID &&
+          r.id !== 'room-chief-inbox' &&
           (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
       );
     const resolvedAssistantRoomId =
@@ -32012,7 +32012,7 @@ export async function handleAgentChatRoutes(ctx) {
     const resolvedDefaultRoomId =
       rooms.find((r) => r.id === resolvedAssistantRoomId)?.id ||
       rooms.find((r) => r.id === DEFAULT_ROOM_ID && !r.archived)?.id ||
-      rooms.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task' && r.id !== CHIEF_INBOX_ROOM_ID)?.id ||
+      rooms.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task' && r.id !== 'room-chief-inbox')?.id ||
       rooms[0]?.id ||
       resolvedAssistantRoomId;
 
