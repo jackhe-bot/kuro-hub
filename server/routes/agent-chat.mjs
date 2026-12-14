@@ -8,12 +8,19 @@ import {
   ASSISTANT_INBOX_ROOM_ID,
   buildProactivePromptContext,
   ensureAssistantInboxRoom,
+  extractMemoriesFromMessageList,
   getProactiveConfig,
   isSensitiveNote,
   runChatMemoryExtractionNow,
   saveProactiveConfig,
   scheduleChatMemoryExtraction,
 } from '../lib/proactive-assistant.mjs';
+import {
+  MAX_ROLE_FROZEN_SUMMARY_TOKENS,
+  buildAnchoredRoleCompactedSummary,
+  createHarnessAnchoredSummarizer,
+  formatAnchoredDeterministicSummary,
+} from '../lib/anchored-compaction.mjs';
 import {
   ARCHIVE_CATEGORY_PRESETS,
   DEFAULT_ARTIFACT_RULES,
@@ -5556,62 +5563,13 @@ function buildRoleCompactedSummary({
   roleName = '',
   dialogueAndToolTokens = 0,
 } = {}) {
-  const userPoints = [];
-  const agentConclusions = [];
-  const toolNotes = [];
-  const seenTools = new Set();
-
-  for (const { msg } of relatedMessages) {
-    const sType = msg.senderType ?? msg.sender_type;
-    const cleanText = redactSecrets(stripMentionsAndBoilerplate(msg.content || ''))
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (sType === 'user') {
-      if (cleanText) userPoints.push(cleanText.slice(0, 64));
-    } else if (sType === 'agent') {
-      if (cleanText) agentConclusions.push(cleanText.slice(0, 96));
-      const rawTraces = Array.isArray(msg.traces) ? msg.traces : parseJsonSafe(msg.traces_json, []);
-      for (const tr of rawTraces) {
-        if (isPromptNoiseTraceEntry(tr)) continue;
-        const toolName = String(tr?.tool || tr?.name || '').trim();
-        if (toolName && !seenTools.has(toolName)) {
-          seenTools.add(toolName);
-          const snippet = redactSecrets(String(tr?.output ?? tr?.detail ?? ''))
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 36);
-          toolNotes.push(snippet ? `${toolName}(${snippet})` : toolName);
-        }
-      }
-    }
-  }
-
-  const sections = [];
-  const prevSummary = redactSecrets(String(existingSummary || '')).trim();
-  if (prevSummary) {
-    sections.push(`历史冻结：${truncateToTokens(prevSummary, 110)}`);
-  }
-  if (userPoints.length > 0) {
-    sections.push(`诉求：${userPoints.slice(-2).join('；')}`);
-  }
-  if (agentConclusions.length > 0) {
-    sections.push(`结论：${agentConclusions.slice(-1)[0]}`);
-  }
-  if (toolNotes.length > 0) {
-    sections.push(`工具：${toolNotes.slice(-3).join('、')}`);
-  }
-
-  const rawSummary =
-    sections.length > 0
-      ? redactSecrets(sections.join(' | '))
-      : `${roleName || '角色'}已完成历史上下文归档`;
-
-  // Hard cap <= 320 tokens, and ensure compacting a small/medium segment actually saves tokens
-  const dynamicCap =
-    !prevSummary && dialogueAndToolTokens > 0
-      ? Math.min(320, Math.max(18, Math.floor(dialogueAndToolTokens * 0.45)))
-      : 320;
-  return truncateToTokens(rawSummary, dynamicCap);
+  return formatAnchoredDeterministicSummary({
+    existingSummary,
+    relatedMessages,
+    roleName,
+    dialogueAndToolTokens,
+    maxTokens: MAX_ROLE_FROZEN_SUMMARY_TOKENS,
+  });
 }
 
 export function computeRoleContexts({
@@ -23162,7 +23120,7 @@ export async function extractAndIngestLocalMediaFromReply(
   return { content: rewrittenContent, mediaAttachments };
 }
 
-async function compactRolesInRoom({
+export async function compactRolesInRoom({
   db,
   room,
   messages,
@@ -23170,12 +23128,16 @@ async function compactRolesInRoom({
   roleId = '',
   actor = 'admin',
   auditAction = 'compact_role_context',
+  llmCaller = null,
+  memoryFlusher = null,
+  keepTailMessages = 4,
 } = {}) {
   const roomId = room.id;
   const rawRoleId = String(roleId ?? '').trim();
   const isAll = !rawRoleId || rawRoleId === 'all';
   const scope = isAll ? 'all' : 'role';
   const targetRoleId = isAll ? '' : rawRoleId;
+  const isAutoCompaction = auditAction === 'auto_compact_role_context';
 
   const beforeRoleMetrics = computeRoleContexts({ db, room, messages, roles });
   if (!isAll) {
@@ -23212,6 +23174,11 @@ async function compactRolesInRoom({
   const ts = nowIso();
   const compactedRoles = [];
   const explicitDividerId = room.dividerMsgId || '';
+  const baseMemberIds = Array.isArray(room.memberRoleIds)
+    ? room.memberRoleIds
+    : Array.isArray(room.member_role_ids)
+      ? room.member_role_ids
+      : [];
 
   for (const rid of targetRoleList) {
     const rc = beforeByRoleId.get(rid);
@@ -23221,33 +23188,91 @@ async function compactRolesInRoom({
     const { segment } = getActiveSegmentForCut(messages, explicitDividerId, prevCompactedId);
     const { relatedMessages } = collectRoleRelatedMessages(segment, rid, roles, room);
 
-    let latestRelatedMsgId = '';
-    for (let i = relatedMessages.length - 1; i >= 0; i--) {
-      const cand = relatedMessages[i]?.msg;
+    // Preserve recent tail messages during auto-compaction when segment has > 6 turns
+    const shouldPreserveTail = isAutoCompaction && relatedMessages.length > 6;
+    const tailKeepCount = shouldPreserveTail
+      ? Math.min(Math.max(2, Number(keepTailMessages) || 4), relatedMessages.length - 2)
+      : 0;
+    const compactingEntries =
+      tailKeepCount > 0 ? relatedMessages.slice(0, relatedMessages.length - tailKeepCount) : relatedMessages;
+    const tailEntries =
+      tailKeepCount > 0 ? relatedMessages.slice(relatedMessages.length - tailKeepCount) : [];
+
+    let latestCompactedRelatedMsgId = '';
+    for (let i = compactingEntries.length - 1; i >= 0; i--) {
+      const cand = compactingEntries[i]?.msg;
       if (cand?.id) {
-        latestRelatedMsgId = cand.id;
+        latestCompactedRelatedMsgId = cand.id;
         break;
       }
     }
 
-    let nextCompactedAfterMsgId = latestRelatedMsgId || latestCompletedRoomMsgId || prevCompactedId;
-    if (latestRelatedMsgId && latestCompletedRoomMsgId) {
-      const relIdx = messages.findIndex((m) => m.id === latestRelatedMsgId);
+    let nextCompactedAfterMsgId =
+      latestCompactedRelatedMsgId || (shouldPreserveTail ? prevCompactedId : latestCompletedRoomMsgId) || prevCompactedId;
+    if (!shouldPreserveTail && latestCompactedRelatedMsgId && latestCompletedRoomMsgId) {
+      const relIdx = messages.findIndex((m) => m.id === latestCompactedRelatedMsgId);
       const roomIdx = messages.findIndex((m) => m.id === latestCompletedRoomMsgId);
       if (roomIdx >= relIdx) {
         nextCompactedAfterMsgId = latestCompletedRoomMsgId;
       }
     }
 
-    const newSummaryText = buildRoleCompactedSummary({
+    // L2 Pre-Compaction Memory Flush: fire non-blocking extraction before advancing cut & overwriting summary
+    const compactingMsgs = compactingEntries.map((entry) => entry?.msg).filter(Boolean);
+    const roomMemberRoleIds = Array.from(
+      new Set(
+        [...baseMemberIds, rid]
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const flushFn = typeof memoryFlusher === 'function' ? memoryFlusher : extractMemoriesFromMessageList;
+    let memoryFlushed = false;
+    if (compactingMsgs.length > 0 && typeof flushFn === 'function') {
+      memoryFlushed = true;
+      Promise.resolve()
+        .then(() => {
+          if (!db?.db) return;
+          return flushFn(db, compactingMsgs, {
+            roomId,
+            roleId: rid,
+            allowedRoleIds: roomMemberRoleIds,
+            sourceType: 'pre_compact_flush',
+            sourceId: `${roomId}:${rid}`,
+          });
+        })
+        .catch(() => {});
+    }
+
+    let compactingDialogueTokens = 0;
+    for (const { msg } of compactingEntries) {
+      compactingDialogueTokens += estimateTokens(msg?.content || '');
+    }
+    const compactingToolTokens = estimateRoleToolTokens(compactingEntries);
+    const compactingTotalTokens = shouldPreserveTail
+      ? compactingDialogueTokens + compactingToolTokens
+      : rc.dialogueTokens + rc.toolTokens;
+
+    const compactionResult = await buildAnchoredRoleCompactedSummary({
+      db,
       existingSummary: existingRow?.summary_text || '',
-      relatedMessages,
+      relatedMessages: compactingEntries,
       roleName: rc.roleName,
-      dialogueAndToolTokens: rc.dialogueTokens + rc.toolTokens,
+      roleId: rid,
+      dialogueAndToolTokens: compactingTotalTokens,
+      llmCaller,
+      maxTokens: MAX_ROLE_FROZEN_SUMMARY_TOKENS,
     });
+    const newSummaryText = compactionResult.summaryText;
+
+    let tailDialogueTokens = 0;
+    for (const { msg } of tailEntries) {
+      tailDialogueTokens += estimateTokens(msg?.content || '');
+    }
+    const tailToolTokens = tailEntries.length > 0 ? estimateRoleToolTokens(tailEntries) : 0;
 
     const afterSummaryTokens = newSummaryText ? estimateTokens(newSummaryText) : 0;
-    const afterRoleTokens = rc.systemTokens + afterSummaryTokens;
+    const afterRoleTokens = rc.systemTokens + afterSummaryTokens + tailDialogueTokens + tailToolTokens;
     const savedForRole = Math.max(0, rc.usedTokens - afterRoleTokens);
     const nextCompactCount = toNonNegInt(existingRow?.compact_count) + 1;
     const nextSavedTotal = toNonNegInt(existingRow?.saved_tokens_total) + savedForRole;
@@ -23271,6 +23296,9 @@ async function compactRolesInRoom({
       compactCount: nextCompactCount,
       compactedAfterMsgId: nextCompactedAfterMsgId,
       summaryExcerpt: newSummaryText.slice(0, 100),
+      compactionMode: compactionResult.mode,
+      compactionModel: compactionResult.model || '',
+      memoryFlushed,
     });
   }
 
@@ -28641,6 +28669,11 @@ function scheduleModelGatewayExecution(
                 contextWindowTokens: effectiveCompactionWindow,
                 triggerRatio: 0.75,
                 keepRecentMessages: 6,
+                summarizer: createHarnessAnchoredSummarizer({
+                  db,
+                  roleId: role?.id || 'chief',
+                  roleName: speakerName || role?.name || role?.id || '',
+                }),
               },
               signal: controller.signal,
               maxRounds: MAX_TOTAL_ROUNDS,

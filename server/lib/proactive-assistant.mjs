@@ -4016,6 +4016,7 @@ export async function callLowCostTriageModel(
     timeoutMs = 20000,
     llmCaller = null,
     modelGateway = null,
+    purpose = '',
   } = {}
 ) {
   try {
@@ -4028,6 +4029,7 @@ export async function callLowCostTriageModel(
         userPrompt,
         candidates,
         policy: effectiveCfg.triageModelPolicy,
+        ...(purpose ? { purpose } : {}),
       });
       if (customRes && typeof customRes === 'object') {
         return {
@@ -4063,6 +4065,7 @@ export async function callLowCostTriageModel(
           maxTokens,
           temperature,
           timeoutMs,
+          ...(purpose ? { purpose } : {}),
         });
         const dynContent = String(dynRes?.content || '').trim();
         if (dynContent) {
@@ -6568,6 +6571,7 @@ export async function extractMemoriesFromMessageList(db, optsOrMessages = {}, ex
     allowedRoleIds = [],
     targetRoleIds = [],
     ignoreMemoryRules = false,
+    sourceType = 'chat',
     sourceId = '',
     cfg = null,
     actionDelivered = false,
@@ -6780,6 +6784,7 @@ export async function extractMemoriesFromMessageList(db, optsOrMessages = {}, ex
   let memoriesDeleted = 0;
   let memoriesMerged = 0;
   let memoriesSkippedPinned = 0;
+  const effectiveSourceType = String(sourceType || 'chat').trim() || 'chat';
   const effectiveSourceId = sourceId || roomId;
 
   for (const opItem of memoryOps.slice(0, 12)) {
@@ -6788,7 +6793,7 @@ export async function extractMemoriesFromMessageList(db, optsOrMessages = {}, ex
     }
     const res = applyMemoryMutationOp(db, {
       ...opItem,
-      sourceType: 'chat',
+      sourceType: effectiveSourceType,
       sourceId: effectiveSourceId,
     });
     if (res.action === 'added' || res.action === 'added_alongside_pinned') memoriesAdded++;
@@ -6818,7 +6823,7 @@ export async function extractMemoriesFromMessageList(db, optsOrMessages = {}, ex
         detail: safeDetail,
         priority: VALID_PRIORITIES.has(item.priority) ? item.priority : 'normal',
         dueAt: item.dueAt || '',
-        sourceType: 'chat',
+        sourceType: effectiveSourceType,
         sourceId: effectiveSourceId,
       });
       existingOpenLoops.push(created);

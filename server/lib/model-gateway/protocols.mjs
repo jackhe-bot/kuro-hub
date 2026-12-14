@@ -1324,9 +1324,100 @@ function extractTextFromContent(content) {
   return String(content ?? '');
 }
 
+const GEMINI_UNSUPPORTED_SCHEMA_KEYS = new Set([
+  '$schema',
+  '$id',
+  '$defs',
+  'definitions',
+  'additionalProperties',
+]);
+
+/**
+ * Recursively sanitize a JSON Schema for outgoing LLM tool declarations without mutating input.
+ * - Strips empty string `""`, `null`, and `undefined` from any `enum` array (deleting `enum` if empty)
+ *   so Gemini / Antigravity / OpenAI-compat proxies NEVER reject with `enum[M]: cannot be empty`.
+ * - For `gemini-native`, also strips unsupported JSON Schema keywords (`additionalProperties`, `$schema`, etc.).
+ */
+export function sanitizeToolSchemaForProvider(schema, { protocol = '' } = {}) {
+  const proto = String(protocol || '').trim().toLowerCase();
+  const isGeminiNative = proto === 'gemini-native';
+  const activeStack = new WeakSet();
+
+  const walk = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return node;
+    }
+    if (activeStack.has(node)) {
+      return Array.isArray(node) ? [] : {};
+    }
+    activeStack.add(node);
+    try {
+      if (Array.isArray(node)) {
+        return node.map((item) => walk(item));
+      }
+
+      const out = {};
+      for (const [key, val] of Object.entries(node)) {
+        if (val === undefined) continue;
+        if (isGeminiNative && GEMINI_UNSUPPORTED_SCHEMA_KEYS.has(key)) {
+          continue;
+        }
+        if (key === 'enum' && Array.isArray(val)) {
+          const seen = new Set();
+          const cleanedEnum = [];
+          for (const entry of val) {
+            if (entry === '' || entry === null || entry === undefined) continue;
+            const dedupeKey = `${typeof entry}:${String(entry)}`;
+            if (seen.has(dedupeKey)) continue;
+            seen.add(dedupeKey);
+            cleanedEnum.push(entry);
+          }
+          if (cleanedEnum.length > 0) {
+            out.enum = cleanedEnum;
+          }
+          continue;
+        }
+        out[key] = walk(val);
+      }
+      return out;
+    } finally {
+      activeStack.delete(node);
+    }
+  };
+
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return { type: 'object', properties: {} };
+  }
+  return walk(schema);
+}
+
+function sanitizeOpenAiToolEntry(tool, protocol = 'openai-chat') {
+  if (!tool || typeof tool !== 'object') return tool;
+  if (tool.type === 'function' && tool.function && typeof tool.function === 'object') {
+    return {
+      ...tool,
+      function: {
+        ...tool.function,
+        ...(tool.function.parameters !== undefined
+          ? {
+              parameters: sanitizeToolSchemaForProvider(tool.function.parameters, { protocol }),
+            }
+          : {}),
+      },
+    };
+  }
+  if (tool.parameters && typeof tool.parameters === 'object') {
+    return {
+      ...tool,
+      parameters: sanitizeToolSchemaForProvider(tool.parameters, { protocol }),
+    };
+  }
+  return { ...tool };
+}
+
 // ---- Protocol 1: OpenAI Chat Completions ----
 
-function buildOpenAiChatBody(req, stream) {
+export function buildOpenAiChatBody(req, stream) {
   const messages = normalizeOpenAiMessages(req.messages);
   const body = {
     model: String(req.model || '').trim(),
@@ -1347,7 +1438,7 @@ function buildOpenAiChatBody(req, stream) {
     body.temperature = Math.min(2, Math.max(0, Number(req.temperature)));
   }
   if (Array.isArray(req.tools) && req.tools.length > 0) {
-    body.tools = req.tools;
+    body.tools = req.tools.map((t) => sanitizeOpenAiToolEntry(t, 'openai-chat'));
     body.tool_choice = req.toolChoice || 'auto';
   }
   return body;
@@ -1461,10 +1552,13 @@ function buildOpenAiResponsesBody(req, stream) {
             type: 'function',
             name: t.function.name,
             description: t.function.description || '',
-            parameters: t.function.parameters || { type: 'object', properties: {} },
+            parameters: sanitizeToolSchemaForProvider(
+              t.function.parameters || { type: 'object', properties: {} },
+              { protocol: 'openai-responses' }
+            ),
           };
         }
-        return t;
+        return sanitizeOpenAiToolEntry(t, 'openai-responses');
       })
       .filter(Boolean);
   }
@@ -1633,7 +1727,10 @@ function buildAnthropicMessagesBody(req, stream) {
           return {
             name: t.function.name,
             description: t.function.description || '',
-            input_schema: t.function.parameters || { type: 'object', properties: {} },
+            input_schema: sanitizeToolSchemaForProvider(
+              t.function.parameters || { type: 'object', properties: {} },
+              { protocol: 'anthropic-messages' }
+            ),
           };
         }
         return null;
@@ -1692,7 +1789,7 @@ function parseAnthropicMessagesResult(json, provider, requestedModel, latencyMs)
 
 // ---- Protocol 4: Google Gemini Native ----
 
-function buildGeminiNativeBody(req) {
+export function buildGeminiNativeBody(req) {
   const messages = normalizeOpenAiMessages(req.messages);
   const systemParts = [];
   const contents = [];
@@ -1782,7 +1879,10 @@ function buildGeminiNativeBody(req) {
           return {
             name: t.function.name,
             description: t.function.description || '',
-            parameters: t.function.parameters || { type: 'object', properties: {} },
+            parameters: sanitizeToolSchemaForProvider(
+              t.function.parameters || { type: 'object', properties: {} },
+              { protocol: 'gemini-native' }
+            ),
           };
         }
         return null;
@@ -1889,7 +1989,7 @@ function buildOllamaChatBody(req, stream) {
     body.options = options;
   }
   if (Array.isArray(req.tools) && req.tools.length > 0) {
-    body.tools = req.tools;
+    body.tools = req.tools.map((t) => sanitizeOpenAiToolEntry(t, 'ollama-native'));
   }
   return body;
 }
