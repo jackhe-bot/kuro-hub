@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T04:26:07.799Z",
+  "generatedAt": "2026-12-14T04:38:30.629Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -10,9 +10,9 @@
     "/js/audit-format.js": "4825b417",
     "/js/client-action-bridge.js": "56246708",
     "/js/components.js": "a8636ff0",
-    "/js/components/home-bento-widgets.js": "268a3608",
+    "/js/components/home-bento-widgets.js": "697b98a5",
     "/js/components/model-gateway-panel.js": "d1d5c6dc",
-    "/js/components/plugin-manager.js": "e04c3a62",
+    "/js/components/plugin-manager.js": "956bb6f0",
     "/js/components/role-plugin-matrix.js": "60c86942",
     "/js/components/virtual-list.js": "214ec0e4",
     "/js/effects.js": "d85fe0e1",
@@ -44,7 +44,7 @@
     "/js/views/agent-vault.js": "24d0204e",
     "/js/views/auth.js": "76006760",
     "/js/views/chief-mission-deck.js": "ec65dc3f",
-    "/js/views/home.js": "f0dae1dc",
+    "/js/views/home.js": "b1acf1ee",
     "/js/views/homepage.js": "5d9a1882",
     "/js/views/iconhub.js": "829a598e",
     "/js/views/inbox.js": "cd6c79e8",

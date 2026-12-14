@@ -1387,6 +1387,18 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
       detail: `Updated icon ${name}${portalUpdated ? ` (synced ${portalUpdated} portal refs)` : ''}${gatewayUpdated ? ` (synced ${gatewayUpdated} gateway refs)` : ''}`,
     });
 
+    pluginHost?.capabilityBus?.emit?.('icon:updated', {
+      pluginId: 'iconhub',
+      slug: nextSlug,
+      previousSlug: existingRow?.slug || '',
+      name,
+      category,
+      url: iconUrlForSlug(nextSlug),
+      portalUpdated,
+      gatewayUpdated,
+      updatedAt: now,
+    });
+
     return sendJson(res, 200, {
       slug: nextSlug,
       name,
@@ -1440,6 +1452,15 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
       detail: builtin
         ? `Reset builtin icon override ${existingRow.slug}`
         : `Deleted custom icon ${existingRow.slug}${portalCleared ? ` (cleared ${portalCleared} portal refs)` : ''}${gatewayCleared ? ` (cleared ${gatewayCleared} gateway refs)` : ''}`,
+    });
+
+    pluginHost?.capabilityBus?.emit?.('icon:deleted', {
+      pluginId: 'iconhub',
+      slug: existingRow.slug,
+      resetOverride: Boolean(builtin),
+      portalCleared,
+      gatewayCleared,
+      deletedAt: new Date().toISOString(),
     });
 
     return sendJson(res, 200, {

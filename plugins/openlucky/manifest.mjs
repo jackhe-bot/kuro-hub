@@ -188,4 +188,19 @@ export default {
     method: 'GET',
     timeoutMs: 10000,
   },
+
+  registerCapabilities(capabilityBus, ctx) {
+    const openlucky = ctx.hostServices?.openlucky;
+    if (!openlucky) return;
+    capabilityBus.register(
+      'reverse-proxy',
+      {
+        getOverview: () => {
+          if (ctx.isPluginEnabled?.('openlucky') === false) return null;
+          return openlucky.getOverview();
+        },
+      },
+      { pluginId: 'openlucky', priority: 100 }
+    );
+  },
 };

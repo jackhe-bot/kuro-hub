@@ -21,11 +21,13 @@ export const SIZE_META = Object.freeze({
 });
 
 export const HOME_BENTO_SLOTS = Object.freeze([
-  { id: 'hero-kpi', label: '顶部 KPI 栏 (hero-kpi)', desc: '全宽横向指标条，适合精简数值 KPI' },
-  { id: 'main-left', label: '主栏 · 左侧 (main-left)', desc: '左侧垂直卡片列（328px 经典布局）' },
-  { id: 'main-right', label: '主栏 · 右侧 (main-right)', desc: '右侧主内容区，适合列表、快捷入口与交互卡片' },
-  { id: 'full-bottom', label: '底部全宽区 (full-bottom)', desc: '12 列自适应底栏，支持 sm/md/lg/full 尺寸' },
+  { id: 'hero-kpi', label: '顶部 KPI 栏', shortLabel: '顶部栏', desc: '全宽横向指标条，适合精简数值 KPI' },
+  { id: 'main-left', label: '主栏 · 左侧', shortLabel: '主栏左侧', desc: '左侧垂直卡片列（328px 经典布局）' },
+  { id: 'main-right', label: '主栏 · 右侧', shortLabel: '主栏右侧', desc: '右侧主内容区，适合列表、快捷入口与交互卡片' },
+  { id: 'full-bottom', label: '底部全宽区', shortLabel: '底部全宽', desc: '12 列自适应底栏，支持 小 / 中 / 大 / 通栏 尺寸' },
 ]);
+
+const SLOT_LABEL_MAP = new Map(HOME_BENTO_SLOTS.map((s) => [s.id, s.shortLabel || s.label]));
 
 const VALID_SLOTS = new Set(HOME_BENTO_SLOTS.map((s) => s.id));
 const ALL_SIZES = ['sm', 'md', 'lg', 'full'];
@@ -497,7 +499,7 @@ export function openHomeLayoutEditor({ widgets = [], layout = {}, onSave, onRese
                                 <select class="hle-slot-select" data-hle-move-slot="${defaultEsc(wid)}" aria-label="切换槽位">
                                   ${HOME_BENTO_SLOTS.map(
                                     (opt) =>
-                                      `<option value="${defaultEsc(opt.id)}" ${opt.id === slot.id ? 'selected' : ''}>${defaultEsc(opt.id)}</option>`
+                                      `<option value="${defaultEsc(opt.id)}" ${opt.id === slot.id ? 'selected' : ''}>${defaultEsc(opt.shortLabel || opt.label)}</option>`
                                   ).join('')}
                                 </select>
                                 <div class="hle-size-group" role="group" aria-label="卡片尺寸">
@@ -509,7 +511,8 @@ export function openHomeLayoutEditor({ widgets = [], layout = {}, onSave, onRese
                                         class="hle-size-btn ${curSize === sz ? 'active' : ''}"
                                         data-hle-size-wid="${defaultEsc(wid)}"
                                         data-hle-size-val="${defaultEsc(sz)}"
-                                      >${defaultEsc(sz)}</button>
+                                        title="${defaultEsc(SIZE_META[sz]?.label || sz)}（${defaultEsc(SIZE_META[sz]?.colSpan || 4)}格）"
+                                      >${defaultEsc(SIZE_META[sz]?.label || sz)}</button>
                                     `
                                     )
                                     .join('')}
@@ -817,7 +820,7 @@ export function openPluginCardPicker({
                               <div style="min-width:0;flex:1;">
                                 <div class="hle-card-name">${defaultEsc(w.title || w.id)}</div>
                                 <div class="hle-card-meta">
-                                  ${defaultEsc(w.description || `槽位：${w.slot || 'main-right'} · 模板：${w.template || w.renderMode || 'native'}`)}
+                                  ${defaultEsc(w.description || `槽位：${SLOT_LABEL_MAP.get(w.slot || 'main-right') || w.slot || '主栏右侧'}`)}
                                 </div>
                               </div>
                               <label class="pm-switch" title="${visible ? '在首页显示' : '已隐藏'}">

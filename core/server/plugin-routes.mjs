@@ -14,6 +14,7 @@ import {
   sendError,
   sendJson,
 } from '../../server/http-utils.mjs';
+import { EXTERNAL_EMITTABLE_STANDARD_EVENTS, STANDARD_PLUGIN_EVENTS } from './capability-bus.mjs';
 
 const PLUGIN_ASSET_MIME_TYPES = Object.freeze({
   '.js': 'text/javascript; charset=utf-8',
@@ -260,6 +261,24 @@ export async function handlePluginRoutes(ctx) {
     }
   }
 
+  // Cross-process / external plugin event bridge: POST /api/plugins/:id/events
+  const extEventMatch = pathname.match(/^\/api\/plugins\/([^/]+)\/events$/);
+  if (extEventMatch && method === 'POST') {
+    try {
+      const pluginId = safeDecodeURIComponent(extEventMatch[1]);
+      const { rawBody, body } = await readRawAndJsonBody(req);
+      const result = await pluginHost.dispatchExternalPluginEvent(pluginId, body, req.headers || {}, {
+        rawBody,
+        authenticatedUser: user || null,
+      });
+      sendJson(res, 200, result);
+      return true;
+    } catch (err) {
+      sendRouteError(res, err);
+      return true;
+    }
+  }
+
   if (!user) {
     sendError(res, 401, 'Authentication required');
     return true;
@@ -342,6 +361,20 @@ export async function handlePluginRoutes(ctx) {
     if (method === 'GET' && pathname === '/api/plugins/health') {
       const health = await pluginHost.collectPluginHealth();
       sendJson(res, 200, { ok: true, ...health });
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/api/plugins/capabilities') {
+      sendJson(res, 200, {
+        ok: true,
+        capabilities: pluginHost.capabilityBus.listCapabilities(),
+        standardEvents: STANDARD_PLUGIN_EVENTS,
+        externalEmittableEvents: EXTERNAL_EMITTABLE_STANDARD_EVENTS,
+        subscriptions:
+          typeof pluginHost.capabilityBus.listEventSubscriptions === 'function'
+            ? pluginHost.capabilityBus.listEventSubscriptions()
+            : [],
+      });
       return true;
     }
 

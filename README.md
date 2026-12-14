@@ -57,16 +57,55 @@ irm https://raw.githubusercontent.com/jackhe-bot/kuro-hub/main/scripts/install.p
 | `plugins/personal-notes/` | 个人空间 | ✅ | 随手记与 Markdown 导出 · [README](plugins/personal-notes/README.md) |
 | `plugins/logs/` | 观测 | ✅ | 统一异常、审计与安全日志中心 · [README](plugins/logs/README.md) |
 | `plugins/backup/` | 运维 | ✅ | 声明式快照备份与恢复 · [README](plugins/backup/README.md) |
-| `plugins/personal-ledger/` | 个人空间 | 按需 | 往来账本（二级 PIN 锁保护） · [README](plugins/personal-ledger/README.md) |
-| `plugins/pve/` | 基础设施 | 按需 | Proxmox VE 集群运维与零依赖 VNC / Web 终端 · [README](plugins/pve/README.md) |
-| `plugins/vps-sub/` | 基础设施 | 按需 | VPS 探针、Clash Verge 订阅分发与规则工坊 · [README](plugins/vps-sub/README.md) |
-| `plugins/mesh/` | 基础设施 | 按需 | Headscale / Tailscale 组网与 Split DNS · [README](plugins/mesh/README.md) |
-| `plugins/openlucky/` | 基础设施 | 按需 | OpenLucky 反代、写前备份与 SSL 自动续订 · [README](plugins/openlucky/README.md) |
-| `plugins/waf/` | 基础设施 | 按需 | ModSecurity WAF 联动与攻击异常主动感知 · [README](plugins/waf/README.md) |
-| `plugins/gateway/` | 基础设施 | 按需 | Host 级透明鉴权反代网关 · [README](plugins/gateway/README.md) |
+| `plugins/personal-ledger/` | 个人空间 | ✅ | 往来账本（二级 PIN 锁保护） · [README](plugins/personal-ledger/README.md) |
+| `plugins/pve/` | 基础设施 | ✅ | Proxmox VE 集群运维与零依赖 VNC / Web 终端 · [README](plugins/pve/README.md) |
+| `plugins/vps-sub/` | 基础设施 | ✅ | VPS 探针、Clash Verge 订阅分发与规则工坊 · [README](plugins/vps-sub/README.md) |
+| `plugins/mesh/` | 基础设施 | ✅ | Headscale / Tailscale 组网与 Split DNS · [README](plugins/mesh/README.md) |
+| `plugins/openlucky/` | 基础设施 | ✅ | OpenLucky 反代、写前备份与 SSL 自动续订 · [README](plugins/openlucky/README.md) |
+| `plugins/waf/` | 基础设施 | ✅ | ModSecurity WAF 联动与攻击异常主动感知 · [README](plugins/waf/README.md) |
+| `plugins/gateway/` | 基础设施 | ✅ | Host 级透明鉴权反代网关 · [README](plugins/gateway/README.md) |
 | `extensions/` | 外部扩展 | 按需 | 卷挂载自定义 / 私有插件（支持 5 种协议与可定制 Agent 主动感知源） · [接入指南](extensions/README.md) |
 
 新插件开发模板：[标准插件脚手架](plugins/_template/README.md) · [Agent 可介入主动感知插件模板](plugins/_template-agent-source/README.md)
+
+### 插件间通信机制
+
+重构为微内核插件体系后，插件之间严格遵循 **零直接依赖（禁止跨插件直接 `import` 内部文件或直连对方隔离库）** 原则，统一通过以下四层受控通道通信：
+
+| 通信通道 | 适用场景 | 承载内核模块 / 接口 | 生命周期与安全保障 |
+|---|---|---|---|
+| **1. 能力契约总线（同步 RPC）** | 插件间同步查询/写协同（如 `iconhub` 改写 `portal` 图标引用、`portal` 同步 `openlucky` 反代列表） | `core/server/capability-bus.mjs`（`manifest.provides` / `consumes` / `registerCapabilities()`） | 支持优先级接管与自动降级（如 Core 兜底优先级 `0`，`plugins/vault` 优先级 `100`）；插件停用时自动 `unregisterByPlugin` |
+| **2. 生命周期绑定事件总线（异步 Pub/Sub）** | 松耦合广播通知、配置热更新、跨插件状态同步 | `pluginCtx.events.on / once / off / emit`（内置 `STANDARD_PLUGIN_EVENTS`） | 监听器自动归属到 `pluginId`，插件停用/卸载/删除时由 `PluginHost` 自动 `removeListenersByPlugin`，杜绝内存泄漏与脏回调；回调异常按订阅者隔离 |
+| **3. 跨进程与外部插件桥接（HTTP / MCP / Webhook）** | `http-service` / `mcp-only` / `iframe-embed` 等独立进程插件、以及 AI Agent 跨插件编排 | `GET /api/plugins/capabilities`、`POST /api/plugins/:id/events`、`POST /api/plugins/:id/webhook`、`McpHub`（`/api/mcp`） | 外部事件入口强制校验管理员凭据或插件专属 Secret / HMAC-SHA256 签名，仅允许发送 `ext:<pluginId>:*` 或允许的领域标准事件（禁止伪造 `plugin:*` 内部生命周期事件）；AI 侧经 `McpHub` 统一角色权限与逐工具审批门控 |
+| **4. 前端能力感知与跨视图事件** | 前端 UI 根据已启用插件/能力动态裁剪入口，跨视图联动刷新 | `GET /api/plugins/bootstrap`（`enabledPluginIds` / `capabilities`）+ 浏览器 `window` `CustomEvent` | 插件启停后广播 `kuro:plugins-updated`、`kuro:open-plugin-config` 等事件，各视图无耦合按需响应 |
+
+**内置标准事件目录（`STANDARD_PLUGIN_EVENTS`）**：
+- 宿主生命周期与配置（仅微内核可发）：`plugin:enabled`、`plugin:disabled`、`plugin:config:updated`
+- 跨插件领域事件（内外部插件可发/可订阅）：`icon:updated`、`icon:deleted`、`proxy:route-changed`、`portal:services-changed`、`backup:before`、`backup:after`
+- 外部插件自定义事件命名空间：`ext:<pluginId>:<eventName>`（如 `ext:my-monitor:alert-fired`）
+
+**插件开发示例（`manifest.mjs`）**：
+
+```js
+export default {
+  id: 'my-plugin',
+  provides: ['my.capability'],
+  consumes: ['portal-icon-refs', 'secret-store'],
+
+  // 1) 向能力总线注册同步服务（插件停用时自动注销）
+  registerCapabilities(capabilityBus, ctx) {
+    capabilityBus.register('my.capability', { ping: () => 'pong' }, { pluginId: 'my-plugin', priority: 80 });
+  },
+
+  // 2) 订阅生命周期绑定事件（插件停用时自动退订，无需手写清理）
+  onEnable(ctx) {
+    ctx.events.on('icon:updated', ({ slug }) => {
+      const portalRefs = ctx.capabilityBus.get('portal-icon-refs');
+      if (portalRefs) { /* 按需响应图标变更 */ }
+    });
+  },
+};
+```
 
 ---
 

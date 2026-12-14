@@ -18,7 +18,12 @@ import { pathToFileURL } from 'node:url';
 
 import { assertSafeOutboundTargetUrl } from '../../server/adapters/dsh.mjs';
 import { redactSecrets } from '../../server/lib/secret-redaction.mjs';
-import { createCapabilityBus } from './capability-bus.mjs';
+import {
+  EXTERNAL_EMITTABLE_STANDARD_EVENTS,
+  STANDARD_PLUGIN_EVENTS,
+  createCapabilityBus,
+} from './capability-bus.mjs';
+export { STANDARD_PLUGIN_EVENTS };
 import { createMigrationLedger } from './migration-ledger.mjs';
 import { createPluginDbManager } from './plugin-db-manager.mjs';
 import {
@@ -1127,7 +1132,7 @@ function constantTimeStringEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-export function createPluginHost({ config = {}, db, vault = null, rootDir = process.cwd() } = {}) {
+export function createPluginHost({ config = {}, db, vault = null, rootDir = process.cwd(), hostServices = {} } = {}) {
   const sqlite = resolveSqlite(db);
   ensurePluginHostSchema(db);
 
@@ -1136,45 +1141,6 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
   const extensionsDir = path.resolve(config?.extensionsDir || path.join(resolvedRootDir, 'extensions'));
 
   const capabilityBus = createCapabilityBus();
-  const busListeners = new Map();
-  if (typeof capabilityBus.on !== 'function') {
-    capabilityBus.on = (eventName, listener) => {
-      const key = String(eventName || '').trim();
-      if (!key || typeof listener !== 'function') return () => {};
-      let bucket = busListeners.get(key);
-      if (!bucket) {
-        bucket = new Set();
-        busListeners.set(key, bucket);
-      }
-      bucket.add(listener);
-      return () => bucket.delete(listener);
-    };
-  }
-  if (typeof capabilityBus.off !== 'function') {
-    capabilityBus.off = (eventName, listener) => {
-      const key = String(eventName || '').trim();
-      const bucket = busListeners.get(key);
-      if (!bucket) return false;
-      return bucket.delete(listener);
-    };
-  }
-  if (typeof capabilityBus.emit !== 'function') {
-    capabilityBus.emit = (eventName, payload) => {
-      const key = String(eventName || '').trim();
-      const bucket = busListeners.get(key);
-      if (!bucket || bucket.size === 0) return 0;
-      let invoked = 0;
-      for (const fn of [...bucket]) {
-        try {
-          fn(payload);
-          invoked += 1;
-        } catch {
-          // isolate subscriber errors
-        }
-      }
-      return invoked;
-    };
-  }
   const migrationLedger = createMigrationLedger(db);
   const pluginDbManager = createPluginDbManager({
     dataDir: config?.dataDir,
@@ -1687,6 +1653,9 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       },
       vault: getActiveSecretStore(),
       capabilityBus,
+      events: capabilityBus.createScopedEvents(id),
+      hostServices,
+      isPluginEnabled,
       migrationLedger,
       mcpHub,
       resolveSecret,
@@ -2199,6 +2168,12 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       await rec.manifest.onEnable(makePluginRuntimeCtx(rec));
     }
     startPluginJobs(rec);
+    capabilityBus.emit('plugin:enabled', {
+      pluginId: rec.manifest.id,
+      version: rec.manifest.version,
+      source: rec.manifest.source,
+      emittedAt: nowIso(),
+    });
     return true;
   }
 
@@ -2208,12 +2183,17 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     stopPluginJobs(rec.manifest.id);
     savePluginState(rec.manifest.id, rec.state);
     capabilityBus.unregisterByPlugin(rec.manifest.id);
+    capabilityBus.removeListenersByPlugin(rec.manifest.id);
     syncRecordToMcpHub(rec);
     if (typeof rec.manifest.onDisable === 'function') {
       await rec.manifest.onDisable(makePluginRuntimeCtx(rec));
     }
     // Checkpoint WAL and close isolated SQLite handle cleanly while preserving data files on disk
     pluginDbManager.closePluginDb(toStoragePluginId(rec.manifest.id));
+    capabilityBus.emit('plugin:disabled', {
+      pluginId: rec.manifest.id,
+      emittedAt: nowIso(),
+    });
     return true;
   }
 
@@ -2596,6 +2576,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
 
     pluginDbManager.closePluginDb(toStoragePluginId(id));
     capabilityBus.unregisterByPlugin(id);
+    capabilityBus.removeListenersByPlugin(id);
     mcpHub.unregisterPluginMcp(id);
     if (rec.secretRef) {
       deletePluginSecret(rec.secretRef);
@@ -3368,6 +3349,115 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     return event;
   }
 
+  /**
+   * Cross-process / external plugin event bridge: POST /api/plugins/:id/events
+   * Authenticates via admin session/Bearer or plugin secret/HMAC signature, enforces
+   * event namespace isolation (`ext:<pluginId>:*` or domain standard events), and emits onto CapabilityBus.
+   */
+  async function dispatchExternalPluginEvent(
+    pluginId,
+    body = {},
+    headers = {},
+    { rawBody = '', authenticatedUser = null } = {}
+  ) {
+    const id = String(pluginId ?? '').trim().toLowerCase();
+    const rec = plugins.get(id);
+    if (!rec) {
+      throw makeHttpError(404, `Plugin "${id}" not found`, 'PLUGIN_NOT_FOUND');
+    }
+    if (!rec.state.enabled) {
+      throw makeHttpError(403, `Plugin "${id}" is disabled`, 'PLUGIN_DISABLED');
+    }
+
+    const isAdminUser = Boolean(authenticatedUser && (!authenticatedUser.role || authenticatedUser.role === 'admin'));
+    if (!isAdminUser) {
+      const ps = rec.manifest.agent?.proactiveSource || null;
+      const secretRef =
+        ps?.webhookSecretRef ||
+        rec.secretRef ||
+        rec.state?.config?.secretRef ||
+        rec.manifest.http?.secretRef ||
+        '';
+      const expectedSecret = resolveSecret(secretRef);
+      if (!expectedSecret) {
+        throw makeHttpError(
+          401,
+          'External plugin event requires admin authentication or a configured plugin secret',
+          'EVENT_AUTH_REQUIRED'
+        );
+      }
+      const normHeaders = {};
+      for (const [k, v] of Object.entries(headers || {})) {
+        normHeaders[k.toLowerCase()] = String(v ?? '').trim();
+      }
+      const sigHeaderName = (ps?.webhookSignatureHeader || 'x-hub-signature-256').toLowerCase();
+      const presentedSig = normHeaders[sigHeaderName] || '';
+      const presentedToken =
+        normHeaders['x-plugin-event-secret'] ||
+        normHeaders['x-plugin-webhook-secret'] ||
+        normHeaders['x-webhook-secret'] ||
+        (normHeaders.authorization?.startsWith('Bearer ') ? normHeaders.authorization.slice(7).trim() : '');
+
+      let verified = false;
+      if (presentedToken && constantTimeStringEqual(presentedToken, expectedSecret)) {
+        verified = true;
+      } else if (presentedSig && rawBody) {
+        const hmacHex = crypto.createHmac('sha256', expectedSecret).update(rawBody, 'utf8').digest('hex');
+        if (
+          constantTimeStringEqual(presentedSig, `sha256=${hmacHex}`) ||
+          constantTimeStringEqual(presentedSig, hmacHex)
+        ) {
+          verified = true;
+        }
+      }
+      if (!verified) {
+        throw makeHttpError(401, 'Invalid plugin event secret or signature', 'INVALID_EVENT_SECRET');
+      }
+    }
+
+    const eventName = String(body?.event ?? body?.type ?? '').trim().toLowerCase();
+    if (!eventName || eventName.length > 128 || !/^[a-z0-9][a-z0-9._:-]*$/.test(eventName)) {
+      throw makeHttpError(400, 'Invalid event name', 'INVALID_EVENT_NAME');
+    }
+
+    const allowedPrefix = `ext:${id}:`;
+    const isAllowedStandard = EXTERNAL_EMITTABLE_STANDARD_EVENTS.includes(eventName);
+    const isAllowedCustom = eventName.startsWith(allowedPrefix) && eventName.length > allowedPrefix.length;
+    if (!isAllowedStandard && !isAllowedCustom) {
+      throw makeHttpError(
+        400,
+        `Event "${eventName}" is not permitted for external plugin "${id}". Use "${allowedPrefix}<name>" or a domain standard event (${EXTERNAL_EMITTABLE_STANDARD_EVENTS.join(', ')}).`,
+        'EVENT_NAMESPACE_DENIED'
+      );
+    }
+
+    const rawPayload = body?.payload;
+    const basePayload =
+      rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+        ? { ...rawPayload }
+        : rawPayload !== undefined
+          ? { data: rawPayload }
+          : {};
+    const emittedAt = nowIso();
+    const envelope = {
+      ...basePayload,
+      pluginId: id,
+      sourcePluginId: id,
+      source: 'external',
+      event: eventName,
+      emittedAt,
+    };
+
+    const delivered = capabilityBus.emit(eventName, envelope);
+    return {
+      ok: true,
+      pluginId: id,
+      event: eventName,
+      delivered,
+      emittedAt,
+    };
+  }
+
   function matchesRoutePrefixes(pathname, prefixes = []) {
     if (!Array.isArray(prefixes) || prefixes.length === 0) return true;
     const cleanPath = String(pathname || '');
@@ -3545,11 +3635,12 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     upsertCustomPlugin,
     deleteCustomPlugin,
 
-    // Proactive sources, webhooks, declarative widgets & proxy
+    // Proactive sources, webhooks, cross-process events, declarative widgets & proxy
     listProactiveSources,
     onProactiveEvent,
     emitProactiveEvent,
     handleWebhookEvent,
+    dispatchExternalPluginEvent,
     executeDeclarativeWidgetData,
     executeProxyRequest,
   };

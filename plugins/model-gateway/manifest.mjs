@@ -173,4 +173,11 @@ export default {
     method: 'GET',
     timeoutMs: 8000,
   },
+
+  registerCapabilities(capabilityBus, ctx) {
+    const modelGateway = ctx.hostServices?.modelGateway;
+    if (!modelGateway) return;
+    capabilityBus.register('llm-gateway', modelGateway, { pluginId: 'model-gateway', priority: 100 });
+    capabilityBus.register('quota-hub', modelGateway, { pluginId: 'model-gateway', priority: 100 });
+  },
 };

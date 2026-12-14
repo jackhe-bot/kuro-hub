@@ -815,3 +815,177 @@ export default {
     fs.rmSync(tmpExtRoot, { recursive: true, force: true });
   }
 });
+
+test('Phase 3 Inter-Plugin Communication: self-contained capabilities, lifecycle-bound events & cross-process event bridge', async () => {
+  const tmpDataDir = makeTmpDir('kuro-p3-comm-data-');
+  const tmpExtRoot = makeTmpDir('kuro-p3-comm-ext-');
+  const subscriberDir = path.join(tmpExtRoot, 'comm-subscriber');
+  fs.mkdirSync(subscriberDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(subscriberDir, 'manifest.mjs'),
+    `
+export default {
+  id: 'comm-subscriber',
+  version: '1.0.0',
+  protocol: 'native-fullstack',
+  name: '通信订阅验证插件',
+  description: '验证生命周期绑定事件总线自动退订与跨进程事件投递',
+  category: 'extension',
+  defaultEnabled: true,
+  storage: { mode: 'plugin-dir' },
+  routePrefixes: ['/api/comm-subscriber'],
+  onEnable(ctx) {
+    globalThis.__kuroCommTestReceived = globalThis.__kuroCommTestReceived || [];
+    ctx.events.on('ext:comm-subscriber:ping', (payload) => {
+      globalThis.__kuroCommTestReceived.push({ type: 'ext-ping', payload });
+    });
+    ctx.events.on('icon:updated', (payload) => {
+      globalThis.__kuroCommTestReceived.push({ type: 'icon-updated', payload });
+    });
+  },
+  async handleRoute(ctx) {
+    if (ctx.pathname === '/api/comm-subscriber/received' && ctx.req.method === 'GET') {
+      ctx.res.writeHead(200, { 'Content-Type': 'application/json' });
+      ctx.res.end(JSON.stringify({ ok: true, items: globalThis.__kuroCommTestReceived || [] }));
+      return true;
+    }
+    return false;
+  },
+};
+`,
+    'utf8'
+  );
+
+  globalThis.__kuroCommTestReceived = [];
+  const token = 'test-admin-token-p3-comm';
+  const app = createApp({
+    skipDotEnv: true,
+    DATA_DIR: tmpDataDir,
+    EXTENSIONS_DIR: tmpExtRoot,
+    DEMO_MODE: 'false',
+    ENABLE_SCHEDULER: 'false',
+    ADMIN_TOKEN: token,
+    DSH_URL: '',
+    MODEL_GATEWAY_URL: '',
+    PLUGIN_DB_STORAGE_MODE: 'data-root',
+  });
+  await app.pluginHostReady;
+  const baseUrl = await startServer(app.server);
+
+  try {
+    // 1. Built-in manifests self-register capabilities via registerCapabilities()
+    const capRes = await reqJson(baseUrl, '/api/plugins/capabilities', { token });
+    assert.equal(capRes.status, 200, `GET /api/plugins/capabilities failed: ${capRes.text}`);
+    assert.equal(capRes.json.ok, true);
+    const capMap = new Map((capRes.json.capabilities || []).map((c) => [c.capability, c]));
+    assert.equal(capMap.get('secret-store')?.providerPluginId, 'vault');
+    assert.equal(capMap.get('secret-broker')?.providerPluginId, 'vault');
+    assert.equal(capMap.get('llm-gateway')?.providerPluginId, 'model-gateway');
+    assert.equal(capMap.get('quota-hub')?.providerPluginId, 'model-gateway');
+    assert.equal(capMap.get('portal-icon-refs')?.providerPluginId, 'portal');
+    assert.equal(capMap.get('reverse-proxy')?.providerPluginId, 'openlucky');
+    assert.ok(capRes.json.standardEvents.includes('plugin:enabled'));
+    assert.ok(capRes.json.standardEvents.includes('icon:updated'));
+    assert.ok(capRes.json.externalEmittableEvents.includes('icon:updated'));
+    assert.equal(capRes.json.externalEmittableEvents.includes('plugin:config:updated'), false);
+
+    // Toggling portal off unregisters portal-icon-refs; toggling back on re-registers via manifest.registerCapabilities
+    const disablePortal = await reqJson(baseUrl, '/api/plugins/portal/toggle', {
+      method: 'POST',
+      token,
+      body: { enabled: false },
+    });
+    assert.equal(disablePortal.status, 200);
+    assert.equal(app.pluginHost.capabilityBus.has('portal-icon-refs'), false);
+
+    const enablePortal = await reqJson(baseUrl, '/api/plugins/portal/toggle', {
+      method: 'POST',
+      token,
+      body: { enabled: true },
+    });
+    assert.equal(enablePortal.status, 200);
+    assert.equal(app.pluginHost.capabilityBus.getEntry('portal-icon-refs')?.pluginId, 'portal');
+
+    // 2. Cross-process event bridge auth & anti-spoofing guard
+    const unauthEvt = await reqJson(baseUrl, '/api/plugins/comm-subscriber/events', {
+      method: 'POST',
+      body: { event: 'ext:comm-subscriber:ping', payload: { seq: 1 } },
+    });
+    assert.equal(unauthEvt.status, 401);
+
+    // Reject internal lifecycle/config event spoofing
+    const spoofEvt = await reqJson(baseUrl, '/api/plugins/comm-subscriber/events', {
+      method: 'POST',
+      token,
+      body: { event: 'plugin:config:updated', payload: { hacked: true } },
+    });
+    assert.equal(spoofEvt.status, 400);
+    assert.equal(spoofEvt.json.code, 'EVENT_NAMESPACE_DENIED');
+
+    // Reject another plugin's ext namespace
+    const wrongNsEvt = await reqJson(baseUrl, '/api/plugins/comm-subscriber/events', {
+      method: 'POST',
+      token,
+      body: { event: 'ext:other-plugin:ping', payload: {} },
+    });
+    assert.equal(wrongNsEvt.status, 400);
+    assert.equal(wrongNsEvt.json.code, 'EVENT_NAMESPACE_DENIED');
+
+    // Valid custom ext:<pluginId>:* event delivers to in-process listener
+    const okExtEvt = await reqJson(baseUrl, '/api/plugins/comm-subscriber/events', {
+      method: 'POST',
+      token,
+      body: { event: 'ext:comm-subscriber:ping', payload: { msg: 'hello-bus' } },
+    });
+    assert.equal(okExtEvt.status, 200);
+    assert.equal(okExtEvt.json.delivered, 1);
+    assert.equal(globalThis.__kuroCommTestReceived.length, 1);
+    assert.equal(globalThis.__kuroCommTestReceived[0].type, 'ext-ping');
+    assert.equal(globalThis.__kuroCommTestReceived[0].payload.msg, 'hello-bus');
+    assert.equal(globalThis.__kuroCommTestReceived[0].payload.source, 'external');
+
+    // Valid domain standard event (icon:updated) delivers using plugin secret header without admin token
+    const setSecret = await reqJson(baseUrl, '/api/plugins/comm-subscriber/config', {
+      method: 'PUT',
+      token,
+      body: { secretValue: 'ext-event-secret-42' },
+    });
+    assert.equal(setSecret.status, 200);
+
+    const secretEvt = await reqJson(baseUrl, '/api/plugins/comm-subscriber/events', {
+      method: 'POST',
+      headers: { 'X-Plugin-Event-Secret': 'ext-event-secret-42' },
+      body: { event: 'icon:updated', payload: { slug: 'demo-icon' } },
+    });
+    assert.equal(secretEvt.status, 200, `secret event failed: ${secretEvt.text}`);
+    assert.equal(secretEvt.json.delivered, 1);
+    assert.equal(globalThis.__kuroCommTestReceived.length, 2);
+    assert.equal(globalThis.__kuroCommTestReceived[1].payload.slug, 'demo-icon');
+
+    // 3. Disabling subscriber plugin AUTOMATICALLY removes all its event listeners (zero memory leak!)
+    const disableSub = await reqJson(baseUrl, '/api/plugins/comm-subscriber/toggle', {
+      method: 'POST',
+      token,
+      body: { enabled: false },
+    });
+    assert.equal(disableSub.status, 200);
+
+    const deliveredAfterDisable = app.pluginHost.capabilityBus.emit('icon:updated', { slug: 'after-disable' });
+    assert.equal(deliveredAfterDisable, 0);
+    assert.equal(globalThis.__kuroCommTestReceived.length, 2);
+
+    // Disabled plugin cannot emit external events either (403)
+    const disabledPost = await reqJson(baseUrl, '/api/plugins/comm-subscriber/events', {
+      method: 'POST',
+      token,
+      body: { event: 'ext:comm-subscriber:ping', payload: {} },
+    });
+    assert.equal(disabledPost.status, 403);
+  } finally {
+    delete globalThis.__kuroCommTestReceived;
+    await app.stop();
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpExtRoot, { recursive: true, force: true });
+  }
+});

@@ -1,12 +1,14 @@
 /**
  * Kuro Hub — Plugin Configuration Center (插件配置中心)
  *
- * Strictly backed by `/api/plugins/*` and `/api/home-layout`.
+ * Strictly backed by `/api/plugins/*`, `/api/panel-layout`, and `/api/home-layout`.
  * Features:
- *  - Plugin Market & Management (category filters, search, live toggle w/ 409 cascade handling)
- *  - Panel Layout Organizer (group ordering, quick link/embed panel creator, Home Bento Editor trigger)
- *  - 4-Tab Plugin Detail Drawer (概览与说明书, Tab 导航与外观, AI 与 MCP 能力, Agent 主动接入)
- *  - Custom Agent-Interactive Plugin Creator Modal (5 presets, Vault secret encryption)
+ *  - Full-Width Multi-Column Card Wall (sticky Liquid Glass filter bar, dual-section
+ *    panel/background grid, search, status/category/source filters, live toggle w/ 409 cascade)
+ *  - Right Slide-Out Config Drawer (portal on document.body, dynamic settingsUI tabs,
+ *    Vault secret binding, isolated SQLite storage, Nav/Appearance, AI/MCP, Agent, customPanels)
+ *  - Panel Layout Organizer (1:1 left-sidebar drag-drop groups & standalone zone, Home Bento Editor)
+ *  - Floating README Documentation Modal & Custom Agent-Interactive Plugin Creator Modal
  *  - Strict XSS escaping via `esc()` & safe URL validation via `safeUrl()`
  */
 
@@ -158,10 +160,17 @@ const DEFAULT_ROLES = [
 ];
 
 const SOURCE_LABELS = {
-  builtin: { label: '内置', cls: 'is-source-builtin' },
-  extension: { label: '扩展目录部署', cls: 'is-source-extension' },
-  custom: { label: '自定义配置', cls: 'is-source-custom' },
+  builtin: { label: '内置', shortLabel: '内置', cls: 'is-source-builtin' },
+  extension: { label: '扩展目录部署', shortLabel: '扩展', cls: 'is-source-extension' },
+  custom: { label: '自定义配置', shortLabel: '自定义', cls: 'is-source-custom' },
 };
+
+const SOURCE_FILTER_OPTIONS = [
+  { id: 'all', label: '全部来源' },
+  { id: 'builtin', label: '内置' },
+  { id: 'extension', label: '扩展' },
+  { id: 'custom', label: '自定义' },
+];
 
 const CUSTOM_PRESETS = [
   {
@@ -659,6 +668,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   let activeSubtab = 'plugins'; // 'plugins' | 'panel-layout'
   let activeCategory = 'all';
   let statusFilter = 'all'; // 'all' | 'enabled' | 'disabled'
+  let sourceFilter = 'all'; // 'all' | 'builtin' | 'extension' | 'custom'
   let searchQuery = '';
   let loading = true;
   let loadError = '';
@@ -668,9 +678,12 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   let pendingInitialPluginId = String(options?.initialPluginId || '').trim().toLowerCase();
   let pendingInitialTab = String(options?.initialTab || 'config').trim().toLowerCase() || 'config';
 
-  // Inline Master-Detail Inspector state
+  // Right Slide-Out Config Drawer state (mounted as portal on document.body)
   let selectedPluginId = '';
-  let mobileInspectorOpen = false;
+  let drawerOpen = false;
+  let drawerBackdropEl = null;
+  let drawerCloseTimer = null;
+  let drawerKeydownHandler = null;
   let detailTab = normalizeInspectorTabKey(pendingInitialTab) || 'config';
   let detail = null;
   let readme = null;
@@ -2142,9 +2155,9 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
                             <div class="pm-tool-ctrls">
                               <span class="pm-pill mono">${esc(t.riskLevel || 'low')}</span>
                               <select class="hle-slot-select" data-tool-approval="${esc(t.fullName)}" aria-label="审批策略">
-                                <option value="auto" ${curMode === 'auto' ? 'selected' : ''}>auto</option>
-                                <option value="confirm" ${curMode === 'confirm' ? 'selected' : ''}>confirm</option>
-                                <option value="disabled" ${curMode === 'disabled' ? 'selected' : ''}>disabled</option>
+                                <option value="auto" ${curMode === 'auto' ? 'selected' : ''}>自动执行</option>
+                                <option value="confirm" ${curMode === 'confirm' ? 'selected' : ''}>需确认</option>
+                                <option value="disabled" ${curMode === 'disabled' ? 'selected' : ''}>已禁用</option>
                               </select>
                               <button type="button" class="btn btn-tonal btn-sm" data-tool-test-toggle="${esc(t.fullName)}">${isOpen ? '收起测试' : '测试'}</button>
                             </div>

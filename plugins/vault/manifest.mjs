@@ -133,4 +133,12 @@ export default {
     method: 'GET',
     timeoutMs: 5000,
   },
+
+  registerCapabilities(capabilityBus, ctx) {
+    const vault = ctx.hostServices?.vault || ctx.vault;
+    if (!vault) return;
+    capabilityBus.register('secret-store', vault, { pluginId: 'vault', priority: 100 });
+    capabilityBus.register('secret-lease', vault, { pluginId: 'vault', priority: 100 });
+    capabilityBus.register('secret-broker', vault, { pluginId: 'vault', priority: 100 });
+  },
 };

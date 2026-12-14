@@ -1308,14 +1308,14 @@ export async function renderView(hostEl, ctx) {
         </div>
 
         <!-- Slot 1: hero-kpi -->
-        <div class="home-bento-slot home-slot-hero-kpi" id="homeSlotHeroKpi" data-home-slot="hero-kpi" data-slot-empty-label="顶部 KPI 栏 (hero-kpi) · 拖入卡片至此"></div>
+        <div class="home-bento-slot home-slot-hero-kpi" id="homeSlotHeroKpi" data-home-slot="hero-kpi" data-slot-empty-label="顶部 KPI 栏 · 拖入卡片至此"></div>
 
         <div class="home-bento" id="homeMainBento">
           <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards + main-left plugin slot -->
           <div class="home-col-left">
             <div id="homeColLeft" style="display:flex;flex-direction:column;gap:12px;"></div>
             <!-- Slot 2: main-left -->
-            <div class="home-bento-slot home-slot-main-left" id="homeSlotMainLeft" data-home-slot="main-left" data-slot-empty-label="主栏左侧 (main-left) · 拖入卡片至此"></div>
+            <div class="home-bento-slot home-slot-main-left" id="homeSlotMainLeft" data-home-slot="main-left" data-slot-empty-label="主栏左侧 · 拖入卡片至此"></div>
           </div>
 
           <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + main-right plugin slot + Larger 6-Card PVE Monitor -->
@@ -1382,7 +1382,7 @@ export async function renderView(hostEl, ctx) {
             </div>
 
             <!-- Slot 3: main-right -->
-            <div class="home-bento-slot home-slot-main-right" id="homeSlotMainRight" data-home-slot="main-right" data-slot-empty-label="主栏右侧 (main-right) · 拖入卡片至此"></div>
+            <div class="home-bento-slot home-slot-main-right" id="homeSlotMainRight" data-home-slot="main-right" data-slot-empty-label="主栏右侧 · 拖入卡片至此"></div>
 
             <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
             <section class="bento-card home-pve-card home-canvas-card" id="homePveCard" data-canvas-wid="pve-live-grid"></section>
@@ -1390,7 +1390,7 @@ export async function renderView(hostEl, ctx) {
         </div>
 
         <!-- Slot 4: full-bottom -->
-        <div class="home-bento-slot home-slot-full-bottom" id="homeSlotFullBottom" data-home-slot="full-bottom" data-slot-empty-label="底部全宽区 (full-bottom) · 拖入卡片至此"></div>
+        <div class="home-bento-slot home-slot-full-bottom" id="homeSlotFullBottom" data-home-slot="full-bottom" data-slot-empty-label="底部全宽区 · 拖入卡片至此"></div>
       </div>
     `;
     shellMounted = true;

@@ -133,4 +133,19 @@ export default {
     method: 'GET',
     timeoutMs: 5000,
   },
+
+  registerCapabilities(capabilityBus, ctx) {
+    const listRefs = ctx.hostServices?.listPortalIconRefs;
+    const rewriteRefs = ctx.hostServices?.rewritePortalIconRefs;
+    if (typeof listRefs !== 'function' || typeof rewriteRefs !== 'function') return;
+    capabilityBus.register(
+      'portal-icon-refs',
+      {
+        listServices: () => (ctx.isPluginEnabled?.('portal') !== false ? listRefs(ctx.db) : []),
+        rewriteIconRefs: (oldUrls, newUrl) =>
+          ctx.isPluginEnabled?.('portal') !== false ? rewriteRefs(ctx.db, oldUrls, newUrl) : 0,
+      },
+      { pluginId: 'portal', priority: 100 }
+    );
+  },
 };

@@ -76,7 +76,7 @@ const PUBLIC_API_PREFIXES = [
   '/api/webhook/usage',
 ];
 
-const PLUGIN_WEBHOOK_PATH_RE = /^\/api\/plugins\/[^/]+\/webhook$/i;
+const PLUGIN_EXTERNAL_CALLBACK_PATH_RE = /^\/api\/plugins\/[^/]+\/(?:webhook|events)$/i;
 
 function isPublicPath(pathname, method = '') {
   const lower = pathname.toLowerCase();
@@ -85,7 +85,7 @@ function isPublicPath(pathname, method = '') {
       return true;
     }
   }
-  if (PLUGIN_WEBHOOK_PATH_RE.test(lower) && (!method || String(method).toUpperCase() === 'POST')) {
+  if (PLUGIN_EXTERNAL_CALLBACK_PATH_RE.test(lower) && (!method || String(method).toUpperCase() === 'POST')) {
     return true;
   }
   return false;
@@ -146,22 +146,6 @@ export function createApp(configOverrides = {}) {
       ? { enabledPlugins: configOverrides?.enabledPlugins || configOverrides?.KURO_ENABLED_PLUGINS }
       : {}),
   };
-  const pluginHost = createPluginHost({ config: pluginHostConfig, db, vault, rootDir: config.rootDir });
-  pluginHost.capabilityBus.register('secret-store', vault, { pluginId: 'vault', priority: 100 });
-  pluginHost.capabilityBus.register('secret-lease', vault, { pluginId: 'vault', priority: 100 });
-  pluginHost.capabilityBus.register('secret-broker', vault, { pluginId: 'vault', priority: 100 });
-  pluginHost.capabilityBus.register('llm-gateway', modelGateway, { pluginId: 'model-gateway', priority: 100 });
-  pluginHost.capabilityBus.register('quota-hub', modelGateway, { pluginId: 'model-gateway', priority: 100 });
-  const pluginHostReady = pluginHost
-    .loadAllPlugins()
-    .then((result) => {
-      syncOptionalCapabilities();
-      return result;
-    })
-    .catch((err) => {
-      console.error('[Kuro Hub] PluginHost boot failed:', err?.message || err);
-      return { loaded: [], errors: [{ error: err?.message || String(err) }] };
-    });
   const auth = new AuthManager(config, db);
   const headscale = new HeadscaleAdapter(config);
   const headscaleDns = new HeadscaleDnsAdapter(config);
@@ -169,43 +153,25 @@ export function createApp(configOverrides = {}) {
   const waf = new WafAdapter(config);
   const pve = new PveAdapter(config, db);
 
-  const portalIconRefsProvider = {
-    listServices: () => (pluginHost.isPluginEnabled('portal') ? listPortalIconRefs(db) : []),
-    rewriteIconRefs: (oldUrls, newUrl) =>
-      pluginHost.isPluginEnabled('portal') ? rewritePortalIconRefs(db, oldUrls, newUrl) : 0,
-  };
-  const reverseProxyProvider = {
-    getOverview: () => {
-      if (!pluginHost.isPluginEnabled('openlucky')) return null;
-      return openlucky.getOverview();
+  const pluginHost = createPluginHost({
+    config: pluginHostConfig,
+    db,
+    vault,
+    rootDir: config.rootDir,
+    hostServices: {
+      vault,
+      modelGateway,
+      openlucky,
+      listPortalIconRefs,
+      rewritePortalIconRefs,
     },
-  };
-  function syncOptionalCapabilities() {
-    if (pluginHost.isPluginEnabled('portal')) {
-      pluginHost.capabilityBus.register('portal-icon-refs', portalIconRefsProvider, {
-        pluginId: 'portal',
-        priority: 100,
-      });
-    } else {
-      pluginHost.capabilityBus.unregister('portal-icon-refs', 'portal');
-    }
-    if (pluginHost.isPluginEnabled('openlucky')) {
-      pluginHost.capabilityBus.register('reverse-proxy', reverseProxyProvider, {
-        pluginId: 'openlucky',
-        priority: 100,
-      });
-    } else {
-      pluginHost.capabilityBus.unregister('reverse-proxy', 'openlucky');
-    }
-  }
-  const origSetPluginEnabled = pluginHost.setPluginEnabled;
-  if (typeof origSetPluginEnabled === 'function') {
-    pluginHost.setPluginEnabled = async (...args) => {
-      const result = await origSetPluginEnabled(...args);
-      syncOptionalCapabilities();
-      return result;
-    };
-  }
+  });
+  const pluginHostReady = pluginHost
+    .loadAllPlugins()
+    .catch((err) => {
+      console.error('[Kuro Hub] PluginHost boot failed:', err?.message || err);
+      return { loaded: [], errors: [{ error: err?.message || String(err) }] };
+    });
 
   // Live propagation of plugin config/secret updates into runtime config & adapters
   const toTrimmedUrl = (val) => String(val ?? '').trim().replace(/\/+$/, '');
@@ -626,8 +592,8 @@ export function createApp(configOverrides = {}) {
       const pathname = url.pathname.replace(/\/{2,}/g, '/');
       const lowerPath = pathname.toLowerCase();
 
-      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhooks & token-authed MCP)
-      const isPluginWebhookPath = PLUGIN_WEBHOOK_PATH_RE.test(lowerPath);
+      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhooks/events & token-authed MCP)
+      const isPluginWebhookPath = PLUGIN_EXTERNAL_CALLBACK_PATH_RE.test(lowerPath);
       if (
         lowerPath !== '/api/webhook/usage' &&
         !(isPluginWebhookPath && !req.headers.cookie) &&
