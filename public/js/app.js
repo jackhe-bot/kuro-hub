@@ -2206,6 +2206,19 @@ function handleSelectChannelFromShell(
 
   // Optimistically clear unread badge on selected room immediately
   const existingRooms = getEffectiveChannelsList(cur);
+  // If clicking pinned 主助理 · 小黑 while legacy room-assistant-main is archived, resolve to active assistant session
+  if (!explicitSession && roomId === ASSISTANT_ROOM_ID && !existingRooms.some((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)) {
+    const activeAsst = existingRooms.find(
+      (r) =>
+        !r.archived &&
+        r.kind === 'assistant' &&
+        r.origin !== 'inbox' &&
+        r.origin !== 'inbox_task' &&
+        r.id !== CHIEF_INBOX_ROOM_ID &&
+        (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
+    );
+    if (activeAsst?.id) roomId = activeAsst.id;
+  }
   const targetRoom = existingRooms.find((r) => r.id === roomId);
   const clearedRooms =
     targetRoom && Number(targetRoom.unreadCount || 0) > 0

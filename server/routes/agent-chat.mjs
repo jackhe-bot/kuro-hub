@@ -31995,6 +31995,27 @@ export async function handleAgentChatRoutes(ctx) {
       }
     }
 
+    const isActiveAssistantChatRoom = (r) =>
+      Boolean(
+        r &&
+          !r.archived &&
+          r.kind === 'assistant' &&
+          r.origin !== 'inbox' &&
+          r.origin !== 'inbox_task' &&
+          r.id !== CHIEF_INBOX_ROOM_ID &&
+          (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
+      );
+    const resolvedAssistantRoomId =
+      rooms.find((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)?.id ||
+      rooms.find(isActiveAssistantChatRoom)?.id ||
+      ASSISTANT_ROOM_ID;
+    const resolvedDefaultRoomId =
+      rooms.find((r) => r.id === resolvedAssistantRoomId)?.id ||
+      rooms.find((r) => r.id === DEFAULT_ROOM_ID && !r.archived)?.id ||
+      rooms.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task' && r.id !== CHIEF_INBOX_ROOM_ID)?.id ||
+      rooms[0]?.id ||
+      resolvedAssistantRoomId;
+
     sendJson(res, 200, {
       ok: true,
       config: publicConfig,
@@ -32008,8 +32029,8 @@ export async function handleAgentChatRoutes(ctx) {
       archivedSessionsCount,
       totalUnreadCount,
       unreadScheduleResultsCount: countUnreadScheduleResults(db),
-      assistantRoomId: ASSISTANT_ROOM_ID,
-      defaultRoomId: DEFAULT_ROOM_ID,
+      assistantRoomId: resolvedAssistantRoomId,
+      defaultRoomId: resolvedDefaultRoomId,
       models: annotatedBootModels,
       managedModels: annotatedBootModels,
       availableModels: availableBootModels,

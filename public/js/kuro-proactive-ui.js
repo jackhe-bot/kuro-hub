@@ -2749,11 +2749,10 @@ export function mountAssistantBrainPane(
         : '';
 
     return `
-      <div class="kp-brain-tab-hint">事件触发型响应规则，如邮件过滤、CI 失败排查；定期巡检已统一归入「定时任务」</div>
       <div class="kp-pane-toolbar">
         <div class="kp-pane-toolbar-left">
           <button type="button" class="kp-btn is-sm is-primary" data-kp-action="open-new-concern">
-            ${svgIcon('plus', 13)} 添加特定规则
+            ${svgIcon('plus', 13)} 添加自动规则
           </button>
         </div>
         <div class="kp-pane-toolbar-right">
@@ -3155,11 +3154,11 @@ export function mountAssistantBrainPane(
       const criteriaLen = String(d.criteria || '').length;
       layer.innerHTML = `
         <div class="kp-modal-backdrop" data-kp-brain-backdrop="1" role="presentation">
-          <section class="kp-card kp-modal-dialog kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑特定规则' : '添加特定规则'}" data-kp-brain-dialog="1">
+          <section class="kp-card kp-modal-dialog kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑自动规则' : '添加自动规则'}" data-kp-brain-dialog="1">
             <header class="kp-modal-head">
               <div class="kp-modal-head-left">
                 <div class="kp-modal-title-row">
-                  <h3 class="kp-modal-title">${isEdit ? '编辑特定规则' : '添加特定规则'}</h3>
+                  <h3 class="kp-modal-title">${isEdit ? '编辑自动规则' : '添加自动规则'}</h3>
                   <span class="kp-pill is-sm is-accent">事件触发</span>
                 </div>
                 <p class="kp-modal-sub">配置事件触发判断标准与执行权限，支持飞书式实时排版，保存后立即生效。</p>
@@ -3178,7 +3177,7 @@ export function mountAssistantBrainPane(
                 <div class="kp-field">
                   <div class="kp-label kp-label-md-head">
                     <div class="kp-label-md-title">
-                      <span>特定规则内容</span>
+                      <span>自动规则内容</span>
                       <span class="kp-md-char-count${criteriaLen > 2500 ? ' is-over' : ''}" data-kp-cf-char-count="1">${criteriaLen} / 2500 字</span>
                     </div>
                   </div>
@@ -3596,7 +3595,7 @@ export function mountAssistantBrainPane(
               <span class="kp-seg-count">${esc(activeMemCount)}</span>
             </button>
             <button type="button" role="tab" class="kp-seg-btn${state.activeTab === 'concerns' ? ' is-active' : ''}" data-kp-action="switch-tab" data-tab="concerns" aria-selected="${state.activeTab === 'concerns' ? 'true' : 'false'}">
-              <span>特定规则</span>
+              <span>自动规则</span>
               <span class="kp-seg-count">${esc(autoConcernsCount)}</span>
             </button>
             <button type="button" role="tab" class="kp-seg-btn${state.activeTab === 'openLoops' ? ' is-active' : ''}" data-kp-action="switch-tab" data-tab="openLoops" aria-selected="${state.activeTab === 'openLoops' ? 'true' : 'false'}">
@@ -4928,7 +4927,7 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     if (!eventConcerns.length) {
       return `
         <div class="kp-skill-rule-empty">
-          <p class="kp-mini-concerns-empty">暂无特定规则，点击右上角「+ 新增规则」，添加一条事件触发型响应规则。</p>
+          <p class="kp-mini-concerns-empty">暂无自动规则，点击右上角「+ 新增规则」，添加一条事件触发型响应规则。</p>
         </div>
       `;
     }
@@ -5043,11 +5042,11 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
 
     return `
       <div class="kp-modal-backdrop kp-rule-modal-backdrop" data-kp-rule-modal-backdrop="1" data-kp-modal-backdrop="1" role="presentation">
-        <section class="kp-card kp-modal-dialog kp-rule-modal kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑特定规则' : '新建特定规则'}" data-kp-modal-dialog="1">
+        <section class="kp-card kp-modal-dialog kp-rule-modal kp-rule-modal-dialog" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑自动规则' : '新建自动规则'}" data-kp-modal-dialog="1">
           <header class="kp-modal-head kp-rule-modal-head">
             <div class="kp-modal-head-left kp-rule-modal-head-left">
               <div class="kp-modal-title-row kp-rule-modal-title-row">
-                <h3 class="kp-subpage-title kp-modal-title">${isEdit ? '编辑特定规则' : '新建特定规则'}</h3>
+                <h3 class="kp-subpage-title kp-modal-title">${isEdit ? '编辑自动规则' : '新建自动规则'}</h3>
                 ${isEdit ? `<span class="kp-pill is-sm is-neutral">编辑模式</span>` : `<span class="kp-pill is-sm is-accent">新建规则</span>`}
               </div>
               <p class="kp-subpage-sub kp-modal-sub">事件触发型响应规则，支持飞书式实时排版，保存后立即生效。</p>
@@ -5196,16 +5195,15 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
     const pausedCount = count - activeCount;
 
     return `
-      <section class="kp-card kp-mini-concerns-card is-standalone kp-skill-rule-pool" data-kp-mini-concerns="1" aria-label="特定规则">
+      <section class="kp-card kp-mini-concerns-card is-standalone kp-skill-rule-pool" data-kp-mini-concerns="1" aria-label="自动规则">
         <header class="kp-mini-concerns-standalone-head">
           <div class="kp-mini-concerns-standalone-left">
             <div class="kp-mini-concerns-title-row">
               ${svgIcon('sparkles', 14)}
-              <h3 class="kp-mini-concerns-standalone-title">特定规则</h3>
+              <h3 class="kp-mini-concerns-standalone-title">自动规则</h3>
               <span class="kp-pill is-sm is-neutral">${esc(count)} 条</span>
               ${count > 0 ? `<span class="kp-pill is-sm is-accent">已启用 ${esc(activeCount)}/${esc(count)}</span>` : ''}
             </div>
-            <p class="kp-mini-concerns-standalone-sub">事件触发型响应规则，如邮件过滤、CI 失败排查；定期巡检已统一归入「定时任务」。</p>
           </div>
           <button type="button" class="kp-btn is-sm is-primary kp-skill-rule-add-btn" data-kp-action="open-mini-concern">
             ${svgIcon('plus', 13)} 新增规则
@@ -5285,7 +5283,7 @@ export function mountProactiveSettingsSection(containerEl, { toast } = {}) {
           <div class="kp-cfg-row kp-cfg-master-row">
             <div class="kp-toggle-info">
               <span class="kp-toggle-title">启用小黑主动中枢</span>
-              <span class="kp-toggle-desc">开启后按下方特定规则自动响应事件、过滤噪音并推送重要提醒</span>
+              <span class="kp-toggle-desc">开启后按下方自动规则自动响应事件、过滤噪音并推送重要提醒</span>
             </div>
             <label class="kp-switch is-lg">
               <input type="checkbox" data-kp-sf="enabled" ${d.enabled ? 'checked' : ''} />

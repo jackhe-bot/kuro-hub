@@ -10823,26 +10823,47 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       } else if (!skillsLoaded) {
         fetchSkills({ silent: true });
       }
+      const resolveInitialRoomId = (roomList, bootData, candidates = []) => {
+        const list = Array.isArray(roomList) ? roomList : [];
+        const hasRoom = (id) => Boolean(id) && (list.some((r) => r.id === id) || id === CHIEF_INBOX_ROOM_ID);
+        const findActiveAssistant = () =>
+          list.find((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)?.id ||
+          list.find(
+            (r) =>
+              !r.archived &&
+              r.kind === 'assistant' &&
+              r.origin !== 'inbox' &&
+              r.origin !== 'inbox_task' &&
+              r.id !== CHIEF_INBOX_ROOM_ID &&
+              (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
+          )?.id ||
+          '';
+        for (const cand of candidates) {
+          const id = String(cand || '').trim();
+          if (!id) continue;
+          if (hasRoom(id)) return id;
+          if (id === ASSISTANT_ROOM_ID) {
+            const activeAsst = findActiveAssistant();
+            if (activeAsst) return activeAsst;
+          }
+        }
+        const bootAsst = String(bootData?.assistantRoomId || ASSISTANT_ROOM_ID).trim();
+        if (hasRoom(bootAsst)) return bootAsst;
+        const activeAsst = findActiveAssistant();
+        if (activeAsst) return activeAsst;
+        const bootDef = String(bootData?.defaultRoomId || '').trim();
+        if (hasRoom(bootDef)) return bootDef;
+        return (
+          list.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task')?.id ||
+          list[0]?.id ||
+          ASSISTANT_ROOM_ID
+        );
+      };
       const prevBootRoomId = activeRoomId;
       const storePreferredId = ctx?.store?.get?.()?.activeChannelId || '';
-      if (pendingRoomId && (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID)) {
-        activeRoomId = pendingRoomId;
-        pendingRoomId = '';
-      } else if (activeRoomId && (rooms.some((r) => r.id === activeRoomId) || activeRoomId === CHIEF_INBOX_ROOM_ID)) {
-        // keep current activeRoomId
-      } else if (
-        storePreferredId &&
-        (rooms.some((r) => r.id === storePreferredId) || storePreferredId === CHIEF_INBOX_ROOM_ID)
-      ) {
-        activeRoomId = storePreferredId;
-      } else {
-        const asstId = data.assistantRoomId || ASSISTANT_ROOM_ID;
-        activeRoomId =
-          rooms.find((r) => r.id === asstId)?.id ||
-          data.defaultRoomId ||
-          rooms[0]?.id ||
-          ASSISTANT_ROOM_ID;
-      }
+      const resolvedPending = Boolean(pendingRoomId);
+      activeRoomId = resolveInitialRoomId(rooms, data, [pendingRoomId, activeRoomId, storePreferredId]);
+      if (resolvedPending) pendingRoomId = '';
       if (prevBootRoomId && prevBootRoomId !== activeRoomId) {
         resetMissionUiState();
       }
@@ -40466,13 +40487,37 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       syncRolesSkillsFromSkillsList();
     }
     const storePrefId = ctx?.store?.get?.()?.activeChannelId || '';
-    if (pendingRoomId && (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID)) {
+    const hasCachedRoom = (id) => Boolean(id) && (rooms.some((r) => r.id === id) || id === CHIEF_INBOX_ROOM_ID);
+    const findCachedAssistant = () =>
+      rooms.find((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)?.id ||
+      rooms.find(
+        (r) =>
+          !r.archived &&
+          r.kind === 'assistant' &&
+          r.origin !== 'inbox' &&
+          r.origin !== 'inbox_task' &&
+          r.id !== CHIEF_INBOX_ROOM_ID &&
+          (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
+      )?.id ||
+      '';
+    if (hasCachedRoom(pendingRoomId)) {
       activeRoomId = pendingRoomId;
-    } else if (storePrefId && (rooms.some((r) => r.id === storePrefId) || storePrefId === CHIEF_INBOX_ROOM_ID)) {
+    } else if (pendingRoomId === ASSISTANT_ROOM_ID && findCachedAssistant()) {
+      activeRoomId = findCachedAssistant();
+    } else if (hasCachedRoom(storePrefId)) {
       activeRoomId = storePrefId;
+    } else if (storePrefId === ASSISTANT_ROOM_ID && findCachedAssistant()) {
+      activeRoomId = findCachedAssistant();
     } else {
       const asstId = cachedBoot.assistantRoomId || ASSISTANT_ROOM_ID;
-      activeRoomId = rooms.find((r) => r.id === asstId)?.id || cachedBoot.defaultRoomId || rooms[0]?.id || ASSISTANT_ROOM_ID;
+      const bootDef = String(cachedBoot.defaultRoomId || '').trim();
+      activeRoomId =
+        (hasCachedRoom(asstId) ? asstId : '') ||
+        findCachedAssistant() ||
+        (hasCachedRoom(bootDef) ? bootDef : '') ||
+        rooms.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task')?.id ||
+        rooms[0]?.id ||
+        ASSISTANT_ROOM_ID;
     }
     ensureValidRightTabForRoom(activeRoom(), { preferDefault: true });
     rightTabPinnedByRoute = false;
