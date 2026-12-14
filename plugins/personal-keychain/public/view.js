@@ -72,6 +72,10 @@ const AUDIT_ACTION_META = {
   lock: { label: '锁定', tone: 'neutral' },
   pin_setup: { label: '初始化密码', tone: 'ok' },
   pin_change: { label: '修改安全设置', tone: 'warn' },
+  bitwarden_sync: { label: 'Bitwarden 同步', tone: 'ok' },
+  bitwarden_sync_error: { label: 'Bitwarden 同步异常', tone: 'danger' },
+  bitwarden_config: { label: 'Bitwarden 配置', tone: 'accent' },
+  bitwarden_disconnect: { label: '断开 Bitwarden', tone: 'neutral' },
 };
 
 /* ============================================================================
@@ -129,6 +133,64 @@ function svgAudit(size = 15) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`;
 }
 
+function svgSync(size = 14, spinning = false) {
+  return `<svg class="${spinning ? 'kc-spin' : ''}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
+}
+
+function svgBitwardenShield(size = 16) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#175DDC" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5s7.5-3.8 7.5-9.5V5.2L12 2.5 4.5 5.2V12c0 5.7 7.5 9.5 7.5 9.5z" fill="rgba(23, 93, 220, 0.14)"/><path d="M12 2.5v19"/></svg>`;
+}
+
+let bwLogoImgFailed = false;
+
+function resolveBitwardenLogoUrl(iconhubCatalog = []) {
+  if (bwLogoImgFailed) return '';
+  if (Array.isArray(iconhubCatalog) && iconhubCatalog.length > 0) {
+    const exactBw = iconhubCatalog.find((ic) => String(ic?.slug || '').trim().toLowerCase() === 'bitwarden' && ic?.url);
+    if (exactBw) return safeUrl(exactBw.url, { allowRelative: true });
+    const vw = iconhubCatalog.find((ic) => String(ic?.slug || '').trim().toLowerCase() === 'vaultwarden' && ic?.url);
+    if (vw) return '/i/bitwarden';
+  }
+  return '/i/bitwarden';
+}
+
+function renderBitwardenLogoHtml(size = 16, spinning = false, iconhubCatalog = []) {
+  if (spinning) return svgSync(size, true);
+  const src = resolveBitwardenLogoUrl(iconhubCatalog);
+  if (!src) {
+    return `<span class="kc-bw-logo" style="width:${size}px;height:${size}px;">${svgBitwardenShield(size)}</span>`;
+  }
+  return `<span class="kc-bw-logo" style="width:${size}px;height:${size}px;"><img src="${esc(src)}" alt="" width="${size}" height="${size}" data-kc-bw-logo-fb="${size}" /></span>`;
+}
+
+function bindBitwardenLogoFallbacks(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('img[data-kc-bw-logo-fb]').forEach((img) => {
+    if (img.dataset.kcBwFbBound === '1') return;
+    img.dataset.kcBwFbBound = '1';
+    img.addEventListener(
+      'error',
+      () => {
+        bwLogoImgFailed = true;
+        const size = Number(img.getAttribute('data-kc-bw-logo-fb')) || 16;
+        const wrap = img.closest('.kc-bw-logo');
+        if (wrap) {
+          wrap.innerHTML = svgBitwardenShield(size);
+        } else {
+          const span = document.createElement('span');
+          span.innerHTML = svgBitwardenShield(size);
+          img.replaceWith(span.firstElementChild);
+        }
+      },
+      { once: true }
+    );
+  });
+}
+
+function svgPalette(size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>`;
+}
+
 function svgCategoryIcon(categoryId, size = 16) {
   switch (categoryId) {
     case 'login':
@@ -142,6 +204,574 @@ function svgCategoryIcon(categoryId, size = 16) {
     default:
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>`;
   }
+}
+
+/* ============================================================================
+ * Smart Brand Icon Registry & IconHub Auto-Matcher
+ * ============================================================================ */
+const EMOJI_PRESETS = [
+  '🔐', '🔑', '🌐', '🖥️', '☁️', '🤖', '💬', '🎵',
+  '🎬', '🛡️', '🚀', '📦', '💳', '⚡', '🐳', '🐙',
+  '📡', '🧩', '🗂️', '⭐', '🔥', '💎', '📱', '🏠',
+];
+
+const BRAND_ICON_REGISTRY = [
+  {
+    id: 'github',
+    label: 'GitHub',
+    keywords: ['github'],
+    bg: 'rgba(36, 41, 47, 0.14)',
+    color: '#24292F',
+    darkColor: '#E6EDF3',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.7 1.25 3.36.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>`,
+  },
+  {
+    id: 'gitlab',
+    label: 'GitLab',
+    keywords: ['gitlab'],
+    bg: 'rgba(252, 109, 38, 0.14)',
+    color: '#FC6D26',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22.65 14.39L12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .8 0l2.44 7.51h8.1l2.44-7.51a.42.42 0 0 1 .8 0l2.44 7.51 1.22 3.78a.84.84 0 0 1-.3.94z"/></svg>`,
+  },
+  {
+    id: 'telegram',
+    label: 'Telegram',
+    keywords: ['telegram', 't.me', 'tgbot', 'tg_'],
+    bg: 'rgba(42, 171, 238, 0.15)',
+    color: '#229ED9',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.93 4.18c.26-1.1-.45-1.6-1.26-1.28L2.78 9.81c-1.22.49-1.21 1.18-.22 1.48l4.59 1.43 10.63-6.7c.5-.31.96-.14.58.19l-8.61 7.77-.32 4.74c.47 0 .68-.22.94-.47l2.26-2.2 4.7 3.47c.87.48 1.49.23 1.7-.8l3.09-14.54z"/></svg>`,
+  },
+  {
+    id: 'spotify',
+    label: 'Spotify',
+    keywords: ['spotify'],
+    bg: 'rgba(29, 185, 84, 0.15)',
+    color: '#1DB954',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 9.8c3.1-.9 6.7-.6 9.3.8"/><path d="M8.3 13.1c2.5-.7 5.3-.5 7.4.7"/><path d="M9.1 16.2c1.9-.5 4-.3 5.6.5"/></svg>`,
+  },
+  {
+    id: 'cloudflare',
+    label: 'Cloudflare',
+    keywords: ['cloudflare', 'cf_token', 'dash.cloudflare'],
+    bg: 'rgba(243, 128, 32, 0.15)',
+    color: '#F38020',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 18H7a4.5 4.5 0 0 1-.4-8.98A5.5 5.5 0 0 1 17.3 10.5 3.75 3.75 0 0 1 17.5 18z"/><path d="M19 6l1.5-1.5M21 10h2"/></svg>`,
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    keywords: ['openai', 'chatgpt', 'gpt-'],
+    bg: 'rgba(16, 163, 127, 0.15)',
+    color: '#10A37F',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3a4.5 4.5 0 0 1 4.1 2.7A4.5 4.5 0 0 1 19.8 12a4.5 4.5 0 0 1-3.7 6.3A4.5 4.5 0 0 1 12 21a4.5 4.5 0 0 1-4.1-2.7A4.5 4.5 0 0 1 4.2 12a4.5 4.5 0 0 1 3.7-6.3A4.5 4.5 0 0 1 12 3z"/></svg>`,
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    keywords: ['deepseek'],
+    bg: 'rgba(77, 107, 254, 0.16)',
+    color: '#4D6BFE',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5c1.5-4.5 5.6-7.5 10-7.5 4 0 7 2.4 8 6-2 1.2-4 1.5-6 1-1.5 2.7-4.4 4.5-7.8 4.5-2.2 0-3.7-.9-4.2-4z"/><circle cx="14.5" cy="10.5" r="1" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    keywords: ['gemini', 'aistudio', 'generativelanguage'],
+    bg: 'rgba(99, 102, 241, 0.16)',
+    color: '#6366F1',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10z"/></svg>`,
+  },
+  {
+    id: 'antigravity',
+    label: 'Antigravity',
+    keywords: ['antigravity', 'agy'],
+    bg: 'rgba(14, 165, 233, 0.15)',
+    color: '#0EA5E9',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 17-7-4-7 4 7-17z"/><circle cx="12" cy="11.5" r="1.5" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'claude',
+    label: 'Claude',
+    keywords: ['claude', 'anthropic'],
+    bg: 'rgba(217, 119, 87, 0.16)',
+    color: '#D97757',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/></svg>`,
+  },
+  {
+    id: 'unraid',
+    label: 'Unraid',
+    keywords: ['unraid'],
+    bg: 'rgba(241, 90, 44, 0.16)',
+    color: '#F15A2C',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="9" x2="4" y2="15"/><line x1="8" y1="6" x2="8" y2="18"/><line x1="12" y1="9" x2="12" y2="15"/><line x1="16" y1="6" x2="16" y2="18"/><line x1="20" y1="9" x2="20" y2="15"/></svg>`,
+  },
+  {
+    id: 'tmdb',
+    label: 'TMDB',
+    keywords: ['tmdb', 'themoviedb'],
+    bg: 'rgba(1, 180, 228, 0.16)',
+    color: '#01B4E4',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'aliyun',
+    label: '阿里云',
+    keywords: ['aliyun', 'alibaba', '阿里云', 'oss'],
+    bg: 'rgba(255, 106, 0, 0.15)',
+    color: '#FF6A00',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 6L3 12l4 6"/><path d="M17 6l4 6-4 6"/><line x1="9" y1="12" x2="15" y2="12"/></svg>`,
+  },
+  {
+    id: 'bitwarden',
+    label: 'Bitwarden',
+    keywords: ['bitwarden', 'vaultwarden'],
+    bg: 'rgba(23, 93, 220, 0.15)',
+    color: '#175DDC',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 2v20"/></svg>`,
+  },
+  {
+    id: 'proxmox',
+    label: 'Proxmox',
+    keywords: ['proxmox', 'pve'],
+    bg: 'rgba(229, 112, 0, 0.15)',
+    color: '#E57000',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 6 11 12 5 18"/><polyline points="19 6 13 12 19 18"/></svg>`,
+  },
+  {
+    id: 'docker',
+    label: 'Docker',
+    keywords: ['docker', 'ghcr', 'hub.docker'],
+    bg: 'rgba(36, 150, 237, 0.15)',
+    color: '#2496ED',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="7" width="3" height="3"/><rect x="10" y="7" width="3" height="3"/><rect x="14" y="7" width="3" height="3"/><rect x="10" y="3.5" width="3" height="3"/><path d="M3 13h17c-.5 4-3.5 6.5-8.5 6.5S4 17 3 13z"/></svg>`,
+  },
+  {
+    id: 'tailscale',
+    label: 'Tailscale',
+    keywords: ['tailscale', 'headscale'],
+    bg: 'rgba(59, 130, 246, 0.15)',
+    color: '#3B82F6',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="6" r="2" opacity="0.35"/><circle cx="12" cy="6" r="2" opacity="0.35"/><circle cx="18" cy="6" r="2" opacity="0.35"/><circle cx="6" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2" opacity="0.35"/><circle cx="12" cy="18" r="2"/><circle cx="18" cy="18" r="2" opacity="0.35"/></svg>`,
+  },
+  {
+    id: 'rustdesk',
+    label: 'RustDesk',
+    keywords: ['rustdesk'],
+    bg: 'rgba(44, 140, 255, 0.15)',
+    color: '#2C8CFF',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 0 1 8.5 6"/><path d="M12 21a9 9 0 0 1-8.5-6"/><circle cx="12" cy="12" r="3"/></svg>`,
+  },
+  {
+    id: 'youtube',
+    label: 'YouTube',
+    keywords: ['youtube', 'youtu.be'],
+    bg: 'rgba(255, 0, 0, 0.14)',
+    color: '#FF0000',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="3.5"/><polygon points="10 9 15.5 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'google',
+    label: 'Google',
+    keywords: ['google', 'gmail'],
+    bg: 'rgba(66, 133, 244, 0.15)',
+    color: '#4285F4',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 12.2c0-.7-.1-1.4-.2-2H12v3.8h4.8c-.2 1.2-.9 2.3-2 3v2.5h3.2c1.9-1.7 2.5-4.3 2.5-7.3z"/><path d="M12 21a9 9 0 1 1 6.3-15.4"/></svg>`,
+  },
+  {
+    id: 'apple',
+    label: 'Apple',
+    keywords: ['apple', 'icloud'],
+    bg: 'rgba(100, 116, 139, 0.16)',
+    color: '#475569',
+    darkColor: '#CBD5E1',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.36 12.7c0-2.1 1.72-3.12 1.8-3.17-1-1.45-2.53-1.64-3.07-1.67-1.3-.14-2.56.78-3.22.78-.67 0-1.69-.76-2.79-.74-1.43.02-2.76.84-3.5 2.12-1.5 2.6-.38 6.45 1.06 8.56.71 1.03 1.56 2.18 2.68 2.14 1.07-.04 1.48-.69 2.78-.69 1.3 0 1.66.69 2.79.67 1.16-.02 1.89-1.05 2.59-2.08.82-1.2 1.15-2.36 1.17-2.42-.03-.01-2.29-.88-2.29-3.49zM14.24 6.26c.6-.73 1-1.74.89-2.76-.86.04-1.91.57-2.53 1.3-.55.64-1.04 1.68-.91 2.67.96.08 1.95-.49 2.55-1.21z"/></svg>`,
+  },
+  {
+    id: 'microsoft',
+    label: 'Microsoft',
+    keywords: ['microsoft', 'azure', 'outlook', 'office365', 'live.com'],
+    bg: 'rgba(0, 164, 239, 0.15)',
+    color: '#00A4EF',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="8.5" height="8.5" rx="1.2"/><rect x="12.5" y="3" width="8.5" height="8.5" rx="1.2" opacity="0.82"/><rect x="3" y="12.5" width="8.5" height="8.5" rx="1.2" opacity="0.82"/><rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1.2" opacity="0.65"/></svg>`,
+  },
+  {
+    id: 'aws',
+    label: 'AWS',
+    keywords: ['aws', 'amazon'],
+    bg: 'rgba(255, 153, 0, 0.15)',
+    color: '#FF9900',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 14H7a4 4 0 0 1-.4-7.98A5 5 0 0 1 16.4 7.5 3.3 3.3 0 0 1 17.5 14z"/><path d="M5 17.5c4.5 2.5 9.5 2.5 14 0"/><polyline points="17 16.5 19.5 17.5 18.5 20"/></svg>`,
+  },
+  {
+    id: 'discord',
+    label: 'Discord',
+    keywords: ['discord'],
+    bg: 'rgba(88, 101, 242, 0.16)',
+    color: '#5865F2',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 6.5A14 14 0 0 1 15.5 6.5l1.5 2.5a11 11 0 0 1 1.5 7.5l-2.8 1.5-1.2-1.8a11 11 0 0 1-5 0L8.3 18l-2.8-1.5A11 11 0 0 1 7 9l1.5-2.5z"/><circle cx="9.5" cy="12.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="12.5" r="1" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'notion',
+    label: 'Notion',
+    keywords: ['notion'],
+    bg: 'rgba(51, 65, 85, 0.14)',
+    color: '#334155',
+    darkColor: '#E2E8F0',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 16V8l6 8V8"/></svg>`,
+  },
+  {
+    id: 'fnos',
+    label: '飞牛 fnOS',
+    keywords: ['fnos', '飞牛', 'fnnas'],
+    bg: 'rgba(37, 99, 235, 0.15)',
+    color: '#2563EB',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M7.5 15V9h4.5"/><path d="M7.5 12h3.5"/><circle cx="16.5" cy="12" r="2"/></svg>`,
+  },
+  {
+    id: 'synology',
+    label: 'NAS',
+    keywords: ['synology', '群晖', 'qnap', 'nas'],
+    bg: 'rgba(20, 184, 166, 0.15)',
+    color: '#0D9488',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><circle cx="7.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="7.5" cy="16.5" r="1" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'netflix',
+    label: 'Netflix',
+    keywords: ['netflix'],
+    bg: 'rgba(229, 9, 20, 0.14)',
+    color: '#E50914',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 19.5v-15l11 15v-15"/></svg>`,
+  },
+  {
+    id: 'steam',
+    label: 'Steam',
+    keywords: ['steam', 'steampowered'],
+    bg: 'rgba(27, 40, 56, 0.15)',
+    color: '#1B2838',
+    darkColor: '#66C0F4',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="15" cy="9.5" r="2.5"/><circle cx="9.5" cy="15.5" r="2"/><line x1="13.2" y1="11.3" x2="11" y2="14"/><line x1="3" y1="12.5" x2="7.7" y2="14.7"/></svg>`,
+  },
+  {
+    id: 'npm',
+    label: 'npm',
+    keywords: ['npmjs', 'npm'],
+    bg: 'rgba(203, 56, 55, 0.15)',
+    color: '#CB3837',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 15V9h8v6"/><line x1="12" y1="9" x2="12" y2="15"/></svg>`,
+  },
+  {
+    id: 'vercel',
+    label: 'Vercel',
+    keywords: ['vercel'],
+    bg: 'rgba(15, 23, 42, 0.14)',
+    color: '#0F172A',
+    darkColor: '#F8FAFC',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 4 21 19 3 19"/></svg>`,
+  },
+  {
+    id: 'gitea',
+    label: 'Gitea',
+    keywords: ['gitea'],
+    bg: 'rgba(96, 153, 38, 0.15)',
+    color: '#609926',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h12v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8z"/><path d="M16 9h2a2.5 2.5 0 0 1 0 5h-2"/></svg>`,
+  },
+  {
+    id: 'emby',
+    label: 'Emby / 影视',
+    keywords: ['emby', 'jellyfin', 'plex'],
+    bg: 'rgba(82, 181, 75, 0.15)',
+    color: '#52B54B',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 21.5 12 12 21.5 2.5 12 12 2.5"/><polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none"/></svg>`,
+  },
+  {
+    id: 'huggingface',
+    label: 'HuggingFace',
+    keywords: ['huggingface', 'hf.co'],
+    bg: 'rgba(245, 158, 11, 0.16)',
+    color: '#D97706',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/><path d="M8.5 14.5c1 1.3 2.2 2 3.5 2s2.5-.7 3.5-2"/></svg>`,
+  },
+  {
+    id: 'bilibili',
+    label: 'Bilibili',
+    keywords: ['bilibili', 'b站'],
+    bg: 'rgba(251, 114, 153, 0.16)',
+    color: '#FB7299',
+    svg: (s) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="12" rx="3"/><line x1="8" y1="3.5" x2="10.5" y2="7"/><line x1="16" y1="3.5" x2="13.5" y2="7"/><line x1="9" y1="12" x2="9" y2="14"/><line x1="15" y1="12" x2="15" y2="14"/></svg>`,
+  },
+];
+
+const IGNORED_BRAND_TAGS = new Set([
+  'bitwarden',
+  '迁移-vault',
+  '迁移-随手记',
+  'imported',
+  'import',
+  'default',
+  'other',
+]);
+
+const ICONHUB_BRAND_ALIASES = {
+  bitwarden: ['bitwarden', 'vaultwarden'],
+  vaultwarden: ['vaultwarden', 'bitwarden'],
+  github: ['github'],
+  gitlab: ['gitlab'],
+  gitea: ['folder-gitea', 'gitea'],
+  telegram: ['telegram'],
+  spotify: ['spotify'],
+  cloudflare: ['cloudflare'],
+  unraid: ['unraid'],
+  openai: ['openai', 'chatgpt'],
+  chatgpt: ['chatgpt', 'openai'],
+  deepseek: ['deepseek'],
+  gemini: ['gemini'],
+  antigravity: ['antigravity'],
+  aliyun: ['aliyun', 'alibaba'],
+  阿里云: ['aliyun', 'alibaba'],
+  rustdesk: ['rustdesk'],
+  tmdb: ['tmdb', 'themoviedb'],
+  google: ['google'],
+  apple: ['apple'],
+  microsoft: ['microsoft'],
+  aws: ['aws'],
+  docker: ['docker'],
+  tailscale: ['tailscale'],
+  proxmox: ['pve', 'proxmox'],
+  pve: ['pve', 'proxmox'],
+  synology: ['synology'],
+  群晖: ['synology'],
+  fnos: ['fnos'],
+  飞牛: ['fnos', '飞牛影视', '飞牛相册'],
+  discord: ['discord'],
+  netflix: ['netflix'],
+  steam: ['steam'],
+  npm: ['npm'],
+  openlucky: ['lucky', 'openlucky'],
+  lucky: ['lucky', 'openlucky'],
+  vscode: ['code-server', 'vscode'],
+  adguard: ['adguard', 'adguardhome'],
+  kuro: ['kuro-hub', 'homenet-hub'],
+  homenet: ['kuro-hub', 'homenet-hub'],
+  asus: ['asus'],
+  router: ['asus'],
+  emby: ['emby'],
+  minio: ['minio'],
+  qbittorrent: ['qbittorrent'],
+  authentik: ['authentik'],
+};
+
+function tokenizeBrandText(text) {
+  const raw = String(text || '').toLowerCase();
+  const tokens = new Set();
+  for (const part of raw.split(/[^a-z0-9\u4e00-\u9fa5_-]+/)) {
+    const clean = part.trim();
+    if (clean.length >= 2) tokens.add(clean);
+  }
+  return { raw, tokens };
+}
+
+function extractSearchTokens(item) {
+  const primaryText = [
+    String(item?.domain || ''),
+    String(item?.siteUrl || ''),
+    String(item?.title || ''),
+  ].join(' ');
+  const filteredTags = (Array.isArray(item?.tags) ? item.tags : []).filter(
+    (t) => !IGNORED_BRAND_TAGS.has(String(t || '').trim().toLowerCase())
+  );
+  const primary = tokenizeBrandText(primaryText);
+  const full = tokenizeBrandText(`${primaryText} ${filteredTags.join(' ')}`);
+  return {
+    primaryRaw: primary.raw,
+    primaryTokens: primary.tokens,
+    raw: full.raw,
+    tokens: full.tokens,
+  };
+}
+
+function matchIconHubWithText(raw, tokens, iconhubCatalog) {
+  if (!raw.trim()) return null;
+  const expanded = new Set(tokens);
+  const preferredOrder = [];
+  for (const [key, aliases] of Object.entries(ICONHUB_BRAND_ALIASES)) {
+    if (raw.includes(key)) {
+      for (const a of aliases) {
+        const lower = a.toLowerCase();
+        expanded.add(lower);
+        preferredOrder.push(lower);
+      }
+    }
+  }
+
+  // Pass 0: preferred alias order (e.g., bitwarden -> /i/bitwarden before /i/vaultwarden)
+  for (const pref of preferredOrder) {
+    const hit = iconhubCatalog.find((ic) => {
+      const slug = String(ic?.slug || '').trim().toLowerCase();
+      return slug === pref && ic?.url;
+    });
+    if (hit) return hit;
+  }
+
+  // Pass 1: exact slug or name match
+  for (const ic of iconhubCatalog) {
+    const slug = String(ic?.slug || '').trim().toLowerCase();
+    const name = String(ic?.name || '').trim().toLowerCase();
+    if (!slug || !ic?.url) continue;
+    if (expanded.has(slug) || (name && expanded.has(name))) {
+      return ic;
+    }
+  }
+
+  // Pass 2: clean substring match for slugs >= 3 chars
+  for (const ic of iconhubCatalog) {
+    const slug = String(ic?.slug || '').trim().toLowerCase();
+    if (!slug || slug.length < 3 || !ic?.url) continue;
+    if (raw.includes(slug)) {
+      return ic;
+    }
+  }
+
+  return null;
+}
+
+function matchIconHubCatalog(item, iconhubCatalog) {
+  if (!Array.isArray(iconhubCatalog) || iconhubCatalog.length === 0) return null;
+  const { primaryRaw, primaryTokens, raw, tokens } = extractSearchTokens(item);
+  return (
+    matchIconHubWithText(primaryRaw, primaryTokens, iconhubCatalog) ||
+    matchIconHubWithText(raw, tokens, iconhubCatalog)
+  );
+}
+
+function matchBuiltinBrand(item) {
+  const { primaryRaw, raw } = extractSearchTokens(item);
+  // Match domain/siteUrl/title first, then non-generic tags
+  for (const haystack of [primaryRaw, raw]) {
+    if (!haystack.trim()) continue;
+    for (const brand of BRAND_ICON_REGISTRY) {
+      for (const kw of brand.keywords) {
+        if (haystack.includes(kw)) return brand;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveAutoIcon(item, iconhubCatalog = []) {
+  const ih = matchIconHubCatalog(item, iconhubCatalog);
+  if (ih) {
+    const safe = safeUrl(ih.url, { allowRelative: true });
+    if (safe) {
+      return { kind: 'img', src: safe, label: `IconHub · ${ih.name || ih.slug}` };
+    }
+  }
+  const brand = matchBuiltinBrand(item);
+  if (brand) {
+    return { kind: 'brand', brand, label: `内置品牌 · ${brand.label}` };
+  }
+  const catId = CATEGORY_MAP.has(item?.category) ? item.category : 'other';
+  return { kind: 'category', catId, label: `分类默认 · ${getCategoryLabel(catId)}` };
+}
+
+function renderBrandOrCategoryInnerHtml(item, iconSize = 18) {
+  const brand = matchBuiltinBrand(item);
+  if (brand) {
+    return {
+      cls: 'is-brand',
+      style: `background:${brand.bg};color:${brand.color};`,
+      inner: brand.svg(iconSize),
+    };
+  }
+  const catId = CATEGORY_MAP.has(item?.category) ? item.category : 'other';
+  return {
+    cls: `tone-${esc(catId)}`,
+    style: '',
+    inner: svgCategoryIcon(catId, iconSize),
+  };
+}
+
+function renderItemIconVisual(item, iconhubCatalog = [], iconSize = 18) {
+  const iconType = String(item?.iconType || 'auto').trim().toLowerCase();
+  const iconValue = String(item?.iconValue || '').trim();
+
+  if (iconType === 'emoji' && iconValue) {
+    return {
+      cls: 'is-emoji',
+      style: '',
+      inner: `<span aria-hidden="true">${esc(iconValue)}</span>`,
+      desc: `Emoji · ${iconValue}`,
+    };
+  }
+
+  if ((iconType === 'iconhub' || iconType === 'url') && iconValue) {
+    const safe = safeUrl(iconValue, { allowRelative: true });
+    if (safe) {
+      return {
+        cls: 'is-img',
+        style: '',
+        inner: `<img class="kc-brand-img" src="${esc(safe)}" alt="" width="26" height="26" loading="lazy" data-kc-img-fallback="1" data-kc-fb-cat="${esc(item?.category || 'other')}" data-kc-fb-title="${esc(item?.title || '')}" data-kc-fb-domain="${esc(item?.domain || '')}" />`,
+        desc: iconType === 'iconhub' ? 'IconHub 图标' : '自定义图片 URL',
+      };
+    }
+  }
+
+  // Default: 'auto'
+  const auto = resolveAutoIcon(item, iconhubCatalog);
+  if (auto.kind === 'img') {
+    return {
+      cls: 'is-img',
+      style: '',
+      inner: `<img class="kc-brand-img" src="${esc(auto.src)}" alt="" width="26" height="26" loading="lazy" data-kc-img-fallback="1" data-kc-fb-cat="${esc(item?.category || 'other')}" data-kc-fb-title="${esc(item?.title || '')}" data-kc-fb-domain="${esc(item?.domain || '')}" />`,
+      desc: auto.label,
+    };
+  }
+  if (auto.kind === 'brand') {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const col = isDark && auto.brand.darkColor ? auto.brand.darkColor : auto.brand.color;
+    return {
+      cls: 'is-brand',
+      style: `background:${auto.brand.bg};color:${col};`,
+      inner: auto.brand.svg(iconSize),
+      desc: auto.label,
+    };
+  }
+  return {
+    cls: `tone-${esc(auto.catId)}`,
+    style: '',
+    inner: svgCategoryIcon(auto.catId, iconSize),
+    desc: auto.label,
+  };
+}
+
+function bindIconImgFallbacks(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('img[data-kc-img-fallback]').forEach((img) => {
+    if (img.dataset.kcFbBound === '1') return;
+    img.dataset.kcFbBound = '1';
+    img.addEventListener(
+      'error',
+      () => {
+        const tile = img.closest('.kc-cat-tile');
+        const fallbackItem = {
+          category: img.getAttribute('data-kc-fb-cat') || 'other',
+          title: img.getAttribute('data-kc-fb-title') || '',
+          domain: img.getAttribute('data-kc-fb-domain') || '',
+        };
+        const fb = renderBrandOrCategoryInnerHtml(fallbackItem, 18);
+        if (tile) {
+          tile.classList.remove('is-img');
+          tile.classList.add(fb.cls);
+          if (fb.style) tile.setAttribute('style', fb.style);
+          tile.innerHTML = fb.inner;
+        } else {
+          img.replaceWith(document.createTextNode('🔑'));
+        }
+      },
+      { once: true }
+    );
+  });
 }
 
 /* ============================================================================
@@ -335,7 +965,21 @@ export async function renderView(hostEl, _ctx) {
     pendingProposalCount: 0,
     categories: [],
     pinnedItems: [],
+    bitwardenSync: {
+      configured: false,
+      enabled: false,
+      autoSyncEnabled: false,
+      syncIntervalMinutes: 360,
+      serverHost: '',
+      lastSyncAt: '',
+      lastSyncStatus: '',
+      lastSyncError: '',
+      lastSyncSummary: null,
+    },
   };
+  let iconhubCatalog = [];
+  let iconhubLoadStarted = false;
+  let quickSyncing = false;
   let searchQuery = '';
   let selectedCategory = '';
   let isComposing = false;
@@ -449,7 +1093,14 @@ export async function renderView(hostEl, _ctx) {
     searchQuery = '';
     selectedCategory = '';
     searchResults = [];
-    summary = { totalCount: 0, pinnedMax: 6, pendingProposalCount: 0, categories: [], pinnedItems: [] };
+    summary = {
+      totalCount: 0,
+      pinnedMax: 6,
+      pendingProposalCount: 0,
+      categories: [],
+      pinnedItems: [],
+      bitwardenSync: { configured: false, enabled: false, autoSyncEnabled: false, syncIntervalMinutes: 360, serverHost: '', lastSyncAt: '', lastSyncStatus: '', lastSyncError: '', lastSyncSummary: null },
+    };
     lockState = {
       ...lockState,
       pinConfigured: true,
@@ -534,6 +1185,26 @@ export async function renderView(hostEl, _ctx) {
     }
   }
 
+  async function loadIconHubCatalogOnce() {
+    if (iconhubLoadStarted) return;
+    iconhubLoadStarted = true;
+    try {
+      const res = await apiGet('/api/iconhub/icons');
+      if (destroyed) return;
+      if (Array.isArray(res?.icons)) {
+        iconhubCatalog = res.icons.filter((ic) => ic && ic.url);
+        if (workbenchMounted && lockState.unlocked) {
+          syncWorkbenchHeaderAndCategories();
+          renderBitwardenQuickBar();
+          renderResultsSlot();
+        }
+      }
+    } catch {
+      // IconHub plugin may be disabled or unavailable: degrade gracefully to built-in brand SVGs
+      iconhubCatalog = [];
+    }
+  }
+
   async function refreshSummary({ silent = false } = {}) {
     try {
       const res = await apiGet(`${API_BASE}/summary`);
@@ -544,11 +1215,16 @@ export async function renderView(hostEl, _ctx) {
         pendingProposalCount: Number(res?.pendingProposalCount ?? 0),
         categories: Array.isArray(res?.categories) ? res.categories : [],
         pinnedItems: Array.isArray(res?.pinnedItems) ? res.pinnedItems : [],
+        bitwardenSync: res?.bitwardenSync && typeof res.bitwardenSync === 'object'
+          ? res.bitwardenSync
+          : { configured: false, enabled: false, autoSyncEnabled: false, syncIntervalMinutes: 360, serverHost: '', lastSyncAt: '', lastSyncStatus: '', lastSyncError: '', lastSyncSummary: null },
       };
+      loadIconHubCatalogOnce();
       if (!workbenchMounted) {
         renderWorkbenchShell();
       } else {
         syncWorkbenchHeaderAndCategories();
+        renderBitwardenQuickBar();
         if (!searchQuery.trim() && !selectedCategory) {
           renderResultsSlot();
         }
@@ -832,6 +1508,10 @@ export async function renderView(hostEl, _ctx) {
               ${svgAudit(14)}<span>审计日志</span>
             </button>
 
+            <button type="button" class="btn btn-tonal btn-sm kc-bw-btn" id="btnKcBitwarden" title="配置或拉取自托管 Bitwarden / Vaultwarden 同步">
+              ${renderBitwardenLogoHtml(15, false, iconhubCatalog)}<span>Bitwarden 同步</span>
+            </button>
+
             <button type="button" class="btn btn-tonal btn-sm" id="btnKcImport">
               ${svgImport(14)}<span>导入迁移</span>
             </button>
@@ -879,12 +1559,15 @@ export async function renderView(hostEl, _ctx) {
           <div class="kc-cat-strip" id="kcCatStrip" role="group" aria-label="按分类召回"></div>
         </section>
 
+        <div id="kcBwQuickBarSlot"></div>
+
         <section id="kcResultsSlot" aria-live="polite"></section>
       </div>
     `;
 
     bindWorkbenchShellEvents();
     syncWorkbenchHeaderAndCategories();
+    renderBitwardenQuickBar();
     renderResultsSlot();
     startTtlTicker();
   }
@@ -938,12 +1621,102 @@ export async function renderView(hostEl, _ctx) {
       });
     }
 
+    const bwBtn = hostEl.querySelector('#btnKcBitwarden');
+    if (bwBtn) {
+      const bw = summary.bitwardenSync || {};
+      let dotHtml = '';
+      if (bw.configured) {
+        const dotCls =
+          bw.lastSyncStatus === 'ok'
+            ? 'is-ok'
+            : bw.lastSyncStatus === 'error'
+              ? 'is-err'
+              : 'is-idle';
+        dotHtml = `<span class="kc-bw-dot ${dotCls}" aria-hidden="true"></span>`;
+      }
+      bwBtn.innerHTML = `${renderBitwardenLogoHtml(15, quickSyncing, iconhubCatalog)}<span>Bitwarden 同步</span>${dotHtml}`;
+      bindBitwardenLogoFallbacks(bwBtn);
+    }
+
     updateTtlPill();
+  }
+
+  function renderBitwardenQuickBar() {
+    const slot = hostEl.querySelector('#kcBwQuickBarSlot');
+    if (!slot) return;
+    const bw = summary.bitwardenSync || {};
+    if (!bw.configured) {
+      slot.innerHTML = '';
+      return;
+    }
+
+    const statusBadge =
+      bw.lastSyncStatus === 'ok'
+        ? badgeHtml('同步正常', 'ok')
+        : bw.lastSyncStatus === 'error'
+          ? badgeHtml('上次同步异常', 'danger')
+          : badgeHtml('已配置 · 待同步', 'accent');
+
+    const sum = bw.lastSyncSummary || null;
+    const metricText = sum
+      ? `新增 ${Number(sum.createdCount || 0)} · 更新 ${Number(sum.updatedCount || 0)} · 总计 ${Number(sum.totalSynced ?? sum.totalUpstream ?? 0)}`
+      : '';
+    const lastTimeText = bw.lastSyncAt ? `上次同步 ${fmtRelative(bw.lastSyncAt)}` : '尚未执行首次同步';
+    const autoText = bw.autoSyncEnabled
+      ? `自动同步每 ${bw.syncIntervalMinutes >= 60 ? `${Math.round(bw.syncIntervalMinutes / 60)} 小时` : `${bw.syncIntervalMinutes} 分钟`}`
+      : '手动同步';
+
+    slot.innerHTML = `
+      <div class="kc-bw-quickbar" aria-label="Bitwarden 快捷同步栏">
+        <div class="kc-bw-quickbar-left">
+          <span class="kc-bw-quickbar-title">${renderBitwardenLogoHtml(16, quickSyncing, iconhubCatalog)}<span>Bitwarden 直连</span></span>
+          ${bw.serverHost ? `<span class="kc-domain-pill">${esc(bw.serverHost)}</span>` : ''}
+          ${statusBadge}
+          <span title="${bw.lastSyncAt ? esc(fmtDate(bw.lastSyncAt)) : ''}">${esc(lastTimeText)}</span>
+          ${metricText ? `<span class="mono" style="font-size:11.5px;">${esc(metricText)}</span>` : ''}
+          <span class="muted">${esc(autoText)}</span>
+        </div>
+        <div class="kc-bw-quickbar-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnKcBwQuickSync" ${quickSyncing ? 'disabled' : ''}>
+            ${svgSync(13, quickSyncing)}<span>${quickSyncing ? '拉取同步中…' : '立即同步'}</span>
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnKcBwQuickCfg">配置</button>
+        </div>
+      </div>
+    `;
+
+    bindBitwardenLogoFallbacks(slot);
+    slot.querySelector('#btnKcBwQuickCfg')?.addEventListener('click', () => openImportMigrateModal('bitwarden'));
+    slot.querySelector('#btnKcBwQuickSync')?.addEventListener('click', async () => {
+      if (quickSyncing) return;
+      quickSyncing = true;
+      syncWorkbenchHeaderAndCategories();
+      renderBitwardenQuickBar();
+      try {
+        const res = await apiPost(`${API_BASE}/bitwarden/sync`, {});
+        quickSyncing = false;
+        toast(
+          `Bitwarden 同步完成：新增 ${res?.createdCount ?? 0} · 更新 ${res?.updatedCount ?? 0} · 共 ${res?.totalSynced ?? 0} 条`,
+          'ok'
+        );
+        await refreshWorkbenchData();
+      } catch (err) {
+        quickSyncing = false;
+        if (err?.code === 'BITWARDEN_2FA_REQUIRED' || /2FA|两步验证/.test(String(err?.message || ''))) {
+          toast(err.message, 'warn', 5000);
+          openImportMigrateModal('bitwarden');
+        } else {
+          handleKeychainError(err, 'Bitwarden 拉取同步失败');
+        }
+        await refreshSummary({ silent: true });
+      }
+    });
   }
 
   function bindWorkbenchShellEvents() {
     hostEl.querySelector('#btnKcCreate')?.addEventListener('click', () => openCreateDrawer());
-    hostEl.querySelector('#btnKcImport')?.addEventListener('click', () => openImportMigrateModal());
+    hostEl.querySelector('#btnKcBitwarden')?.addEventListener('click', () => openImportMigrateModal('bitwarden'));
+    hostEl.querySelector('#btnKcImport')?.addEventListener('click', () => openImportMigrateModal('import'));
     hostEl.querySelector('#btnKcAudit')?.addEventListener('click', () => openGlobalAuditDrawer());
     hostEl.querySelector('#btnKcProposals')?.addEventListener('click', () => openProposalsDrawer());
     hostEl.querySelector('#btnKcSettings')?.addEventListener('click', () => openSecuritySettingsModal());
@@ -1019,11 +1792,19 @@ export async function renderView(hostEl, _ctx) {
     const tags = Array.isArray(item.tags) ? item.tags : [];
     const shownTags = tags.slice(0, 4);
     const extraTags = tags.length - shownTags.length;
+    const iconVis = renderItemIconVisual(item, iconhubCatalog, 19);
 
     return `
       <article class="kc-card" data-kc-card-id="${esc(item.id)}">
         <div class="kc-card-top">
-          <div class="kc-cat-tile tone-${esc(catId)}">${svgCategoryIcon(catId, 18)}</div>
+          <button
+            type="button"
+            class="kc-cat-tile kc-icon-trigger ${iconVis.cls}"
+            ${iconVis.style ? `style="${esc(iconVis.style)}"` : ''}
+            data-kc-quick-icon="${esc(item.id)}"
+            title="点击更换图标（当前：${esc(iconVis.desc)}）"
+            aria-label="更换凭据图标"
+          >${iconVis.inner}</button>
           <div class="kc-card-heading">
             <div class="kc-card-title" title="${esc(item.title)}">${esc(item.title)}</div>
             <div class="kc-card-meta-row">
@@ -1142,7 +1923,7 @@ export async function renderView(hostEl, _ctx) {
               </p>
               <div class="kc-empty-actions">
                 <button type="button" class="btn btn-primary btn-sm" id="btnKcEmptyCreate">${svgPlus(14)}<span>新建凭据</span></button>
-                <button type="button" class="btn btn-tonal btn-sm" id="btnKcEmptyImport">${svgImport(14)}<span>从浏览器 / 随手记 / Vault 迁移</span></button>
+                <button type="button" class="btn btn-tonal btn-sm" id="btnKcEmptyImport">${svgSync(14)}<span>连接 Bitwarden / 导入迁移</span></button>
               </div>
             </div>
           </div>
@@ -1158,7 +1939,7 @@ export async function renderView(hostEl, _ctx) {
               </p>
               <div class="kc-empty-actions">
                 <button type="button" class="btn btn-primary" id="btnKcEmptyCreate">${svgPlus(15)}<span>新建第一条凭据</span></button>
-                <button type="button" class="btn btn-tonal" id="btnKcEmptyImport">${svgImport(15)}<span>从浏览器 / 随手记 / Vault 迁移</span></button>
+                <button type="button" class="btn btn-tonal" id="btnKcEmptyImport">${svgSync(15)}<span>连接 Bitwarden / 导入迁移</span></button>
               </div>
             </div>
           </div>
@@ -1232,10 +2013,22 @@ export async function renderView(hostEl, _ctx) {
   }
 
   function bindResultSlotEvents(slot) {
+    bindIconImgFallbacks(slot);
     slot.querySelector('#btnKcEmptyCreate')?.addEventListener('click', () => openCreateDrawer());
-    slot.querySelector('#btnKcEmptyImport')?.addEventListener('click', () => openImportMigrateModal());
+    slot.querySelector('#btnKcEmptyImport')?.addEventListener('click', () => openImportMigrateModal('bitwarden'));
     slot.querySelector('#btnKcResetFilter')?.addEventListener('click', resetToHome);
     slot.querySelector('#btnKcResetFilter2')?.addEventListener('click', resetToHome);
+
+    slot.querySelectorAll('[data-kc-quick-icon]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-kc-quick-icon');
+        if (!id) return;
+        const pool = [...(summary.pinnedItems || []), ...(searchResults || [])];
+        const found = pool.find((x) => x.id === id);
+        if (found) openQuickIconModal(found);
+      });
+    });
 
     slot.querySelectorAll('[data-kc-toggle-pin]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
@@ -1447,6 +2240,318 @@ export async function renderView(hostEl, _ctx) {
   }
 
   /* ==========================================================================
+   * Configurable Credential Icon Picker (Auto / IconHub / Custom URL / Emoji)
+   * ========================================================================== */
+  function renderIconPickerMountHtml(prefix) {
+    return `<div class="kc-field" id="${prefix}IconMount"></div>`;
+  }
+
+  function bindIconPicker(containerEl, prefix, initialState, getPreviewMeta, { startExpanded = false } = {}) {
+    const mount = containerEl.querySelector(`#${prefix}IconMount`);
+    const state = {
+      iconType: ['auto', 'iconhub', 'url', 'emoji'].includes(String(initialState?.iconType || 'auto'))
+        ? String(initialState.iconType)
+        : 'auto',
+      iconValue: String(initialState?.iconValue || ''),
+      expanded: Boolean(startExpanded),
+      hubFilter: '',
+    };
+
+    if (!mount) {
+      return {
+        getValue: () => ({ iconType: state.iconType, iconValue: state.iconValue }),
+        refreshPreview: () => {},
+      };
+    }
+
+    const renderPicker = () => {
+      const meta = typeof getPreviewMeta === 'function' ? getPreviewMeta() : {};
+      const previewItem = {
+        ...meta,
+        iconType: state.iconType,
+        iconValue: state.iconValue,
+      };
+      const vis = renderItemIconVisual(previewItem, iconhubCatalog, 20);
+      const autoInfo = resolveAutoIcon(meta, iconhubCatalog);
+
+      let panelBodyHtml = '';
+      if (state.iconType === 'auto') {
+        panelBodyHtml = `
+          <div class="muted" style="font-size:12px;line-height:1.55;">
+            根据站点域名与标题自动优先匹配 IconHub 品牌图标，未命中时使用内置彩色品牌图标（GitHub、Telegram、OpenAI、Cloudflare、DeepSeek、Gemini、Unraid 等）。
+            <div style="margin-top:6px;color:var(--text-primary);font-weight:600;">当前自动命中：${esc(autoInfo.label)}</div>
+          </div>
+        `;
+      } else if (state.iconType === 'iconhub') {
+        const q = state.hubFilter.trim().toLowerCase();
+        const filtered = iconhubCatalog.filter((ic) => {
+          if (!q) return true;
+          const hay = `${ic.slug || ''} ${ic.name || ''} ${ic.category || ''}`.toLowerCase();
+          return hay.includes(q);
+        });
+        panelBodyHtml = `
+          <input
+            type="text"
+            class="kc-input"
+            id="${prefix}IhSearch"
+            placeholder="搜索 IconHub 图标名称、标识或分类…"
+            value="${esc(state.hubFilter)}"
+            autocomplete="off"
+          />
+          ${
+            iconhubCatalog.length === 0
+              ? `<div class="muted" style="font-size:12px;padding:8px 2px;">未检测到可用的 IconHub 图标库（可能未启用 IconHub 插件），您仍可使用「自动匹配」「图片 URL」或「Emoji」。</div>`
+              : filtered.length === 0
+                ? `<div class="muted" style="font-size:12px;padding:8px 2px;">没有匹配的 IconHub 图标，请更换关键词。</div>`
+                : `<div class="kc-icon-grid">
+                    ${filtered
+                      .slice(0, 60)
+                      .map((ic) => {
+                        const safe = safeUrl(ic.url, { allowRelative: true });
+                        if (!safe) return '';
+                        const selected = state.iconValue === safe || state.iconValue === ic.url;
+                        return `
+                          <button
+                            type="button"
+                            class="kc-icon-opt ${selected ? 'is-selected' : ''}"
+                            data-kc-pick-ih="${esc(safe)}"
+                            title="${esc(ic.name || ic.slug)}"
+                          >
+                            <img src="${esc(safe)}" alt="" width="26" height="26" loading="lazy" />
+                            <span class="kc-icon-opt-label">${esc(ic.name || ic.slug)}</span>
+                          </button>
+                        `;
+                      })
+                      .join('')}
+                  </div>`
+          }
+        `;
+      } else if (state.iconType === 'url') {
+        const validUrl = !state.iconValue || Boolean(safeUrl(state.iconValue, { allowRelative: true }));
+        panelBodyHtml = `
+          <div class="kc-field">
+            <input
+              type="text"
+              class="kc-input mono"
+              id="${prefix}IconUrlInput"
+              placeholder="https://example.com/favicon.png 或 /i/vaultwarden"
+              value="${esc(state.iconValue)}"
+              autocomplete="off"
+            />
+            <div class="muted" style="font-size:11.5px;">
+              ${
+                validUrl
+                  ? '支持 https:// 图标地址或站内 /i/ 路径，加载失败将自动回退为品牌图标。'
+                  : '<span style="color:var(--danger-text);">地址格式无效，仅允许 http(s):// 或 / 开头的站内路径</span>'
+              }
+            </div>
+          </div>
+        `;
+      } else if (state.iconType === 'emoji') {
+        panelBodyHtml = `
+          <input
+            type="text"
+            class="kc-input"
+            id="${prefix}IconEmojiInput"
+            maxlength="16"
+            placeholder="输入或从下方点选 Emoji（如 🔐）"
+            value="${esc(state.iconValue)}"
+            autocomplete="off"
+          />
+          <div class="kc-emoji-grid">
+            ${EMOJI_PRESETS.map(
+              (em) => `
+                <button
+                  type="button"
+                  class="kc-emoji-opt ${state.iconValue === em ? 'is-selected' : ''}"
+                  data-kc-pick-emoji="${esc(em)}"
+                >${esc(em)}</button>
+              `
+            ).join('')}
+          </div>
+        `;
+      }
+
+      mount.innerHTML = `
+        <div class="kc-icon-field-bar">
+          <div class="kc-icon-field-left">
+            <div class="kc-cat-tile ${vis.cls}" ${vis.style ? `style="${esc(vis.style)}"` : ''} id="${prefix}IconPreviewTile">
+              ${vis.inner}
+            </div>
+            <div class="kc-icon-field-meta">
+              <span class="kc-icon-field-name">凭据图标</span>
+              <span class="kc-icon-field-sub">${esc(vis.desc)}</span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-tonal btn-sm" id="${prefix}ToggleIconPicker">
+            ${svgPalette(13)}<span>${state.expanded ? '收起选择器' : '更换图标'}</span>
+          </button>
+        </div>
+        <div class="kc-icon-picker-panel ${state.expanded ? '' : 'is-hidden'}" id="${prefix}IconPickerPanel">
+          <div class="ios-seg" role="tablist">
+            <button type="button" class="ios-seg-btn ${state.iconType === 'auto' ? 'active' : ''}" data-kc-imode="auto">自动匹配</button>
+            <button type="button" class="ios-seg-btn ${state.iconType === 'iconhub' ? 'active' : ''}" data-kc-imode="iconhub">IconHub${iconhubCatalog.length ? ` (${iconhubCatalog.length})` : ''}</button>
+            <button type="button" class="ios-seg-btn ${state.iconType === 'url' ? 'active' : ''}" data-kc-imode="url">图片 URL</button>
+            <button type="button" class="ios-seg-btn ${state.iconType === 'emoji' ? 'active' : ''}" data-kc-imode="emoji">Emoji</button>
+          </div>
+          ${panelBodyHtml}
+        </div>
+      `;
+
+      bindIconImgFallbacks(mount);
+
+      mount.querySelector(`#${prefix}ToggleIconPicker`)?.addEventListener('click', () => {
+        state.expanded = !state.expanded;
+        renderPicker();
+      });
+
+      mount.querySelectorAll('[data-kc-imode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-kc-imode');
+          if (!mode || mode === state.iconType) return;
+          state.iconType = mode;
+          if (mode === 'auto') {
+            state.iconValue = '';
+          } else if (mode === 'emoji' && !state.iconValue) {
+            state.iconValue = '🔑';
+          }
+          renderPicker();
+        });
+      });
+
+      const ihSearch = mount.querySelector(`#${prefix}IhSearch`);
+      if (ihSearch) {
+        ihSearch.addEventListener('input', (e) => {
+          state.hubFilter = e.target.value || '';
+          const pos = e.target.selectionStart;
+          renderPicker();
+          const nextInp = mount.querySelector(`#${prefix}IhSearch`);
+          if (nextInp) {
+            nextInp.focus();
+            if (typeof pos === 'number') nextInp.setSelectionRange(pos, pos);
+          }
+        });
+      }
+
+      mount.querySelectorAll('[data-kc-pick-ih]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.iconType = 'iconhub';
+          state.iconValue = btn.getAttribute('data-kc-pick-ih') || '';
+          renderPicker();
+        });
+      });
+
+      const urlInp = mount.querySelector(`#${prefix}IconUrlInput`);
+      if (urlInp) {
+        urlInp.addEventListener('change', (e) => {
+          state.iconType = 'url';
+          state.iconValue = (e.target.value || '').trim();
+          renderPicker();
+        });
+        urlInp.addEventListener('input', (e) => {
+          state.iconType = 'url';
+          state.iconValue = (e.target.value || '').trim();
+        });
+      }
+
+      const emojiInp = mount.querySelector(`#${prefix}IconEmojiInput`);
+      if (emojiInp) {
+        emojiInp.addEventListener('input', (e) => {
+          state.iconType = 'emoji';
+          state.iconValue = (e.target.value || '').trim().slice(0, 16);
+          const tile = mount.querySelector(`#${prefix}IconPreviewTile`);
+          if (tile && state.iconValue) {
+            tile.className = 'kc-cat-tile is-emoji';
+            tile.removeAttribute('style');
+            tile.innerHTML = `<span aria-hidden="true">${esc(state.iconValue)}</span>`;
+          }
+        });
+      }
+
+      mount.querySelectorAll('[data-kc-pick-emoji]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.iconType = 'emoji';
+          state.iconValue = btn.getAttribute('data-kc-pick-emoji') || '🔑';
+          renderPicker();
+        });
+      });
+    };
+
+    renderPicker();
+
+    return {
+      getValue() {
+        const cleanType = state.iconType;
+        const cleanValue = cleanType === 'auto' ? '' : String(state.iconValue || '').trim();
+        return { iconType: cleanType, iconValue: cleanValue };
+      },
+      refreshPreview() {
+        if (state.iconType === 'auto') renderPicker();
+      },
+    };
+  }
+
+  function openQuickIconModal(item) {
+    let saving = false;
+    openModal({
+      title: `更换图标 · ${item.title || '凭据'}`,
+      subtitle: '支持智能品牌匹配、IconHub 图标库、自定义图片 URL 或 Emoji',
+      width: 520,
+      contentHtml: `
+        <div class="kc-form" id="kcQuickIconHost">
+          ${renderIconPickerMountHtml('kcQuick')}
+          <div class="kc-modal-foot">
+            <button type="button" class="btn btn-tonal" id="btnKcQuickIconCancel">取消</button>
+            <button type="button" class="btn btn-primary" id="btnKcQuickIconSave">保存图标</button>
+          </div>
+        </div>
+      `,
+      onMount(bodyEl, { close }) {
+        const picker = bindIconPicker(
+          bodyEl,
+          'kcQuick',
+          { iconType: item.iconType || 'auto', iconValue: item.iconValue || '' },
+          () => ({ category: item.category, title: item.title, domain: item.domain, siteUrl: item.siteUrl, tags: item.tags }),
+          { startExpanded: true }
+        );
+
+        bodyEl.querySelector('#btnKcQuickIconCancel')?.addEventListener('click', () => close());
+        bodyEl.querySelector('#btnKcQuickIconSave')?.addEventListener('click', async () => {
+          if (saving) return;
+          const { iconType, iconValue } = picker.getValue();
+          if ((iconType === 'iconhub' || iconType === 'url') && !safeUrl(iconValue, { allowRelative: true })) {
+            toast('请选择有效图标或输入合法的 http(s) / 站内图标地址', 'warn');
+            return;
+          }
+          if (iconType === 'emoji' && !iconValue) {
+            toast('请输入或点选一个 Emoji 图标', 'warn');
+            return;
+          }
+          saving = true;
+          const saveBtn = bodyEl.querySelector('#btnKcQuickIconSave');
+          if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.textContent = '保存中…';
+          }
+          try {
+            await apiPut(`${API_BASE}/items/${encodeURIComponent(item.id)}`, { iconType, iconValue });
+            toast('凭据图标已更新', 'ok');
+            close();
+            await refreshWorkbenchData();
+          } catch (err) {
+            saving = false;
+            if (saveBtn) {
+              saveBtn.disabled = false;
+              saveBtn.textContent = '保存图标';
+            }
+            handleKeychainError(err, '更新图标失败');
+          }
+        });
+      },
+    });
+  }
+
+  /* ==========================================================================
    * Create Credential Drawer
    * ========================================================================== */
   function openCreateDrawer() {
@@ -1454,10 +2559,12 @@ export async function renderView(hostEl, _ctx) {
 
     openDrawer({
       title: '新建加密凭据',
-      subtitle: '独立 AES-256-GCM 加密入库 · 支持强密码生成',
+      subtitle: '独立 AES-256-GCM 加密入库 · 支持强密码生成与图标定制',
       width: 580,
       contentHtml: `
         <form class="kc-form" id="kcCreateForm">
+          ${renderIconPickerMountHtml('kcNew')}
+
           <div class="kc-form-row-2">
             <div class="kc-field">
               <label class="kc-field-label" for="kcNewCat">分类</label>
@@ -1537,6 +2644,21 @@ export async function renderView(hostEl, _ctx) {
       onMount(bodyEl, { close }) {
         bodyEl.querySelector('#kcNewTitle')?.focus();
 
+        const iconPicker = bindIconPicker(
+          bodyEl,
+          'kcNew',
+          { iconType: 'auto', iconValue: '' },
+          () => ({
+            category: bodyEl.querySelector('#kcNewCat')?.value || selectedCategory || 'login',
+            title: bodyEl.querySelector('#kcNewTitle')?.value || '',
+            siteUrl: bodyEl.querySelector('#kcNewSite')?.value || '',
+            domain: bodyEl.querySelector('#kcNewSite')?.value || '',
+          })
+        );
+        bodyEl.querySelector('#kcNewCat')?.addEventListener('change', () => iconPicker.refreshPreview());
+        bodyEl.querySelector('#kcNewTitle')?.addEventListener('input', () => iconPicker.refreshPreview());
+        bodyEl.querySelector('#kcNewSite')?.addEventListener('input', () => iconPicker.refreshPreview());
+
         const secretInput = bodyEl.querySelector('#kcNewSecret');
         const secInput = bodyEl.querySelector('#kcNewSecondary');
         const cfList = bodyEl.querySelector('#kcNewCfList');
@@ -1581,6 +2703,7 @@ export async function renderView(hostEl, _ctx) {
           const submitBtn = bodyEl.querySelector('#btnKcNewSubmit');
           if (submitBtn) submitBtn.disabled = true;
 
+          const { iconType, iconValue } = iconPicker.getValue();
           const payload = {
             category: bodyEl.querySelector('#kcNewCat')?.value || 'login',
             title,
@@ -1592,6 +2715,8 @@ export async function renderView(hostEl, _ctx) {
             customFields: collectCustomFields(cfList),
             tags: parseTagsInput(bodyEl.querySelector('#kcNewTags')?.value || ''),
             pinned: Boolean(bodyEl.querySelector('#kcNewPinned')?.checked),
+            iconType,
+            iconValue,
           };
 
           try {
@@ -1793,6 +2918,8 @@ export async function renderView(hostEl, _ctx) {
             </div>
 
             <form class="kc-form" id="kcEditForm">
+              ${renderIconPickerMountHtml('kcEdit')}
+
               <div class="kc-form-row-2">
                 <div class="kc-field">
                   <label class="kc-field-label" for="kcEditCat">分类</label>
@@ -1970,6 +3097,22 @@ export async function renderView(hostEl, _ctx) {
               }
             });
           });
+
+          const editIconPicker = bindIconPicker(
+            mountEl,
+            'kcEdit',
+            { iconType: item.iconType || 'auto', iconValue: item.iconValue || '' },
+            () => ({
+              category: mountEl.querySelector('#kcEditCat')?.value || item.category,
+              title: mountEl.querySelector('#kcEditTitle')?.value || item.title,
+              siteUrl: mountEl.querySelector('#kcEditSite')?.value || item.siteUrl,
+              domain: item.domain || '',
+              tags: item.tags || [],
+            })
+          );
+          mountEl.querySelector('#kcEditCat')?.addEventListener('change', () => editIconPicker.refreshPreview());
+          mountEl.querySelector('#kcEditTitle')?.addEventListener('input', () => editIconPicker.refreshPreview());
+          mountEl.querySelector('#kcEditSite')?.addEventListener('input', () => editIconPicker.refreshPreview());
 
           // Helper to wire 15s reveal display box
           const bindRevealSlot = ({ fieldKey, apiField, dispId, timerId, barId, maskedText }) => {
@@ -2245,12 +3388,15 @@ export async function renderView(hostEl, _ctx) {
             const saveBtn = mountEl.querySelector('#btnKcEditSave');
             if (saveBtn) saveBtn.disabled = true;
 
+            const { iconType, iconValue } = editIconPicker.getValue();
             const payload = {
               category: mountEl.querySelector('#kcEditCat')?.value || item.category,
               title,
               siteUrl: (mountEl.querySelector('#kcEditSite')?.value || '').trim(),
               pinned: Boolean(mountEl.querySelector('#kcEditPinned')?.checked),
               tags: parseTagsInput(mountEl.querySelector('#kcEditTags')?.value || ''),
+              iconType,
+              iconValue,
             };
 
             if (usernameDirty) {
@@ -2472,12 +3618,35 @@ export async function renderView(hostEl, _ctx) {
   }
 
   /* ==========================================================================
-   * Import & Migration Modal (导入与迁移)
+   * Import, Bitwarden Sync & Migration Modal (同步 / 导入 / 迁移)
    * ========================================================================== */
-  function openImportMigrateModal(initialTab = 'import') {
-    let activeTab = initialTab;
+  function openImportMigrateModal(initialTab = 'bitwarden') {
+    let activeTab = ['bitwarden', 'import', 'migrate'].includes(initialTab) ? initialTab : 'bitwarden';
 
-    // Tab 1 state (ZERO plaintext stored or rendered)
+    // Tab 1 state: Bitwarden / Vaultwarden Direct Sync
+    let bwLoading = false;
+    let bwLoaded = false;
+    let bwConfig = null;
+    let bwForm = {
+      serverUrl: '',
+      authMode: 'api_key',
+      email: '',
+      masterPassword: '',
+      clientId: '',
+      clientSecret: '',
+      totpCode: '',
+      tlsInsecure: false,
+      autoSyncEnabled: false,
+      syncIntervalMinutes: 360,
+    };
+    let bwTesting = false;
+    let bwSaving = false;
+    let bwSyncing = false;
+    let bwDisconnecting = false;
+    let bwTestResult = null;
+    let bwFeedbackErr = '';
+
+    // Tab 2 state (ZERO plaintext stored or rendered)
     let importFormat = 'auto';
     let importContent = '';
     let parseBatch = null; // { batchId, detectedFormat, count, entries }
@@ -2486,7 +3655,7 @@ export async function renderView(hostEl, _ctx) {
     let parsing = false;
     let committingImport = false;
 
-    // Tab 2 state
+    // Tab 3 state
     let migrateSources = null; // { notes, vaultKeys }
     let loadingSources = false;
     let showSystemKeys = false;
@@ -2495,12 +3664,44 @@ export async function renderView(hostEl, _ctx) {
     let committingMigrate = false;
 
     openModal({
-      title: '导入与迁移凭据',
-      subtitle: '支持主流密码管理器导出文件，或从随手记 / 旧 Agent Vault 安全迁入',
-      width: 680,
+      title: 'Bitwarden 同步 · 导入与迁移',
+      subtitle: '直连自托管 Bitwarden / Vaultwarden 单向拉取，或导入 CSV/JSON 与迁入随手记/Vault',
+      width: 720,
       contentHtml: `<div id="kcImportModalHost"></div>`,
       onMount(bodyEl, { close }) {
         const host = bodyEl.querySelector('#kcImportModalHost');
+
+        async function loadBitwardenConfig() {
+          bwLoading = true;
+          renderModalBody();
+          try {
+            const res = await apiGet(`${API_BASE}/bitwarden/config`);
+            if (!document.body.contains(bodyEl)) return;
+            bwConfig = res?.config || null;
+            bwLoaded = true;
+            if (bwConfig) {
+              bwForm = {
+                serverUrl: bwConfig.serverUrl || '',
+                authMode: bwConfig.authMode === 'password' ? 'password' : 'api_key',
+                email: bwConfig.email || '',
+                masterPassword: '',
+                clientId: '',
+                clientSecret: '',
+                totpCode: '',
+                tlsInsecure: Boolean(bwConfig.tlsInsecure),
+                autoSyncEnabled: Boolean(bwConfig.autoSyncEnabled),
+                syncIntervalMinutes: Number(bwConfig.syncIntervalMinutes || 360),
+              };
+            }
+            bwLoading = false;
+            renderModalBody();
+          } catch (err) {
+            bwLoading = false;
+            bwLoaded = true;
+            if (handleKeychainError(err, '读取 Bitwarden 同步配置失败')) return;
+            if (document.body.contains(bodyEl)) renderModalBody();
+          }
+        }
 
         async function loadMigrateSources() {
           loadingSources = true;
@@ -2522,17 +3723,444 @@ export async function renderView(hostEl, _ctx) {
           }
         }
 
+        function collectBwFormValues() {
+          const readVal = (sel) => host.querySelector(sel)?.value;
+          const readChk = (sel) => host.querySelector(sel)?.checked;
+          if (readVal('#kcBwUrl') !== undefined) bwForm.serverUrl = String(readVal('#kcBwUrl')).trim();
+          if (readVal('#kcBwEmail') !== undefined) bwForm.email = String(readVal('#kcBwEmail')).trim();
+          if (readVal('#kcBwMasterPw') !== undefined) bwForm.masterPassword = String(readVal('#kcBwMasterPw'));
+          if (readVal('#kcBwClientId') !== undefined) bwForm.clientId = String(readVal('#kcBwClientId')).trim();
+          if (readVal('#kcBwClientSecret') !== undefined) bwForm.clientSecret = String(readVal('#kcBwClientSecret')).trim();
+          if (readVal('#kcBwTotp') !== undefined) bwForm.totpCode = String(readVal('#kcBwTotp')).trim();
+          if (readChk('#kcBwTlsInsecure') !== undefined) bwForm.tlsInsecure = Boolean(readChk('#kcBwTlsInsecure'));
+          if (readChk('#kcBwAutoSync') !== undefined) bwForm.autoSyncEnabled = Boolean(readChk('#kcBwAutoSync'));
+          if (readVal('#kcBwInterval') !== undefined) {
+            bwForm.syncIntervalMinutes = Number(readVal('#kcBwInterval')) || 360;
+          }
+          return { ...bwForm };
+        }
+
+        function buildBwConfigPayload(formData) {
+          const payload = {
+            enabled: true,
+            serverUrl: formData.serverUrl,
+            authMode: formData.authMode,
+            email: formData.email,
+            tlsInsecure: Boolean(formData.tlsInsecure),
+            autoSyncEnabled: Boolean(formData.autoSyncEnabled),
+            syncIntervalMinutes: Number(formData.syncIntervalMinutes) || 360,
+          };
+          if (formData.masterPassword) payload.masterPassword = formData.masterPassword;
+          if (formData.clientId) payload.clientId = formData.clientId;
+          if (formData.clientSecret) payload.clientSecret = formData.clientSecret;
+          return payload;
+        }
+
         function renderModalBody() {
           if (!host || !document.body.contains(bodyEl)) return;
 
           const tabsHtml = `
             <div class="kc-modal-tabs">
               <div class="ios-seg" role="tablist">
-                <button type="button" class="ios-seg-btn ${activeTab === 'import' ? 'active' : ''}" data-kc-mtab="import">浏览器 CSV / Bitwarden &amp; 1Password JSON</button>
-                <button type="button" class="ios-seg-btn ${activeTab === 'migrate' ? 'active' : ''}" data-kc-mtab="migrate">从随手记 / 旧 Agent Vault 迁移</button>
+                <button type="button" class="ios-seg-btn ${activeTab === 'bitwarden' ? 'active' : ''}" data-kc-mtab="bitwarden">Bitwarden / Vaultwarden 直连</button>
+                <button type="button" class="ios-seg-btn ${activeTab === 'import' ? 'active' : ''}" data-kc-mtab="import">CSV / JSON 导入</button>
+                <button type="button" class="ios-seg-btn ${activeTab === 'migrate' ? 'active' : ''}" data-kc-mtab="migrate">随手记 / Vault 迁移</button>
               </div>
             </div>
           `;
+
+          if (activeTab === 'bitwarden') {
+            const busy = bwTesting || bwSaving || bwSyncing || bwDisconnecting;
+            const cfg = bwConfig || {};
+            const sum = cfg.lastSyncSummary || null;
+            const statusTone =
+              cfg.lastSyncStatus === 'ok'
+                ? 'is-ok'
+                : cfg.lastSyncStatus === 'error'
+                  ? 'is-err'
+                  : '';
+            const statusBadge =
+              cfg.lastSyncStatus === 'ok'
+                ? badgeHtml('同步正常', 'ok')
+                : cfg.lastSyncStatus === 'error'
+                  ? badgeHtml('同步异常', 'danger')
+                  : cfg.configured
+                    ? badgeHtml('已保存 · 待同步', 'accent')
+                    : badgeHtml('未配置', 'neutral');
+
+            const intervalOptions = [
+              { val: 30, label: '每 30 分钟' },
+              { val: 120, label: '每 2 小时' },
+              { val: 360, label: '每 6 小时' },
+              { val: 1440, label: '每 24 小时' },
+            ];
+            const curInterval = Number(bwForm.syncIntervalMinutes) || 360;
+
+            host.innerHTML = `
+              ${tabsHtml}
+              ${
+                bwLoading
+                  ? `<div class="kc-loading-row">正在读取 Bitwarden 同步配置…</div>`
+                  : `
+                    <div class="kc-form">
+                      <div class="kc-bw-panel-head">
+                        <div class="kc-bw-panel-logo">${renderBitwardenLogoHtml(26, bwSyncing, iconhubCatalog)}</div>
+                        <div class="kc-bw-panel-head-text">
+                          <div class="kc-bw-panel-title">Bitwarden / Vaultwarden 单向只读直连</div>
+                          <div class="kc-bw-panel-desc">仅在服务端内存解密并重加密存入本地独立钥匙串，绝不回写上游；重同步严格保留本地置顶与自定义图标。</div>
+                        </div>
+                      </div>
+
+                      ${
+                        cfg.configured || bwTestResult
+                          ? `
+                            <div class="kc-bw-status-card ${statusTone}">
+                              <div class="kc-bw-status-head">
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                  ${statusBadge}
+                                  ${
+                                    cfg.lastSyncAt
+                                      ? `<span title="${esc(fmtDate(cfg.lastSyncAt))}">上次同步：${esc(fmtRelative(cfg.lastSyncAt))}</span>`
+                                      : `<span class="muted">尚未执行拉取同步</span>`
+                                  }
+                                </div>
+                                ${
+                                  bwTestResult
+                                    ? badgeHtml(`测试通过 · ${bwTestResult.cipherCount} 条 / ${bwTestResult.folderCount} 文件夹 · ${bwTestResult.latencyMs}ms`, 'ok')
+                                    : sum?.kdfLabel
+                                      ? `<span class="muted mono" style="font-size:11px;">${esc(sum.kdfLabel)}</span>`
+                                      : ''
+                                }
+                              </div>
+                              ${
+                                sum
+                                  ? `
+                                    <div class="kc-bw-status-metrics">
+                                      <span>新增 ${esc(String(sum.createdCount ?? 0))}</span>
+                                      <span>更新 ${esc(String(sum.updatedCount ?? 0))}</span>
+                                      <span>总计 ${esc(String(sum.totalSynced ?? sum.totalUpstream ?? 0))}</span>
+                                      ${sum.skippedCount ? `<span>跳过 ${esc(String(sum.skippedCount))}</span>` : ''}
+                                    </div>
+                                  `
+                                  : ''
+                              }
+                              ${cfg.lastSyncError ? `<div class="kc-bw-status-err">最近错误：${esc(cfg.lastSyncError)}</div>` : ''}
+                            </div>
+                          `
+                          : ''
+                      }
+
+                      ${bwFeedbackErr ? `<div class="kc-lock-error" role="alert">${esc(bwFeedbackErr)}</div>` : ''}
+
+                      <div class="kc-field">
+                        <label class="kc-field-label" for="kcBwUrl">服务器地址 *</label>
+                        <input
+                          id="kcBwUrl"
+                          class="kc-input mono"
+                          type="text"
+                          placeholder="https://bitwarden.local:8443 或 http://192.168.x.x:8080"
+                          value="${esc(bwForm.serverUrl)}"
+                          autocomplete="off"
+                        />
+                      </div>
+
+                      <div class="kc-field">
+                        <span class="kc-field-label">登录认证方式</span>
+                        <div class="ios-seg" role="tablist">
+                          <button type="button" class="ios-seg-btn ${bwForm.authMode === 'api_key' ? 'active' : ''}" data-kc-bwmode="api_key">API Key + 主密码（推荐，免 2FA）</button>
+                          <button type="button" class="ios-seg-btn ${bwForm.authMode === 'password' ? 'active' : ''}" data-kc-bwmode="password">邮箱 + 主密码</button>
+                        </div>
+                      </div>
+
+                      <div class="kc-form-row-2">
+                        <div class="kc-field">
+                          <label class="kc-field-label" for="kcBwEmail">账号邮箱 *</label>
+                          <input
+                            id="kcBwEmail"
+                            class="kc-input mono"
+                            type="email"
+                            placeholder="user@example.com"
+                            value="${esc(bwForm.email)}"
+                            autocomplete="off"
+                          />
+                        </div>
+                        <div class="kc-field">
+                          <label class="kc-field-label" for="kcBwMasterPw">
+                            <span>主密码（用于本地解密）*</span>
+                            ${cfg.hasMasterPassword ? `<span class="muted" style="font-weight:400;">已加密保存</span>` : ''}
+                          </label>
+                          <input
+                            id="kcBwMasterPw"
+                            class="kc-input mono"
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="${cfg.hasMasterPassword ? '留空保持已加密主密码不变' : '输入 Bitwarden 主密码'}"
+                            value="${esc(bwForm.masterPassword)}"
+                          />
+                        </div>
+                      </div>
+
+                      ${
+                        bwForm.authMode === 'api_key'
+                          ? `
+                            <div class="kc-form-row-2">
+                              <div class="kc-field">
+                                <label class="kc-field-label" for="kcBwClientId">
+                                  <span>Client ID *</span>
+                                  ${cfg.clientIdMasked ? `<span class="muted mono" style="font-weight:400;">${esc(cfg.clientIdMasked)}</span>` : ''}
+                                </label>
+                                <input
+                                  id="kcBwClientId"
+                                  class="kc-input mono"
+                                  type="text"
+                                  autocomplete="off"
+                                  placeholder="${cfg.hasApiKey ? '留空保持已保存 Client ID' : 'user.xxxxxxxx-xxxx-...'}"
+                                  value="${esc(bwForm.clientId)}"
+                                />
+                              </div>
+                              <div class="kc-field">
+                                <label class="kc-field-label" for="kcBwClientSecret">
+                                  <span>Client Secret *</span>
+                                  ${cfg.hasApiKey ? `<span class="muted" style="font-weight:400;">已加密保存</span>` : ''}
+                                </label>
+                                <input
+                                  id="kcBwClientSecret"
+                                  class="kc-input mono"
+                                  type="password"
+                                  autocomplete="new-password"
+                                  placeholder="${cfg.hasApiKey ? '留空保持已加密 Secret' : '在 Bitwarden 安全设置中查看 API Key'}"
+                                  value="${esc(bwForm.clientSecret)}"
+                                />
+                              </div>
+                            </div>
+                          `
+                          : `
+                            <div class="kc-field">
+                              <label class="kc-field-label" for="kcBwTotp">6 位 TOTP 验证码 <span class="muted" style="font-weight:400;">如开启 2FA 可临时填写（不落盘）</span></label>
+                              <input
+                                id="kcBwTotp"
+                                class="kc-input mono"
+                                type="text"
+                                inputmode="numeric"
+                                maxlength="12"
+                                autocomplete="one-time-code"
+                                placeholder="可选，例如 123456（定时自动同步建议改用 API Key 模式）"
+                                value="${esc(bwForm.totpCode)}"
+                              />
+                            </div>
+                          `
+                      }
+
+                      <div class="kc-bw-opts-row">
+                        <label class="kc-check-row">
+                          <input type="checkbox" id="kcBwTlsInsecure" ${bwForm.tlsInsecure ? 'checked' : ''} />
+                          <span>信任局域网自签名 TLS 证书</span>
+                        </label>
+                        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                          <label class="kc-check-row">
+                            <input type="checkbox" id="kcBwAutoSync" ${bwForm.autoSyncEnabled ? 'checked' : ''} />
+                            <span>开启定时自动同步</span>
+                          </label>
+                          <div class="kc-bw-interval-wrap">
+                            <select id="kcBwInterval" class="kc-select" ${bwForm.autoSyncEnabled ? '' : 'disabled'}>
+                              ${intervalOptions
+                                .map(
+                                  (opt) =>
+                                    `<option value="${opt.val}" ${curInterval === opt.val ? 'selected' : ''}>${esc(opt.label)}</option>`
+                                )
+                                .join('')}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="kc-modal-foot is-split">
+                      <div>
+                        ${
+                          cfg.configured
+                            ? `<button type="button" class="btn btn-ghost btn-sm" id="btnKcBwDisconnect" style="color:var(--danger-text);" ${busy ? 'disabled' : ''}>断开并清除凭据</button>`
+                            : `<button type="button" class="btn btn-tonal" id="btnKcBwClose">关闭</button>`
+                        }
+                      </div>
+                      <div class="kc-modal-foot-right">
+                        <button type="button" class="btn btn-tonal" id="btnKcBwTest" ${busy ? 'disabled' : ''}>
+                          ${bwTesting ? '测试中…' : '测试连接'}
+                        </button>
+                        <button type="button" class="btn btn-tonal" id="btnKcBwSave" ${busy ? 'disabled' : ''}>
+                          ${bwSaving ? '保存中…' : '保存配置'}
+                        </button>
+                        <button type="button" class="btn btn-primary" id="btnKcBwSyncNow" ${busy ? 'disabled' : ''}>
+                          ${svgSync(14, bwSyncing)}<span>${bwSyncing ? '拉取同步中…' : '立即拉取同步'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  `
+              }
+            `;
+
+            bindModalTabEvents();
+            bindBitwardenLogoFallbacks(host);
+
+            host.querySelectorAll('[data-kc-bwmode]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                collectBwFormValues();
+                const nextMode = btn.getAttribute('data-kc-bwmode');
+                if (!nextMode || nextMode === bwForm.authMode) return;
+                bwForm.authMode = nextMode;
+                bwFeedbackErr = '';
+                renderModalBody();
+              });
+            });
+
+            host.querySelector('#kcBwAutoSync')?.addEventListener('change', (e) => {
+              bwForm.autoSyncEnabled = Boolean(e.target.checked);
+              const sel = host.querySelector('#kcBwInterval');
+              if (sel) sel.disabled = !bwForm.autoSyncEnabled;
+            });
+
+            host.querySelector('#btnKcBwClose')?.addEventListener('click', () => close());
+
+            host.querySelector('#btnKcBwDisconnect')?.addEventListener('click', async () => {
+              const ok = await confirmAction({
+                title: '断开 Bitwarden 同步配置',
+                message: '确认清除保存的 Bitwarden 服务器地址与加密凭据吗？已经同步到本机钥匙串的条目会完整保留，不会被删除。',
+                confirmLabel: '确认清除',
+                danger: true,
+              });
+              if (!ok) return;
+              bwDisconnecting = true;
+              bwFeedbackErr = '';
+              renderModalBody();
+              try {
+                const res = await apiDelete(`${API_BASE}/bitwarden/config`);
+                bwDisconnecting = false;
+                bwConfig = res?.config || null;
+                bwTestResult = null;
+                bwForm = {
+                  serverUrl: '',
+                  authMode: 'api_key',
+                  email: '',
+                  masterPassword: '',
+                  clientId: '',
+                  clientSecret: '',
+                  totpCode: '',
+                  tlsInsecure: false,
+                  autoSyncEnabled: false,
+                  syncIntervalMinutes: 360,
+                };
+                toast('已清除 Bitwarden 同步配置', 'info');
+                renderModalBody();
+                await refreshSummary({ silent: true });
+              } catch (err) {
+                bwDisconnecting = false;
+                if (handleKeychainError(err, '清除配置失败')) return;
+                bwFeedbackErr = err?.message || '清除配置失败';
+                renderModalBody();
+              }
+            });
+
+            host.querySelector('#btnKcBwTest')?.addEventListener('click', async () => {
+              const formData = collectBwFormValues();
+              if (!formData.serverUrl) {
+                bwFeedbackErr = '请先填写 Bitwarden / Vaultwarden 服务器地址';
+                renderModalBody();
+                return;
+              }
+              bwTesting = true;
+              bwFeedbackErr = '';
+              bwTestResult = null;
+              renderModalBody();
+              try {
+                const payload = buildBwConfigPayload(formData);
+                if (formData.totpCode) payload.totpCode = formData.totpCode;
+                const res = await apiPost(`${API_BASE}/bitwarden/test`, payload);
+                bwTesting = false;
+                bwTestResult = res;
+                toast(
+                  `连接与解密验证通过！发现 ${res?.cipherCount ?? 0} 条凭据、${res?.folderCount ?? 0} 个文件夹（${res?.kdfLabel || 'OK'}）`,
+                  'ok',
+                  4500
+                );
+                renderModalBody();
+              } catch (err) {
+                bwTesting = false;
+                if (handleKeychainError(err, '测试连接失败')) return;
+                bwFeedbackErr = err?.message || '测试连接失败';
+                renderModalBody();
+              }
+            });
+
+            host.querySelector('#btnKcBwSave')?.addEventListener('click', async () => {
+              const formData = collectBwFormValues();
+              if (!formData.serverUrl) {
+                bwFeedbackErr = '请先填写 Bitwarden / Vaultwarden 服务器地址';
+                renderModalBody();
+                return;
+              }
+              bwSaving = true;
+              bwFeedbackErr = '';
+              renderModalBody();
+              try {
+                const res = await apiPut(`${API_BASE}/bitwarden/config`, buildBwConfigPayload(formData));
+                bwSaving = false;
+                bwConfig = res?.config || bwConfig;
+                bwForm.masterPassword = '';
+                bwForm.clientId = '';
+                bwForm.clientSecret = '';
+                toast('Bitwarden 同步配置已加密保存', 'ok');
+                renderModalBody();
+                await refreshSummary({ silent: true });
+              } catch (err) {
+                bwSaving = false;
+                if (handleKeychainError(err, '保存配置失败')) return;
+                bwFeedbackErr = err?.message || '保存配置失败';
+                renderModalBody();
+              }
+            });
+
+            host.querySelector('#btnKcBwSyncNow')?.addEventListener('click', async () => {
+              const formData = collectBwFormValues();
+              if (!formData.serverUrl) {
+                bwFeedbackErr = '请先填写 Bitwarden / Vaultwarden 服务器地址';
+                renderModalBody();
+                return;
+              }
+              bwSyncing = true;
+              bwFeedbackErr = '';
+              renderModalBody();
+              try {
+                // Save latest config & encrypted credentials first
+                const savedRes = await apiPut(`${API_BASE}/bitwarden/config`, buildBwConfigPayload(formData));
+                bwConfig = savedRes?.config || bwConfig;
+
+                // Execute live read-only pull & idempotent upsert
+                const syncPayload = {};
+                if (formData.totpCode) syncPayload.totpCode = formData.totpCode;
+                const res = await apiPost(`${API_BASE}/bitwarden/sync`, syncPayload);
+                bwSyncing = false;
+                bwConfig = res?.config || bwConfig;
+                bwForm.masterPassword = '';
+                bwForm.clientId = '';
+                bwForm.clientSecret = '';
+                bwForm.totpCode = '';
+                toast(
+                  `Bitwarden 拉取同步完成：新增 ${res?.createdCount ?? 0} · 更新 ${res?.updatedCount ?? 0} · 未变 ${res?.unchangedCount ?? 0}`,
+                  'ok',
+                  4500
+                );
+                await refreshWorkbenchData();
+                renderModalBody();
+              } catch (err) {
+                bwSyncing = false;
+                if (handleKeychainError(err, '拉取同步失败')) return;
+                bwFeedbackErr = err?.message || 'Bitwarden 拉取同步失败';
+                renderModalBody();
+                await refreshSummary({ silent: true });
+              }
+            });
+            return;
+          }
 
           if (activeTab === 'import') {
             const entries = parseBatch?.entries || [];
@@ -2643,6 +4271,7 @@ export async function renderView(hostEl, _ctx) {
             `;
 
             bindModalTabEvents();
+            bindBitwardenLogoFallbacks(host);
 
             host.querySelector('#kcImportFormat')?.addEventListener('change', (e) => {
               importFormat = e.target.value || 'auto';
@@ -2940,10 +4569,13 @@ export async function renderView(hostEl, _ctx) {
         function bindModalTabEvents() {
           host.querySelectorAll('[data-kc-mtab]').forEach((btn) => {
             btn.addEventListener('click', () => {
+              if (activeTab === 'bitwarden') collectBwFormValues();
               const next = btn.getAttribute('data-kc-mtab');
               if (!next || next === activeTab) return;
               activeTab = next;
-              if (next === 'migrate' && migrateSources === null && !loadingSources) {
+              if (next === 'bitwarden' && !bwLoaded && !bwLoading) {
+                loadBitwardenConfig();
+              } else if (next === 'migrate' && migrateSources === null && !loadingSources) {
                 loadMigrateSources();
               } else {
                 renderModalBody();
@@ -2952,7 +4584,9 @@ export async function renderView(hostEl, _ctx) {
           });
         }
 
-        if (activeTab === 'migrate') {
+        if (activeTab === 'bitwarden') {
+          loadBitwardenConfig();
+        } else if (activeTab === 'migrate') {
           loadMigrateSources();
         } else {
           renderModalBody();

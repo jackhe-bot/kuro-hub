@@ -11,6 +11,7 @@
 
 import { readJsonBody, safeDecodeURIComponent, sendError, sendJson } from '../../../server/http-utils.mjs';
 import { getMasterKey } from './crypto.mjs';
+import { executeBitwardenSync, executeBitwardenTest } from './bitwarden-sync.mjs';
 import {
   consumeStagedImportBatch,
   extractCredentialPayloadFromNote,
@@ -23,16 +24,19 @@ import {
   changePin,
   createItem,
   deleteItem,
+  deleteSyncSourceConfig,
   deriveSessionIdentity,
   ensureKeychainSchema,
   getItemDetail,
   getLockStatus,
   getSummary,
+  getSyncSourceConfig,
   listAuditLogs,
   listProposals,
   lockSession,
   rejectProposal,
   revealItem,
+  saveSyncSourceConfig,
   searchItems,
   setItemPinned,
   setupPin,
@@ -594,6 +598,53 @@ export async function handleKeychainRoutes(ctx) {
       });
 
       sendJson(res, 200, { ok: true, migratedCount, skippedCount });
+      return true;
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. Native Self-Hosted Bitwarden / Vaultwarden Direct Sync (Read-Only Pull)
+    // -----------------------------------------------------------------------
+    if (subPath === '/bitwarden/config') {
+      if (method === 'GET') {
+        const config = getSyncSourceConfig(pluginDb, masterKey, 'bitwarden');
+        sendJson(res, 200, { ok: true, config });
+        return true;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const config = saveSyncSourceConfig(pluginDb, masterKey, body, { id: 'bitwarden', actor });
+        sendJson(res, 200, { ok: true, config });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const deleted = deleteSyncSourceConfig(pluginDb, { id: 'bitwarden', actor });
+        const config = getSyncSourceConfig(pluginDb, masterKey, 'bitwarden');
+        sendJson(res, 200, { ok: true, deleted, config });
+        return true;
+      }
+      sendError(res, 405, 'Method not allowed');
+      return true;
+    }
+
+    if (subPath === '/bitwarden/test') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const result = await executeBitwardenTest({ pluginDb, masterKey, overrides: body });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (subPath === '/bitwarden/sync') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const result = await executeBitwardenSync({ pluginDb, masterKey, actor, overrides: body });
+      sendJson(res, 200, result);
       return true;
     }
 

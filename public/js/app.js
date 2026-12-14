@@ -6,6 +6,7 @@
  */
 
 import { installUnifiedSelects } from './unified-select.js?v=20261213v158';
+import { initMotionSystem, prefersReducedMotion } from './motion.js?v=20261214v164';
 import { initGlobalFeishuMdAutoEnhance } from './feishu-md-editor.js?v=20261214v163';
 import { mountFeishuChatComposerOnTextarea } from './components/feishu-chat-composer.js?v=20261214v163';
 import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v9';
@@ -86,7 +87,7 @@ const ALWAYS_SAFE_CORE_VIEWS = new Set([
   'agent-settings',
 ]);
 
-const FALLBACK_ASSET_VERSION = '20261214v163';
+const FALLBACK_ASSET_VERSION = '20261214v164';
 
 function versionedAssetUrl(relPath, { bust = false } = {}) {
   const raw = String(relPath || '').trim();
@@ -4764,6 +4765,7 @@ function switchTopbarMode(targetMode) {
   } else if (cur.navSpace !== 'infra' || AI_SPACE_VIEWS.has(cur.currentView)) {
     store.navigate(cur.lastInfraView || 'home');
   }
+  syncTopbarModeSlider({ animate: true });
 }
 
 /* ============================================================================
@@ -5052,7 +5054,7 @@ function buildShellHtml(state) {
           </div>
 
           <!-- Mode 2: Single-Layer 💬 Chat Navigation (No Nested Room Column!) -->
-          <div class="sidebar-space-pane sidebar-chat-pane ${!isAiSpace ? 'is-hidden' : ''}" data-space-pane="ai">
+          <div class="sidebar-space-pane sidebar-chat-pane ${!isAiSpace ? 'is-hidden' : ''}" data-space-pane="ai" id="sidebarAiPane">
             <div class="sidebar-chat-core">
               <button
                 type="button"
@@ -5174,7 +5176,8 @@ function buildShellHtml(state) {
 
           <!-- Centerpiece Apple Liquid Glass Segmented Switcher: Chat | Work -->
           <div class="topbar-center">
-            <div class="topbar-mode-switch" id="topbarModeSwitch" role="tablist" aria-label="主模块切换">
+            <div class="topbar-mode-switch has-slider" id="topbarModeSwitch" role="tablist" aria-label="主模块切换">
+              <span class="topbar-mode-slider ${isAiSpace ? 'is-chat' : 'is-work'} no-anim" id="topbarModeSlider" aria-hidden="true"></span>
               <button
                 type="button"
                 role="tab"
@@ -5340,6 +5343,114 @@ function buildShellHtml(state) {
 }
 
 let lastRenderedNavSpace = '';
+let topbarModeSliderReady = false;
+let topbarModeSliderRo = null;
+let topbarModeSliderRafId = null;
+
+function triggerTransientAnim(el, cls, clearClasses = [cls], fallbackMs = 300) {
+  if (!el || prefersReducedMotion()) return;
+  el.classList.remove(...clearClasses);
+  void el.offsetWidth;
+  el.classList.add(cls);
+  let done = false;
+  const clear = () => {
+    if (done) return;
+    done = true;
+    el.classList.remove(...clearClasses);
+  };
+  el.addEventListener('animationend', clear, { once: true });
+  setTimeout(clear, fallbackMs);
+}
+
+export function syncTopbarModeSlider({ animate = true } = {}) {
+  const sw = document.getElementById('topbarModeSwitch');
+  const slider = document.getElementById('topbarModeSlider');
+  if (!sw || !slider) return false;
+  const activeBtn = sw.querySelector('.topbar-mode-btn.active');
+  if (!activeBtn) return false;
+
+  const isChat =
+    activeBtn.classList.contains('is-chat') ||
+    activeBtn.classList.contains('mode-chat') ||
+    activeBtn.getAttribute('data-mode-switch') === 'chat';
+
+  slider.classList.toggle('is-chat', isChat);
+  slider.classList.toggle('is-work', !isChat);
+
+  const x = activeBtn.offsetLeft;
+  const w = activeBtn.offsetWidth;
+  if (w <= 0) return false;
+
+  const shouldSnap = !animate || prefersReducedMotion();
+  if (shouldSnap) {
+    slider.classList.add('no-anim');
+  } else {
+    slider.classList.remove('no-anim');
+  }
+
+  slider.style.transform = `translate3d(${x}px, 0, 0)`;
+  slider.style.width = `${w}px`;
+  slider.classList.add('is-ready');
+
+  if (shouldSnap && !prefersReducedMotion()) {
+    void slider.offsetWidth;
+    requestAnimationFrame(() => {
+      if (slider.isConnected) {
+        slider.classList.remove('no-anim');
+      }
+    });
+  }
+  return true;
+}
+
+function scheduleTopbarModeSliderSync({ animate = topbarModeSliderReady } = {}) {
+  if (topbarModeSliderRafId !== null) {
+    cancelAnimationFrame(topbarModeSliderRafId);
+  }
+  topbarModeSliderRafId = requestAnimationFrame(() => {
+    topbarModeSliderRafId = null;
+    syncTopbarModeSlider({ animate });
+  });
+}
+
+function bindTopbarModeSliderObservers() {
+  if (topbarModeSliderRo) {
+    try {
+      topbarModeSliderRo.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    topbarModeSliderRo = null;
+  }
+  topbarModeSliderReady = false;
+
+  const sw = document.getElementById('topbarModeSwitch');
+  if (!sw) return;
+
+  if (typeof ResizeObserver === 'function') {
+    topbarModeSliderRo = new ResizeObserver(() => {
+      scheduleTopbarModeSliderSync({ animate: topbarModeSliderReady });
+    });
+    topbarModeSliderRo.observe(sw);
+    sw.querySelectorAll('.topbar-mode-btn, #topbarChatLiveBadge, #topbarChatUnreadBadge').forEach((el) => {
+      try {
+        topbarModeSliderRo.observe(el);
+      } catch {
+        // ignore observe errors
+      }
+    });
+  }
+
+  // First paint settles layout without sliding in from 0px; subsequent interactions glide with spring physics
+  syncTopbarModeSlider({ animate: false });
+  requestAnimationFrame(() => {
+    syncTopbarModeSlider({ animate: false });
+    requestAnimationFrame(() => {
+      syncTopbarModeSlider({ animate: false });
+      topbarModeSliderReady = true;
+    });
+  });
+}
 
 function updateShellChrome(state) {
   const isAiSpaceShell = AI_SPACE_VIEWS.has(state.currentView);
@@ -5365,29 +5476,33 @@ function updateShellChrome(state) {
   const brandSub = document.getElementById('sidebarBrandSub');
   if (brandSub) brandSub.textContent = isAiSpace ? 'CHAT · MULTI-AGENT' : 'PANEL · CONTROL PLANE';
 
-  // Sync topbar 💬 Chat | 🖥 Work segmented switcher
+  // Sync topbar 💬 Chat | 🖥 Panel segmented switcher & liquid-glass sliding pill
   shell.querySelectorAll('[data-mode-switch]').forEach((btn) => {
     const mode = btn.getAttribute('data-mode-switch');
     const active = (mode === 'chat' && isAiSpace) || (mode === 'work' && !isAiSpace);
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
+  syncTopbarModeSlider({ animate: topbarModeSliderReady });
 
-  // Sync sidebar panes & footer panes (with smooth swap fade on workspace change)
+  // Sync sidebar panes & footer panes (directional slide on workspace switch)
+  const paneAnimClasses = ['hn-pane-slide-from-left', 'hn-pane-slide-from-right', 'ac-sb-swap'];
   shell.querySelectorAll('[data-space-pane]').forEach((pane) => {
     const sp = pane.getAttribute('data-space-pane');
     const show = (sp === 'ai' && isAiSpace) || (sp === 'infra' && !isAiSpace);
     pane.classList.toggle('is-hidden', !show);
     if (show && navSpaceChanged) {
-      pane.classList.remove('ac-sb-swap');
-      void pane.offsetWidth;
-      pane.classList.add('ac-sb-swap');
+      const dirCls = isAiSpace ? 'hn-pane-slide-from-left' : 'hn-pane-slide-from-right';
+      triggerTransientAnim(pane, dirCls, paneAnimClasses, 300);
     }
   });
 
   const sidebarFootEl = document.getElementById('sidebarFoot');
   if (sidebarFootEl) {
     sidebarFootEl.classList.toggle('is-hidden', !isAiSpace);
+    if (isAiSpace && navSpaceChanged) {
+      triggerTransientAnim(sidebarFootEl, 'hn-foot-slide-up', ['hn-foot-slide-up'], 300);
+    }
   }
 
   shell.querySelectorAll('[data-foot-pane]').forEach((pane) => {
@@ -5395,9 +5510,7 @@ function updateShellChrome(state) {
     const show = (fp === 'ai' && isAiSpace) || (fp === 'infra' && !isAiSpace);
     pane.classList.toggle('is-hidden', !show);
     if (show && navSpaceChanged) {
-      pane.classList.remove('ac-sb-swap');
-      void pane.offsetWidth;
-      pane.classList.add('ac-sb-swap');
+      triggerTransientAnim(pane, 'hn-foot-slide-up', ['hn-foot-slide-up', 'ac-sb-swap'], 300);
     }
   });
 
@@ -5554,6 +5667,7 @@ function updateShellChrome(state) {
       topbarLiveBadge.style.display = 'none';
     }
   }
+  scheduleTopbarModeSliderSync({ animate: topbarModeSliderReady });
   syncSidebarSchedulesBadge(state);
   syncAssistantTriggerButton();
   syncTopbarNotifBadge();
@@ -6080,6 +6194,7 @@ function mountShell(state) {
   syncTopbarNotifBadge();
   renderAssistantDrawerStream();
   updateShellChrome(state);
+  bindTopbarModeSliderObservers();
 }
 
 async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
@@ -6318,9 +6433,13 @@ async function mountCurrentView(force = false, opts = {}) {
     injectPluginStyles(dynBootstrapView.render?.styles || dynBootstrapView.styles);
   }
 
+  const VIEW_ANIM_CLASSES = ['hn-view-enter', 'hn-view-enter-from-right', 'hn-view-enter-from-left'];
+  const prevWasAiSpace = prevViewKey
+    ? AI_SPACE_VIEWS.has(prevViewKey) || findBootstrapView(prevViewKey)?.zone === 'chat-sidebar'
+    : null;
   const isCrossViewSwitch = prevViewKey !== viewKey;
   if (isCrossViewSwitch || force) {
-    viewHost.classList.remove('hn-view-enter');
+    viewHost.classList.remove(...VIEW_ANIM_CLASSES);
     viewHost.innerHTML = renderViewLoadingStageHtml(getViewLoadingMeta(viewKey));
   }
 
@@ -6374,14 +6493,15 @@ async function mountCurrentView(force = false, opts = {}) {
     }
     currentCleanup = typeof cleanup === 'function' ? cleanup : null;
     if (isCrossViewSwitch) {
-      viewHost.classList.remove('hn-view-enter');
-      void viewHost.offsetWidth;
-      viewHost.classList.add('hn-view-enter');
-      const clearViewAnim = () => viewHost.classList.remove('hn-view-enter');
-      viewHost.addEventListener('animationend', clearViewAnim, { once: true });
-      setTimeout(clearViewAnim, 280);
+      let enterCls = 'hn-view-enter';
+      if (prevWasAiSpace === true && !isAiSpaceShell) {
+        enterCls = 'hn-view-enter-from-right';
+      } else if (prevWasAiSpace === false && isAiSpaceShell) {
+        enterCls = 'hn-view-enter-from-left';
+      }
+      triggerTransientAnim(viewHost, enterCls, VIEW_ANIM_CLASSES, 320);
     } else {
-      viewHost.classList.remove('hn-view-enter');
+      viewHost.classList.remove(...VIEW_ANIM_CLASSES);
     }
   } catch (err) {
     if (seq !== renderSeq) return;
@@ -7332,4 +7452,5 @@ window.addEventListener('homenet:unauthorized', (e) => {
 
 installUnifiedSelects();
 initGlobalFeishuMdAutoEnhance();
+initMotionSystem();
 bootstrap();

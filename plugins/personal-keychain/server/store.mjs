@@ -33,6 +33,43 @@ export const KEYCHAIN_CATEGORIES = Object.freeze([
 ]);
 
 export const VALID_CATEGORY_SET = new Set(KEYCHAIN_CATEGORIES.map((c) => c.id));
+export const VALID_ICON_TYPE_SET = new Set(['auto', 'iconhub', 'url', 'emoji']);
+
+export function normalizeIconType(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (VALID_ICON_TYPE_SET.has(s)) return s;
+  return 'auto';
+}
+
+export function normalizeIconValue(iconType, rawValue) {
+  const type = normalizeIconType(iconType);
+  if (type === 'auto') return '';
+  const val = String(rawValue ?? '').trim();
+  if (!val) return '';
+  if (type === 'emoji') {
+    return val.slice(0, 16);
+  }
+  if (/[\x00-\x1f\x7f]/.test(val)) return '';
+  if (type === 'iconhub') {
+    if (val.startsWith('/') && !val.startsWith('//') && !val.includes('\\')) {
+      return val.slice(0, 512);
+    }
+    if (/^https?:\/\//i.test(val)) {
+      return val.slice(0, 1024);
+    }
+    return '';
+  }
+  if (type === 'url') {
+    if (/^https?:\/\//i.test(val)) {
+      return val.slice(0, 1024);
+    }
+    if (val.startsWith('/') && !val.startsWith('//') && !val.includes('\\')) {
+      return val.slice(0, 512);
+    }
+    return '';
+  }
+  return '';
+}
 
 export const KEYCHAIN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS keychain_pin_state (
@@ -190,8 +227,55 @@ export function normalizeAutoLockMinutes(raw, fallback = DEFAULT_AUTO_LOCK_MINUT
   return Math.min(240, Math.max(1, Math.round(n)));
 }
 
+export const KEYCHAIN_SYNC_SOURCES_SQL = `
+CREATE TABLE IF NOT EXISTS keychain_sync_sources (
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  server_url TEXT NOT NULL DEFAULT '',
+  auth_mode TEXT NOT NULL DEFAULT 'api_key',
+  email TEXT NOT NULL DEFAULT '',
+  tls_insecure INTEGER NOT NULL DEFAULT 0,
+  auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+  sync_interval_minutes INTEGER NOT NULL DEFAULT 360,
+  credentials_enc TEXT NOT NULL DEFAULT '',
+  last_sync_at TEXT NOT NULL DEFAULT '',
+  last_sync_status TEXT NOT NULL DEFAULT '',
+  last_sync_error TEXT NOT NULL DEFAULT '',
+  last_sync_summary_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+`;
+
+export function ensureSyncSchema(pluginDb) {
+  pluginDb.exec(KEYCHAIN_SYNC_SOURCES_SQL);
+  const cols = new Set(
+    pluginDb
+      .prepare('PRAGMA table_info(keychain_items)')
+      .all()
+      .map((c) => String(c.name || '').toLowerCase())
+  );
+  if (!cols.has('external_source')) {
+    pluginDb.exec("ALTER TABLE keychain_items ADD COLUMN external_source TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.has('external_id')) {
+    pluginDb.exec("ALTER TABLE keychain_items ADD COLUMN external_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.has('icon_type')) {
+    pluginDb.exec("ALTER TABLE keychain_items ADD COLUMN icon_type TEXT NOT NULL DEFAULT 'auto'");
+  }
+  if (!cols.has('icon_value')) {
+    pluginDb.exec("ALTER TABLE keychain_items ADD COLUMN icon_value TEXT NOT NULL DEFAULT ''");
+  }
+  pluginDb.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_keychain_items_external_unique
+    ON keychain_items(external_source, external_id)
+    WHERE external_source != '' AND external_id != '';
+  `);
+}
+
 export function ensureKeychainSchema(pluginDb) {
   pluginDb.exec(KEYCHAIN_SCHEMA_SQL);
+  ensureSyncSchema(pluginDb);
 }
 
 /**
@@ -607,6 +691,10 @@ export function mapItemMeta(row, masterKey = null) {
     pinned: Boolean(row.pinned),
     pinOrder: Number(row.pin_order || 0),
     source: row.source || 'manual',
+    externalSource: row.external_source || '',
+    externalId: row.external_id || '',
+    iconType: normalizeIconType(row.icon_type || 'auto'),
+    iconValue: String(row.icon_value || ''),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastUsedAt: row.last_used_at || '',
@@ -658,6 +746,8 @@ export function getSummary(pluginDb, masterKey) {
     )
     .all(PINNED_MAX);
 
+  const bitwardenSync = getSyncSourceSummaryLite(pluginDb, 'bitwarden');
+
   return {
     ok: true,
     totalCount,
@@ -665,6 +755,7 @@ export function getSummary(pluginDb, masterKey) {
     pendingProposalCount,
     categories,
     pinnedItems: pinnedRows.map((r) => mapItemMeta(r, masterKey)),
+    bitwardenSync,
   };
 }
 
@@ -764,6 +855,10 @@ export function createItem(pluginDb, masterKey, input = {}, { actor = 'admin', s
   const notes = String(input.notes ?? '').slice(0, 32000);
   const customFields = normalizeCustomFields(input.customFields);
   const tags = normalizeTags(input.tags);
+  const iconType = normalizeIconType(input.iconType ?? 'auto');
+  const iconValue = normalizeIconValue(iconType, input.iconValue ?? '');
+  const externalSource = String(input.externalSource ?? '').trim().slice(0, 40);
+  const externalId = String(input.externalId ?? '').trim().slice(0, 160);
 
   const secretBlobEnc = encryptJson(masterKey, {
     username,
@@ -782,8 +877,9 @@ export function createItem(pluginDb, masterKey, input = {}, { actor = 'admin', s
       `INSERT INTO keychain_items (
          id, title, category, site_url, domain, username_preview,
          secret_blob_enc, tags_json, pinned, pin_order, source,
+         external_source, external_id, icon_type, icon_value,
          created_at, updated_at, last_used_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`
     )
     .run(
       id,
@@ -797,6 +893,10 @@ export function createItem(pluginDb, masterKey, input = {}, { actor = 'admin', s
       pinned ? 1 : 0,
       pinOrder,
       String(source || 'manual').slice(0, 40),
+      externalSource,
+      externalId,
+      iconType,
+      iconValue,
       ts,
       ts
     );
@@ -833,6 +933,17 @@ export function updateItem(pluginDb, masterKey, itemId, input = {}, { actor = 'a
   const siteUrl = input.siteUrl !== undefined ? String(input.siteUrl).trim().slice(0, 1024) : existing.site_url;
   const domain = extractDomain(siteUrl);
   const tags = input.tags !== undefined ? normalizeTags(input.tags) : safeJsonParse(existing.tags_json, []);
+  const nextIconType =
+    input.iconType !== undefined
+      ? normalizeIconType(input.iconType)
+      : normalizeIconType(existing.icon_type || 'auto');
+  const nextIconValue =
+    input.iconType !== undefined || input.iconValue !== undefined
+      ? normalizeIconValue(
+          nextIconType,
+          input.iconValue !== undefined ? input.iconValue : existing.icon_value || ''
+        )
+      : String(existing.icon_value || '');
 
   const username =
     input.username !== undefined ? String(input.username).trim().slice(0, 512) : String(currentPayload.username || '');
@@ -874,7 +985,8 @@ export function updateItem(pluginDb, masterKey, itemId, input = {}, { actor = 'a
     .prepare(
       `UPDATE keychain_items
        SET title = ?, category = ?, site_url = ?, domain = ?, username_preview = ?,
-           secret_blob_enc = ?, tags_json = ?, pinned = ?, pin_order = ?, updated_at = ?
+           secret_blob_enc = ?, tags_json = ?, pinned = ?, pin_order = ?,
+           icon_type = ?, icon_value = ?, updated_at = ?
        WHERE id = ?`
     )
     .run(
@@ -887,6 +999,8 @@ export function updateItem(pluginDb, masterKey, itemId, input = {}, { actor = 'a
       JSON.stringify(tags),
       nextPinned ? 1 : 0,
       pinOrder,
+      nextIconType,
+      nextIconValue,
       ts,
       id
     );
@@ -1264,5 +1378,478 @@ export function createItemLease(pluginDb, { itemId, itemTitle, roleId, purpose =
     ttlSec: clampedTtl,
     expiresAt,
     singleUse: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// External Sync Sources (Bitwarden / Vaultwarden) & Idempotent Upsert
+// ---------------------------------------------------------------------------
+
+function maskClientId(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.length <= 6) return `${s[0] || ''}•••`;
+  const dotIdx = s.indexOf('.');
+  if (dotIdx > 0 && dotIdx < s.length - 5) {
+    const prefix = s.slice(0, dotIdx + 1);
+    const rest = s.slice(dotIdx + 1);
+    return `${prefix}${rest.slice(0, 3)}•••${rest.slice(-3)}`;
+  }
+  return `${s.slice(0, 4)}•••${s.slice(-3)}`;
+}
+
+function normalizeSyncIntervalMinutes(raw, fallback = 360) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(10080, Math.max(15, Math.round(n)));
+}
+
+function normalizeSyncServerUrl(raw) {
+  const s = String(raw ?? '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw makeHttpError(400, 'Bitwarden 服务器地址格式无效，请输入 http:// 或 https:// 地址');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw makeHttpError(400, 'Bitwarden 服务器地址仅支持 http:// 或 https:// 协议');
+  }
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+}
+
+function readSyncSourceRow(pluginDb, id = 'bitwarden') {
+  try {
+    return pluginDb.prepare('SELECT * FROM keychain_sync_sources WHERE id = ? LIMIT 1').get(String(id || 'bitwarden')) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function getSyncSourceSummaryLite(pluginDb, id = 'bitwarden') {
+  const row = readSyncSourceRow(pluginDb, id);
+  if (!row || !row.server_url) {
+    return {
+      configured: false,
+      enabled: false,
+      autoSyncEnabled: false,
+      syncIntervalMinutes: 360,
+      serverHost: '',
+      lastSyncAt: '',
+      lastSyncStatus: '',
+      lastSyncError: '',
+      lastSyncSummary: null,
+    };
+  }
+  const parsedSummary = safeJsonParse(row.last_sync_summary_json, null);
+  return {
+    configured: true,
+    enabled: Boolean(row.enabled),
+    autoSyncEnabled: Boolean(row.auto_sync_enabled),
+    syncIntervalMinutes: normalizeSyncIntervalMinutes(row.sync_interval_minutes, 360),
+    serverHost: extractDomain(row.server_url),
+    lastSyncAt: row.last_sync_at || '',
+    lastSyncStatus: row.last_sync_status || '',
+    lastSyncError: row.last_sync_error || '',
+    lastSyncSummary: parsedSummary && typeof parsedSummary === 'object' && Object.keys(parsedSummary).length > 0 ? parsedSummary : null,
+  };
+}
+
+/**
+ * Return safe Bitwarden sync configuration (NEVER exposes plaintext credentials!).
+ */
+export function getSyncSourceConfig(pluginDb, masterKey, id = 'bitwarden') {
+  const row = readSyncSourceRow(pluginDb, id);
+  if (!row) {
+    return {
+      id: String(id || 'bitwarden'),
+      configured: false,
+      enabled: false,
+      serverUrl: '',
+      authMode: 'api_key',
+      email: '',
+      tlsInsecure: false,
+      autoSyncEnabled: false,
+      syncIntervalMinutes: 360,
+      hasMasterPassword: false,
+      hasApiKey: false,
+      clientIdMasked: '',
+      lastSyncAt: '',
+      lastSyncStatus: '',
+      lastSyncError: '',
+      lastSyncSummary: null,
+      updatedAt: '',
+    };
+  }
+
+  let creds = {};
+  if (row.credentials_enc && masterKey) {
+    try {
+      creds = decryptJson(masterKey, row.credentials_enc) || {};
+    } catch {
+      creds = {};
+    }
+  }
+  const parsedSummary = safeJsonParse(row.last_sync_summary_json, null);
+
+  return {
+    id: row.id,
+    configured: Boolean(row.server_url),
+    enabled: Boolean(row.enabled),
+    serverUrl: row.server_url || '',
+    authMode: row.auth_mode === 'password' ? 'password' : 'api_key',
+    email: row.email || '',
+    tlsInsecure: Boolean(row.tls_insecure),
+    autoSyncEnabled: Boolean(row.auto_sync_enabled),
+    syncIntervalMinutes: normalizeSyncIntervalMinutes(row.sync_interval_minutes, 360),
+    hasMasterPassword: Boolean(creds.masterPassword),
+    hasApiKey: Boolean(creds.clientId && creds.clientSecret),
+    clientIdMasked: maskClientId(creds.clientId),
+    lastSyncAt: row.last_sync_at || '',
+    lastSyncStatus: row.last_sync_status || '',
+    lastSyncError: row.last_sync_error || '',
+    lastSyncSummary: parsedSummary && typeof parsedSummary === 'object' && Object.keys(parsedSummary).length > 0 ? parsedSummary : null,
+    updatedAt: row.updated_at || '',
+  };
+}
+
+/**
+ * Server-internal ONLY helper returning decrypted credentials for executing Bitwarden sync/test.
+ */
+export function getSyncSourceCredentialsInternal(pluginDb, masterKey, id = 'bitwarden') {
+  const row = readSyncSourceRow(pluginDb, id);
+  if (!row) {
+    return { row: null, credentials: { masterPassword: '', clientId: '', clientSecret: '' } };
+  }
+  let creds = {};
+  if (row.credentials_enc && masterKey) {
+    try {
+      creds = decryptJson(masterKey, row.credentials_enc) || {};
+    } catch {
+      creds = {};
+    }
+  }
+  return {
+    row,
+    credentials: {
+      masterPassword: String(creds.masterPassword || ''),
+      clientId: String(creds.clientId || ''),
+      clientSecret: String(creds.clientSecret || ''),
+    },
+  };
+}
+
+export function saveSyncSourceConfig(pluginDb, masterKey, input = {}, { id = 'bitwarden', actor = 'admin' } = {}) {
+  const cleanId = String(id || 'bitwarden').trim() || 'bitwarden';
+  const existing = getSyncSourceCredentialsInternal(pluginDb, masterKey, cleanId);
+  const existingRow = existing.row;
+  const prevCreds = existing.credentials;
+
+  const serverUrl =
+    input.serverUrl !== undefined
+      ? normalizeSyncServerUrl(input.serverUrl)
+      : String(existingRow?.server_url || '');
+  if (!serverUrl) {
+    throw makeHttpError(400, '请填写 Bitwarden / Vaultwarden 服务器地址');
+  }
+
+  const rawAuthMode =
+    input.authMode !== undefined
+      ? String(input.authMode || 'api_key').trim().toLowerCase()
+      : String(existingRow?.auth_mode || 'api_key');
+  const authMode = rawAuthMode === 'password' ? 'password' : 'api_key';
+
+  const email =
+    input.email !== undefined
+      ? String(input.email ?? '').trim().slice(0, 320)
+      : String(existingRow?.email || '');
+
+  const enabled =
+    input.enabled !== undefined ? Boolean(input.enabled) : existingRow ? Boolean(existingRow.enabled) : true;
+  const tlsInsecure =
+    input.tlsInsecure !== undefined
+      ? Boolean(input.tlsInsecure)
+      : Boolean(existingRow?.tls_insecure);
+  const autoSyncEnabled =
+    input.autoSyncEnabled !== undefined
+      ? Boolean(input.autoSyncEnabled)
+      : Boolean(existingRow?.auto_sync_enabled);
+  const syncIntervalMinutes = normalizeSyncIntervalMinutes(
+    input.syncIntervalMinutes !== undefined ? input.syncIntervalMinutes : existingRow?.sync_interval_minutes,
+    360
+  );
+
+  // Merge encrypted credentials: blank/omitted fields preserve existing encrypted secrets
+  const nextCreds = {
+    masterPassword:
+      typeof input.masterPassword === 'string' && input.masterPassword.length > 0
+        ? input.masterPassword
+        : prevCreds.masterPassword,
+    clientId:
+      typeof input.clientId === 'string' && input.clientId.trim().length > 0
+        ? input.clientId.trim()
+        : prevCreds.clientId,
+    clientSecret:
+      typeof input.clientSecret === 'string' && input.clientSecret.trim().length > 0
+        ? input.clientSecret.trim()
+        : prevCreds.clientSecret,
+  };
+
+  const credentialsEnc = encryptJson(masterKey, nextCreds);
+  const ts = nowIso();
+
+  pluginDb
+    .prepare(
+      `INSERT INTO keychain_sync_sources (
+         id, enabled, server_url, auth_mode, email, tls_insecure,
+         auto_sync_enabled, sync_interval_minutes, credentials_enc,
+         last_sync_at, last_sync_status, last_sync_error, last_sync_summary_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         enabled = excluded.enabled,
+         server_url = excluded.server_url,
+         auth_mode = excluded.auth_mode,
+         email = excluded.email,
+         tls_insecure = excluded.tls_insecure,
+         auto_sync_enabled = excluded.auto_sync_enabled,
+         sync_interval_minutes = excluded.sync_interval_minutes,
+         credentials_enc = excluded.credentials_enc,
+         updated_at = excluded.updated_at`
+    )
+    .run(
+      cleanId,
+      enabled ? 1 : 0,
+      serverUrl,
+      authMode,
+      email,
+      tlsInsecure ? 1 : 0,
+      autoSyncEnabled ? 1 : 0,
+      syncIntervalMinutes,
+      credentialsEnc,
+      existingRow?.last_sync_at || '',
+      existingRow?.last_sync_status || '',
+      existingRow?.last_sync_error || '',
+      existingRow?.last_sync_summary_json || '{}',
+      ts
+    );
+
+  writeAuditLog(pluginDb, {
+    action: 'bitwarden_config',
+    actor,
+    detail: `更新 Bitwarden 同步配置（地址：${extractDomain(serverUrl) || serverUrl}，模式：${authMode}，自动同步：${autoSyncEnabled ? `${syncIntervalMinutes}m` : '关闭'}）`,
+  });
+
+  return getSyncSourceConfig(pluginDb, masterKey, cleanId);
+}
+
+export function recordSyncSourceResult(
+  pluginDb,
+  { id = 'bitwarden', status = 'ok', error = '', summary = null, syncedAt = nowIso() } = {}
+) {
+  const cleanId = String(id || 'bitwarden').trim() || 'bitwarden';
+  const existing = readSyncSourceRow(pluginDb, cleanId);
+  if (!existing) return false;
+  const ts = syncedAt || nowIso();
+  const summaryJson =
+    summary && typeof summary === 'object' ? JSON.stringify(summary) : existing.last_sync_summary_json || '{}';
+
+  pluginDb
+    .prepare(
+      `UPDATE keychain_sync_sources
+       SET last_sync_at = ?, last_sync_status = ?, last_sync_error = ?, last_sync_summary_json = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .run(
+      ts,
+      String(status || 'ok').slice(0, 32),
+      String(error || '').slice(0, 400),
+      summaryJson,
+      ts,
+      cleanId
+    );
+  return true;
+}
+
+export function deleteSyncSourceConfig(pluginDb, { id = 'bitwarden', actor = 'admin' } = {}) {
+  const cleanId = String(id || 'bitwarden').trim() || 'bitwarden';
+  const existing = readSyncSourceRow(pluginDb, cleanId);
+  if (!existing) return false;
+  pluginDb.prepare('DELETE FROM keychain_sync_sources WHERE id = ?').run(cleanId);
+  writeAuditLog(pluginDb, {
+    action: 'bitwarden_disconnect',
+    actor,
+    detail: '清除 Bitwarden 同步配置与加密凭据（已同步条目保留在本地钥匙串）',
+  });
+  return true;
+}
+
+/**
+ * Idempotent upsert of externally synced items by `(external_source, external_id)`.
+ * Strictly preserves user's local `pinned`, `pin_order`, and manually configured `icon_type` / `icon_value`!
+ */
+export function upsertSyncedItems(
+  pluginDb,
+  masterKey,
+  items = [],
+  { externalSource = 'bitwarden', actor = 'admin', removeMissing = false } = {}
+) {
+  const srcName = String(externalSource || 'bitwarden').trim().slice(0, 40) || 'bitwarden';
+  const itemSourceTag = `${srcName}_sync`;
+  const list = Array.isArray(items) ? items : [];
+  const ts = nowIso();
+
+  let createdCount = 0;
+  let updatedCount = 0;
+  let unchangedCount = 0;
+  let skippedCount = 0;
+  let removedCount = 0;
+
+  const seenExternalIds = new Set();
+  const findStmt = pluginDb.prepare(
+    'SELECT * FROM keychain_items WHERE external_source = ? AND external_id = ? LIMIT 1'
+  );
+  const insertStmt = pluginDb.prepare(
+    `INSERT INTO keychain_items (
+       id, title, category, site_url, domain, username_preview,
+       secret_blob_enc, tags_json, pinned, pin_order, source,
+       external_source, external_id, icon_type, icon_value,
+       created_at, updated_at, last_used_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, 'auto', '', ?, ?, '')`
+  );
+  const updateStmt = pluginDb.prepare(
+    `UPDATE keychain_items
+     SET title = ?, category = ?, site_url = ?, domain = ?, username_preview = ?,
+         secret_blob_enc = ?, tags_json = ?, updated_at = ?
+     WHERE id = ?`
+  );
+
+  pluginDb.exec('BEGIN IMMEDIATE');
+  try {
+    for (const raw of list) {
+      const externalId = String(raw?.externalId ?? '').trim().slice(0, 160);
+      if (!externalId) {
+        skippedCount += 1;
+        continue;
+      }
+      seenExternalIds.add(externalId);
+
+      const title = String(raw?.title ?? '').trim().slice(0, 160) || '未命名同步条目';
+      const category = normalizeCategory(raw?.category || 'login');
+      const siteUrl = String(raw?.siteUrl ?? '').trim().slice(0, 1024);
+      const domain = extractDomain(siteUrl);
+      const username = String(raw?.username ?? '').trim().slice(0, 512);
+      const secret = String(raw?.secret ?? '');
+      const secondarySecret = String(raw?.secondarySecret ?? '');
+      const notes = String(raw?.notes ?? '').slice(0, 32000);
+      const customFields = normalizeCustomFields(raw?.customFields);
+      const tags = normalizeTags(raw?.tags);
+      const usernamePreview = maskUsername(username);
+      const tagsJson = JSON.stringify(tags);
+
+      const payloadObj = {
+        username,
+        secret,
+        secondarySecret,
+        notes,
+        customFields,
+      };
+
+      const existing = findStmt.get(srcName, externalId);
+      if (existing) {
+        let samePayload = false;
+        try {
+          const prevPayload = decryptJson(masterKey, existing.secret_blob_enc);
+          samePayload =
+            existing.title === title &&
+            existing.category === category &&
+            existing.site_url === siteUrl &&
+            existing.domain === domain &&
+            existing.username_preview === usernamePreview &&
+            existing.tags_json === tagsJson &&
+            String(prevPayload?.username || '') === username &&
+            String(prevPayload?.secret || '') === secret &&
+            String(prevPayload?.secondarySecret || '') === secondarySecret &&
+            String(prevPayload?.notes || '') === notes &&
+            JSON.stringify(Array.isArray(prevPayload?.customFields) ? prevPayload.customFields : []) ===
+              JSON.stringify(customFields);
+        } catch {
+          samePayload = false;
+        }
+
+        if (samePayload) {
+          unchangedCount += 1;
+        } else {
+          // NOTE: Intentionally does NOT touch `pinned`, `pin_order`, `icon_type`, `icon_value`!
+          const secretBlobEnc = encryptJson(masterKey, payloadObj);
+          updateStmt.run(
+            title,
+            category,
+            siteUrl,
+            domain,
+            usernamePreview,
+            secretBlobEnc,
+            tagsJson,
+            ts,
+            existing.id
+          );
+          updatedCount += 1;
+        }
+      } else {
+        const id = generateId('kc');
+        const secretBlobEnc = encryptJson(masterKey, payloadObj);
+        insertStmt.run(
+          id,
+          title,
+          category,
+          siteUrl,
+          domain,
+          usernamePreview,
+          secretBlobEnc,
+          tagsJson,
+          itemSourceTag,
+          srcName,
+          externalId,
+          ts,
+          ts
+        );
+        createdCount += 1;
+      }
+    }
+
+    if (removeMissing) {
+      const existingAll = pluginDb
+        .prepare('SELECT id, external_id FROM keychain_items WHERE external_source = ?')
+        .all(srcName);
+      const delItemStmt = pluginDb.prepare('DELETE FROM keychain_items WHERE id = ?');
+      const delLeaseStmt = pluginDb.prepare('DELETE FROM keychain_leases WHERE item_id = ?');
+      for (const row of existingAll) {
+        if (!seenExternalIds.has(String(row.external_id || ''))) {
+          delItemStmt.run(row.id);
+          delLeaseStmt.run(row.id);
+          removedCount += 1;
+        }
+      }
+    }
+
+    pluginDb.exec('COMMIT');
+  } catch (err) {
+    try {
+      pluginDb.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  return {
+    createdCount,
+    updatedCount,
+    unchangedCount,
+    skippedCount,
+    removedCount,
+    totalSynced: createdCount + updatedCount + unchangedCount,
+    syncedAt: ts,
+    actor,
   };
 }

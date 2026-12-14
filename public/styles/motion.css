@@ -1,0 +1,648 @@
+/* ============================================================================
+ * Kuro Hub — Apple Liquid Glass Motion & Micro-Interaction System
+ * GPU-composited (transform / opacity / width), spring-tuned, zero-jank,
+ * with strict prefers-reduced-motion support and zero polling-flicker rules.
+ * ============================================================================ */
+
+:root {
+  --hn-spring-pill: cubic-bezier(0.32, 1.18, 0.44, 1);
+  --hn-spring-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --hn-ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --hn-ease-std: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+/* ============================================================================
+ * 1. Topbar `Chat | Panel` Sliding Liquid Glass Pill (#topbarModeSwitch)
+ * ============================================================================ */
+.topbar-mode-switch {
+  position: relative;
+  isolation: isolate;
+}
+
+.topbar-mode-slider {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  z-index: 1;
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, width;
+  opacity: 0;
+  transition:
+    transform 340ms var(--hn-spring-pill),
+    width 320ms var(--hn-spring-pill),
+    box-shadow 300ms ease,
+    opacity 160ms ease;
+}
+
+.topbar-mode-slider.is-ready {
+  opacity: 1;
+}
+
+.topbar-mode-slider.no-anim {
+  transition: none !important;
+}
+
+.topbar-mode-slider::before,
+.topbar-mode-slider::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+/* Chat gradient layer */
+.topbar-mode-slider::before {
+  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 52%, #06b6d4 100%);
+}
+
+/* Panel gradient layer */
+.topbar-mode-slider::after {
+  background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 58%, #14b8a6 100%);
+}
+
+.topbar-mode-slider.is-chat::before {
+  opacity: 1;
+}
+
+.topbar-mode-slider.is-work::after {
+  opacity: 1;
+}
+
+.topbar-mode-slider.is-chat {
+  box-shadow:
+    0 4px 16px rgba(99, 102, 241, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.topbar-mode-slider.is-work {
+  box-shadow:
+    0 4px 16px rgba(37, 99, 235, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+/* Keep buttons crisp above the gliding liquid-glass slider */
+.topbar-mode-switch.has-slider .topbar-mode-btn,
+.topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn {
+  position: relative;
+  z-index: 2;
+  background: transparent !important;
+  box-shadow: none !important;
+  transition:
+    color 200ms var(--hn-ease-out-expo),
+    background-color 180ms ease,
+    transform 150ms var(--hn-ease-out-expo),
+    filter 160ms ease;
+}
+
+.topbar-mode-switch.has-slider .topbar-mode-btn:hover:not(.active),
+.topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn:hover:not(.active) {
+  background: color-mix(in srgb, var(--ios-surface, #ffffff) 56%, transparent) !important;
+  color: var(--text-primary);
+}
+
+.topbar-mode-switch.has-slider .topbar-mode-btn.active,
+.topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn.active {
+  background: transparent !important;
+  box-shadow: none !important;
+  color: #ffffff;
+}
+
+.topbar-mode-switch.has-slider .topbar-mode-btn.active:hover,
+.topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn.active:hover {
+  filter: brightness(1.06);
+}
+
+@keyframes hnModeIconPop {
+  0% {
+    transform: scale(0.84) rotate(-6deg);
+  }
+  58% {
+    transform: scale(1.14) rotate(3deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.topbar-mode-btn .topbar-mode-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center;
+  transition: transform 200ms var(--hn-ease-out-expo);
+}
+
+.topbar-mode-btn.active .topbar-mode-ic {
+  animation: hnModeIconPop 340ms var(--hn-spring-pop) both;
+}
+
+.topbar-mode-btn:hover:not(.active) .topbar-mode-ic {
+  transform: scale(1.06);
+}
+
+/* ============================================================================
+ * 2. Global Reusable Sliding Indicator (.hn-seg-slider)
+ * Works seamlessly on .ios-seg, .ios-segmented, .mg-subtabs, .mg-edit-tabs,
+ * .ac-seg, .ac-settings-tabs, .kc-drawer-tabs, .kc-modal-tabs
+ * ============================================================================ */
+.ios-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--ios-seg-track, rgba(15, 23, 42, 0.062));
+}
+
+.hn-has-slider {
+  position: relative !important;
+  isolation: isolate;
+}
+
+.hn-has-slider > button,
+.hn-has-slider > [role='tab'],
+.hn-has-slider > [role='radio'],
+.hn-has-slider > a {
+  position: relative;
+  z-index: 2;
+}
+
+/* Pill sliding indicator */
+.hn-seg-slider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  border-radius: 9px;
+  pointer-events: none;
+  background: var(--ios-seg-thumb, #ffffff);
+  box-shadow:
+    var(--ios-seg-shadow, 0 1px 3px rgba(15, 23, 42, 0.11)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38);
+  will-change: transform, width, height;
+  opacity: 0;
+  transition:
+    transform 300ms var(--hn-spring-pill),
+    width 280ms var(--hn-spring-pill),
+    height 240ms var(--hn-ease-out-expo),
+    border-radius 240ms ease,
+    opacity 150ms ease;
+}
+
+[data-theme='dark'] .hn-seg-slider {
+  background: var(--ios-seg-thumb, #2a374e);
+  box-shadow:
+    var(--ios-seg-shadow, 0 1px 4px rgba(0, 0, 0, 0.45)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.hn-seg-slider.is-ready {
+  opacity: 1;
+}
+
+.hn-seg-slider.no-anim {
+  transition: none !important;
+}
+
+/* Underline sliding indicator variant (e.g. .mg-edit-tabs) */
+.hn-seg-slider.is-underline {
+  top: auto;
+  bottom: 0;
+  height: 2.5px !important;
+  border-radius: 999px !important;
+  background: var(--accent, #2563eb);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent, #2563eb) 42%, transparent);
+}
+
+/* Clear button active fill/shadow while slider is actively mounted so pill glides cleanly */
+.hn-has-slider.hn-slider-pill > .ios-seg-btn.active,
+.hn-has-slider.hn-slider-pill > .mg-subtab.active,
+.hn-has-slider.hn-slider-pill > .ac-seg-btn.active,
+.hn-has-slider.hn-slider-pill > button.active,
+.hn-has-slider.hn-slider-pill > [role='tab'][aria-selected='true'],
+.hn-has-slider.hn-slider-pill > [role='radio'][aria-checked='true'] {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.hn-has-slider.hn-slider-underline > .mg-edit-tab.active,
+.hn-has-slider.hn-slider-underline > button.active,
+.hn-has-slider.hn-slider-underline > [role='tab'][aria-selected='true'] {
+  border-bottom-color: transparent !important;
+}
+
+.hn-has-slider.hn-slider-pill > .mg-subtab:hover:not(.active),
+.hn-has-slider.hn-slider-pill > .ios-seg-btn:hover:not(.active),
+.hn-has-slider.hn-slider-pill > .ac-seg-btn:hover:not(.active) {
+  background: color-mix(in srgb, var(--ios-surface, #ffffff) 44%, transparent);
+}
+
+/* ============================================================================
+ * 3. Directional Space, Sidebar, Footer, Page & Settings Tab Transitions
+ * ============================================================================ */
+@keyframes hnPaneSlideFromLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnPaneSlideFromRight {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnFootSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnViewEnterRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnViewEnterFromRight {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnViewEnterFromLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnSettingsTabFadeRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.hn-pane-slide-from-left {
+  animation: hnPaneSlideFromLeft 240ms var(--hn-ease-out-expo) both;
+}
+
+.hn-pane-slide-from-right {
+  animation: hnPaneSlideFromRight 240ms var(--hn-ease-out-expo) both;
+}
+
+.hn-foot-slide-up {
+  animation: hnFootSlideUp 240ms var(--hn-ease-out-expo) both;
+}
+
+.hn-view-enter {
+  animation: hnViewEnterRise 220ms var(--hn-ease-out-expo) both;
+}
+
+.hn-view-enter-from-right {
+  animation: hnViewEnterFromRight 250ms var(--hn-ease-out-expo) both;
+}
+
+.hn-view-enter-from-left {
+  animation: hnViewEnterFromLeft 250ms var(--hn-ease-out-expo) both;
+}
+
+.hn-tab-content-enter {
+  animation: hnSettingsTabFadeRise 180ms var(--hn-ease-out-expo) both;
+}
+
+/* ============================================================================
+ * 4. Theme Toggle Spin Feedback (#btnTopbarTheme / #btnThemeToggle)
+ * ============================================================================ */
+@keyframes hnThemeSpinPop {
+  0% {
+    transform: rotate(-110deg) scale(0.68);
+    opacity: 0.45;
+  }
+  60% {
+    transform: rotate(16deg) scale(1.16);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.theme-toggle-btn .theme-toggle-icon,
+#btnThemeToggle svg,
+#btnTopbarTheme .theme-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center;
+}
+
+.theme-toggle-btn.is-theme-switching .theme-toggle-icon,
+#btnThemeToggle.is-theme-switching svg,
+#btnTopbarTheme.is-theme-switching .theme-toggle-icon,
+.theme-toggle-icon.is-theme-switching {
+  animation: hnThemeSpinPop 380ms var(--hn-spring-pop) both;
+}
+
+/* ============================================================================
+ * 5. Spring Cards Hover & Press (Interactive Cards Only — Zero Polling Anim!)
+ * ============================================================================ */
+.mg-cc-card,
+.kc-card,
+.pm-plugin-card,
+.home-bento-card,
+.home-svc-card,
+.vm-card,
+.mesh-card,
+.vps-card,
+.ps-entry-card,
+.ol-table-card,
+.ol-group-card {
+  transition:
+    transform 220ms var(--hn-ease-out-expo),
+    box-shadow 220ms var(--hn-ease-out-expo),
+    border-color 200ms ease,
+    background-color 200ms ease;
+}
+
+.mg-cc-card:hover,
+.kc-card:hover,
+.pm-plugin-card:hover,
+.home-bento-card:hover,
+.home-svc-card:hover,
+.vm-card:hover,
+.mesh-card:hover,
+.vps-card:hover,
+.ps-entry-card:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+/* Guard: never shift cards that host an open popover menu or active drag */
+.mg-cc-card:has(.popover-menu.open):hover,
+.kc-card:has(.popover-menu.open):hover,
+.pm-plugin-card:has(.popover-menu.open):hover,
+.home-bento-card:has(.popover-menu.open):hover,
+.home-svc-card:has(.popover-menu.open):hover,
+.vm-card:has(.popover-menu.open):hover,
+.mesh-card:has(.popover-menu.open):hover,
+.vps-card:has(.popover-menu.open):hover,
+.ps-entry-card:has(.popover-menu.open):hover,
+.ol-table-card:has(.popover-menu.open):hover,
+.ol-group-card:has(.popover-menu.open):hover {
+  transform: none;
+}
+
+.kc-card:active,
+.pm-plugin-card:active:not(:has(button:active, input:active, label:active)),
+.home-svc-card:active:not(:has(button:active)),
+.ps-entry-card:active:not(:has(button:active, a:active)) {
+  transform: scale(0.985);
+}
+
+/* ============================================================================
+ * 6. Bouncy iOS Switches (Spring Thumb Glide)
+ * ============================================================================ */
+.mg-switch-thumb,
+.pm-switch-thumb,
+.pm-switch-track::after,
+.ol-switch-thumb,
+.ios-switch-thumb,
+.ac-ios-switch-thumb,
+.ac-storage-switch-thumb,
+.bk-switch-thumb,
+.switch-thumb {
+  transition:
+    transform 240ms var(--hn-spring-pop),
+    width 180ms var(--hn-ease-out-expo),
+    background-color 180ms ease,
+    box-shadow 180ms ease !important;
+}
+
+/* ============================================================================
+ * 7. Sidebar Nav Items, Settings Nav & Chat Channel List Micro-Interactions
+ * ============================================================================ */
+.sidebar .nav-item,
+.sidebar .nav-group-trigger,
+.chat-sb-nav-item,
+.chat-sb-hero-assistant,
+.chat-sb-dock-item,
+.sidebar-ch-row,
+.codex-settings-nav-item {
+  transition:
+    background-color 180ms var(--hn-ease-out-expo),
+    color 180ms var(--hn-ease-out-expo),
+    border-color 180ms ease,
+    box-shadow 200ms var(--hn-ease-out-expo),
+    transform 160ms var(--hn-ease-out-expo);
+}
+
+.sidebar .nav-item svg,
+.sidebar .nav-item .nav-label,
+.chat-sb-dock-item .foot-svg-ic,
+.chat-sb-nav-item .chat-sb-nav-ic,
+.codex-settings-nav-item .codex-settings-nav-icon {
+  transition:
+    transform 190ms var(--hn-ease-out-expo),
+    color 160ms ease,
+    opacity 160ms ease;
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar .nav-item:hover:not(.active) svg,
+.app-shell:not(.sidebar-collapsed) .chat-sb-dock-item:hover:not(.active) .foot-svg-ic,
+.app-shell:not(.sidebar-collapsed) .chat-sb-nav-item:hover:not(.active) .chat-sb-nav-ic,
+.codex-settings-nav-item:hover:not(.active) .codex-settings-nav-icon {
+  transform: translate3d(2px, 0, 0);
+}
+
+.sidebar .nav-item.active::before {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent, #2563eb) 55%, transparent);
+  transition: height 200ms var(--hn-spring-pop), opacity 180ms ease, box-shadow 200ms ease;
+}
+
+.sidebar-ch-row:hover {
+  transform: translate3d(2px, 0, 0);
+}
+
+.sidebar-ch-row:active,
+.codex-settings-nav-item:active {
+  transform: scale(0.985);
+}
+
+/* ============================================================================
+ * 8. Modals, Drawers, Popovers & Menus Spring Entrances
+ * ============================================================================ */
+@keyframes hnSpringModalEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hnSpringDrawerEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hnSpringPopoverEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hnSpringPopoverEnterUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.mg-edit-modal,
+.mg-wiz-modal,
+.kc-modal {
+  animation: hnSpringModalEnter 240ms var(--hn-ease-out-expo) both;
+}
+
+.kc-drawer {
+  animation: hnSpringDrawerEnter 260ms var(--hn-ease-out-expo) both;
+}
+
+.popover-menu.open,
+.user-dropdown.open,
+.topbar-notif-popover.open {
+  animation: hnSpringPopoverEnter 190ms var(--hn-spring-pop) both;
+}
+
+.popover-menu.open.open-up,
+.ac-mention-pop.open,
+.ac-skill-pop.open {
+  animation: hnSpringPopoverEnterUp 190ms var(--hn-spring-pop) both;
+}
+
+/* ============================================================================
+ * 9. Strict Accessibility: Prefers Reduced Motion
+ * ============================================================================ */
+@media (prefers-reduced-motion: reduce) {
+  .topbar-mode-slider,
+  .topbar-mode-slider::before,
+  .topbar-mode-slider::after,
+  .topbar-mode-btn,
+  .topbar-mode-btn .topbar-mode-ic,
+  .hn-seg-slider,
+  .mg-cc-card,
+  .kc-card,
+  .pm-plugin-card,
+  .home-bento-card,
+  .home-svc-card,
+  .vm-card,
+  .mesh-card,
+  .vps-card,
+  .ps-entry-card,
+  .ol-table-card,
+  .ol-group-card,
+  .mg-switch-thumb,
+  .pm-switch-thumb,
+  .pm-switch-track::after,
+  .ol-switch-thumb,
+  .ios-switch-thumb,
+  .ac-ios-switch-thumb,
+  .ac-storage-switch-thumb,
+  .bk-switch-thumb,
+  .switch-thumb,
+  .sidebar .nav-item,
+  .sidebar .nav-item svg,
+  .sidebar .nav-group-trigger,
+  .sidebar .nav-group-chevron,
+  .sidebar .nav-group-items,
+  .chat-sb-nav-item,
+  .chat-sb-hero-assistant,
+  .chat-sb-dock-item,
+  .sidebar-ch-row,
+  .codex-settings-nav-item {
+    transition: none !important;
+  }
+
+  .topbar-mode-btn.active .topbar-mode-ic,
+  .hn-pane-slide-from-left,
+  .hn-pane-slide-from-right,
+  .hn-foot-slide-up,
+  .hn-view-enter,
+  .hn-view-enter-from-right,
+  .hn-view-enter-from-left,
+  .hn-tab-content-enter,
+  .theme-toggle-btn.is-theme-switching .theme-toggle-icon,
+  #btnThemeToggle.is-theme-switching svg,
+  #btnTopbarTheme.is-theme-switching .theme-toggle-icon,
+  .theme-toggle-icon.is-theme-switching,
+  .mg-edit-modal,
+  .mg-wiz-modal,
+  .kc-modal,
+  .kc-drawer,
+  .popover-menu.open,
+  .popover-menu.open.open-up,
+  .user-dropdown.open,
+  .topbar-notif-popover.open,
+  .ac-mention-pop.open,
+  .ac-skill-pop.open {
+    animation: none !important;
+  }
+}

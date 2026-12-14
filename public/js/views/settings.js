@@ -1821,6 +1821,15 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
         if (!next || next === activeTab) return;
         activeTab = next;
         renderContent();
+        const bodyEl = hostEl.querySelector('#csContentBody');
+        if (bodyEl) {
+          bodyEl.classList.remove('hn-tab-content-enter');
+          void bodyEl.offsetWidth;
+          bodyEl.classList.add('hn-tab-content-enter');
+          const clearTabAnim = () => bodyEl.classList.remove('hn-tab-content-enter');
+          bodyEl.addEventListener('animationend', clearTabAnim, { once: true });
+          setTimeout(clearTabAnim, 240);
+        }
         if (activeTab === 'backup' && !backupLoaded && !backupLoading) {
           fetchBackupStatus();
         }

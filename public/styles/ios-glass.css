@@ -779,6 +779,8 @@ body {
 }
 
 .topbar-mode-switch {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   height: 38px;
@@ -795,6 +797,7 @@ body {
 
 .topbar-mode-btn {
   position: relative;
+  z-index: 2;
   min-width: 112px;
   height: 34px;
   padding: 0 18px;
@@ -812,7 +815,7 @@ body {
   white-space: nowrap;
   cursor: pointer;
   outline: none;
-  transition: background 200ms var(--ios-ease), color 180ms var(--ios-ease), box-shadow 200ms var(--ios-ease), transform 140ms var(--ios-ease), filter 160ms var(--ios-ease);
+  transition: background-color 180ms var(--ios-ease), color 180ms var(--ios-ease), box-shadow 200ms var(--ios-ease), transform 140ms var(--ios-ease), filter 160ms var(--ios-ease);
 }
 
 .topbar-mode-btn:hover:not(.active) {
@@ -832,15 +835,15 @@ body {
   filter: brightness(1.07);
 }
 
-.topbar-mode-btn.is-chat.active,
-.topbar-mode-btn.mode-chat.active {
+.topbar-mode-switch:not(.has-slider):not(:has(.topbar-mode-slider)) .topbar-mode-btn.is-chat.active,
+.topbar-mode-switch:not(.has-slider):not(:has(.topbar-mode-slider)) .topbar-mode-btn.mode-chat.active {
   background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 52%, #06b6d4 100%);
   color: #ffffff;
   box-shadow: 0 4px 16px rgba(99, 102, 241, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-.topbar-mode-btn.is-work.active,
-.topbar-mode-btn.mode-work.active {
+.topbar-mode-switch:not(.has-slider):not(:has(.topbar-mode-slider)) .topbar-mode-btn.is-work.active,
+.topbar-mode-switch:not(.has-slider):not(:has(.topbar-mode-slider)) .topbar-mode-btn.mode-work.active {
   background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 58%, #14b8a6 100%);
   color: #ffffff;
   box-shadow: 0 4px 16px rgba(37, 99, 235, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
