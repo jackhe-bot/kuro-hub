@@ -571,3 +571,113 @@ test('Phase 1: Packaging & frontend hygiene checks (Dockerfile scripts/ + /livez
     assert.ok(!content.includes('192.168.31.12'), `${rel} should not hardcode 192.168.31.12`);
   }
 });
+
+test('LiteLLM master-key /key/info 404 falls back to /user/info + /spend/logs, and HubScheduler periodically syncs models', async () => {
+  const { fetchProviderQuota } = await import('../server/lib/model-gateway/quota.mjs');
+  const { HubScheduler } = await import('../server/scheduler.mjs');
+
+  const todayIso = new Date().toISOString();
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === '/key/info') {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Key not found in database', code: '404' } }));
+      return;
+    }
+    if (req.url === '/user/info') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          user_id: 'default_user_id',
+          user_info: {
+            user_role: 'proxy_admin',
+            spend: 0.425,
+            max_budget: null,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === '/spend/logs') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          { request_id: 'r1', spend: 0.125, total_tokens: 1500, startTime: todayIso },
+          { request_id: 'r2', spend: 0.3, total_tokens: 2500, startTime: '2026-01-01T00:00:00Z' },
+        ])
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockUrl = `http://127.0.0.1:${mockServer.address().port}`;
+
+  try {
+    const card = await fetchProviderQuota(
+      {
+        id: 'prov_legacy_gateway',
+        name: '默认网关 (LiteLLM 迁移)',
+        presetId: 'litellm',
+        protocol: 'openai-chat',
+        baseUrl: mockUrl,
+        adminExtension: 'litellm-admin',
+        quotaConfig: { mode: 'gateway-admin-api', adapterId: 'litellm-key-info' },
+      },
+      'sk-master-key-test',
+      { requests: 0, totalTokens: 0, todayTokens: 0, estimatedCostUsd: 0 },
+      { timeoutMs: 5000 }
+    );
+
+    assert.equal(card.status, 'healthy');
+    assert.equal(card.error, '');
+    assert.equal(card.used, 0.425);
+    assert.equal(card.details.sourceEndpoint, '/user/info');
+    assert.equal(card.localUsage.requests, 2);
+    assert.equal(card.localUsage.totalTokens, 4000);
+    assert.equal(card.localUsage.todayTokens, 1500);
+
+    // HubScheduler.runModelCatalogSyncTick syncs enabled providers & refreshes DSH models/quotas
+    const syncedIds = [];
+    let quotaInvalidated = false;
+    let dshModelsCalled = false;
+    let dshQuotaCalled = false;
+    const sched = new HubScheduler(
+      { enableScheduler: false, demoMode: false },
+      { getSettings: () => ({}), pruneExpiredLogs: () => {} },
+      {
+        modelGateway: {
+          listProviders: () => [{ id: 'p1', enabled: true }, { id: 'p2', enabled: false }],
+          syncProviderModels: async (id) => {
+            syncedIds.push(id);
+            return { ok: true };
+          },
+          invalidateQuotaCache: () => {
+            quotaInvalidated = true;
+          },
+        },
+        dsh: {
+          isLiveReady: () => true,
+          fetchModels: async () => {
+            dshModelsCalled = true;
+            return [];
+          },
+          fetchHost12QuotaSummary: async () => {
+            dshQuotaCalled = true;
+            return { ok: true };
+          },
+        },
+      }
+    );
+    const tickRes = await sched.runModelCatalogSyncTick();
+    assert.deepEqual(syncedIds, ['p1']);
+    assert.equal(quotaInvalidated, true);
+    assert.equal(dshModelsCalled, true);
+    assert.equal(dshQuotaCalled, true);
+    assert.equal(tickRes.providersSynced, 1);
+    assert.equal(tickRes.dshModelsRefreshed, true);
+    assert.equal(tickRes.dshQuotaRefreshed, true);
+  } finally {
+    await closeServer(mockServer);
+  }
+});

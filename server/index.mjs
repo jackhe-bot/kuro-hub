@@ -358,7 +358,7 @@ export function createApp(configOverrides = {}) {
   });
   const dsh = new DshAdapter(config, db, { vault, modelGateway });
   const vncProxy = new VncProxyManager(config);
-  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh });
+  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh, modelGateway });
   const autonomousExecutor = async ({ db: execDb, concern, event, directivePrompt, nowDate = new Date() }) => {
     if (!dsh?.isLiveReady?.()) {
       throw new Error('DSH 执行引擎未就绪，无法自动派发处理');

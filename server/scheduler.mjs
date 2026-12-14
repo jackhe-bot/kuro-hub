@@ -7,6 +7,7 @@ const CERT_AUTO_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
 const ANOMALY_INGEST_INTERVAL_MS = 5 * 60 * 1000;
 const ANOMALY_INGEST_THROTTLE_MS = 30 * 1000;
 const AGENT_SCHEDULE_TICK_INTERVAL_MS = 15 * 1000;
+const MODEL_CATALOG_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
 export class HubScheduler {
   constructor(config, db, deps = {}) {
@@ -16,10 +17,12 @@ export class HubScheduler {
     this.waf = deps.waf || null;
     this.pve = deps.pve || null;
     this.dsh = deps.dsh || null;
+    this.modelGateway = deps.modelGateway || null;
     this.dispatchRoomHook = typeof deps.dispatchRoomHook === 'function' ? deps.dispatchRoomHook : null;
     this._scheduler = deps.scheduler || createUnifiedScheduler();
     this._lastIngestAt = 0;
     this._inflightIngest = null;
+    this._inflightModelSync = null;
   }
 
   setDispatchRoomHook(fn) {
@@ -94,6 +97,58 @@ export class HubScheduler {
       handler: () => this.runAgentSchedulesTick(),
       unref: true,
     });
+
+    // 6. Startup + Every 10m: refresh Model Gateway provider catalogs & DSH plan models/quotas
+    if (!this.config.demoMode && (this.modelGateway || this.dsh)) {
+      this.runModelCatalogSyncTick().catch(() => {});
+      this._scheduler.register({
+        id: 'hub:model-catalog-sync',
+        group: 'hub-scheduler',
+        intervalMs: MODEL_CATALOG_SYNC_INTERVAL_MS,
+        handler: () => this.runModelCatalogSyncTick(),
+        unref: true,
+      });
+    }
+  }
+
+  async runModelCatalogSyncTick() {
+    if (this._inflightModelSync) return this._inflightModelSync;
+    this._inflightModelSync = (async () => {
+      const summary = { providersSynced: 0, providersFailed: 0, dshModelsRefreshed: false, dshQuotaRefreshed: false };
+      try {
+        if (this.modelGateway && typeof this.modelGateway.listProviders === 'function' && typeof this.modelGateway.syncProviderModels === 'function') {
+          const providers = this.modelGateway.listProviders({ includeDisabled: false, includeModels: false }) || [];
+          for (const p of providers) {
+            if (!p?.id || !p.enabled) continue;
+            try {
+              await this.modelGateway.syncProviderModels(p.id, { timeoutMs: 12000 });
+              summary.providersSynced += 1;
+            } catch {
+              summary.providersFailed += 1;
+            }
+          }
+          if (typeof this.modelGateway.invalidateQuotaCache === 'function') {
+            this.modelGateway.invalidateQuotaCache();
+          }
+        }
+        if (this.dsh && typeof this.dsh.isLiveReady === 'function' && this.dsh.isLiveReady()) {
+          if (typeof this.dsh.fetchModels === 'function') {
+            await this.dsh.fetchModels({ forceRefresh: true }).then(() => {
+              summary.dshModelsRefreshed = true;
+            }).catch(() => {});
+          }
+          if (typeof this.dsh.fetchHost12QuotaSummary === 'function') {
+            await this.dsh.fetchHost12QuotaSummary({ force: false }).then(() => {
+              summary.dshQuotaRefreshed = true;
+            }).catch(() => {});
+          }
+        }
+      } finally {
+        this._inflightModelSync = null;
+      }
+      return summary;
+    })();
+    return this._inflightModelSync;
   }
 
   async runAgentSchedulesTick(nowMs = Date.now()) {

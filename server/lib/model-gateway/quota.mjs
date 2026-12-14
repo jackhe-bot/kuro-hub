@@ -760,7 +760,28 @@ async function fetchGatewayAdminQuota(adapterId, provider, apiKey, localSlice, t
       tlsInsecure,
       timeoutMs,
     });
-    if (res.statusCode < 200 || res.statusCode >= 300 || !res.json) {
+    let info = null;
+    let resolvedSource = '/key/info';
+    if (res.statusCode >= 200 && res.statusCode < 300 && res.json) {
+      info = res.json.info && typeof res.json.info === 'object' ? res.json.info : res.json;
+    } else if (res.statusCode === 404 || res.statusCode === 400) {
+      // LiteLLM Proxy master_key is not stored as a virtual key in DB, so /key/info returns 404;
+      // fall back cleanly to /user/info which returns proxy_admin spend & budget telemetry.
+      const userEndpoint = resolveProtocolEndpoint(provider.baseUrl, provider.protocol, 'litellm_user_info');
+      const userRes = await rawGatewayHttpRequest('GET', userEndpoint, {
+        headers,
+        tlsInsecure,
+        timeoutMs,
+      });
+      if (userRes.statusCode >= 200 && userRes.statusCode < 300 && userRes.json) {
+        info =
+          userRes.json.user_info && typeof userRes.json.user_info === 'object'
+            ? userRes.json.user_info
+            : userRes.json;
+        resolvedSource = '/user/info';
+      }
+    }
+    if (!info) {
       return buildDegradedCard(
         provider,
         'gateway-admin-api',
@@ -769,7 +790,50 @@ async function fetchGatewayAdminQuota(adapterId, provider, apiKey, localSlice, t
         `LiteLLM /key/info 查询失败 (HTTP ${res.statusCode})`
       );
     }
-    const info = res.json.info && typeof res.json.info === 'object' ? res.json.info : res.json;
+
+    // Best-effort remote spend/token enrichment when local metering has no records yet
+    let enrichedLocal = localSlice;
+    if (Number(localSlice?.requests || 0) === 0 && Number(localSlice?.totalTokens || 0) === 0) {
+      try {
+        const logsEndpoint = resolveProtocolEndpoint(provider.baseUrl, provider.protocol, 'litellm_spend_logs');
+        const logsRes = await rawGatewayHttpRequest('GET', logsEndpoint, {
+          headers,
+          tlsInsecure,
+          timeoutMs: Math.min(4000, timeoutMs),
+        });
+        if (logsRes.statusCode >= 200 && logsRes.statusCode < 300 && Array.isArray(logsRes.json)) {
+          const todayPrefix = new Date().toISOString().slice(0, 10);
+          let totalRequests = 0;
+          let totalTokens = 0;
+          let todayTokens = 0;
+          let totalSpend = 0;
+          for (const row of logsRes.json) {
+            if (!row || typeof row !== 'object') continue;
+            totalRequests += 1;
+            const tok = Number(row.total_tokens ?? (Number(row.prompt_tokens || 0) + Number(row.completion_tokens || 0))) || 0;
+            totalTokens += tok;
+            totalSpend += Number(row.spend || 0) || 0;
+            const tsStr = String(row.startTime || row.start_time || row.endTime || '');
+            if (tsStr.startsWith(todayPrefix)) {
+              todayTokens += tok;
+            }
+          }
+          if (totalRequests > 0) {
+            enrichedLocal = {
+              ...localSlice,
+              requests: totalRequests,
+              totalTokens,
+              todayTokens,
+              estimatedCostUsd: roundUsd(totalSpend || Number(info.spend ?? 0)),
+              source: 'litellm-spend-logs',
+            };
+          }
+        }
+      } catch {
+        // best-effort enrichment only
+      }
+    }
+
     const spend = Number(info.spend ?? 0);
     const maxBudget = info.max_budget !== null && info.max_budget !== undefined ? Number(info.max_budget) : null;
     const remaining = maxBudget !== null && Number.isFinite(maxBudget) ? Math.max(0, maxBudget - spend) : null;
@@ -799,9 +863,10 @@ async function fetchGatewayAdminQuota(adapterId, provider, apiKey, localSlice, t
       details: {
         rpmLimit: info.rpm_limit ?? null,
         tpmLimit: info.tpm_limit ?? null,
-        keyAlias: info.key_alias || '',
+        keyAlias: info.key_alias || info.user_alias || info.user_role || '',
+        sourceEndpoint: resolvedSource,
       },
-      localUsage: localSlice,
+      localUsage: enrichedLocal,
       fetchedAt: new Date().toISOString(),
     };
   }

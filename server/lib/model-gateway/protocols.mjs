@@ -164,6 +164,8 @@ export function resolveProtocolEndpoint(rawBaseUrl, protocol = 'openai-chat', ac
     if (action === 'models') return `${v1Base}/models`;
     if (action === 'litellm_model_info') return `${stripTrailingV1(base)}/model/info`;
     if (action === 'litellm_key_info') return `${stripTrailingV1(base)}/key/info`;
+    if (action === 'litellm_user_info') return `${stripTrailingV1(base)}/user/info`;
+    if (action === 'litellm_spend_logs') return `${stripTrailingV1(base)}/spend/logs`;
     if (action === 'newapi_self') return `${stripTrailingV1(base)}/api/user/self`;
     if (proto === 'openai-responses' && (action === 'chat' || action === 'stream')) {
       return `${v1Base}/responses`;

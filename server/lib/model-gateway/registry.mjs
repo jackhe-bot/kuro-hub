@@ -1020,7 +1020,9 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
        WHERE id = ?`
     );
 
+    const discoveredIds = new Set();
     for (const m of discovered) {
+      discoveredIds.add(m.id);
       const existing = existingByModelId.get(m.id);
       const priceHint = presetPricing.get(m.id.toLowerCase()) || { inPrice: 0, outPrice: 0, ctx: 0 };
       const ctxWin = Number(m.contextWindow || priceHint.ctx || 0);
@@ -1055,6 +1057,18 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       }
     }
 
+    // Prune stale previously-synced models removed upstream (preserve manual user-added entries)
+    let removed = 0;
+    if (discoveredIds.size > 0) {
+      const delStmt = sqliteDb.prepare('DELETE FROM model_catalog WHERE id = ?');
+      for (const row of existingRows) {
+        if (row.source !== 'manual' && !discoveredIds.has(row.model_id)) {
+          delStmt.run(row.id);
+          removed += 1;
+        }
+      }
+    }
+
     sqliteDb
       .prepare(
         `UPDATE model_providers
@@ -1072,6 +1086,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       discoveredCount: discovered.length,
       added,
       updated,
+      removed,
       total: models.length,
       models,
     };
