@@ -10,6 +10,7 @@
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '../api.js';
 import { esc, toast, fmtRelative, fmtDate, copyText, openModal, fmtBytes } from '../components.js';
 import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
+import { mountFeishuChatComposerOnTextarea } from '../components/feishu-chat-composer.js?v=20261214v163';
 
 const COMPOSER_DIRECTIVES = [
   { cmd: '/fast ', label: '/fast', desc: '极速回答（低延迟快响应）' },
@@ -6624,14 +6625,22 @@ export function renderView(hostEl, ctx = {}) {
     if (needFootRender) {
       const prevEl = chatFootEl.querySelector('#ibxAskInput');
       const prevSameItem = state.lastRenderedChatFootKey === item.key;
-      const wasFocused = Boolean(prevSameItem && prevEl && document.activeElement === prevEl);
-      const prevSelStart = wasFocused ? prevEl.selectionStart : null;
-      const prevSelEnd = wasFocused ? prevEl.selectionEnd : null;
+      const wasFocused = Boolean(
+        prevSameItem &&
+          prevEl &&
+          (document.activeElement === prevEl ||
+            prevEl._feishuComposer?.wrapEl?.contains?.(document.activeElement))
+      );
+      const prevSelStart = wasFocused && !prevEl._feishuComposer ? prevEl.selectionStart : null;
+      const prevSelEnd = wasFocused && !prevEl._feishuComposer ? prevEl.selectionEnd : null;
       if (prevSameItem && prevEl && !composerSending) {
         const liveVal = prevEl.value || '';
         if (liveVal && !state.askDrafts.get(item.key)) {
           state.askDrafts.set(item.key, liveVal);
         }
+      }
+      if (prevEl?._feishuComposer?.destroy) {
+        prevEl._feishuComposer.destroy();
       }
 
       state.lastRenderedChatFootKey = item.key;
@@ -6730,6 +6739,7 @@ export function renderView(hostEl, ctx = {}) {
               class="ibx-ask-textarea"
               id="ibxAskInput"
               rows="1"
+              data-no-feishu-md
               placeholder="${esc(placeholder)}"
               autocomplete="off"
               spellcheck="false"
@@ -6805,16 +6815,27 @@ export function renderView(hostEl, ctx = {}) {
 
       const nextEl = chatFootEl.querySelector('#ibxAskInput');
       if (nextEl) {
-        autoResizeAskInput(nextEl);
-        if (wasFocused) {
-          nextEl.focus();
-          if (typeof prevSelStart === 'number' && typeof prevSelEnd === 'number') {
-            try {
-              nextEl.setSelectionRange(prevSelStart, prevSelEnd);
-            } catch {
-              // ignore selection errors
+        const mounted = mountFeishuChatComposerOnTextarea(nextEl, {
+          variant: 'inbox',
+          enterToSend: true,
+          placeholder,
+          onSend: () => submitAskInput(nextEl),
+          onChange: (md) => {
+            if (state.selectedKey) {
+              state.askDrafts.set(state.selectedKey, md);
             }
-          }
+          },
+          onPasteFiles: (files) => {
+            const imgFiles = files.filter((f) => String(f.type || '').startsWith('image/'));
+            if (imgFiles.length > 0 && state.selectedKey) {
+              uploadInboxComposerFiles(state.selectedKey, imgFiles);
+              return true;
+            }
+            return false;
+          },
+        });
+        if (wasFocused) {
+          mounted?.focus({ atEnd: true });
         }
       }
     }
@@ -7456,21 +7477,24 @@ export function renderView(hostEl, ctx = {}) {
     if (!state.selectedKey || !text) return;
     const input = chatFootEl?.querySelector('#ibxAskInput');
     const curVal = input ? input.value || '' : state.askDrafts.get(state.selectedKey) || '';
-    let nextVal = curVal;
-    let nextPos = curVal.length + text.length;
-    if (input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+    const needLeadSpace = curVal.length > 0 && !/\s$/.test(curVal) && !text.startsWith('/');
+    const insertStr = `${needLeadSpace ? ' ' : ''}${text}`;
+    let nextVal = `${curVal}${insertStr}`;
+    let nextPos = nextVal.length;
+    if (
+      input &&
+      !input._feishuComposer &&
+      typeof input.selectionStart === 'number' &&
+      typeof input.selectionEnd === 'number'
+    ) {
       const start = input.selectionStart;
       const end = input.selectionEnd;
       const before = curVal.slice(0, start);
       const after = curVal.slice(end);
-      const needLeadSpace = before.length > 0 && !/\s$/.test(before) && !text.startsWith('/');
-      const insertStr = `${needLeadSpace ? ' ' : ''}${text}`;
-      nextVal = `${before}${insertStr}${after}`;
-      nextPos = before.length + insertStr.length;
-    } else {
-      const needLeadSpace = curVal.length > 0 && !/\s$/.test(curVal) && !text.startsWith('/');
-      nextVal = `${curVal}${needLeadSpace ? ' ' : ''}${text}`;
-      nextPos = nextVal.length;
+      const lead = before.length > 0 && !/\s$/.test(before) && !text.startsWith('/');
+      const chunk = `${lead ? ' ' : ''}${text}`;
+      nextVal = `${before}${chunk}${after}`;
+      nextPos = before.length + chunk.length;
     }
     state.askDrafts.set(state.selectedKey, nextVal);
     state.composerPopover = '';
@@ -7478,12 +7502,16 @@ export function renderView(hostEl, ctx = {}) {
     const nextEl = chatFootEl?.querySelector('#ibxAskInput');
     if (nextEl) {
       nextEl.value = nextVal;
-      autoResizeAskInput(nextEl);
-      nextEl.focus();
-      try {
-        nextEl.setSelectionRange(nextPos, nextPos);
-      } catch {
-        // ignore selection errors
+      if (nextEl._feishuComposer) {
+        nextEl._feishuComposer.focus({ atEnd: true });
+      } else {
+        autoResizeAskInput(nextEl);
+        nextEl.focus();
+        try {
+          nextEl.setSelectionRange(nextPos, nextPos);
+        } catch {
+          // ignore selection errors
+        }
       }
     }
   }

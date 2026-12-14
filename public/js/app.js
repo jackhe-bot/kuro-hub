@@ -6,7 +6,8 @@
  */
 
 import { installUnifiedSelects } from './unified-select.js?v=20261213v158';
-import { initGlobalFeishuMdAutoEnhance } from './feishu-md-editor.js?v=20261212v153';
+import { initGlobalFeishuMdAutoEnhance } from './feishu-md-editor.js?v=20261214v163';
+import { mountFeishuChatComposerOnTextarea } from './components/feishu-chat-composer.js?v=20261214v163';
 import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v9';
 import {
   store,
@@ -49,7 +50,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261214v161';
+} from './views/agent-chat.js?v=20261214v163';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261212v135';
 
 AI_SPACE_VIEWS.add('agent-vault');
@@ -85,7 +86,7 @@ const ALWAYS_SAFE_CORE_VIEWS = new Set([
   'agent-settings',
 ]);
 
-const FALLBACK_ASSET_VERSION = '20261214v162';
+const FALLBACK_ASSET_VERSION = '20261214v163';
 
 function versionedAssetUrl(relPath, { bust = false } = {}) {
   const raw = String(relPath || '').trim();
@@ -551,8 +552,8 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_MODULE_SPECS = {
   home: './views/home.js?v=20261214v161',
-  'agent-chat': './views/agent-chat.js?v=20261214v161',
-  'agent-inbox': './views/inbox.js?v=20261208v106',
+  'agent-chat': './views/agent-chat.js?v=20261214v163',
+  'agent-inbox': './views/inbox.js?v=20261214v163',
   'agent-schedules': './views/agent-schedules.js?v=20261213v159',
   'agent-artifacts': './views/agent-artifacts.js?v=20261213v159',
   'agent-vault': './views/agent-vault.js?v=20261212v153',
@@ -5947,7 +5948,31 @@ function mountShell(state) {
     initialAdInput._feishuEditor.destroy();
   }
   if (initialAdInput) {
-    syncAdInputHeight(initialAdInput);
+    mountFeishuChatComposerOnTextarea(initialAdInput, {
+      variant: 'drawer',
+      enterToSend: true,
+      placeholder: initialAdInput.getAttribute('placeholder') || '问小黑，可粘贴截图或拖拽文件…',
+      onSend: () => sendAssistantMessage(),
+      onCtrlEnter: () => {
+        adImeComposing = false;
+        sendAssistantMessage();
+      },
+      onEscape: (e) => {
+        e.preventDefault();
+        closeAssistantDrawer();
+      },
+      onChange: (md) => {
+        adInputText = md;
+      },
+      onPasteFiles: (files) => {
+        const imgFiles = files.filter((f) => String(f.type || '').startsWith('image/'));
+        if (imgFiles.length) {
+          uploadDrawerFiles(imgFiles);
+          return true;
+        }
+        return false;
+      },
+    });
   }
 
   if (adDrawer) {

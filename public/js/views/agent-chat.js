@@ -21,7 +21,16 @@ import {
   mountScheduledConcernsPanel,
 } from '../kuro-proactive-ui.js?v=20261213v156';
 import { mountRolePluginMatrix } from '../components/role-plugin-matrix.js?v=20261214v2';
-import { mountFeishuMdEditor } from '../feishu-md-editor.js?v=20261212v153';
+import { mountFeishuMdEditor } from '../feishu-md-editor.js?v=20261214v163';
+import {
+  attachFeishuChatComposer,
+  mountFeishuChatComposerOnTextarea,
+  hasActiveStructuredBlock,
+  serializeComposerDomToMarkdown,
+  renderFeishuFormatBarHtml,
+  bindFeishuFormatBar,
+  syncFeishuFormatBarState,
+} from '../components/feishu-chat-composer.js?v=20261214v163';
 import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js?v=20261212v153';
 import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js?v=20261206v73';
 import {
@@ -7561,6 +7570,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   const EXPAND_HISTORY_STEP = 30;
   const visibleHistoryLimitByRoom = new Map();
   let isImeComposing = false;
+  let composerController = null;
+  let unbindComposerFmtBar = null;
+  let btwComposerHandle = null;
 
   // Multi-session switcher & Archive popover state (assistant & dm)
   let sessionPopOpen = false;
@@ -8703,6 +8715,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       // ignore
     }
     roleMatrixCtrl = null;
+    composerController?.destroy();
+    composerController = null;
+    unbindComposerFmtBar?.();
+    unbindComposerFmtBar = null;
+    btwComposerHandle?.destroy();
+    btwComposerHandle = null;
   }
 
   function syncRoleMatrixMount() {
@@ -13136,139 +13154,64 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (att && att.id && !att.inline) addAttId(att.id);
     }
 
-    const parts = [];
-    const walk = (node) => {
-      if (!node) return;
-      if (node.nodeType === Node.TEXT_NODE) {
-        parts.push(String(node.textContent || '').replace(/\u00A0/g, ' '));
-        return;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return;
-      if (node.classList.contains('ac-inline-att-chip')) {
-        const inlineAttId = node.getAttribute('data-inline-att-id') || '';
-        const attId = node.getAttribute('data-artifact-id') || '';
-        const attObj =
-          composerAttachments.find(
-            (x) => x && ((inlineAttId && x.attId === inlineAttId) || (attId && x.id === attId))
-          ) || null;
-        const resolvedArtifactId = attId || attObj?.id || '';
-        if (resolvedArtifactId) addAttId(resolvedArtifactId);
-        const kind =
-          node.getAttribute('data-att-kind') || (attObj ? classifyAttachmentMediaKind(attObj) : 'file');
-        const name =
-          node.getAttribute('data-att-name') || attObj?.filename || attObj?.title || '附件';
-        const sizeLabel =
-          node.getAttribute('data-att-size') || (attObj ? fmtInlineAttSize(attObj.sizeBytes) : '');
-        const prefix =
-          kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : 'File';
-        parts.push(sizeLabel ? `[${prefix}: ${name} · ${sizeLabel}]` : `[${prefix}: ${name}]`);
-        return;
-      }
-      if (node.classList.contains('ac-inline-chip')) {
-        const chipType = node.getAttribute('data-chip-type') || '';
-        const attId = node.getAttribute('data-artifact-id') || '';
-        const chipVal = node.getAttribute('data-chip-value') || '';
-        const mRoleId = node.getAttribute('data-mention-role') || '';
-        const mRoleName = node.getAttribute('data-mention-name') || '';
-        const sCmd = node.getAttribute('data-skill-cmd') || '';
-        const sId = node.getAttribute('data-skill-id') || '';
-        if (chipType === 'attachment' || attId) {
-          if (attId) addAttId(attId);
-          parts.push(chipVal || '📎 附件');
-        } else if (mRoleId || mRoleName) {
-          if (mRoleId) addRoleId(mRoleId);
-          else {
-            const found = findRoleByHandle(mRoleName);
-            if (found) addRoleId(found.id);
-          }
-          parts.push(`@${mRoleName || mRoleId}`);
-        } else if (sCmd || sId) {
-          const sk =
-            allCmdSkills.find((x) => x.id === sId) ||
-            allCmdSkills.find((x) => x.command.toLowerCase() === sCmd.toLowerCase());
-          if (sk) addSkill(sk);
-          parts.push(sCmd || sk?.command || '');
-        }
-        return;
-      }
-      const tag = node.tagName;
-      if (tag === 'BR') {
-        parts.push('\n');
-        return;
-      }
-      if (tag === 'STRONG' || tag === 'B') {
-        parts.push('**');
-        for (const child of node.childNodes) walk(child);
-        parts.push('**');
-        return;
-      }
-      if (tag === 'EM' || tag === 'I') {
-        parts.push('*');
-        for (const child of node.childNodes) walk(child);
-        parts.push('*');
-        return;
-      }
-      if (tag === 'CODE') {
-        parts.push('`');
-        for (const child of node.childNodes) walk(child);
-        parts.push('`');
-        return;
-      }
-      if (tag === 'S' || tag === 'DEL' || tag === 'STRIKE') {
-        parts.push('~~');
-        for (const child of node.childNodes) walk(child);
-        parts.push('~~');
-        return;
-      }
-      if (tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4') {
-        const level = Number(tag.slice(1)) || 3;
-        if (parts.length > 0 && !String(parts[parts.length - 1]).endsWith('\n')) parts.push('\n');
-        parts.push(`${'#'.repeat(level)} `);
-        for (const child of node.childNodes) walk(child);
-        parts.push('\n');
-        return;
-      }
-      if (tag === 'BLOCKQUOTE') {
-        if (parts.length > 0 && !String(parts[parts.length - 1]).endsWith('\n')) parts.push('\n');
-        parts.push('> ');
-        for (const child of node.childNodes) walk(child);
-        parts.push('\n');
-        return;
-      }
-      if (tag === 'UL' || tag === 'OL') {
-        let idx = 1;
-        for (const child of node.childNodes) {
-          if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'LI') {
-            if (parts.length > 0 && !String(parts[parts.length - 1]).endsWith('\n')) parts.push('\n');
-            parts.push(tag === 'OL' ? `${idx++}. ` : '- ');
-            for (const liChild of child.childNodes) walk(liChild);
-            parts.push('\n');
-          } else {
-            walk(child);
-          }
-        }
-        return;
-      }
-      const isBlock = tag === 'DIV' || tag === 'P';
-      if (isBlock && parts.length > 0 && !String(parts[parts.length - 1]).endsWith('\n')) {
-        parts.push('\n');
-      }
-      for (const child of node.childNodes) {
-        walk(child);
-      }
-    };
-
-    if (el) {
-      for (const child of el.childNodes) walk(child);
-    } else if (composerText) {
-      parts.push(composerText);
-    }
-
-    const text = parts
-      .join('')
-      .replace(/\r\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    const text = el
+      ? serializeComposerDomToMarkdown(el, {
+          onChip: (node) => {
+            if (node.classList.contains('ac-inline-att-chip')) {
+              const inlineAttId = node.getAttribute('data-inline-att-id') || '';
+              const attId = node.getAttribute('data-artifact-id') || '';
+              const attObj =
+                composerAttachments.find(
+                  (x) => x && ((inlineAttId && x.attId === inlineAttId) || (attId && x.id === attId))
+                ) || null;
+              const resolvedArtifactId = attId || attObj?.id || '';
+              if (resolvedArtifactId) addAttId(resolvedArtifactId);
+              const kind =
+                node.getAttribute('data-att-kind') || (attObj ? classifyAttachmentMediaKind(attObj) : 'file');
+              const name =
+                node.getAttribute('data-att-name') || attObj?.filename || attObj?.title || '附件';
+              const sizeLabel =
+                node.getAttribute('data-att-size') || (attObj ? fmtInlineAttSize(attObj.sizeBytes) : '');
+              const prefix =
+                kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : 'File';
+              return sizeLabel ? `[${prefix}: ${name} · ${sizeLabel}]` : `[${prefix}: ${name}]`;
+            }
+            if (node.classList.contains('ac-inline-chip')) {
+              const chipType = node.getAttribute('data-chip-type') || '';
+              const attId = node.getAttribute('data-artifact-id') || '';
+              const chipVal = node.getAttribute('data-chip-value') || '';
+              const mRoleId = node.getAttribute('data-mention-role') || '';
+              const mRoleName = node.getAttribute('data-mention-name') || '';
+              const sCmd = node.getAttribute('data-skill-cmd') || '';
+              const sId = node.getAttribute('data-skill-id') || '';
+              if (chipType === 'attachment' || attId) {
+                if (attId) addAttId(attId);
+                return chipVal || '📎 附件';
+              }
+              if (mRoleId || mRoleName) {
+                if (mRoleId) addRoleId(mRoleId);
+                else {
+                  const found = findRoleByHandle(mRoleName);
+                  if (found) addRoleId(found.id);
+                }
+                return `@${mRoleName || mRoleId}`;
+              }
+              if (sCmd || sId) {
+                const sk =
+                  allCmdSkills.find((x) => x.id === sId) ||
+                  allCmdSkills.find((x) => x.command.toLowerCase() === sCmd.toLowerCase());
+                if (sk) addSkill(sk);
+                return sCmd || sk?.command || '';
+              }
+              return '';
+            }
+            return null;
+          },
+        })
+      : String(composerText || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
 
     for (const m of text.matchAll(/(?:^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g)) {
       const found = findRoleByHandle(m[1]);
@@ -13286,16 +13229,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!el) return;
     reconcileInlineComposerAttachments(el);
     const hasChip = Boolean(el.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
-    const hasStructuredBlock = Boolean(el.querySelector('ol, ul, blockquote'));
-    const plain = String(el.textContent || '').replace(/\u00A0/g, ' ').trim();
+    const hasStructuredBlock = hasActiveStructuredBlock(el);
+    const plain = String(el.textContent || '').replace(/\u00A0|\u200B/g, ' ').trim();
     if (!hasChip && !hasStructuredBlock && !plain) {
       if (el.innerHTML !== '') el.innerHTML = '';
       composerHtml = '';
       composerText = '';
+      composerController?.syncFormatState?.();
       return;
     }
     composerHtml = el.innerHTML;
     composerText = serializeRichComposer(el).text;
+    composerController?.syncFormatState?.();
   }
 
   function computeSlashCandidates(rawQuery = '') {
@@ -15074,6 +15019,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             id="acBtwInput"
             class="ac-btw-input"
             rows="2"
+            data-no-feishu-md
             placeholder="随手追问当前上下文…（Enter 发送，Shift+Enter 换行，Esc 关闭）"
             ${btwBusy ? 'disabled' : ''}
           >${esc(btwDraft)}</textarea>
@@ -15248,22 +15194,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       closeBtwWidget();
     });
     const inp = widget.querySelector('#acBtwInput');
+    if (btwComposerHandle) {
+      btwComposerHandle.destroy();
+      btwComposerHandle = null;
+    }
     if (inp) {
-      inp.addEventListener('input', (e) => {
-        btwDraft = e.target.value;
-      });
-      inp.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
+      btwComposerHandle = mountFeishuChatComposerOnTextarea(inp, {
+        variant: 'btw',
+        enterToSend: true,
+        placeholder: inp.getAttribute('placeholder') || '随手追问当前上下文…（Enter 发送，Shift+Enter 换行，Esc 关闭）',
+        onChange: (md) => {
+          btwDraft = md;
+        },
+        onSend: () => {
+          handleSendBtwQuestion();
+        },
+        onEscape: (e) => {
           e.preventDefault();
           e.stopPropagation();
           closeBtwWidget();
-          return;
-        }
-        if (e.key === 'Enter' && !e.shiftKey) {
-          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
-          e.preventDefault();
-          handleSendBtwQuestion();
-        }
+        },
       });
     }
     widget.querySelector('#acBtwSendBtn')?.addEventListener('click', () => {
@@ -27090,6 +27040,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                   }
+                  <span class="fc-fmt-divider" aria-hidden="true"></span>
+                  ${renderFeishuFormatBarHtml({ idPrefix: 'acComposerFmt', compact: true })}
                 </div>
                 <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending || isSubagentRunning ? 'disabled' : ''}>
                   <span>${sending ? '派发中…' : isSubagentRunning ? '运行中…' : inSubagent ? '追问' : '发送'}</span>${sending || isSubagentRunning ? '' : AC_ICONS.send}
@@ -38361,6 +38313,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     }
 
+    if (composerController) {
+      composerController.destroy();
+      composerController = null;
+    }
+    if (unbindComposerFmtBar) {
+      unbindComposerFmtBar();
+      unbindComposerFmtBar = null;
+    }
+
     const composer = hostEl.querySelector('#acComposer');
     if (composer) {
       composer.addEventListener('click', (e) => {
@@ -38611,339 +38572,40 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 syncRichComposerState(composer);
                 return;
               }
-              // Backspace at start of an empty <li> or <blockquote> exits list/quote cleanly
-              if (e.key === 'Backspace') {
-                const startEl =
-                  range.startContainer.nodeType === Node.ELEMENT_NODE
-                    ? range.startContainer
-                    : range.startContainer.parentElement;
-                const liEl = startEl?.closest?.('li');
-                const bqEl = !liEl ? startEl?.closest?.('blockquote') : null;
-                const blockEl = liEl && composer.contains(liEl) ? liEl : bqEl && composer.contains(bqEl) ? bqEl : null;
-                if (blockEl) {
-                  const blockPlain = String(blockEl.textContent || '').replace(/\u00A0|\u200B/g, '').trim();
-                  const hasChildChip = Boolean(blockEl.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
-                  const atStart =
-                    range.startOffset === 0 &&
-                    (range.startContainer === blockEl || range.startContainer === blockEl.firstChild);
-                  if (!blockPlain && !hasChildChip && atStart) {
-                    e.preventDefault();
-                    const exitDiv = document.createElement('div');
-                    exitDiv.appendChild(document.createElement('br'));
-                    if (liEl) {
-                      const listEl = liEl.parentElement;
-                      const isOnlyItem = listEl && listEl.children.length <= 1;
-                      if (isOnlyItem && listEl.parentNode) {
-                        listEl.parentNode.replaceChild(exitDiv, listEl);
-                      } else if (listEl && listEl.parentNode) {
-                        liEl.remove();
-                        listEl.parentNode.insertBefore(exitDiv, listEl.nextSibling);
-                      }
-                    } else if (bqEl && bqEl.parentNode) {
-                      bqEl.parentNode.replaceChild(exitDiv, bqEl);
-                    }
-                    const nextRange = document.createRange();
-                    nextRange.setStart(exitDiv, 0);
-                    nextRange.collapse(true);
-                    sel.removeAllRanges();
-                    sel.addRange(nextRange);
-                    syncRichComposerState(composer);
-                    return;
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (e.key === 'Enter' && e.shiftKey) {
-          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
-          const sel = window.getSelection();
-          if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
-            const range = sel.getRangeAt(0);
-            const startEl =
-              range.startContainer.nodeType === Node.ELEMENT_NODE
-                ? range.startContainer
-                : range.startContainer.parentElement;
-            const liEl = startEl?.closest?.('li');
-            if (liEl && composer.contains(liEl)) {
-              e.preventDefault();
-              const listEl = liEl.parentElement;
-              const liPlain = String(liEl.textContent || '').replace(/\u00A0|\u200B/g, '').trim();
-              const hasChildChip = Boolean(liEl.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
-              if (!liPlain && !hasChildChip && listEl && listEl.parentNode) {
-                // Empty list item + Shift+Enter exits the list into a normal line below
-                const exitDiv = document.createElement('div');
-                exitDiv.appendChild(document.createElement('br'));
-                if (listEl.children.length <= 1) {
-                  listEl.parentNode.replaceChild(exitDiv, listEl);
-                } else {
-                  liEl.remove();
-                  listEl.parentNode.insertBefore(exitDiv, listEl.nextSibling);
-                }
-                const nextRange = document.createRange();
-                nextRange.setStart(exitDiv, 0);
-                nextRange.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nextRange);
-                syncRichComposerState(composer);
-                return;
-              }
-              // Non-empty list item + Shift+Enter creates the next list item (e.g. 1. -> 2.)
-              const afterRange = document.createRange();
-              afterRange.setStart(range.startContainer, range.startOffset);
-              afterRange.setEnd(liEl, liEl.childNodes.length);
-              const trailingFrag = afterRange.extractContents();
-              const nextLi = document.createElement('li');
-              nextLi.appendChild(trailingFrag);
-              if (!nextLi.textContent && !nextLi.querySelector('br, .ac-inline-chip, .ac-inline-att-chip')) {
-                nextLi.appendChild(document.createElement('br'));
-              }
-              if (!liEl.textContent && !liEl.querySelector('br, .ac-inline-chip, .ac-inline-att-chip')) {
-                liEl.appendChild(document.createElement('br'));
-              }
-              liEl.parentNode?.insertBefore(nextLi, liEl.nextSibling);
-              const nextRange = document.createRange();
-              nextRange.setStart(nextLi, 0);
-              nextRange.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(nextRange);
-              syncRichComposerState(composer);
-              return;
-            }
-          }
-        }
-        if (e.key === 'Enter' && !e.shiftKey) {
-          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
-          e.preventDefault();
-          handleSend();
-          return;
-        }
-        // Feishu-style lightweight Markdown keyboard shortcuts in chat composer
-        if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-          const k = String(e.key || '').toLowerCase();
-          if (k === 'b' && !e.shiftKey) {
-            e.preventDefault();
-            document.execCommand('bold', false);
-            syncRichComposerState(composer);
-            return;
-          }
-          if (k === 'i' && !e.shiftKey) {
-            e.preventDefault();
-            document.execCommand('italic', false);
-            syncRichComposerState(composer);
-            return;
-          }
-          if (k === 'x' && e.shiftKey) {
-            e.preventDefault();
-            document.execCommand('strikeThrough', false);
-            syncRichComposerState(composer);
-            return;
-          }
-          if (k === 'e' && !e.shiftKey) {
-            const sel = window.getSelection();
-            if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-              e.preventDefault();
-              const range = sel.getRangeAt(0);
-              const text = range.toString();
-              const codeEl = document.createElement('code');
-              codeEl.textContent = text;
-              range.deleteContents();
-              range.insertNode(codeEl);
-              range.setStartAfter(codeEl);
-              range.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(range);
-              syncRichComposerState(composer);
-              return;
-            }
-          }
-        }
-        // Feishu-style inline Markdown triggers on Space (only when @ / menus are closed)
-        if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && !mentionOpen && !skillMenuOpen) {
-          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
-          const sel = window.getSelection();
-          if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
-            const range = sel.getRangeAt(0);
-            const node = range.startContainer;
-            if (node && node.nodeType === Node.TEXT_NODE && composer.contains(node)) {
-              const offset = range.startOffset;
-              const prefix = node.textContent.slice(0, offset);
-
-              // Check whether `node` is genuinely at the start of its visual line (not mid-line after text/chips)
-              const isNodeAtVisualLineStart = (textNode) => {
-                let cur = textNode;
-                while (cur && cur !== composer) {
-                  let prev = cur.previousSibling;
-                  while (prev) {
-                    if (prev.nodeType === Node.TEXT_NODE) {
-                      if (String(prev.textContent || '').replace(/\u200B/g, '') !== '') return false;
-                    } else if (prev.nodeType === Node.ELEMENT_NODE) {
-                      const t = prev.tagName;
-                      if (t === 'BR' || t === 'DIV' || t === 'P' || t === 'OL' || t === 'UL' || t === 'BLOCKQUOTE') {
-                        return true;
-                      }
-                      return false;
-                    }
-                    prev = prev.previousSibling;
-                  }
-                  const parent = cur.parentNode;
-                  if (!parent || parent === composer) return true;
-                  const pt = parent.tagName;
-                  if (pt === 'DIV' || pt === 'P' || pt === 'LI' || pt === 'BLOCKQUOTE') return true;
-                  cur = parent;
-                }
-                return true;
-              };
-
-              // Build structured block (<ol>/<ul>/<blockquote>) directly via DOM without execCommand
-              // so previous lines separated by <br> are NEVER overwritten or swallowed.
-              const applyLineStartBlockTrigger = (kind) => {
-                const parentEl = node.parentElement;
-                if (parentEl && (parentEl.closest('li') || parentEl.closest('blockquote'))) return false;
-                if (!isNodeAtVisualLineStart(node)) return false;
-
-                const restText = node.textContent.slice(offset);
-                let wrapperEl;
-                let focusTarget;
-                if (kind === 'ol' || kind === 'ul') {
-                  wrapperEl = document.createElement(kind);
-                  focusTarget = document.createElement('li');
-                  wrapperEl.appendChild(focusTarget);
-                } else {
-                  wrapperEl = document.createElement('blockquote');
-                  focusTarget = wrapperEl;
-                }
-
-                // Move any trailing text / inline siblings on the same visual line into focusTarget
-                if (restText) {
-                  focusTarget.appendChild(document.createTextNode(restText));
-                }
-                let sib = node.nextSibling;
-                while (sib) {
-                  const next = sib.nextSibling;
-                  if (sib.nodeType === Node.ELEMENT_NODE) {
-                    const st = sib.tagName;
-                    if (st === 'BR') {
-                      sib.remove();
-                      break;
-                    }
-                    if (st === 'DIV' || st === 'P' || st === 'OL' || st === 'UL' || st === 'BLOCKQUOTE') {
-                      break;
-                    }
-                  }
-                  focusTarget.appendChild(sib);
-                  sib = next;
-                }
-
-                if (!focusTarget.firstChild) {
-                  focusTarget.appendChild(document.createElement('br'));
-                }
-
-                const lineContainer =
-                  parentEl && parentEl !== composer && (parentEl.tagName === 'DIV' || parentEl.tagName === 'P')
-                    ? parentEl
-                    : null;
-
-                if (lineContainer && lineContainer.parentNode) {
-                  // Replace the whole line container if only this line was inside it; otherwise insert right here
-                  const hasLeadingSibs = Boolean(node.previousSibling);
-                  if (!hasLeadingSibs && !lineContainer.querySelector('br, div, p, ol, ul, blockquote')) {
-                    lineContainer.parentNode.replaceChild(wrapperEl, lineContainer);
-                  } else {
-                    const prev = node.previousSibling;
-                    node.parentNode?.insertBefore(wrapperEl, node);
-                    node.remove();
-                    if (prev && prev.nodeType === Node.ELEMENT_NODE && prev.tagName === 'BR') {
-                      prev.remove();
-                    }
-                  }
-                } else {
-                  const prev = node.previousSibling;
-                  node.parentNode?.insertBefore(wrapperEl, node);
-                  node.remove();
-                  // A block element already starts on a new line; drop a single immediate separating <br>
-                  if (prev && prev.nodeType === Node.ELEMENT_NODE && prev.tagName === 'BR') {
-                    prev.remove();
-                  }
-                }
-
-                const nextRange = document.createRange();
-                if (focusTarget.firstChild && focusTarget.firstChild.nodeType === Node.TEXT_NODE) {
-                  nextRange.setStart(focusTarget.firstChild, 0);
-                } else {
-                  nextRange.setStart(focusTarget, 0);
-                }
-                nextRange.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nextRange);
-                syncRichComposerState(composer);
-                return true;
-              };
-
-              // Block-start triggers: "- ", "* ", "1. ", "> "
-              if (/^[-*]$/.test(prefix) && offset === prefix.length) {
-                if (applyLineStartBlockTrigger('ul')) {
-                  e.preventDefault();
-                  return;
-                }
-              }
-              if (/^1\.$/.test(prefix) && offset === prefix.length) {
-                if (applyLineStartBlockTrigger('ol')) {
-                  e.preventDefault();
-                  return;
-                }
-              }
-              if (/^>$/.test(prefix) && offset === prefix.length) {
-                if (applyLineStartBlockTrigger('blockquote')) {
-                  e.preventDefault();
-                  return;
-                }
-              }
-              // Inline triggers: **bold** or `code`
-              const boldMatch = prefix.match(/\*\*([^*\n]+)\*\*$/);
-              if (boldMatch) {
-                e.preventDefault();
-                const startIdx = offset - boldMatch[0].length;
-                const r = document.createRange();
-                r.setStart(node, startIdx);
-                r.setEnd(node, offset);
-                r.deleteContents();
-                const strongEl = document.createElement('strong');
-                strongEl.textContent = boldMatch[1];
-                const sp = document.createTextNode('\u00A0');
-                r.insertNode(sp);
-                r.insertNode(strongEl);
-                r.setStartAfter(sp);
-                r.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(r);
-                syncRichComposerState(composer);
-                return;
-              }
-              const codeMatch = prefix.match(/`([^`\n]+)`$/);
-              if (codeMatch) {
-                e.preventDefault();
-                const startIdx = offset - codeMatch[0].length;
-                const r = document.createRange();
-                r.setStart(node, startIdx);
-                r.setEnd(node, offset);
-                r.deleteContents();
-                const codeEl = document.createElement('code');
-                codeEl.textContent = codeMatch[1];
-                const sp = document.createTextNode('\u00A0');
-                r.insertNode(sp);
-                r.insertNode(codeEl);
-                r.setStartAfter(sp);
-                r.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(r);
-                syncRichComposerState(composer);
-                return;
-              }
             }
           }
         }
       });
+
+      const fmtBarEl = hostEl.querySelector('#acComposerFmtBar');
+      composerController = attachFeishuChatComposer(composer, {
+        enterToSend: true,
+        shouldSkipKeydown: (e) => {
+          if (e.defaultPrevented) return true;
+          if (mentionOpen && mentionCandidates.length) return true;
+          if (skillMenuOpen && (e.key === 'Escape' || (skillCandidates.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Tab')))) {
+            return true;
+          }
+          if (isImeComposing && (e.key === 'Enter' || e.key === ' ')) return true;
+          return false;
+        },
+        onStateChange: (el) => {
+          syncRichComposerState(el);
+        },
+        onSend: () => {
+          handleSend();
+        },
+        onCompositionChange: (state) => {
+          isImeComposing = Boolean(state);
+        },
+        onActiveFormatChange: (fmtState) => {
+          syncFeishuFormatBarState(fmtBarEl, fmtState);
+        },
+      });
+      if (fmtBarEl) {
+        unbindComposerFmtBar = bindFeishuFormatBar(fmtBarEl, composerController);
+        syncFeishuFormatBarState(fmtBarEl, composerController.getActiveFormatState());
+      }
     }
 
     hostEl.querySelector('#acBtnAt')?.addEventListener('click', () => {
@@ -40812,6 +40474,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     roleMemoryPanelHandle = null;
     scheduledConcernsHandle = null;
     roleMatrixCtrl = null;
+    composerController?.destroy();
+    composerController = null;
+    unbindComposerFmtBar?.();
+    unbindComposerFmtBar = null;
+    btwComposerHandle?.destroy();
+    btwComposerHandle = null;
     htmlPreviewRegistry.clear();
     activeHtmlPreviewClose?.();
     document.getElementById('acHtmlPreviewModal')?.remove();

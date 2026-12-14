@@ -1,0 +1,614 @@
+/* ============================================================================
+ * Feishu-Grade Unified Chat & Markdown Composer Styles (Global)
+ * Applies consistently to #acComposer, Assistant Drawer #adInput,
+ * Inbox #ibxAskInput, BTW #acBtwInput, and all Markdown prompt/rule editors.
+ * ============================================================================ */
+
+.fc-source-hidden {
+  display: none !important;
+}
+
+/* ── Shared Contenteditable Surface Typography & Caret Safety ────────────── */
+.feishu-composer,
+.ac-rich-composer {
+  position: relative;
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  cursor: text;
+  caret-color: var(--accent, #2563eb) !important;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.feishu-composer:empty::before,
+.ac-rich-composer:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted, #94a3b8);
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Defeat ios-glass.css `pre, code { caret-color: transparent !important; }` inside editors */
+.feishu-composer code,
+.feishu-composer pre,
+.ac-rich-composer code,
+.ac-rich-composer pre {
+  caret-color: var(--accent, #2563eb) !important;
+}
+
+/* Subtle conversion pulse so Markdown activation feels crisp & unmistakable */
+@keyframes fcBlockFlash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+    border-radius: 6px;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.feishu-composer .is-md-fresh,
+.ac-rich-composer .is-md-fresh {
+  animation: fcBlockFlash 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ── Paragraphs & Plain Lines ────────────────────────────────────────────── */
+.feishu-composer > div,
+.feishu-composer > p,
+.ac-rich-composer > div,
+.ac-rich-composer > p {
+  margin: 0;
+  min-height: 1.55em;
+}
+
+/* ── Ordered & Unordered Lists (Unmistakable Feishu Accent Markers) ──────── */
+.feishu-composer ol,
+.feishu-composer ul,
+.ac-rich-composer ol,
+.ac-rich-composer ul {
+  white-space: normal;
+  margin: 4px 0;
+  line-height: 1.6;
+}
+
+.feishu-composer ol,
+.feishu-composer ol.ac-md-ol,
+.ac-rich-composer ol,
+.ac-rich-composer ol.ac-md-ol {
+  padding-left: 28px;
+  list-style: decimal outside;
+}
+
+.feishu-composer ul:not(.ac-md-todo-list),
+.feishu-composer ul.ac-md-ul,
+.ac-rich-composer ul:not(.ac-md-todo-list),
+.ac-rich-composer ul.ac-md-ul {
+  padding-left: 24px;
+  list-style: disc outside;
+}
+
+.feishu-composer li,
+.ac-rich-composer li {
+  white-space: pre-wrap;
+  margin: 2px 0;
+  padding-left: 2px;
+  line-height: 1.6;
+}
+
+.feishu-composer ol > li::marker,
+.ac-rich-composer ol > li::marker {
+  color: var(--accent, #2563eb);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.92em;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.feishu-composer ul:not(.ac-md-todo-list) > li::marker,
+.ac-rich-composer ul:not(.ac-md-todo-list) > li::marker {
+  color: var(--accent, #2563eb);
+  font-size: 1.08em;
+}
+
+/* ── Feishu Clickable Checklist (Task List) ──────────────────────────────── */
+.feishu-composer ul.ac-md-todo-list,
+.ac-rich-composer ul.ac-md-todo-list {
+  list-style: none;
+  padding-left: 4px;
+  margin: 4px 0;
+}
+
+.feishu-composer li.ac-md-todo,
+.ac-rich-composer li.ac-md-todo {
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 3px 0;
+  padding-left: 0;
+  white-space: normal;
+}
+
+.feishu-composer .ac-md-todo-box,
+.ac-rich-composer .ac-md-todo-box {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  margin-top: 3.5px;
+  border-radius: 4px;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #2563eb) 52%, var(--border-strong, rgba(15, 23, 42, 0.24)));
+  background: var(--bg-input-focus, #ffffff);
+  flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.feishu-composer .ac-md-todo-box:hover,
+.ac-rich-composer .ac-md-todo-box:hover {
+  border-color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 8%, var(--bg-input-focus, #ffffff));
+}
+
+.feishu-composer li.ac-md-todo.is-done .ac-md-todo-box,
+.ac-rich-composer li.ac-md-todo.is-done .ac-md-todo-box {
+  background: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+}
+
+.feishu-composer li.ac-md-todo.is-done .ac-md-todo-box::after,
+.ac-rich-composer li.ac-md-todo.is-done .ac-md-todo-box::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1.5px;
+  width: 4px;
+  height: 7.5px;
+  border: solid #ffffff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+
+.feishu-composer .ac-md-todo-text,
+.ac-rich-composer .ac-md-todo-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.feishu-composer li.ac-md-todo.is-done .ac-md-todo-text,
+.ac-rich-composer li.ac-md-todo.is-done .ac-md-todo-text {
+  color: var(--text-muted, #94a3b8);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-muted, #94a3b8) 65%, transparent);
+}
+
+/* ── Feishu Blockquote ───────────────────────────────────────────────────── */
+.feishu-composer blockquote,
+.feishu-composer blockquote.ac-md-quote,
+.ac-rich-composer blockquote,
+.ac-rich-composer blockquote.ac-md-quote {
+  margin: 5px 0;
+  padding: 5px 11px;
+  border-left: 3px solid var(--accent, #2563eb);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--accent, #2563eb) 6.5%, transparent);
+  color: var(--text-secondary, #475569);
+  font-size: inherit;
+  line-height: 1.6;
+}
+
+/* ── Headings inside Composer (Scoped cleanly away from message bubble borders) */
+.feishu-composer h1,
+.feishu-composer h2,
+.feishu-composer h3,
+.ac-rich-composer h1,
+.ac-rich-composer h2,
+.ac-rich-composer h3 {
+  position: static;
+  border: 0;
+  padding: 0;
+  color: var(--text-primary, #0f172a);
+  letter-spacing: -0.014em;
+}
+
+.feishu-composer h3::before,
+.ac-rich-composer h3::before {
+  display: none !important;
+  content: none !important;
+}
+
+.feishu-composer h1,
+.ac-rich-composer h1 {
+  margin: 4px 0 3px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.38;
+}
+
+.feishu-composer h2,
+.ac-rich-composer h2 {
+  margin: 4px 0 2px;
+  font-size: 15.5px;
+  font-weight: 680;
+  line-height: 1.42;
+}
+
+.feishu-composer h3,
+.ac-rich-composer h3 {
+  margin: 3px 0 2px;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.46;
+}
+
+/* ── Inline Typography & Code Pill ───────────────────────────────────────── */
+.feishu-composer strong,
+.feishu-composer b,
+.ac-rich-composer strong,
+.ac-rich-composer b {
+  font-weight: 700;
+}
+
+.feishu-composer em,
+.feishu-composer i,
+.ac-rich-composer em,
+.ac-rich-composer i {
+  font-style: italic;
+}
+
+.feishu-composer s,
+.feishu-composer del,
+.feishu-composer strike,
+.ac-rich-composer s,
+.ac-rich-composer del,
+.ac-rich-composer strike {
+  text-decoration: line-through;
+  color: var(--text-muted, #64748b);
+}
+
+.feishu-composer code,
+.feishu-composer code.ac-md-code,
+.ac-rich-composer code,
+.ac-rich-composer code.ac-md-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.88em;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, var(--bg-tonal, #f1f5f9));
+  color: var(--accent-text, #1d4ed8);
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 18%, transparent);
+}
+
+/* ── Fenced Code Block Card ──────────────────────────────────────────────── */
+.feishu-composer pre,
+.feishu-composer pre.ac-md-pre,
+.ac-rich-composer pre,
+.ac-rich-composer pre.ac-md-pre {
+  position: relative;
+  margin: 5px 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg-tonal, #f1f5f9) 92%, var(--accent, #2563eb) 4%);
+  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.12));
+  color: var(--text-primary, #0f172a);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.feishu-composer pre[data-lang]:not([data-lang=""])::before,
+.ac-rich-composer pre[data-lang]:not([data-lang=""])::before {
+  content: attr(data-lang);
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+  color: var(--text-muted, #64748b);
+  pointer-events: none;
+  user-select: none;
+}
+
+.feishu-composer pre > code,
+.ac-rich-composer pre > code {
+  display: block;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+}
+
+/* ── Sleek Feishu Quick-Format Toolbar & Active Mode Pill ────────────────── */
+.fc-fmt-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-strong, rgba(15, 23, 42, 0.14));
+  flex-shrink: 0;
+}
+
+.fc-fmt-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  user-select: none;
+  flex-wrap: nowrap;
+}
+
+.fc-fmt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+.fc-fmt-btn:hover {
+  background: color-mix(in srgb, var(--accent, #2563eb) 9%, transparent);
+  color: var(--text-primary, #0f172a);
+}
+
+.fc-fmt-btn.is-active {
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 32%, transparent);
+  color: var(--accent, #2563eb);
+}
+
+.fc-fmt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 21px;
+  margin-left: 3px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 28%, transparent);
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
+  color: var(--accent-text, #1d4ed8);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.fc-fmt-badge[hidden] {
+  display: none !important;
+}
+
+.fc-fmt-badge:hover {
+  background: color-mix(in srgb, var(--accent, #2563eb) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 46%, transparent);
+}
+
+/* ── Drop-in `<textarea>` Wrapper Variants ───────────────────────────────── */
+.fc-ta-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* Form / Modal / Rule Markdown Editors (bordered card surface) */
+.fc-ta-wrap.is-default,
+.fc-ta-wrap.is-compact {
+  background: var(--bg-input, #f6f8fc);
+  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.14));
+  border-radius: var(--radius-ctrl, 12px);
+  overflow: hidden;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.fc-ta-wrap.is-compact {
+  border-radius: var(--radius-xs, 8px);
+}
+
+.fc-ta-wrap.is-default:focus-within,
+.fc-ta-wrap.is-compact:focus-within {
+  background: var(--bg-input-focus, #ffffff);
+  border-color: var(--accent, #2563eb);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+}
+
+.fc-ta-wrap.is-default .fc-ta-editor {
+  min-height: 132px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  color: var(--text-primary, #0f172a);
+}
+
+.fc-ta-wrap.is-compact .fc-ta-editor {
+  min-height: 88px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 9px 11px;
+  font-size: 13.5px;
+  color: var(--text-primary, #0f172a);
+}
+
+.fc-ta-bar {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-top: 1px solid var(--border, rgba(15, 23, 42, 0.08));
+  background: color-mix(in srgb, var(--bg-tonal, #f1f5f9) 65%, transparent);
+}
+
+/* Seamless Embedded Chat Composer Variants (Drawer / Inbox / BTW) */
+.fc-ta-wrap.is-drawer,
+.fc-ta-wrap.is-inbox,
+.fc-ta-wrap.is-btw,
+.fc-ta-wrap.is-chat {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+/* Global Assistant Drawer (#adInput) */
+.fc-ta-wrap.is-drawer .fc-ta-editor {
+  min-height: 36px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 7px 6px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-primary, #0f172a);
+}
+
+/* Inbox Composer (#ibxAskInput) */
+.fc-ta-wrap.is-inbox .fc-ta-editor {
+  min-height: 42px;
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 6px 8px 4px;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--text-primary, #0f172a);
+}
+
+/* BTW Side-Chat Floating Input (#acBtwInput) */
+.fc-ta-wrap.is-btw .fc-ta-editor {
+  min-height: 44px;
+  max-height: 130px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary, #0f172a);
+  background: var(--bg-input, #f6f8fc);
+  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.14));
+  border-radius: 9px;
+}
+
+.fc-ta-wrap.is-btw .fc-ta-editor:focus {
+  background: var(--bg-input-focus, #ffffff);
+  border-color: var(--accent, #2563eb) !important;
+}
+
+.fc-ta-wrap.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* ── Dark Theme Polish ───────────────────────────────────────────────────── */
+[data-theme="dark"] .fc-ta-wrap .fc-ta-editor {
+  color: var(--text-primary, #f1f5f9);
+}
+
+[data-theme="dark"] .feishu-composer ol > li::marker,
+[data-theme="dark"] .ac-rich-composer ol > li::marker,
+[data-theme="dark"] .feishu-composer ul:not(.ac-md-todo-list) > li::marker,
+[data-theme="dark"] .ac-rich-composer ul:not(.ac-md-todo-list) > li::marker {
+  color: var(--accent, #60a5fa);
+}
+
+[data-theme="dark"] .feishu-composer blockquote,
+[data-theme="dark"] .ac-rich-composer blockquote {
+  background: rgba(59, 130, 246, 0.12);
+  border-left-color: var(--accent, #60a5fa);
+  color: var(--text-secondary, #cbd5e1);
+}
+
+[data-theme="dark"] .feishu-composer code,
+[data-theme="dark"] .ac-rich-composer code {
+  background: rgba(96, 165, 250, 0.14);
+  border-color: rgba(96, 165, 250, 0.26);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .feishu-composer pre,
+[data-theme="dark"] .ac-rich-composer pre {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .feishu-composer pre > code,
+[data-theme="dark"] .ac-rich-composer pre > code {
+  background: transparent;
+  border: 0;
+  color: inherit;
+}
+
+[data-theme="dark"] .feishu-composer .ac-md-todo-box,
+[data-theme="dark"] .ac-rich-composer .ac-md-todo-box {
+  background: rgba(15, 23, 42, 0.75);
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+[data-theme="dark"] .fc-ta-wrap.is-default,
+[data-theme="dark"] .fc-ta-wrap.is-compact {
+  background: var(--bg-input, #161820);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.14));
+}
+
+[data-theme="dark"] .fc-ta-wrap.is-default:focus-within,
+[data-theme="dark"] .fc-ta-wrap.is-compact:focus-within {
+  background: var(--bg-input-focus, #1c1f2a);
+  border-color: var(--accent, #3b82f6);
+}
+
+[data-theme="dark"] .fc-ta-bar {
+  background: rgba(255, 255, 255, 0.03);
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .fc-ta-wrap.is-btw .fc-ta-editor {
+  background: var(--bg-input, #161820);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.14));
+  color: var(--text-primary, #f1f5f9);
+}
+
+[data-theme="dark"] .fc-fmt-btn.is-active {
+  background: rgba(96, 165, 250, 0.18);
+  border-color: rgba(96, 165, 250, 0.38);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .fc-fmt-badge {
+  background: rgba(96, 165, 250, 0.14);
+  border-color: rgba(96, 165, 250, 0.34);
+  color: #93c5fd;
+}
+
+@media (max-width: 640px) {
+  .fc-fmt-divider,
+  .fc-fmt-bar {
+    gap: 1px;
+  }
+  .fc-fmt-btn {
+    width: 22px;
+    height: 22px;
+  }
+}
