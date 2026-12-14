@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T05:43:28.154Z",
+  "generatedAt": "2026-12-14T06:20:04.531Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -11,7 +11,7 @@
     "/js/client-action-bridge.js": "56246708",
     "/js/components.js": "a8636ff0",
     "/js/components/home-bento-widgets.js": "697b98a5",
-    "/js/components/model-gateway-panel.js": "e2644119",
+    "/js/components/model-gateway-panel.js": "09c5e9d3",
     "/js/components/plugin-manager.js": "2a260528",
     "/js/components/role-plugin-matrix.js": "60c86942",
     "/js/components/virtual-list.js": "214ec0e4",
@@ -40,7 +40,7 @@
     "/js/views/agent-digest.js": "0e8a9bc2",
     "/js/views/agent-schedules.js": "d543d62c",
     "/js/views/agent-settings.js": "e5e1a681",
-    "/js/views/agent-usage.js": "6107ad13",
+    "/js/views/agent-usage.js": "3f8c308f",
     "/js/views/agent-vault.js": "24d0204e",
     "/js/views/auth.js": "76006760",
     "/js/views/chief-mission-deck.js": "ec65dc3f",
@@ -89,7 +89,7 @@
     "/styles/logs-center.css": "fccc223b",
     "/styles/manual-rules.css": "38cfaa69",
     "/styles/mesh-routing.css": "b5f43283",
-    "/styles/model-gateway.css": "f1c0aca2",
+    "/styles/model-gateway.css": "1910da4b",
     "/styles/personal-space.css": "c5aaffb0",
     "/styles/plugin-manager.css": "59ea624e",
     "/styles/proactive-assistant.css": "1dafa07d",

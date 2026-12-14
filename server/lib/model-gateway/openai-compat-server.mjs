@@ -334,9 +334,19 @@ function normalizeUsageFields(raw = {}) {
       src.completionTokens ?? src.completion_tokens ?? src.outputTokens ?? src.output_tokens ?? 0
     ) || 0
   );
+  const cachedTokens = Math.max(
+    0,
+    Number(
+      src.cachedTokens ??
+        src.cached_tokens ??
+        src.prompt_tokens_details?.cached_tokens ??
+        src.input_tokens_details?.cached_tokens ??
+        0
+    ) || 0
+  );
   const rawTotal = Number(src.totalTokens ?? src.total_tokens ?? 0) || 0;
   const totalTokens = Math.max(promptTokens + completionTokens, rawTotal);
-  return { promptTokens, completionTokens, totalTokens };
+  return { promptTokens, completionTokens, totalTokens, cachedTokens };
 }
 
 function normalizeToolCalls(rawToolCalls) {
@@ -570,6 +580,31 @@ export function createOpenAiCompatGatewayHandler({
     throw new Error('createOpenAiCompatGatewayHandler requires a valid modelGateway instance');
   }
 
+  function safeRecordGatewayUsage({
+    providerId = '',
+    modelId = '',
+    usage = null,
+    reqStart = Date.now(),
+    status = 'ok',
+  } = {}) {
+    try {
+      const normalized = normalizeUsageFields(usage);
+      modelGateway.recordGatewayUsage?.({
+        providerId: String(providerId || '').trim(),
+        modelId: String(modelId || '').trim(),
+        source: 'openai-compat',
+        promptTokens: normalized.promptTokens,
+        completionTokens: normalized.completionTokens,
+        totalTokens: normalized.totalTokens,
+        cachedTokens: normalized.cachedTokens,
+        latencyMs: Math.max(0, Date.now() - reqStart),
+        status,
+      });
+    } catch {
+      // Usage logging must never break inference
+    }
+  }
+
   async function handleModels(req, res) {
     if (typeof modelGateway.listProviders !== 'function') {
       throw makeGatewayError(503, 'Model gateway provider listing is unavailable', {
@@ -619,6 +654,7 @@ export function createOpenAiCompatGatewayHandler({
   }
 
   async function handleChatCompletions(req, res) {
+    const reqStart = Date.now();
     const body = await readJsonBody(req);
     const model = typeof body.model === 'string' ? body.model.trim() : '';
     if (!model) {
@@ -700,6 +736,14 @@ export function createOpenAiCompatGatewayHandler({
         if (toolCalls.length > 0) {
           message.tool_calls = toolCalls;
         }
+
+        safeRecordGatewayUsage({
+          providerId: result?.providerId || '',
+          modelId: result?.model || model,
+          usage,
+          reqStart,
+          status: 'ok',
+        });
 
         sendJson(res, 200, {
           id: completionId,
@@ -881,10 +925,11 @@ export function createOpenAiCompatGatewayHandler({
         ],
       });
 
+      const finalUsage = result?.usage
+        ? normalizeUsageFields(result.usage)
+        : streamUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0 };
+
       if (includeUsage) {
-        const finalUsage = result?.usage
-          ? normalizeUsageFields(result.usage)
-          : streamUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
         writeSseData(res, {
           id: completionId,
           object: 'chat.completion.chunk',
@@ -899,6 +944,14 @@ export function createOpenAiCompatGatewayHandler({
         });
       }
 
+      safeRecordGatewayUsage({
+        providerId: result?.providerId || '',
+        modelId: result?.model || streamModel || model,
+        usage: finalUsage,
+        reqStart,
+        status: 'ok',
+      });
+
       writeSseData(res, '[DONE]');
       if (!res.writableEnded) res.end();
     } finally {
@@ -907,6 +960,7 @@ export function createOpenAiCompatGatewayHandler({
   }
 
   async function handleResponses(req, res) {
+    const reqStart = Date.now();
     const body = await readJsonBody(req);
     const model = typeof body.model === 'string' ? body.model.trim() : '';
     if (!model) {
@@ -1032,6 +1086,14 @@ export function createOpenAiCompatGatewayHandler({
           reasoningText: String(result?.reasoning ?? ''),
           toolCalls,
           usage,
+        });
+
+        safeRecordGatewayUsage({
+          providerId: result?.providerId || '',
+          modelId: result?.model || model,
+          usage,
+          reqStart,
+          status: 'ok',
         });
 
         sendJson(res, 200, payload);
@@ -1189,6 +1251,14 @@ export function createOpenAiCompatGatewayHandler({
         reasoningText: finalReasoning,
         toolCalls: finalToolCalls,
         usage: finalUsage,
+      });
+
+      safeRecordGatewayUsage({
+        providerId: result?.providerId || '',
+        modelId: result?.model || responseModel || model,
+        usage: finalUsage,
+        reqStart,
+        status: 'ok',
       });
 
       writeSseEvent(res, 'response.completed', {

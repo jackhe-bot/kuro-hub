@@ -239,6 +239,24 @@ export function ensureModelGatewaySchema(db) {
       fallbacks_json TEXT NOT NULL DEFAULT '[]',
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS model_gateway_usage_logs (
+      id TEXT PRIMARY KEY,
+      provider_id TEXT NOT NULL DEFAULT '',
+      model_id TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'openai-compat',
+      role_id TEXT NOT NULL DEFAULT '',
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_tokens INTEGER NOT NULL DEFAULT 0,
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'ok',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mg_usage_logs_created
+      ON model_gateway_usage_logs(created_at DESC);
   `);
 
   // Idempotent column migration for existing databases
@@ -1863,6 +1881,67 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     };
   }
 
+  function recordGatewayUsage({
+    providerId = '',
+    modelId = '',
+    source = 'openai-compat',
+    roleId = '',
+    promptTokens = 0,
+    completionTokens = 0,
+    totalTokens = 0,
+    cachedTokens = 0,
+    latencyMs = 0,
+    status = 'ok',
+    createdAt = '',
+  } = {}) {
+    try {
+      const toSafeInt = (v) => {
+        const n = Math.round(Number(v) || 0);
+        if (!Number.isFinite(n) || n < 0) return 0;
+        return Math.min(n, 1_000_000_000);
+      };
+      const pTok = toSafeInt(promptTokens);
+      const cTok = toSafeInt(completionTokens);
+      const tTok = Math.max(pTok + cTok, toSafeInt(totalTokens));
+      const cacheTok = toSafeInt(cachedTokens);
+      const lat = toSafeInt(latencyMs);
+      const cleanProviderId = String(providerId || '').trim().slice(0, 64);
+      const cleanModelId = String(modelId || '').trim().slice(0, 160);
+      const cleanSource = String(source || 'openai-compat').trim().slice(0, 64) || 'openai-compat';
+      const cleanRoleId = String(roleId || '').trim().slice(0, 64);
+      const cleanStatus = String(status || 'ok').trim().slice(0, 32) || 'ok';
+      const ts = typeof createdAt === 'string' && createdAt.trim() ? createdAt.trim() : nowIso();
+      const id = `mglog_${crypto.randomBytes(8).toString('hex')}`;
+
+      sqliteDb
+        .prepare(
+          `INSERT INTO model_gateway_usage_logs (
+            id, provider_id, model_id, source, role_id,
+            prompt_tokens, completion_tokens, total_tokens, cached_tokens,
+            latency_ms, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          cleanProviderId,
+          cleanModelId,
+          cleanSource,
+          cleanRoleId,
+          pTok,
+          cTok,
+          tTok,
+          cacheTok,
+          lat,
+          cleanStatus,
+          ts
+        );
+      invalidateQuotaCache();
+      return { ok: true, id };
+    } catch {
+      return { ok: false, id: '' };
+    }
+  }
+
   function _syncProviderQuotaStatuses(providerCards = []) {
     for (const card of providerCards) {
       if (card?.providerId && card?.status) {
@@ -1895,6 +1974,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     resolveTarget,
     chatCompletion,
     streamCompletion,
+    recordGatewayUsage,
     resolveSecretValue,
     invalidateQuotaCache,
     getCompatApiKeys,

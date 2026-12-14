@@ -250,18 +250,18 @@ function formatResetCountdown(resetVal, { short = false } = {}) {
 }
 
 function formatCodexWindowLabel(win = {}) {
-  const sec = Number(win.seconds || 0);
+  const sec = Number(win.limitWindowSeconds ?? win.limit_window_seconds ?? win.seconds ?? 0);
   let durLabel = '';
   if (Number.isFinite(sec) && sec > 0) {
     if (sec >= 2300000) durLabel = '月';
-    else if (sec >= 518400 && sec <= 691200) durLabel = '周';
+    else if (sec >= 518400 && sec <= 691200) durLabel = '7天';
     else if (sec === 86400) durLabel = '24h';
     else if (sec >= 3600 && sec % 3600 === 0) durLabel = `${Math.round(sec / 3600)}h`;
     else if (sec >= 86400) durLabel = `${Math.round(sec / 86400)}天`;
     else if (sec >= 3600) durLabel = `${(sec / 3600).toFixed(1).replace(/\.0$/, '')}h`;
     else durLabel = `${Math.max(1, Math.round(sec / 60))}m`;
   }
-  const groupRaw = String(win.group || '').trim();
+  const groupRaw = String(win.group || win.label || '').trim();
   const groupLow = groupRaw.toLowerCase();
   const genericGroups = new Set(['', 'primary', 'secondary', 'default', 'codex', 'chat', 'main', 'wham']);
   if (!genericGroups.has(groupLow)) {
@@ -1020,6 +1020,489 @@ function buildProviderPayloadFromDraft(draft) {
   return payload;
 }
 
+const ROLE_CHART_PALETTE = [
+  '#0A84FF',
+  '#30D158',
+  '#5E5CE6',
+  '#FF9F0A',
+  '#0EA5E9',
+  '#BF5AF2',
+  '#FF375F',
+  '#64748B',
+];
+
+const MODEL_FALLBACK_PALETTE = [
+  '#8B5CF6',
+  '#0EA5E9',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#14B8A6',
+  '#6366F1',
+  '#64748B',
+];
+
+function getModelVendorAccent(modelId = '', fallbackIdx = 0) {
+  const s = String(modelId || '').toLowerCase();
+  if (/claude|anthropic|sonnet|opus|haiku/.test(s)) {
+    return { color: '#F59E0B', soft: 'rgba(245, 158, 11, 0.14)', vendor: 'Claude' };
+  }
+  if (/gemini|gemma|google/.test(s)) {
+    return { color: '#0EA5E9', soft: 'rgba(14, 165, 233, 0.14)', vendor: 'Gemini' };
+  }
+  if (/gpt|codex|\bo1\b|\bo3\b|\bo4\b|openai/.test(s)) {
+    return { color: '#10B981', soft: 'rgba(16, 185, 129, 0.14)', vendor: 'OpenAI' };
+  }
+  if (/deepseek/.test(s)) {
+    return { color: '#6366F1', soft: 'rgba(99, 102, 241, 0.15)', vendor: 'DeepSeek' };
+  }
+  if (/opencode|cli\/|acp|ollama|qwen|llama|mistral|local/.test(s)) {
+    return { color: '#64748B', soft: 'rgba(100, 116, 139, 0.16)', vendor: 'Local / CLI' };
+  }
+  const color = MODEL_FALLBACK_PALETTE[fallbackIdx % MODEL_FALLBACK_PALETTE.length];
+  return { color, soft: `${color}22`, vendor: 'Model' };
+}
+
+function niceAxisMax(maxVal) {
+  const n = Number(maxVal || 0);
+  if (!Number.isFinite(n) || n <= 0) return 10;
+  const exp = Math.floor(Math.log10(n));
+  const mag = 10 ** exp;
+  const norm = n / mag;
+  let step;
+  if (norm <= 1.2) step = 1.2;
+  else if (norm <= 1.5) step = 1.5;
+  else if (norm <= 2) step = 2;
+  else if (norm <= 3) step = 3;
+  else if (norm <= 5) step = 5;
+  else if (norm <= 7.5) step = 7.5;
+  else step = 10;
+  return step * mag;
+}
+
+function renderDailyTrendChartHtml(rawByDay = [], days = 30) {
+  const byDay = (Array.isArray(rawByDay) ? rawByDay : [])
+    .filter((d) => d && d.date)
+    .map((d) => {
+      const promptTokens = Math.max(0, Number(d.promptTokens || 0));
+      const completionTokens = Math.max(0, Number(d.completionTokens || 0));
+      const totalTokens = Math.max(promptTokens + completionTokens, Number(d.totalTokens || 0));
+      const requests = Math.max(0, Number(d.requests || 0));
+      const cachedTokens = Math.max(0, Number(d.cachedTokens || 0));
+      return {
+        date: String(d.date),
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        requests,
+        cachedTokens,
+      };
+    });
+
+  if (byDay.length === 0) return '';
+
+  const maxTokRaw = Math.max(...byDay.map((d) => d.totalTokens), 1);
+  const yMax = niceAxisMax(maxTokRaw);
+  const maxReqs = Math.max(...byDay.map((d) => d.requests), 1);
+  const peakDay = byDay.reduce((best, cur) => (cur.totalTokens > best.totalTokens ? cur : best), byDay[0]);
+  const defaultReadout = `峰值 ${peakDay.date.slice(5)} · ${fmtTokens(peakDay.totalTokens)} tok（${peakDay.requests} 次）`;
+
+  const svgW = 760;
+  const svgH = 218;
+  const padL = 54;
+  const padR = 18;
+  const padT = 18;
+  const padB = 30;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+  const baseY = padT + plotH;
+
+  const yTicks = [0, 0.33, 0.66, 1].map((ratio) => {
+    const val = yMax * ratio;
+    const y = baseY - plotH * ratio;
+    return { val, y };
+  });
+
+  const count = byDay.length;
+  const slotW = plotW / Math.max(1, count);
+  const barW = Math.min(34, Math.max(5, slotW * 0.58));
+  const labelStep = Math.max(1, Math.ceil(count / 10));
+
+  const trendPoints = [];
+  const barGroupsHtml = byDay
+    .map((d, idx) => {
+      const cx = padL + slotW * (idx + 0.5);
+      const bx = cx - barW / 2;
+      const totalH = d.totalTokens > 0 ? Math.max(3, (d.totalTokens / yMax) * plotH) : 0;
+      const sumIO = d.promptTokens + d.completionTokens;
+      const promptShare = sumIO > 0 ? d.promptTokens / sumIO : 0.72;
+      const compH = totalH > 0 && d.completionTokens > 0 ? Math.max(2, totalH * (1 - promptShare)) : 0;
+      const promptH = Math.max(0, totalH - compH);
+
+      const barTopY = baseY - totalH;
+      const promptY = baseY - promptH;
+      const radius = Math.min(5, barW / 2);
+
+      const reqY = baseY - (d.requests / maxReqs) * (plotH * 0.88);
+      trendPoints.push({ x: cx, y: reqY, d });
+
+      const showXLabel = idx === 0 || idx === count - 1 || idx % labelStep === 0;
+      const shortDate = d.date.length >= 10 ? d.date.slice(5) : d.date;
+      const tipText = `${d.date} · 总计 ${fmtTokens(d.totalTokens)} tok（输入 ${fmtTokens(d.promptTokens)} / 输出 ${fmtTokens(d.completionTokens)}）· ${d.requests} 次请求`;
+
+      const hitX = padL + slotW * idx;
+      const clipId = `mgDayClip${idx}`;
+
+      return `
+        <g class="mg-day-bar-group" data-mg-day-idx="${idx}">
+          ${
+            totalH > 0
+              ? `
+            <defs>
+              <clipPath id="${clipId}">
+                <rect x="${bx.toFixed(1)}" y="${barTopY.toFixed(1)}" width="${barW.toFixed(1)}" height="${totalH.toFixed(1)}" rx="${radius.toFixed(1)}" ry="${radius.toFixed(1)}" />
+              </clipPath>
+            </defs>
+            <g clip-path="url(#${clipId})">
+              <rect class="mg-day-bar-prompt" x="${bx.toFixed(1)}" y="${promptY.toFixed(1)}" width="${barW.toFixed(1)}" height="${promptH.toFixed(1)}" />
+              ${
+                compH > 0
+                  ? `<rect class="mg-day-bar-comp" x="${bx.toFixed(1)}" y="${barTopY.toFixed(1)}" width="${barW.toFixed(1)}" height="${(compH + 0.6).toFixed(1)}" />`
+                  : ''
+              }
+            </g>
+            <rect class="mg-day-bar-outline" x="${bx.toFixed(1)}" y="${barTopY.toFixed(1)}" width="${barW.toFixed(1)}" height="${totalH.toFixed(1)}" rx="${radius.toFixed(1)}" ry="${radius.toFixed(1)}" />
+          `
+              : `<line x1="${bx.toFixed(1)}" y1="${(baseY - 1).toFixed(1)}" x2="${(bx + barW).toFixed(1)}" y2="${(baseY - 1).toFixed(1)}" stroke="var(--border-strong)" stroke-width="2" stroke-linecap="round" />`
+          }
+          ${
+            showXLabel
+              ? `<text class="mg-chart-xlabel" x="${cx.toFixed(1)}" y="${(svgH - 8).toFixed(1)}" text-anchor="middle">${esc(shortDate)}</text>`
+              : ''
+          }
+          <rect
+            class="mg-day-hit"
+            x="${hitX.toFixed(1)}"
+            y="${padT}"
+            width="${slotW.toFixed(1)}"
+            height="${plotH}"
+            tabindex="0"
+            data-mg-day-idx="${idx}"
+            data-date="${esc(d.date)}"
+            data-requests="${esc(String(d.requests))}"
+            data-total="${esc(fmtTokens(d.totalTokens))}"
+            data-prompt="${esc(fmtTokens(d.promptTokens))}"
+            data-completion="${esc(fmtTokens(d.completionTokens))}"
+          ><title>${esc(tipText)}</title></rect>
+        </g>
+      `;
+    })
+    .join('');
+
+  const trendLineHtml =
+    trendPoints.length >= 2
+      ? `
+      <polyline
+        class="mg-day-req-line"
+        fill="none"
+        points="${trendPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}"
+      />
+      ${trendPoints
+        .map(
+          (p) =>
+            `<circle class="mg-day-req-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.6" />`
+        )
+        .join('')}
+    `
+      : '';
+
+  return `
+    <section class="mg-card mg-trend-card" aria-label="每日调用趋势">
+      <div class="mg-card-head">
+        <div class="mg-card-title-group">
+          <h3 class="mg-card-title">每日调用趋势（近 ${days} 天）</h3>
+          <div class="mg-card-sub">按日统计输入 / 输出 Token 消耗与请求量走势 · 活跃 ${byDay.length} 天</div>
+        </div>
+        <div class="mg-trend-head-right">
+          <div class="mg-trend-legend" aria-hidden="true">
+            <span class="mg-legend-item"><span class="mg-legend-swatch is-prompt"></span>输入</span>
+            <span class="mg-legend-item"><span class="mg-legend-swatch is-comp"></span>输出</span>
+            ${trendPoints.length >= 2 ? `<span class="mg-legend-item"><span class="mg-legend-swatch is-req"></span>请求趋势</span>` : ''}
+          </div>
+          <div class="mg-trend-readout mono" id="mgDailyHoverReadout" data-default-text="${esc(defaultReadout)}">${esc(defaultReadout)}</div>
+        </div>
+      </div>
+      <div class="mg-trend-svg-wrap">
+        <svg class="mg-trend-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="近 ${days} 天每日 Token 消耗柱状图">
+          ${yTicks
+            .map(
+              (t, idx) => `
+            <line
+              class="mg-chart-gridline ${idx === 0 ? 'is-axis' : ''}"
+              x1="${padL}"
+              y1="${t.y.toFixed(1)}"
+              x2="${svgW - padR}"
+              y2="${t.y.toFixed(1)}"
+            />
+            <text class="mg-chart-ylabel" x="${padL - 8}" y="${(t.y + 3.5).toFixed(1)}" text-anchor="end">${esc(fmtTokens(t.val))}</text>
+          `
+            )
+            .join('')}
+          ${barGroupsHtml}
+          ${trendLineHtml}
+        </svg>
+      </div>
+    </section>
+  `;
+}
+
+function renderModelDistributionCardHtml(rawByModel = [], days = 30, modelSortBy = 'tokens') {
+  const sortBy = modelSortBy === 'requests' ? 'requests' : 'tokens';
+  const allModels = (Array.isArray(rawByModel) ? rawByModel : []).map((m) => ({
+    modelId: String(m?.modelId || 'unknown'),
+    providerId: String(m?.providerId || ''),
+    requests: Math.max(0, Number(m?.requests || 0)),
+    promptTokens: Math.max(0, Number(m?.promptTokens || 0)),
+    completionTokens: Math.max(0, Number(m?.completionTokens || 0)),
+    totalTokens: Math.max(0, Number(m?.totalTokens || 0)),
+    cachedTokens: Math.max(0, Number(m?.cachedTokens || 0)),
+    estimatedCostUsd: Math.max(0, Number(m?.estimatedCostUsd || 0)),
+  }));
+
+  const sorted = [...allModels]
+    .sort((a, b) =>
+      sortBy === 'requests'
+        ? b.requests - a.requests || b.totalTokens - a.totalTokens
+        : b.totalTokens - a.totalTokens || b.requests - a.requests
+    )
+    .slice(0, 8);
+
+  const metricTotal = allModels.reduce(
+    (sum, m) => sum + (sortBy === 'requests' ? m.requests : m.totalTokens),
+    0
+  );
+
+  return `
+    <section class="mg-card mg-analytics-card" aria-label="模型消耗分布">
+      <div class="mg-card-head">
+        <div class="mg-card-title-group">
+          <h3 class="mg-card-title">模型消耗分布</h3>
+          <div class="mg-card-sub">近 ${days} 天占比进度条 · Top ${sorted.length}${allModels.length > sorted.length ? ` / 共 ${allModels.length} 个模型` : ''}</div>
+        </div>
+        <div class="mg-sort-pills" role="group" aria-label="模型排序维度">
+          <button type="button" class="mg-sort-pill ${sortBy === 'tokens' ? 'active' : ''}" data-mg-model-sort="tokens">按 Token</button>
+          <button type="button" class="mg-sort-pill ${sortBy === 'requests' ? 'active' : ''}" data-mg-model-sort="requests">按请求</button>
+        </div>
+      </div>
+      ${
+        sorted.length === 0
+          ? `<div class="mg-card-sub">暂无模型用量记录</div>`
+          : `
+        <div class="mg-model-bars">
+          ${sorted
+            .map((m, idx) => {
+              const accent = getModelVendorAccent(m.modelId, idx);
+              const val = sortBy === 'requests' ? m.requests : m.totalTokens;
+              const pct = metricTotal > 0 ? (val / metricTotal) * 100 : 0;
+              const barPct = val > 0 ? Math.max(2, Math.min(100, pct)) : 0;
+              const primaryLabel = sortBy === 'requests' ? `${m.requests} 次` : `${fmtTokens(m.totalTokens)} tok`;
+              const metaParts = [
+                sortBy === 'requests'
+                  ? `总计 ${fmtTokens(m.totalTokens)} tok`
+                  : `请求 ${m.requests} 次`,
+                `输入 ${fmtTokens(m.promptTokens)} / 输出 ${fmtTokens(m.completionTokens)}`,
+              ];
+              if (m.cachedTokens > 0) metaParts.push(`缓存 ${fmtTokens(m.cachedTokens)}`);
+              if (m.estimatedCostUsd > 0) metaParts.push(`估算 ${fmtCurrencyAmount(m.estimatedCostUsd, 'USD')}`);
+
+              return `
+                <div class="mg-model-bar-item">
+                  <div class="mg-model-bar-top">
+                    <div class="mg-model-bar-ident">
+                      <span class="mg-color-dot" style="background:${accent.color};"></span>
+                      <span class="mg-model-bar-name mono" title="${esc(m.modelId)}">${esc(m.modelId)}</span>
+                    </div>
+                    <div class="mg-model-bar-stats">
+                      <span class="mg-model-bar-val mono">${esc(primaryLabel)}</span>
+                      <span class="mg-pct-pill mono" style="background:${accent.soft};color:${accent.color};">${esc(fmtPercentValue(pct))}</span>
+                    </div>
+                  </div>
+                  <div class="mg-prop-track">
+                    <div class="mg-prop-fill" style="width:${barPct.toFixed(1)}%;background:${accent.color};"></div>
+                  </div>
+                  <div class="mg-model-bar-meta mono">${esc(metaParts.join(' · '))}</div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      }
+    </section>
+  `;
+}
+
+function renderRoleDonutCardHtml(rawByRole = [], days = 30) {
+  const allRoles = (Array.isArray(rawByRole) ? rawByRole : [])
+    .map((r) => ({
+      roleId: String(r?.roleId || 'default'),
+      roleName: String(r?.roleName || r?.roleId || '默认角色'),
+      requests: Math.max(0, Number(r?.requests || 0)),
+      totalTokens: Math.max(0, Number(r?.totalTokens || 0)),
+      estimatedCostUsd: Math.max(0, Number(r?.estimatedCostUsd || 0)),
+    }))
+    .filter((r) => r.totalTokens > 0 || r.requests > 0)
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.requests - a.requests);
+
+  const displayRoles =
+    allRoles.length > 8
+      ? [
+          ...allRoles.slice(0, 7),
+          allRoles.slice(7).reduce(
+            (acc, r) => ({
+              roleId: '__other__',
+              roleName: `其他 (${allRoles.length - 7})`,
+              requests: acc.requests + r.requests,
+              totalTokens: acc.totalTokens + r.totalTokens,
+              estimatedCostUsd: acc.estimatedCostUsd + r.estimatedCostUsd,
+            }),
+            { roleId: '__other__', roleName: '其他', requests: 0, totalTokens: 0, estimatedCostUsd: 0 }
+          ),
+        ]
+      : allRoles;
+
+  const totalTokens = displayRoles.reduce((s, r) => s + r.totalTokens, 0);
+  const totalReqs = displayRoles.reduce((s, r) => s + r.requests, 0);
+  const useReqFallback = totalTokens <= 0 && totalReqs > 0;
+  const denom = useReqFallback ? totalReqs : totalTokens;
+
+  const radius = 64;
+  const circumference = 2 * Math.PI * radius;
+  const gap = displayRoles.length > 1 ? 3.2 : 0;
+
+  let offsetAcc = 0;
+  const segments = displayRoles.map((r, idx) => {
+    const color = ROLE_CHART_PALETTE[idx % ROLE_CHART_PALETTE.length];
+    const shareVal = useReqFallback ? r.requests : r.totalTokens;
+    const pct = denom > 0 ? (shareVal / denom) * 100 : 0;
+    const rawLen = denom > 0 ? (shareVal / denom) * circumference : 0;
+    const dashLen = rawLen > 0 ? Math.max(2, rawLen - gap) : 0;
+    const dashOffset = -offsetAcc;
+    offsetAcc += rawLen;
+    const avgPerReq = r.requests > 0 ? r.totalTokens / r.requests : 0;
+    return {
+      ...r,
+      idx,
+      color,
+      pct,
+      dashLen,
+      dashOffset,
+      avgPerReq,
+    };
+  });
+
+  const defCenterVal = useReqFallback ? `${totalReqs} 次` : fmtTokens(totalTokens);
+  const defCenterSub = `${totalReqs} 次请求`;
+  const defCenterCap = '角色总消耗';
+
+  return `
+    <section class="mg-card mg-analytics-card" aria-label="角色消耗分布">
+      <div class="mg-card-head">
+        <div class="mg-card-title-group">
+          <h3 class="mg-card-title">角色消耗分布</h3>
+          <div class="mg-card-sub">近 ${days} 天各协同角色 Token 占比与均次消耗</div>
+        </div>
+      </div>
+      ${
+        segments.length === 0
+          ? `<div class="mg-card-sub">暂无角色用量记录</div>`
+          : `
+        <div class="mg-role-donut-layout">
+          <div class="mg-donut-wrap">
+            <svg class="mg-donut-svg" viewBox="0 0 180 180" role="img" aria-label="角色消耗占比环形图">
+              <circle class="mg-donut-track" cx="90" cy="90" r="${radius}" fill="none" stroke-width="20" />
+              <g transform="rotate(-90 90 90)">
+                ${segments
+                  .map(
+                    (s) => `
+                  <circle
+                    class="mg-donut-seg"
+                    cx="90"
+                    cy="90"
+                    r="${radius}"
+                    fill="none"
+                    stroke="${s.color}"
+                    stroke-width="20"
+                    stroke-linecap="butt"
+                    stroke-dasharray="${s.dashLen.toFixed(2)} ${(circumference - s.dashLen).toFixed(2)}"
+                    stroke-dashoffset="${s.dashOffset.toFixed(2)}"
+                    data-mg-role-idx="${s.idx}"
+                    data-role-name="${esc(s.roleName)}"
+                    data-role-tokens="${esc(fmtTokens(s.totalTokens))}"
+                    data-role-pct="${esc(fmtPercentValue(s.pct))}"
+                    data-role-reqs="${esc(String(s.requests))}"
+                  ><title>${esc(`${s.roleName} · ${fmtTokens(s.totalTokens)} tok (${fmtPercentValue(s.pct)}) · ${s.requests} 次`)}</title></circle>
+                `
+                  )
+                  .join('')}
+              </g>
+            </svg>
+            <div
+              class="mg-donut-center"
+              id="mgRoleDonutCenter"
+              data-default-val="${esc(defCenterVal)}"
+              data-default-sub="${esc(defCenterSub)}"
+              data-default-cap="${esc(defCenterCap)}"
+            >
+              <div class="mg-donut-center-cap">${esc(defCenterCap)}</div>
+              <div class="mg-donut-center-val mono">${esc(defCenterVal)}</div>
+              <div class="mg-donut-center-sub mono">${esc(defCenterSub)}</div>
+            </div>
+          </div>
+
+          <div class="mg-role-legend">
+            ${segments
+              .map((s) => {
+                const miniBarPct = Math.max(2, Math.min(100, s.pct));
+                const metaParts = [`${s.requests} 次`, `均次 ${fmtTokens(s.avgPerReq)}`];
+                if (s.estimatedCostUsd > 0) {
+                  metaParts.push(`估算 ${fmtCurrencyAmount(s.estimatedCostUsd, 'USD')}`);
+                }
+                return `
+                  <div
+                    class="mg-role-row"
+                    data-mg-role-idx="${s.idx}"
+                    data-role-name="${esc(s.roleName)}"
+                    data-role-tokens="${esc(fmtTokens(s.totalTokens))}"
+                    data-role-pct="${esc(fmtPercentValue(s.pct))}"
+                    data-role-reqs="${esc(String(s.requests))}"
+                  >
+                    <div class="mg-role-row-top">
+                      <div class="mg-role-row-ident">
+                        <span class="mg-color-dot" style="background:${s.color};"></span>
+                        <span class="mg-role-row-name" title="${esc(s.roleName)}">${esc(s.roleName)}</span>
+                      </div>
+                      <div class="mg-role-row-vals mono">
+                        <span class="mg-role-row-tok">${esc(fmtTokens(s.totalTokens))}</span>
+                        <span class="mg-role-row-pct" style="color:${s.color};">${esc(fmtPercentValue(s.pct))}</span>
+                      </div>
+                    </div>
+                    <div class="mg-role-minibar-track">
+                      <div class="mg-role-minibar-fill" style="width:${miniBarPct.toFixed(1)}%;background:${s.color};"></div>
+                    </div>
+                    <div class="mg-role-row-meta mono">${esc(metaParts.join(' · '))}</div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      }
+    </section>
+  `;
+}
+
 /* ============================================================================
  * Export 1: Dynamic Provider Quota Cards Wall HTML (Reusable in agent-usage.js)
  * ============================================================================ */
@@ -1028,6 +1511,7 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
   const loading = Boolean(opts.loading);
   const error = String(opts.error || '');
   const showBreakdown = opts.showBreakdown !== false;
+  const modelSortBy = opts.modelSortBy === 'requests' ? 'requests' : 'tokens';
 
   if (loading && !quotaData) {
     return `
@@ -1061,27 +1545,56 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
   const providers = Array.isArray(quotaData?.providers) ? quotaData.providers : [];
   const extensions = Array.isArray(quotaData?.extensions) ? quotaData.extensions : [];
   const breakdown = quotaData?.breakdown || {};
-  const byModel = Array.isArray(breakdown.byModel) ? breakdown.byModel.slice(0, 8) : [];
-  const byRole = Array.isArray(breakdown.byRole) ? breakdown.byRole.slice(0, 8) : [];
+  const byModel = Array.isArray(breakdown.byModel) ? breakdown.byModel : [];
+  const byRole = Array.isArray(breakdown.byRole) ? breakdown.byRole : [];
+  const byDay = Array.isArray(breakdown.byDay) ? breakdown.byDay : [];
 
-  const todayTokens = providers.reduce((acc, c) => acc + (Number(c?.localUsage?.todayTokens) || 0), 0);
-  const todayCost = providers.reduce((acc, c) => acc + (Number(c?.localUsage?.todayCostUsd) || 0), 0);
+  const providerTodayTokens = providers.reduce((acc, c) => acc + (Number(c?.localUsage?.todayTokens) || 0), 0);
+  const todayTokens =
+    summary.todayTokens !== undefined && summary.todayTokens !== null && Number.isFinite(Number(summary.todayTokens))
+      ? Number(summary.todayTokens)
+      : providerTodayTokens;
+  const providerTodayCost = providers.reduce((acc, c) => acc + (Number(c?.localUsage?.todayCostUsd) || 0), 0);
+  const todayCost =
+    summary.todayCostUsd !== undefined && summary.todayCostUsd !== null && Number.isFinite(Number(summary.todayCostUsd))
+      ? Number(summary.todayCostUsd)
+      : providerTodayCost;
+
+  const totalTokensAll = Number(summary.totalTokens || 0);
+  const totalRequestsAll = Number(summary.totalRequests || 0);
+  const totalEstimatedCost = Number(summary.totalEstimatedCostUsd || 0);
+  const activeDayCount = byDay.filter((d) => Number(d?.totalTokens || 0) > 0).length;
+  const avgPerDay = activeDayCount > 0 ? totalTokensAll / activeDayCount : totalTokensAll / Math.max(1, days);
+  const avgPerReq = totalRequestsAll > 0 ? totalTokensAll / totalRequestsAll : 0;
+
+  const kpiSecondCardHtml =
+    totalEstimatedCost > 0
+      ? `
+      <div class="mg-kpi-card">
+        <div class="mg-kpi-label">近 ${days} 天估算花费</div>
+        <div class="mg-kpi-value">${esc(fmtCurrencyAmount(totalEstimatedCost, 'USD'))}</div>
+        <div class="mg-kpi-sub mono">今日估算 ${esc(fmtCurrencyAmount(todayCost, 'USD'))}</div>
+      </div>
+    `
+      : `
+      <div class="mg-kpi-card">
+        <div class="mg-kpi-label">日均 / 均次 Tokens</div>
+        <div class="mg-kpi-value">${esc(fmtTokens(avgPerDay))}</div>
+        <div class="mg-kpi-sub mono">均次 ${esc(fmtTokens(avgPerReq))} tok · 未配置单价按订阅/免费计</div>
+      </div>
+    `;
 
   const kpiHtml = `
     <div class="mg-kpi-grid">
       <div class="mg-kpi-card">
         <div class="mg-kpi-label">近 ${days} 天总 Tokens</div>
-        <div class="mg-kpi-value">${esc(fmtTokens(summary.totalTokens || 0))}</div>
+        <div class="mg-kpi-value">${esc(fmtTokens(totalTokensAll))}</div>
         <div class="mg-kpi-sub mono">今日 ${esc(fmtTokens(todayTokens))} · 缓存命中 ${esc(fmtTokens(summary.totalCachedTokens || 0))}</div>
       </div>
-      <div class="mg-kpi-card">
-        <div class="mg-kpi-label">近 ${days} 天估算花费</div>
-        <div class="mg-kpi-value">${esc(fmtCurrencyAmount(summary.totalEstimatedCostUsd || 0, 'USD'))}</div>
-        <div class="mg-kpi-sub mono">今日估算 ${esc(fmtCurrencyAmount(todayCost, 'USD'))}</div>
-      </div>
+      ${kpiSecondCardHtml}
       <div class="mg-kpi-card">
         <div class="mg-kpi-label">近 ${days} 天请求次数</div>
-        <div class="mg-kpi-value">${esc(String(Number(summary.totalRequests || 0)))}</div>
+        <div class="mg-kpi-value">${esc(String(totalRequestsAll))}</div>
         <div class="mg-kpi-sub mono">输入 ${esc(fmtTokens(summary.totalPromptTokens || 0))} / 输出 ${esc(fmtTokens(summary.totalCompletionTokens || 0))}</div>
       </div>
       <div class="mg-kpi-card">
@@ -1160,7 +1673,14 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
             <div class="mg-window-pills">
               ${windows
                 .map((w) => {
-                  const wRem = Number(w?.remaining_pct);
+                  const rawRem = w?.remainingPercent ?? w?.remaining_pct;
+                  const rawUsed = w?.usedPercent ?? w?.used_percent;
+                  const wRem =
+                    rawRem !== null && rawRem !== undefined && rawRem !== '' && Number.isFinite(Number(rawRem))
+                      ? Number(rawRem)
+                      : rawUsed !== null && rawUsed !== undefined && rawUsed !== '' && Number.isFinite(Number(rawUsed))
+                        ? Math.max(0, 100 - Number(rawUsed))
+                        : NaN;
                   const wRemValid = Number.isFinite(wRem);
                   const wClamped = wRemValid ? Math.max(0, Math.min(100, wRem)) : null;
                   const wTone = wClamped !== null && wClamped <= 0
@@ -1169,8 +1689,16 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
                       ? 'warn'
                       : 'ok';
                   const wLabel = formatCodexWindowLabel(w);
-                  const wResetShort = w?.reset ? formatResetCountdown(w.reset, { short: true }) : '';
-                  const wResetFull = w?.reset ? formatResetCountdown(w.reset) : '';
+                  const wResetAfter = Number(w?.resetAfterSeconds ?? w?.reset_after_seconds ?? 0);
+                  const wResetRaw =
+                    w?.resetAt ||
+                    w?.reset_at ||
+                    w?.reset ||
+                    (Number.isFinite(wResetAfter) && wResetAfter > 0
+                      ? new Date(Date.now() + wResetAfter * 1000).toISOString()
+                      : '');
+                  const wResetShort = wResetRaw ? formatResetCountdown(wResetRaw, { short: true }) : '';
+                  const wResetFull = wResetRaw ? formatResetCountdown(wResetRaw) : '';
                   const wTitle = [
                     `${wLabel} 剩余 ${wRemValid ? fmtPercentValue(wClamped) : '—'}`,
                     wResetFull || '',
@@ -1194,7 +1722,11 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
           if (typeof details.credits === 'object') {
             if (details.credits.unlimited) {
               creditsNote = '无限 Credits';
-            } else if (details.credits.has_credits && details.credits.balance !== undefined && details.credits.balance !== null) {
+            } else if (
+              (details.credits.hasCredits || details.credits.has_credits) &&
+              details.credits.balance !== undefined &&
+              details.credits.balance !== null
+            ) {
               creditsNote = `附加余额 ${details.credits.balance}`;
             }
           } else if (Number.isFinite(Number(details.credits)) && Number(details.credits) > 0) {
@@ -1269,16 +1801,35 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
         `;
       } else {
         // Local metering without hard budget cap (or spend-only gateway)
-        const spendVal = card.used !== null && card.used !== undefined ? card.used : (card.localUsage?.estimatedCostUsd || 0);
-        mainMetricHtml = `
-          <div class="mg-quota-metric">
-            <div>
-              <div class="mg-quota-main-val">${esc(fmtCurrencyAmount(spendVal, cur))}</div>
-              <div class="mg-quota-main-sub">${card.mode === 'local-metering' ? `近 ${days} 天本地计量（未设硬上限）` : '远端累计消费'}</div>
+        const spendVal = Number(
+          card.used !== null && card.used !== undefined ? card.used : (card.localUsage?.estimatedCostUsd || 0)
+        ) || 0;
+        const localTotalTok = Number(card.localUsage?.totalTokens || 0);
+        const localPromptTok = Number(card.localUsage?.promptTokens || 0);
+        const localCompletionTok = Number(card.localUsage?.completionTokens || 0);
+        const localReqs = Number(card.localUsage?.requests || 0);
+
+        if (spendVal > 0) {
+          mainMetricHtml = `
+            <div class="mg-quota-metric">
+              <div>
+                <div class="mg-quota-main-val">${esc(fmtCurrencyAmount(spendVal, cur))}</div>
+                <div class="mg-quota-main-sub">${card.mode === 'local-metering' ? `近 ${days} 天本地计量（未设硬上限）` : '远端累计消费'}</div>
+              </div>
+              <div class="mg-quota-main-sub">${esc(fmtTokens(localTotalTok))} tok</div>
             </div>
-            <div class="mg-quota-main-sub">${esc(fmtTokens(card.localUsage?.totalTokens || 0))} tok</div>
-          </div>
-        `;
+          `;
+        } else {
+          mainMetricHtml = `
+            <div class="mg-quota-metric">
+              <div>
+                <div class="mg-quota-main-val">${esc(fmtTokens(localTotalTok))} <span class="mg-quota-unit">tok</span></div>
+                <div class="mg-quota-main-sub">近 ${days} 天 Token 消耗 · ${esc(String(localReqs))} 次请求</div>
+              </div>
+              <div class="mg-quota-main-sub">输入 ${esc(fmtTokens(localPromptTok))} / 输出 ${esc(fmtTokens(localCompletionTok))}</div>
+            </div>
+          `;
+        }
       }
 
       return `
@@ -1374,73 +1925,13 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
     `
     : '';
 
+  const dailyTrendHtml = showBreakdown && byDay.length > 0 ? renderDailyTrendChartHtml(byDay, days) : '';
   const breakdownHtml =
     showBreakdown && (byModel.length > 0 || byRole.length > 0)
       ? `
       <div class="mg-breakdown-grid">
-        <div class="mg-card">
-          <div class="mg-card-head">
-            <div class="mg-card-title-group">
-              <h3 class="mg-card-title">按模型用量分布</h3>
-              <div class="mg-card-sub">近 ${days} 天真实聊天计量（Top ${byModel.length}）</div>
-            </div>
-          </div>
-          ${
-            byModel.length === 0
-              ? `<div class="mg-card-sub">暂无模型用量记录</div>`
-              : `
-            <table class="mg-breakdown-table">
-              <thead><tr><th>模型 ID</th><th class="num">请求</th><th class="num">Tokens</th><th class="num">估算花费</th></tr></thead>
-              <tbody>
-                ${byModel
-                  .map(
-                    (m) => `
-                  <tr>
-                    <td class="mono" style="word-break:break-all;">${esc(m.modelId)}</td>
-                    <td class="num">${esc(String(Number(m.requests || 0)))}</td>
-                    <td class="num">${esc(fmtTokens(m.totalTokens || 0))}</td>
-                    <td class="num">${esc(fmtCurrencyAmount(m.estimatedCostUsd || 0, 'USD'))}</td>
-                  </tr>
-                `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          `
-          }
-        </div>
-
-        <div class="mg-card">
-          <div class="mg-card-head">
-            <div class="mg-card-title-group">
-              <h3 class="mg-card-title">按角色用量分布</h3>
-              <div class="mg-card-sub">近 ${days} 天各协同角色消耗统计</div>
-            </div>
-          </div>
-          ${
-            byRole.length === 0
-              ? `<div class="mg-card-sub">暂无角色用量记录</div>`
-              : `
-            <table class="mg-breakdown-table">
-              <thead><tr><th>角色</th><th class="num">请求</th><th class="num">Tokens</th><th class="num">估算花费</th></tr></thead>
-              <tbody>
-                ${byRole
-                  .map(
-                    (r) => `
-                  <tr>
-                    <td>${esc(r.roleName || r.roleId)}</td>
-                    <td class="num">${esc(String(Number(r.requests || 0)))}</td>
-                    <td class="num">${esc(fmtTokens(r.totalTokens || 0))}</td>
-                    <td class="num">${esc(fmtCurrencyAmount(r.estimatedCostUsd || 0, 'USD'))}</td>
-                  </tr>
-                `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          `
-          }
-        </div>
+        ${renderModelDistributionCardHtml(byModel, days, modelSortBy)}
+        ${renderRoleDonutCardHtml(byRole, days)}
       </div>
     `
       : '';
@@ -1451,6 +1942,7 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
       ${providerCardsHtml}
     </div>
     ${extensionCardsHtml}
+    ${dailyTrendHtml}
     ${breakdownHtml}
   `;
 }

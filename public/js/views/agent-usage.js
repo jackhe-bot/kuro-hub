@@ -29,12 +29,22 @@ export async function renderView(hostEl, ctx = {}) {
 
   let destroyed = false;
   const initialRouteTab = String(ctx?.store?.get?.()?.routeParams?.tab || '').trim().toLowerCase();
-  let activeMode = initialRouteTab === 'models' ? 'legacy' : 'quotas';
+  let activeMode = initialRouteTab === 'quotas' ? 'quotas' : 'legacy';
   let days = 30;
+  let modelSortBy = 'tokens';
   let loading = false;
   let refreshing = false;
   let error = '';
   let quotaData = null;
+
+  function getSyncMetaText() {
+    if (activeMode === 'legacy') {
+      return '实时展示官方账户额度、模型路由状态、近期调用趋势与角色消耗分布';
+    }
+    return quotaData?.fetchedAt
+      ? `最近同步：${fmtRelative(quotaData.fetchedAt)}${quotaData.cached ? ' (缓存)' : ' (实时)'}`
+      : '实时拉取各已启用 Provider 余额、预算与本地 Token 计量';
+  }
 
   let legacyMounted = false;
   let legacyCleanup = null;
@@ -101,6 +111,87 @@ export async function renderView(hostEl, ctx = {}) {
     }
   }
 
+  function wireAnalyticsInteractions(wallHost) {
+    if (!wallHost) return;
+
+    wallHost.querySelectorAll('[data-mg-model-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSort = btn.getAttribute('data-mg-model-sort') === 'requests' ? 'requests' : 'tokens';
+        if (nextSort === modelSortBy) return;
+        modelSortBy = nextSort;
+        renderQuotasContent();
+      });
+    });
+
+    const dailyReadout = wallHost.querySelector('#mgDailyHoverReadout');
+    if (dailyReadout) {
+      const defaultDailyText = dailyReadout.getAttribute('data-default-text') || dailyReadout.textContent || '';
+      const dayHits = wallHost.querySelectorAll('.mg-day-hit[data-mg-day-idx]');
+      const clearDayActive = () => {
+        wallHost.querySelectorAll('.mg-day-bar-group.is-active').forEach((g) => g.classList.remove('is-active'));
+        dailyReadout.textContent = defaultDailyText;
+        dailyReadout.classList.remove('is-hovered');
+      };
+      dayHits.forEach((hit) => {
+        const activate = () => {
+          const idx = hit.getAttribute('data-mg-day-idx');
+          wallHost.querySelectorAll('.mg-day-bar-group.is-active').forEach((g) => g.classList.remove('is-active'));
+          wallHost.querySelector(`.mg-day-bar-group[data-mg-day-idx="${idx}"]`)?.classList.add('is-active');
+          const dDate = hit.getAttribute('data-date') || '';
+          const dTotal = hit.getAttribute('data-total') || '0';
+          const dPrompt = hit.getAttribute('data-prompt') || '0';
+          const dComp = hit.getAttribute('data-completion') || '0';
+          const dReqs = hit.getAttribute('data-requests') || '0';
+          dailyReadout.textContent = `${dDate} · ${dTotal} tok（输入 ${dPrompt} / 输出 ${dComp}）· ${dReqs} 次`;
+          dailyReadout.classList.add('is-hovered');
+        };
+        hit.addEventListener('mouseenter', activate);
+        hit.addEventListener('focus', activate);
+        hit.addEventListener('mouseleave', clearDayActive);
+        hit.addEventListener('blur', clearDayActive);
+      });
+    }
+
+    const donutCenter = wallHost.querySelector('#mgRoleDonutCenter');
+    const donutSvg = wallHost.querySelector('.mg-donut-svg');
+    if (donutCenter && donutSvg) {
+      const valEl = donutCenter.querySelector('.mg-donut-center-val');
+      const subEl = donutCenter.querySelector('.mg-donut-center-sub');
+      const capEl = donutCenter.querySelector('.mg-donut-center-cap');
+      const defVal = donutCenter.getAttribute('data-default-val') || '';
+      const defSub = donutCenter.getAttribute('data-default-sub') || '';
+      const defCap = donutCenter.getAttribute('data-default-cap') || '';
+
+      const setRoleActive = (idx) => {
+        const hasIdx = idx !== null && idx !== undefined && idx !== '';
+        donutSvg.classList.toggle('has-hover', hasIdx);
+        wallHost.querySelectorAll('[data-mg-role-idx]').forEach((el) => {
+          el.classList.toggle('is-active', hasIdx && el.getAttribute('data-mg-role-idx') === String(idx));
+        });
+        if (!hasIdx) {
+          if (valEl) valEl.textContent = defVal;
+          if (subEl) subEl.textContent = defSub;
+          if (capEl) capEl.textContent = defCap;
+          return;
+        }
+        const src =
+          wallHost.querySelector(`.mg-role-row[data-mg-role-idx="${idx}"]`) ||
+          wallHost.querySelector(`.mg-donut-seg[data-mg-role-idx="${idx}"]`);
+        if (src) {
+          if (valEl) valEl.textContent = src.getAttribute('data-role-tokens') || defVal;
+          if (subEl) subEl.textContent = `${src.getAttribute('data-role-pct') || '0%'} · ${src.getAttribute('data-role-reqs') || '0'} 次`;
+          if (capEl) capEl.textContent = src.getAttribute('data-role-name') || defCap;
+        }
+      };
+
+      wallHost.querySelectorAll('[data-mg-role-idx]').forEach((el) => {
+        const idx = el.getAttribute('data-mg-role-idx');
+        el.addEventListener('mouseenter', () => setRoleActive(idx));
+        el.addEventListener('mouseleave', () => setRoleActive(null));
+      });
+    }
+  }
+
   function renderQuotasContent() {
     if (destroyed || activeMode !== 'quotas') return;
     const wallHost = hostEl.querySelector('#mgQuotaWallBody');
@@ -112,9 +203,7 @@ export async function renderView(hostEl, ctx = {}) {
       refreshBtn.textContent = refreshing ? '刷新中…' : '↻ 刷新额度';
     }
     if (syncEl) {
-      syncEl.textContent = quotaData?.fetchedAt
-        ? `最近同步：${fmtRelative(quotaData.fetchedAt)}${quotaData.cached ? ' (缓存)' : ' (实时)'}`
-        : '实时拉取各已启用 Provider 余额、预算与本地 Token 计量';
+      syncEl.textContent = getSyncMetaText();
     }
 
     if (!wallHost) return;
@@ -123,6 +212,7 @@ export async function renderView(hostEl, ctx = {}) {
       loading: loading && !quotaData,
       error,
       showBreakdown: true,
+      modelSortBy,
     });
 
     wallHost.querySelectorAll('[data-mg-open-gateway]').forEach((btn) => {
@@ -131,6 +221,7 @@ export async function renderView(hostEl, ctx = {}) {
     wallHost.querySelectorAll('[data-mg-refresh-quota]').forEach((btn) => {
       btn.addEventListener('click', () => fetchQuotas({ forceRefresh: true }));
     });
+    wireAnalyticsInteractions(wallHost);
   }
 
   function renderShell() {
@@ -144,21 +235,15 @@ export async function renderView(hostEl, ctx = {}) {
             <div class="mg-usage-title">
               <span>模型与实时额度大盘</span>
               <div class="mg-subtabs" role="tablist" aria-label="模型与额度视图切换">
+                <button type="button" role="tab" class="mg-subtab ${!isQuotas ? 'active' : ''}" data-usage-mode="legacy" aria-selected="${!isQuotas}">
+                  <span>实时额度与模型总览</span>
+                </button>
                 <button type="button" role="tab" class="mg-subtab ${isQuotas ? 'active' : ''}" data-usage-mode="quotas" aria-selected="${isQuotas}">
                   <span>多协议额度墙</span>
                 </button>
-                <button type="button" role="tab" class="mg-subtab ${!isQuotas ? 'active' : ''}" data-usage-mode="legacy" aria-selected="${!isQuotas}">
-                  <span>模型列表与历史统计</span>
-                </button>
               </div>
             </div>
-            <div class="mg-usage-sub" id="mgUsageSyncMeta">
-              ${
-                quotaData?.fetchedAt
-                  ? `最近同步：${esc(fmtRelative(quotaData.fetchedAt))}${quotaData.cached ? ' (缓存)' : ' (实时)'}`
-                  : '实时拉取各已启用 Provider 余额、预算与本地 Token 计量'
-              }
-            </div>
+            <div class="mg-usage-sub" id="mgUsageSyncMeta">${esc(getSyncMetaText())}</div>
           </div>
 
           <div class="mg-usage-controls">

@@ -32,6 +32,18 @@ const OFFICIAL_BALANCE_BACKOFF_MS = CODEX_QUOTA_BACKOFF_MS; // 60 min circuit br
 const REMOTE_QUOTA_TIMEOUT_MS = 8_000;
 const DANGEROUS_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NEWAPI_QUOTA_PER_USD = 500_000;
+const MODEL_EFFORT_SUFFIX_RE = /-(?:minimal|low|medium|high|xhigh)$/i;
+
+/**
+ * Strip trailing reasoning-effort suffix (`-minimal`, `-low`, `-medium`, `-high`, `-xhigh`)
+ * from a model ID so effort variants map to their canonical model and provider.
+ */
+export function stripModelEffortSuffix(rawModelId) {
+  const raw = String(rawModelId || '').trim();
+  if (!raw) return '';
+  const stripped = raw.replace(MODEL_EFFORT_SUFFIX_RE, '').trim();
+  return stripped || raw;
+}
 
 /** @type {Map<string, { id: string, name: string, category: string, description: string, fetch: Function }>} */
 const quotaExtensionHooks = new Map();
@@ -223,7 +235,7 @@ function emptyProviderSlice(providerId = '') {
 
 /**
  * Aggregate real local token metering & cost estimates from `agent_chat_messages.usage_json`
- * combined with `model_catalog` pricing.
+ * and `model_gateway_usage_logs` combined with `model_catalog` pricing and `model_providers`.
  */
 export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) {
   const sqliteDb = db?.db || db;
@@ -239,6 +251,9 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
       totalTokens: 0,
       cachedTokens: 0,
       estimatedCostUsd: 0,
+      todayRequests: 0,
+      todayTokens: 0,
+      todayCostUsd: 0,
     },
     byProvider: [],
     byModel: [],
@@ -247,36 +262,188 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
     providerSliceMap: new Map(),
   };
 
-  if (!sqliteDb || !tableExists(sqliteDb, 'agent_chat_messages')) {
+  const hasChatMessages = tableExists(sqliteDb, 'agent_chat_messages');
+  const hasGatewayLogs = tableExists(sqliteDb, 'model_gateway_usage_logs');
+  if (!sqliteDb || (!hasChatMessages && !hasGatewayLogs)) {
     return emptyResult;
   }
 
-  // Load model_catalog pricing map if available
-  const exactPricing = new Map(); // `${providerId}::${modelId}` -> { inPrice, outPrice }
+  // Load known providers from model_providers for accurate attribution & vendor fallback
+  const knownProviderIds = new Set();
+  const enabledProviderIds = new Set();
+  const providerRows = [];
+  if (tableExists(sqliteDb, 'model_providers')) {
+    try {
+      const pRows = sqliteDb
+        .prepare(
+          `SELECT id, preset_id, protocol, enabled, sort_order
+           FROM model_providers
+           ORDER BY enabled DESC, sort_order ASC, id ASC`
+        )
+        .all();
+      for (const p of pRows) {
+        const pid = String(p.id || '').trim();
+        if (!pid) continue;
+        const enabled = p.enabled === undefined ? true : Boolean(p.enabled);
+        knownProviderIds.add(pid);
+        if (enabled) enabledProviderIds.add(pid);
+        providerRows.push({
+          id: pid,
+          presetId: String(p.preset_id || '').trim().toLowerCase(),
+          protocol: String(p.protocol || '').trim().toLowerCase(),
+          enabled,
+        });
+      }
+    } catch {
+      try {
+        const pRows = sqliteDb.prepare('SELECT id, preset_id, protocol FROM model_providers').all();
+        for (const p of pRows) {
+          const pid = String(p.id || '').trim();
+          if (!pid) continue;
+          knownProviderIds.add(pid);
+          enabledProviderIds.add(pid);
+          providerRows.push({
+            id: pid,
+            presetId: String(p.preset_id || '').trim().toLowerCase(),
+            protocol: String(p.protocol || '').trim().toLowerCase(),
+            enabled: true,
+          });
+        }
+      } catch {
+        // ignore provider lookup failure
+      }
+    }
+  }
+
+  const isPreferredCatalogCandidate = (existing, incoming) => {
+    if (!existing) return true;
+    const existingEnabled = enabledProviderIds.has(existing.providerId) ? 1 : 0;
+    const incomingEnabled = enabledProviderIds.has(incoming.providerId) ? 1 : 0;
+    if (incomingEnabled !== existingEnabled) return incomingEnabled > existingEnabled;
+    const existingKnown = knownProviderIds.has(existing.providerId) ? 1 : 0;
+    const incomingKnown = knownProviderIds.has(incoming.providerId) ? 1 : 0;
+    if (incomingKnown !== existingKnown) return incomingKnown > existingKnown;
+    const existingHasPrice = existing.inPrice > 0 || existing.outPrice > 0 ? 1 : 0;
+    const incomingHasPrice = incoming.inPrice > 0 || incoming.outPrice > 0 ? 1 : 0;
+    return incomingHasPrice > existingHasPrice;
+  };
+
+  // Load model_catalog pricing & model -> provider maps if available
+  const exactPricing = new Map(); // `${providerId}::${modelId}` -> { inPrice, outPrice, providerId }
   const modelPricing = new Map(); // `${modelId}` -> { inPrice, outPrice, providerId }
+  const strippedModelPricing = new Map(); // `${stripModelEffortSuffix(modelId)}` -> { inPrice, outPrice, providerId }
+  const upstreamModelPricing = new Map(); // `${upstreamModelId}` -> { inPrice, outPrice, providerId }
+  const strippedUpstreamModelPricing = new Map(); // `${stripModelEffortSuffix(upstreamModelId)}` -> { inPrice, outPrice, providerId }
   if (tableExists(sqliteDb, 'model_catalog')) {
     try {
+      const catCols = sqliteDb.prepare('PRAGMA table_info(model_catalog)').all();
+      const hasUpstreamCol = catCols.some((c) => c.name === 'upstream_model_id');
       const catRows = sqliteDb
         .prepare(
-          `SELECT provider_id, model_id, input_price_per_1m, output_price_per_1m
-           FROM model_catalog`
+          hasUpstreamCol
+            ? `SELECT provider_id, model_id, upstream_model_id, input_price_per_1m, output_price_per_1m
+               FROM model_catalog`
+            : `SELECT provider_id, model_id, input_price_per_1m, output_price_per_1m
+               FROM model_catalog`
         )
         .all();
       for (const r of catRows) {
+        const pid = String(r.provider_id || '').trim();
+        const mid = String(r.model_id || '').trim();
+        if (!mid) continue;
+        const upstreamId = hasUpstreamCol ? String(r.upstream_model_id || '').trim() : '';
         const entry = {
           inPrice: Number(r.input_price_per_1m || 0) || 0,
           outPrice: Number(r.output_price_per_1m || 0) || 0,
-          providerId: String(r.provider_id || ''),
+          providerId: pid,
         };
-        exactPricing.set(`${r.provider_id}::${r.model_id}`, entry);
-        if (!modelPricing.has(r.model_id) || entry.inPrice > 0 || entry.outPrice > 0) {
-          modelPricing.set(String(r.model_id), entry);
+        exactPricing.set(`${pid}::${mid}`, entry);
+        const strippedMid = stripModelEffortSuffix(mid);
+        if (strippedMid && !exactPricing.has(`${pid}::${strippedMid}`)) {
+          exactPricing.set(`${pid}::${strippedMid}`, entry);
+        }
+        if (isPreferredCatalogCandidate(modelPricing.get(mid), entry)) {
+          modelPricing.set(mid, entry);
+        }
+        if (strippedMid && isPreferredCatalogCandidate(strippedModelPricing.get(strippedMid), entry)) {
+          strippedModelPricing.set(strippedMid, entry);
+        }
+        if (upstreamId) {
+          if (!exactPricing.has(`${pid}::${upstreamId}`)) {
+            exactPricing.set(`${pid}::${upstreamId}`, entry);
+          }
+          if (isPreferredCatalogCandidate(upstreamModelPricing.get(upstreamId), entry)) {
+            upstreamModelPricing.set(upstreamId, entry);
+          }
+          const strippedUp = stripModelEffortSuffix(upstreamId);
+          if (strippedUp && isPreferredCatalogCandidate(strippedUpstreamModelPricing.get(strippedUp), entry)) {
+            strippedUpstreamModelPricing.set(strippedUp, entry);
+          }
         }
       }
     } catch {
       // ignore catalog lookup failure
     }
   }
+
+  const pickCatalogProviderId = (entry) => {
+    const pid = String(entry?.providerId || '').trim();
+    if (!pid) return '';
+    if (knownProviderIds.size === 0 || knownProviderIds.has(pid)) return pid;
+    return '';
+  };
+
+  const resolveVendorFallbackProviderId = (candidateModelId) => {
+    const m = String(candidateModelId || '').trim();
+    if (!m || providerRows.length === 0) return '';
+    if (/^antigravity\//i.test(m)) {
+      const match =
+        providerRows.find((p) => p.presetId === 'cli-acp-bridge') ||
+        providerRows.find((p) => /agy/i.test(p.id));
+      return match?.id || '';
+    }
+    if (/^codex\//i.test(m) || /^(?:gpt-5\.6|gpt-6)/i.test(m)) {
+      const match = providerRows.find(
+        (p) => p.protocol === 'openai-codex-oauth' || p.presetId === 'openai-codex-oauth'
+      );
+      return match?.id || '';
+    }
+    if (/^openai-api\//i.test(m)) {
+      const match = providerRows.find((p) => p.presetId === 'openai');
+      return match?.id || '';
+    }
+    if (!/^opencode\//i.test(m) && /^deepseek/i.test(m)) {
+      const match = providerRows.find((p) => p.presetId === 'deepseek');
+      return match?.id || '';
+    }
+    return '';
+  };
+
+  const resolveProviderId = (explicitProviderId, rawModelId, canonicalModelId) => {
+    const explicit = String(explicitProviderId || '').trim();
+    if (explicit) {
+      if (knownProviderIds.size === 0) return explicit;
+      if (enabledProviderIds.has(explicit)) return explicit;
+      if (knownProviderIds.has(explicit) && explicit !== 'prov_legacy_gateway') return explicit;
+    }
+
+    const fromCatalog =
+      pickCatalogProviderId(modelPricing.get(rawModelId)) ||
+      pickCatalogProviderId(modelPricing.get(canonicalModelId)) ||
+      pickCatalogProviderId(strippedModelPricing.get(canonicalModelId)) ||
+      pickCatalogProviderId(upstreamModelPricing.get(rawModelId)) ||
+      pickCatalogProviderId(upstreamModelPricing.get(canonicalModelId)) ||
+      pickCatalogProviderId(strippedUpstreamModelPricing.get(canonicalModelId));
+    if (fromCatalog) return fromCatalog;
+
+    const fromVendor =
+      resolveVendorFallbackProviderId(canonicalModelId) ||
+      resolveVendorFallbackProviderId(rawModelId);
+    if (fromVendor) return fromVendor;
+
+    if (explicit && knownProviderIds.has(explicit)) return explicit;
+    return 'unattributed';
+  };
 
   // Load role display names if available
   const roleNames = new Map();
@@ -298,22 +465,6 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
   const todayPrefix = now.toISOString().slice(0, 10);
   const monthPrefix = now.toISOString().slice(0, 7);
 
-  let rows = [];
-  try {
-    rows = sqliteDb
-      .prepare(
-        `SELECT role_id, sender_name, usage_json, meta_json, created_at
-         FROM agent_chat_messages
-         WHERE created_at >= ?
-           AND usage_json IS NOT NULL
-           AND usage_json != ''
-           AND usage_json != 'null'`
-      )
-      .all(cutoffIso);
-  } catch {
-    return emptyResult;
-  }
-
   const totals = {
     requests: 0,
     promptTokens: 0,
@@ -321,66 +472,48 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
     totalTokens: 0,
     cachedTokens: 0,
     estimatedCostUsd: 0,
+    todayRequests: 0,
+    todayTokens: 0,
+    todayCostUsd: 0,
   };
   const providerMap = new Map();
   const modelMap = new Map();
   const roleMap = new Map();
   const dayMap = new Map();
 
-  for (const row of rows) {
-    const usage = parseJsonSafe(row.usage_json, null);
-    if (!usage || typeof usage !== 'object') continue;
-    const meta = parseJsonSafe(row.meta_json, {}) || {};
-
-    const promptTokens = Math.max(
-      0,
-      Number(
-        usage.promptTokens ??
-          usage.prompt_tokens ??
-          usage.inputTokens ??
-          usage.input_tokens ??
-          0
-      ) || 0
-    );
-    const completionTokens = Math.max(
-      0,
-      Number(
-        usage.completionTokens ??
-          usage.completion_tokens ??
-          usage.outputTokens ??
-          usage.output_tokens ??
-          0
-      ) || 0
-    );
-    const totalTokens = Math.max(
-      promptTokens + completionTokens,
-      Number(usage.totalTokens ?? usage.total_tokens ?? 0) || 0
-    );
-    const cachedTokens = Math.max(
-      0,
-      Number(usage.cachedTokens ?? usage.cached_tokens ?? 0) || 0
-    );
-    if (totalTokens === 0 && promptTokens === 0 && completionTokens === 0) continue;
-
-    const modelId = String(usage.model || meta.model || meta.resolvedModel || 'unknown').trim() || 'unknown';
-    let rowProviderId = String(usage.providerId || usage.provider_id || meta.providerId || '').trim();
-    if (!rowProviderId && modelPricing.has(modelId)) {
-      rowProviderId = modelPricing.get(modelId).providerId || '';
-    }
-    if (!rowProviderId) rowProviderId = 'unattributed';
+  const ingestRecord = ({
+    rawModelId,
+    explicitProviderId,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cachedTokens,
+    createdAt,
+    roleId,
+    roleName,
+  }) => {
+    const cleanRawModel = String(rawModelId || 'unknown').trim() || 'unknown';
+    const canonicalModelId = stripModelEffortSuffix(cleanRawModel) || cleanRawModel;
+    const rowProviderId = resolveProviderId(explicitProviderId, cleanRawModel, canonicalModelId);
 
     if (filterProvider && rowProviderId !== filterProvider) {
-      continue;
+      return;
     }
 
     const priceEntry =
-      exactPricing.get(`${rowProviderId}::${modelId}`) ||
-      modelPricing.get(modelId) || { inPrice: 0, outPrice: 0 };
+      exactPricing.get(`${rowProviderId}::${cleanRawModel}`) ||
+      exactPricing.get(`${rowProviderId}::${canonicalModelId}`) ||
+      modelPricing.get(cleanRawModel) ||
+      modelPricing.get(canonicalModelId) ||
+      strippedModelPricing.get(canonicalModelId) ||
+      upstreamModelPricing.get(cleanRawModel) ||
+      upstreamModelPricing.get(canonicalModelId) ||
+      strippedUpstreamModelPricing.get(canonicalModelId) || { inPrice: 0, outPrice: 0 };
     const costUsd =
       (promptTokens / 1_000_000) * priceEntry.inPrice +
       (completionTokens / 1_000_000) * priceEntry.outPrice;
 
-    const createdStr = String(row.created_at || '');
+    const createdStr = String(createdAt || '');
     const dayKey = createdStr.slice(0, 10) || todayPrefix;
     const isToday = dayKey === todayPrefix;
     const isThisMonth = createdStr.slice(0, 7) === monthPrefix;
@@ -391,6 +524,11 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
     totals.totalTokens += totalTokens;
     totals.cachedTokens += cachedTokens;
     totals.estimatedCostUsd += costUsd;
+    if (isToday) {
+      totals.todayRequests += 1;
+      totals.todayTokens += totalTokens;
+      totals.todayCostUsd += costUsd;
+    }
 
     // Provider bucket
     let pBucket = providerMap.get(rowProviderId);
@@ -415,19 +553,20 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
       pBucket.monthCostUsd += costUsd;
     }
 
-    // Model bucket
-    const mKey = `${rowProviderId}::${modelId}`;
+    // Model bucket (normalized under canonical model ID without effort suffix)
+    const mKey = `${rowProviderId}::${canonicalModelId}`;
     let mBucket = modelMap.get(mKey);
     if (!mBucket) {
       mBucket = {
         providerId: rowProviderId,
-        modelId,
+        modelId: canonicalModelId,
         requests: 0,
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
         cachedTokens: 0,
         estimatedCostUsd: 0,
+        _variants: new Set(),
       };
       modelMap.set(mKey, mBucket);
     }
@@ -437,29 +576,32 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
     mBucket.totalTokens += totalTokens;
     mBucket.cachedTokens += cachedTokens;
     mBucket.estimatedCostUsd += costUsd;
+    mBucket._variants.add(cleanRawModel);
 
     // Role bucket
-    const roleId = String(row.role_id || 'default').trim() || 'default';
-    let rBucket = roleMap.get(roleId);
-    if (!rBucket) {
-      rBucket = {
-        roleId,
-        roleName: roleNames.get(roleId) || String(row.sender_name || roleId).trim() || roleId,
-        requests: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        cachedTokens: 0,
-        estimatedCostUsd: 0,
-      };
-      roleMap.set(roleId, rBucket);
+    const cleanRoleId = String(roleId || '').trim();
+    if (cleanRoleId) {
+      let rBucket = roleMap.get(cleanRoleId);
+      if (!rBucket) {
+        rBucket = {
+          roleId: cleanRoleId,
+          roleName: String(roleName || roleNames.get(cleanRoleId) || cleanRoleId).trim() || cleanRoleId,
+          requests: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          cachedTokens: 0,
+          estimatedCostUsd: 0,
+        };
+        roleMap.set(cleanRoleId, rBucket);
+      }
+      rBucket.requests += 1;
+      rBucket.promptTokens += promptTokens;
+      rBucket.completionTokens += completionTokens;
+      rBucket.totalTokens += totalTokens;
+      rBucket.cachedTokens += cachedTokens;
+      rBucket.estimatedCostUsd += costUsd;
     }
-    rBucket.requests += 1;
-    rBucket.promptTokens += promptTokens;
-    rBucket.completionTokens += completionTokens;
-    rBucket.totalTokens += totalTokens;
-    rBucket.cachedTokens += cachedTokens;
-    rBucket.estimatedCostUsd += costUsd;
 
     // Day bucket
     let dBucket = dayMap.get(dayKey);
@@ -481,9 +623,144 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
     dBucket.totalTokens += totalTokens;
     dBucket.cachedTokens += cachedTokens;
     dBucket.estimatedCostUsd += costUsd;
+  };
+
+  if (hasChatMessages) {
+    let rows = [];
+    try {
+      rows = sqliteDb
+        .prepare(
+          `SELECT role_id, sender_name, usage_json, meta_json, created_at
+           FROM agent_chat_messages
+           WHERE created_at >= ?
+             AND usage_json IS NOT NULL
+             AND usage_json != ''
+             AND usage_json != 'null'`
+        )
+        .all(cutoffIso);
+    } catch {
+      rows = [];
+    }
+
+    for (const row of rows) {
+      const usage = parseJsonSafe(row.usage_json, null);
+      if (!usage || typeof usage !== 'object') continue;
+      const meta = parseJsonSafe(row.meta_json, {}) || {};
+
+      const promptTokens = Math.max(
+        0,
+        Number(
+          usage.promptTokens ??
+            usage.prompt_tokens ??
+            usage.inputTokens ??
+            usage.input_tokens ??
+            0
+        ) || 0
+      );
+      const completionTokens = Math.max(
+        0,
+        Number(
+          usage.completionTokens ??
+            usage.completion_tokens ??
+            usage.outputTokens ??
+            usage.output_tokens ??
+            0
+        ) || 0
+      );
+      const totalTokens = Math.max(
+        promptTokens + completionTokens,
+        Number(usage.totalTokens ?? usage.total_tokens ?? 0) || 0
+      );
+      const cachedTokens = Math.max(
+        0,
+        Number(usage.cachedTokens ?? usage.cached_tokens ?? 0) || 0
+      );
+      if (totalTokens === 0 && promptTokens === 0 && completionTokens === 0) continue;
+
+      const rawModelId =
+        String(
+          usage.model ||
+            meta.model ||
+            meta.resolvedModel ||
+            meta.modelUsed ||
+            meta.acpModel ||
+            'unknown'
+        ).trim() || 'unknown';
+      const explicitProviderId = String(
+        usage.providerId || usage.provider_id || meta.providerId || ''
+      ).trim();
+      const roleId = String(row.role_id || 'default').trim() || 'default';
+      const roleName = roleNames.get(roleId) || String(row.sender_name || roleId).trim() || roleId;
+
+      ingestRecord({
+        rawModelId,
+        explicitProviderId,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        cachedTokens,
+        createdAt: row.created_at,
+        roleId,
+        roleName,
+      });
+    }
+  }
+
+  if (hasGatewayLogs) {
+    let gwRows = [];
+    try {
+      gwRows = sqliteDb
+        .prepare(
+          `SELECT provider_id, model_id, source, role_id,
+                  prompt_tokens, completion_tokens, total_tokens, cached_tokens,
+                  status, created_at
+           FROM model_gateway_usage_logs
+           WHERE created_at >= ?`
+        )
+        .all(cutoffIso);
+    } catch {
+      gwRows = [];
+    }
+
+    for (const row of gwRows) {
+      const promptTokens = Math.max(0, Number(row.prompt_tokens || 0) || 0);
+      const completionTokens = Math.max(0, Number(row.completion_tokens || 0) || 0);
+      const totalTokens = Math.max(
+        promptTokens + completionTokens,
+        Number(row.total_tokens || 0) || 0
+      );
+      const cachedTokens = Math.max(0, Number(row.cached_tokens || 0) || 0);
+      if (
+        totalTokens === 0 &&
+        promptTokens === 0 &&
+        completionTokens === 0 &&
+        String(row.status || '').toLowerCase() !== 'ok'
+      ) {
+        continue;
+      }
+
+      const rawRoleId = String(row.role_id || '').trim();
+      const effectiveRoleId = rawRoleId || 'gateway_external';
+      const effectiveRoleName = rawRoleId
+        ? roleNames.get(rawRoleId) || rawRoleId
+        : '外部网关调用';
+
+      ingestRecord({
+        rawModelId: String(row.model_id || 'unknown').trim() || 'unknown',
+        explicitProviderId: String(row.provider_id || '').trim(),
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        cachedTokens,
+        createdAt: row.created_at,
+        roleId: effectiveRoleId,
+        roleName: effectiveRoleName,
+      });
+    }
   }
 
   totals.estimatedCostUsd = roundUsd(totals.estimatedCostUsd);
+  totals.todayCostUsd = roundUsd(totals.todayCostUsd);
 
   const byProvider = [...providerMap.values()]
     .map((p) => ({
@@ -497,7 +774,23 @@ export function aggregateLocalMetering(db, { days = 30, providerId = '' } = {}) 
   const finalizedSliceMap = new Map(byProvider.map((p) => [p.providerId, p]));
 
   const byModel = [...modelMap.values()]
-    .map((m) => ({ ...m, estimatedCostUsd: roundUsd(m.estimatedCostUsd) }))
+    .map((m) => {
+      const variants = [...m._variants].sort();
+      const out = {
+        providerId: m.providerId,
+        modelId: m.modelId,
+        requests: m.requests,
+        promptTokens: m.promptTokens,
+        completionTokens: m.completionTokens,
+        totalTokens: m.totalTokens,
+        cachedTokens: m.cachedTokens,
+        estimatedCostUsd: roundUsd(m.estimatedCostUsd),
+      };
+      if (variants.length > 1 || (variants.length === 1 && variants[0] !== m.modelId)) {
+        out.variants = variants;
+      }
+      return out;
+    })
     .sort((a, b) => b.totalTokens - a.totalTokens);
 
   const byRole = [...roleMap.values()]
@@ -1499,6 +1792,9 @@ export async function collectAllProviderQuotas({
       totalTokens: metering.totals.totalTokens,
       totalCachedTokens: metering.totals.cachedTokens,
       totalEstimatedCostUsd: metering.totals.estimatedCostUsd,
+      todayRequests: metering.totals.todayRequests,
+      todayTokens: metering.totals.todayTokens,
+      todayCostUsd: metering.totals.todayCostUsd,
     },
     providers: providerCards,
     extensions: extensionCards,

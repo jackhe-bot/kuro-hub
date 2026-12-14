@@ -32308,6 +32308,65 @@ export async function handleAgentChatRoutes(ctx) {
             fetchedAt: nowIso(),
           };
 
+    const buildGatewayUsageFromDynamicQuotas = (dynQuotas, windowDays) => {
+      const dynSummary = dynQuotas?.summary || {};
+      const dynBreakdown = dynQuotas?.breakdown || {};
+      const mergedModelRows = new Map();
+      for (const m of Array.isArray(dynBreakdown.byModel) ? dynBreakdown.byModel : []) {
+        const modelKey = String(m?.modelId || m?.model || '').trim();
+        if (!modelKey) continue;
+        const existing = mergedModelRows.get(modelKey) || {
+          model: modelKey,
+          requests: 0,
+          successfulRequests: 0,
+          failedRequests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          cacheReadTokens: 0,
+          spendUsd: 0,
+        };
+        const reqCount = Number(m.requests || 0);
+        existing.requests += reqCount;
+        existing.successfulRequests += reqCount;
+        existing.inputTokens += Number(m.promptTokens || 0);
+        existing.outputTokens += Number(m.completionTokens || 0);
+        existing.totalTokens += Number(m.totalTokens || 0);
+        existing.cacheReadTokens += Number(m.cachedTokens || 0);
+        existing.spendUsd += Number(m.estimatedCostUsd || 0);
+        mergedModelRows.set(modelKey, existing);
+      }
+      return normalizeGatewayUsage(
+        {
+          source: 'model-gateway',
+          status: 'ready',
+          totals: {
+            requests: Number(dynSummary.totalRequests || 0),
+            successfulRequests: Number(dynSummary.totalRequests || 0),
+            failedRequests: 0,
+            inputTokens: Number(dynSummary.totalPromptTokens || 0),
+            outputTokens: Number(dynSummary.totalCompletionTokens || 0),
+            totalTokens: Number(dynSummary.totalTokens || 0),
+            cacheReadTokens: Number(dynSummary.totalCachedTokens || 0),
+            spendUsd: Number(dynSummary.totalEstimatedCostUsd || 0),
+          },
+          models: [...mergedModelRows.values()],
+          daily: (Array.isArray(dynBreakdown.byDay) ? dynBreakdown.byDay : []).map((d) => ({
+            date: String(d.date || ''),
+            requests: Number(d.requests || 0),
+            successfulRequests: Number(d.requests || 0),
+            failedRequests: 0,
+            inputTokens: Number(d.promptTokens || 0),
+            outputTokens: Number(d.completionTokens || 0),
+            totalTokens: Number(d.totalTokens || 0),
+            cacheReadTokens: Number(d.cachedTokens || 0),
+            spendUsd: Number(d.estimatedCostUsd || 0),
+          })),
+        },
+        windowDays
+      );
+    };
+
     if (liveReady) {
       const [usageRes, modelsRes] = await Promise.allSettled([
         dsh.fetchGatewayUsage(days),
@@ -32344,49 +32403,30 @@ export async function handleAgentChatRoutes(ctx) {
           error: errMsg,
         };
       }
+
+      // Backfill empty/unavailable LiteLLM daily trend (and totals/models if empty) from local model-gateway metering
+      const dynByDay = Array.isArray(dynamicQuotas?.breakdown?.byDay) ? dynamicQuotas.breakdown.byDay : [];
+      const gwDailyEmpty = !Array.isArray(gatewayUsage?.daily) || gatewayUsage.daily.length === 0;
+      const gwUnavailable = !gatewayUsage || gatewayUsage.status === 'unavailable';
+      if ((gwDailyEmpty || gwUnavailable) && dynByDay.length > 0) {
+        const fallbackGw = buildGatewayUsageFromDynamicQuotas(dynamicQuotas, days);
+        if (gwUnavailable || Number(gatewayUsage?.totals?.totalTokens || 0) === 0) {
+          gatewayUsage = fallbackGw;
+          gatewayStatus = { status: 'ready', source: 'model-gateway', error: '' };
+          sourceMode = 'live';
+        } else {
+          gatewayUsage = {
+            ...gatewayUsage,
+            daily: fallbackGw.daily,
+            ...(Array.isArray(gatewayUsage.models) && gatewayUsage.models.length === 0
+              ? { models: fallbackGw.models }
+              : {}),
+          };
+        }
+      }
     } else if (hasUserDynamicProvider) {
       sourceMode = 'live';
-      const dynSummary = dynamicQuotas?.summary || {};
-      const dynBreakdown = dynamicQuotas?.breakdown || {};
-      gatewayUsage = normalizeGatewayUsage(
-        {
-          source: 'model-gateway',
-          status: 'ready',
-          totals: {
-            requests: Number(dynSummary.totalRequests || 0),
-            successfulRequests: Number(dynSummary.totalRequests || 0),
-            failedRequests: 0,
-            inputTokens: Number(dynSummary.totalPromptTokens || 0),
-            outputTokens: Number(dynSummary.totalCompletionTokens || 0),
-            totalTokens: Number(dynSummary.totalTokens || 0),
-            cacheReadTokens: Number(dynSummary.totalCachedTokens || 0),
-            spendUsd: Number(dynSummary.totalEstimatedCostUsd || 0),
-          },
-          models: (Array.isArray(dynBreakdown.byModel) ? dynBreakdown.byModel : []).map((m) => ({
-            model: String(m.model || ''),
-            requests: Number(m.requests || 0),
-            successfulRequests: Number(m.requests || 0),
-            failedRequests: 0,
-            inputTokens: Number(m.promptTokens || 0),
-            outputTokens: Number(m.completionTokens || 0),
-            totalTokens: Number(m.totalTokens || 0),
-            cacheReadTokens: Number(m.cachedTokens || 0),
-            spendUsd: Number(m.estimatedCostUsd || 0),
-          })),
-          daily: (Array.isArray(dynBreakdown.byDay) ? dynBreakdown.byDay : []).map((d) => ({
-            date: String(d.date || ''),
-            requests: Number(d.requests || 0),
-            successfulRequests: Number(d.requests || 0),
-            failedRequests: 0,
-            inputTokens: Number(d.promptTokens || 0),
-            outputTokens: Number(d.completionTokens || 0),
-            totalTokens: Number(d.totalTokens || 0),
-            cacheReadTokens: Number(d.cachedTokens || 0),
-            spendUsd: Number(d.estimatedCostUsd || 0),
-          })),
-        },
-        days
-      );
+      gatewayUsage = buildGatewayUsageFromDynamicQuotas(dynamicQuotas, days);
       gatewayStatus = { status: 'ready', source: 'model-gateway', error: '' };
       const enabledProviders =
         typeof effectiveModelGateway?.listProviders === 'function'
