@@ -20,7 +20,7 @@ import {
   mountRoleMemoryPanel,
   mountScheduledConcernsPanel,
 } from '../kuro-proactive-ui.js?v=20261213v156';
-import { mountRolePluginMatrix } from '../components/role-plugin-matrix.js?v=20261213v1';
+import { mountRolePluginMatrix } from '../components/role-plugin-matrix.js?v=20261214v2';
 import { mountFeishuMdEditor } from '../feishu-md-editor.js?v=20261212v153';
 import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js?v=20261212v153';
 import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js?v=20261206v73';
