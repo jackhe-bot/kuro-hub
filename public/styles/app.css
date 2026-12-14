@@ -7962,8 +7962,8 @@ textarea:focus-visible {
 }
 
 .codex-settings-modal {
-  width: min(920px, 94vw);
-  height: min(700px, 86vh);
+  width: min(1240px, 95vw);
+  height: min(820px, 90vh);
   background: rgba(248, 250, 255, 0.90);
   backdrop-filter: saturate(180%) blur(28px);
   -webkit-backdrop-filter: saturate(180%) blur(28px);
@@ -7994,9 +7994,9 @@ textarea:focus-visible {
 
 .codex-settings-modal.is-embedded {
   width: 100%;
-  max-width: 980px;
+  max-width: 1240px;
   height: auto;
-  min-height: 600px;
+  min-height: 700px;
   margin: 0 auto;
   animation: none;
   box-shadow:
@@ -11411,3 +11411,55 @@ textarea:focus-visible {
     animation: none !important;
   }
 }
+
+/* ============================================================================
+ * Real OS / System Brand Icons
+ * ============================================================================ */
+.os-brand-svg {
+  display: block;
+  flex-shrink: 0;
+  shape-rendering: geometricPrecision;
+}
+
+.os-brand-svg .os-apple-fill {
+  fill: #1d1d1f;
+}
+
+[data-theme="dark"] .os-brand-svg .os-apple-fill {
+  fill: #f5f5f7;
+}
+
+.icon-tile.os-brand-tile {
+  background: var(--bg-card, #ffffff);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.icon-tile.os-brand-tile.is-os-macos {
+  color: #1d1d1f;
+}
+
+[data-theme="dark"] .icon-tile.os-brand-tile {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+[data-theme="dark"] .icon-tile.os-brand-tile.is-os-macos {
+  color: #f5f5f7;
+}
+
+.icon-tile.os-brand-tile svg.os-brand-svg {
+  width: 22px;
+  height: 22px;
+}
+
+.icon-tile.sm.os-brand-tile svg.os-brand-svg {
+  width: 17px;
+  height: 17px;
+}
+

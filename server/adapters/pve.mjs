@@ -735,6 +735,7 @@ export class PveAdapter {
     this._guestTelemetryCache = createTelemetryCache((context, operation) => this._loadGuestTelemetrySnapshot(context.host, context.node, operation));
     this._qgaFsCache = new Map();
     this._qemuStatusCache = new Map();
+    this._guestOsCache = new Map();
     this._lastGuestHostIndex = new Map();
     this._lastNodeHostIndex = new Map();
     this._initDemoState();
@@ -1517,6 +1518,8 @@ export class PveAdapter {
           maxdisk: g.maxdisk,
           cpus: g.cpus,
           tags: g.tags || '',
+          ostype: String(g.config?.ostype || ''),
+          osName: String(g.osName || (g.type === 'lxc' && g.config?.ostype ? g.config.ostype : '')),
           snapshotCount: Array.isArray(g.snapshots) ? g.snapshots.length : 0,
           hasPciPassthrough: Object.keys(g.config || {}).some((k) => /^hostpci\d+$/.test(k)),
         },
@@ -1701,6 +1704,79 @@ export class PveAdapter {
     return entry.inFlight;
   }
 
+  _parseQgaOsInfo(agentOsData) {
+    const info =
+      agentOsData?.result && typeof agentOsData.result === 'object' ? agentOsData.result : agentOsData;
+    if (!info || typeof info !== 'object' || Array.isArray(info)) return '';
+    const pretty = String(info['pretty-name'] || '').trim();
+    if (pretty) return pretty.slice(0, 120);
+    const name = String(info.name || '').trim();
+    const ver = String(info['version-id'] || info.version || '').trim();
+    if (name) return (ver && !name.includes(ver) ? `${name} ${ver}` : name).slice(0, 120);
+    return String(info.id || '').trim().slice(0, 120);
+  }
+
+  _seedGuestOsCache(host, node, type, vmid, { ostype = '', osName = '' } = {}) {
+    const cleanType = String(ostype || '').trim();
+    const cleanName = String(osName || '').trim();
+    if (!cleanType && !cleanName) return;
+    const cacheKey = `${host.id}:${host.url}:${node}:${type}:${vmid}`;
+    let entry = this._guestOsCache.get(cacheKey);
+    if (!entry) {
+      if (this._guestOsCache.size >= 512) {
+        this._guestOsCache.delete(this._guestOsCache.keys().next().value);
+      }
+      entry = { at: 0, value: null, inFlight: null };
+      this._guestOsCache.set(cacheKey, entry);
+    }
+    entry.at = Date.now();
+    entry.value = {
+      ostype: cleanType || entry.value?.ostype || '',
+      osName: cleanName || entry.value?.osName || (type === 'lxc' && cleanType && cleanType !== 'unmanaged' ? cleanType : ''),
+    };
+  }
+
+  async _getGuestOsMeta(host, node, type, vmid, { running = false } = {}) {
+    const cacheKey = `${host.id}:${host.url}:${node}:${type}:${vmid}`;
+    const now = Date.now();
+    let entry = this._guestOsCache.get(cacheKey);
+    if (entry?.inFlight) return entry.inFlight;
+    if (entry && entry.value) {
+      const ttl = entry.value.ostype || entry.value.osName ? 300000 : 60000;
+      if (now - entry.at < ttl) return entry.value;
+    }
+    if (!entry) {
+      if (this._guestOsCache.size >= 512) {
+        this._guestOsCache.delete(this._guestOsCache.keys().next().value);
+      }
+      entry = { at: 0, value: null, inFlight: null };
+      this._guestOsCache.set(cacheKey, entry);
+    }
+    const basePath = `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}`;
+    entry.inFlight = this._requestHost(host, 'GET', `${basePath}/config`, null, 1800)
+      .then(async (cfg) => {
+        const ostype = String(cfg?.ostype || '').trim();
+        let osName = '';
+        if (type === 'qemu' && running && String(cfg?.agent || '').startsWith('1')) {
+          const osRes = await this._requestHost(host, 'GET', `${basePath}/agent/get-osinfo`, null, 1200).catch(
+            () => null
+          );
+          osName = this._parseQgaOsInfo(osRes);
+        } else if (type === 'lxc' && ostype && ostype !== 'unmanaged') {
+          osName = ostype;
+        }
+        return { ostype, osName };
+      })
+      .catch(() => ({ ostype: '', osName: '' }))
+      .then((meta) => {
+        entry.at = Date.now();
+        entry.value = meta;
+        entry.inFlight = null;
+        return meta;
+      });
+    return entry.inFlight;
+  }
+
   async _getGuestTelemetry(host, node, runningQemuVmids = []) {
     if (host.isDemo) return new Map();
     const target = String(process.env.PVE_ISO_RENAME_HOST || '').trim();
@@ -1847,18 +1923,44 @@ export class PveAdapter {
           cpuModel: String(statusRes?.cpuinfo?.model || ''),
         });
 
+        const rawQemuList = (Array.isArray(qemuRes) ? qemuRes : []).filter((q) => Number(q.template || 0) !== 1);
+        const rawLxcList = (Array.isArray(lxcRes) ? lxcRes : []).filter((c) => Number(c.template || 0) !== 1);
         const runningQemuVmids = isOnline
-          ? (Array.isArray(qemuRes) ? qemuRes : [])
-              .filter((q) => Number(q.template || 0) !== 1 && String(q.status || '').toLowerCase() === 'running')
+          ? rawQemuList
+              .filter((q) => String(q.status || '').toLowerCase() === 'running')
               .map((q) => Number(q.vmid))
               .filter((id) => Number.isInteger(id))
           : [];
-        const telemetry = isOnline ? await this._getGuestTelemetry(host, nodeName, runningQemuVmids) : new Map();
+        const guestOsTargets = isOnline
+          ? [
+              ...rawQemuList.map((q) => ({
+                type: 'qemu',
+                vmid: Number(q.vmid),
+                running: String(q.status || '').toLowerCase() === 'running',
+              })),
+              ...rawLxcList.map((c) => ({
+                type: 'lxc',
+                vmid: Number(c.vmid),
+                running: String(c.status || '').toLowerCase() === 'running',
+              })),
+            ].filter((t) => Number.isInteger(t.vmid))
+          : [];
+        const [telemetry, guestOsEntries] = await Promise.all([
+          isOnline ? this._getGuestTelemetry(host, nodeName, runningQemuVmids) : Promise.resolve(new Map()),
+          Promise.all(
+            guestOsTargets.map(async (t) => [
+              `${t.type}:${t.vmid}`,
+              await this._getGuestOsMeta(host, nodeName, t.type, t.vmid, { running: t.running }),
+            ])
+          ),
+        ]);
+        const guestOsMap = new Map(guestOsEntries);
         const mapGuest = (g, type) => {
           const vmid = Number(g.vmid);
           if (!Number.isInteger(vmid)) return null;
           this._lastGuestHostIndex.set(`${nodeName}:${type}:${vmid}`, host.id);
           const sample = telemetry.get(vmid);
+          const osMeta = guestOsMap.get(`${type}:${vmid}`) || null;
           const listMem = Number(g.mem || 0);
           const listMaxMem = Number(g.maxmem || 0);
           const listMaxDisk = Number(g.maxdisk || 0);
@@ -1884,16 +1986,16 @@ export class PveAdapter {
             disk: g.disk,
             cpus: Number(g.cpus || 0),
             tags: String(g.tags || ''),
+            ostype: String(osMeta?.ostype || ''),
+            osName: String(osMeta?.osName || ''),
           }, sample);
         };
 
-        for (const q of Array.isArray(qemuRes) ? qemuRes : []) {
-          if (Number(q.template || 0) === 1) continue;
+        for (const q of rawQemuList) {
           const item = mapGuest(q, 'qemu');
           if (item) vms.push(item);
         }
-        for (const c of Array.isArray(lxcRes) ? lxcRes : []) {
-          if (Number(c.template || 0) === 1) continue;
+        for (const c of rawLxcList) {
           const item = mapGuest(c, 'lxc');
           if (item) vms.push(item);
         }
@@ -2247,6 +2349,10 @@ export class PveAdapter {
     ]);
 
     const parsedCfg = parseGuestConfig(cfgRes || {}, type);
+    if (parsedCfg.ostype) {
+      this._seedGuestOsCache(host, node, type, vmid, { ostype: parsedCfg.ostype });
+    }
+    const cachedOs = this._guestOsCache.get(`${host.id}:${host.url}:${node}:${type}:${vmid}`)?.value;
     const ips = extractAgentIps(agentRes);
     if (type === 'lxc') {
       for (const net of parsedCfg.networks) {
@@ -2301,6 +2407,7 @@ export class PveAdapter {
       disk: statusRes?.disk,
       uptimeSec: Number(statusRes?.uptime || 0),
       tags: String(statusRes?.tags || cfgRes?.tags || ''),
+      osName: String(cachedOs?.osName || (type === 'lxc' && parsedCfg.ostype && parsedCfg.ostype !== 'unmanaged' ? parsedCfg.ostype : '')),
       ...parsedCfg,
       snapshots: normalizeSnapshots(snapRes),
       capabilities: parseCapabilities(permsRes, vmid),

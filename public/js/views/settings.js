@@ -1700,11 +1700,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
       btn.setAttribute('aria-selected', String(isCur));
     });
 
-    const modalEl = hostEl.querySelector('.codex-settings-modal');
-    if (modalEl) {
-      modalEl.classList.toggle('is-wide-gateway', activeTab === 'model-gateway');
-    }
-
     const titleEl = hostEl.querySelector('#csActiveTitle');
     const descEl = hostEl.querySelector('#csActiveDesc');
     if (titleEl) titleEl.textContent = section.label;

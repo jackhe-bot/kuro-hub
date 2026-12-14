@@ -22,6 +22,7 @@ import {
   toast,
 } from '../components.js';
 import { staggerReveal } from '../effects.js';
+import { launchStewardInvestigation, STEWARD_SPARKLE_SVG } from '../steward-handoff.js';
 
 const LOGS_CENTER_CSS_ID = 'kuro-logs-center-css';
 const LOGS_CENTER_CSS_HREF = '/styles/logs-center.css';
@@ -953,10 +954,13 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
 
           <div class="logs-drawer-actions">
+            <button type="button" class="btn btn-primary" id="drawerEventAskStewardBtn">
+              ${STEWARD_SPARKLE_SVG}<span>交由管家排查</span>
+            </button>
             ${
               !isPerm
                 ? `
-              <button type="button" class="btn ${item.pinned ? 'btn-tonal' : 'btn-primary'}" id="drawerPinToggleBtn">
+              <button type="button" class="btn btn-tonal" id="drawerPinToggleBtn">
                 ${item.pinned ? '取消标星永久保留' : `${LOG_SVG_STAR}<span>标星永久保留</span>`}
               </button>
             `
@@ -969,6 +973,44 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
       `,
       onMount(bodyEl, { close }) {
+        bodyEl.querySelector('#drawerEventAskStewardBtn')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          if (!btn || btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `${STEWARD_SPARKLE_SVG}<span>发起中…</span>`;
+          try {
+            const reqLine = item.method ? `${item.method} ${item.path || '/'}` : item.path || '';
+            const res = await launchStewardInvestigation({
+              sourcePlugin: 'logs',
+              title: `${catMeta.label} · ${item.host || item.title || '安全异常'}`,
+              summary: item.title || catMeta.label,
+              target: item.host || reqLine || SOURCE_LABELS[item.source] || item.source || '—',
+              errorText: item.detail || item.title || '',
+              logExcerpt: JSON.stringify(item, null, 2),
+              metadata: {
+                分类: catMeta.label,
+                来源: SOURCE_LABELS[item.source] || item.source || '—',
+                状态码或级别: item.statusCode
+                  ? `HTTP ${item.statusCode}`
+                  : SEVERITY_LABELS[item.severity] || item.severity || '—',
+                目标主机: item.host || '—',
+                请求路径: reqLine || '—',
+                来源IP: item.clientIp || '—',
+                监听通道: item.listener || 'default',
+                处理耗时: formatDuration(item.durationMs),
+                发生时间: fmtDate(item.createdAt),
+              },
+              ctx,
+            });
+            if (res?.ok) close?.();
+          } finally {
+            if (document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          }
+        });
         bodyEl.querySelector('#drawerCopyJsonBtn')?.addEventListener('click', () => {
           copyText(JSON.stringify(item, null, 2), '已复制事件脱敏 JSON');
         });
@@ -1019,6 +1061,7 @@ export async function renderView(containerEl, ctx = {}) {
     const extraError = item.meta?.error ? String(item.meta.error) : '';
     const extraRisk = item.meta?.riskLevel ? String(item.meta.riskLevel) : '';
     const extraScope = item.meta?.scopeRequired ? String(item.meta.scopeRequired) : '';
+    const isFailedNorm = item.status === 'error' || item.status === 'denied' || item.level === 'error';
 
     openDrawer({
       title: item.title || '日志记录详情',
@@ -1085,12 +1128,50 @@ export async function renderView(containerEl, ctx = {}) {
           </details>
 
           <div class="logs-drawer-actions">
+            ${
+              isFailedNorm
+                ? `<button type="button" class="btn btn-primary" id="drawerNormAskStewardBtn">${STEWARD_SPARKLE_SVG}<span>交由管家排查</span></button>`
+                : ''
+            }
             <button type="button" class="btn btn-tonal" id="drawerCopyDetailBtn">复制详情文本</button>
-            <button type="button" class="btn btn-primary" id="drawerCopyNormJsonBtn">一键复制 JSON</button>
+            <button type="button" class="btn ${isFailedNorm ? 'btn-tonal' : 'btn-primary'}" id="drawerCopyNormJsonBtn">一键复制 JSON</button>
           </div>
         </div>
       `,
-      onMount(bodyEl) {
+      onMount(bodyEl, { close }) {
+        bodyEl.querySelector('#drawerNormAskStewardBtn')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          if (!btn || btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `${STEWARD_SPARKLE_SVG}<span>发起中…</span>`;
+          try {
+            const res = await launchStewardInvestigation({
+              sourcePlugin: isTask ? 'logs' : item.source || 'logs',
+              title: `${modMeta.label}异常 · ${item.title || item.target || '执行失败'}`,
+              summary: item.summary || item.title || `${modMeta.label}执行异常`,
+              target: item.target || item.title || '—',
+              errorText: extraError || item.summary || item.detail || '',
+              logExcerpt: item.detail || prettyJson,
+              metadata: {
+                分类: isTask ? '模块任务执行' : '工具与密钥调用',
+                所属模块: `${modMeta.label} (${item.source || item.module || 'logs'})`,
+                执行状态: String(item.status || item.level || 'error'),
+                触发或执行者: item.actor || '—',
+                执行耗时: formatDuration(item.durationMs),
+                发生时间: fmtDate(item.timestamp),
+                记录ID: item.id || '—',
+              },
+              ctx,
+            });
+            if (res?.ok) close?.();
+          } finally {
+            if (document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          }
+        });
         bodyEl.querySelector('#drawerCopyDetailBtn')?.addEventListener('click', () => {
           copyText(item.detail || item.summary || item.title || '', '已复制脱敏详情文本');
         });
@@ -1300,8 +1381,13 @@ export async function renderView(containerEl, ctx = {}) {
                 <div class="mono logs-u-dur">${esc(formatDuration(item.durationMs))}</div>
               </div>
 
-              <div class="logs-u-col logs-u-col-summary">
-                <div class="logs-summary-detail truncate" title="${esc(item.summary)}">${esc(item.summary || '—')}</div>
+              <div class="logs-u-col logs-u-col-summary" style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <div class="logs-summary-detail truncate" style="flex:1;min-width:0;" title="${esc(item.summary)}">${esc(item.summary || '—')}</div>
+                ${
+                  item.status === 'error'
+                    ? `<button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;" data-task-log-ask-steward="${esc(item.id)}">${STEWARD_SPARKLE_SVG}<span>交由管家排查</span></button>`
+                    : ''
+                }
               </div>
             </div>
           `;
@@ -1374,8 +1460,13 @@ export async function renderView(containerEl, ctx = {}) {
                 <div class="mono logs-u-dur">${esc(formatDuration(item.durationMs))}</div>
               </div>
 
-              <div class="logs-u-col logs-u-col-summary">
-                <div class="logs-summary-detail truncate" title="${esc(item.summary)}">${esc(item.summary || '—')}</div>
+              <div class="logs-u-col logs-u-col-summary" style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <div class="logs-summary-detail truncate" style="flex:1;min-width:0;" title="${esc(item.summary)}">${esc(item.summary || '—')}</div>
+                ${
+                  item.status === 'error'
+                    ? `<button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;" data-task-log-ask-steward="${esc(item.id)}">${STEWARD_SPARKLE_SVG}<span>交由管家排查</span></button>`
+                    : ''
+                }
               </div>
             </div>
           `;
@@ -1407,9 +1498,52 @@ export async function renderView(containerEl, ctx = {}) {
 
   function bindNormalizedRowClicks(host, items) {
     const itemById = new Map(items.map((it) => [it.id, it]));
+    host.querySelectorAll('[data-task-log-ask-steward]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        const item = itemById.get(btn.getAttribute('data-task-log-ask-steward'));
+        if (!item) return;
+        const isTask = item.tab === 'tasks';
+        const modMeta = isTask
+          ? TASK_MODULE_META[item.module] || { label: item.moduleLabel || item.module, tone: 'neutral' }
+          : TOOL_SOURCE_META[item.source] || { label: item.moduleLabel || item.source, tone: 'neutral' };
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `${STEWARD_SPARKLE_SVG}<span>发起中…</span>`;
+        try {
+          await launchStewardInvestigation({
+            sourcePlugin: isTask ? 'logs' : item.source || 'logs',
+            title: `${modMeta.label}失败 · ${item.title || item.target || '执行异常'}`,
+            summary: item.summary || item.title || `${modMeta.label}执行失败`,
+            target: item.target || item.title || '—',
+            errorText: item.meta?.error ? String(item.meta.error) : item.summary || item.detail || '',
+            logExcerpt: item.detail || JSON.stringify(item, null, 2),
+            metadata: {
+              分类: isTask ? '模块任务执行' : '工具与密钥调用',
+              所属模块: `${modMeta.label} (${item.source || item.module || 'logs'})`,
+              状态: String(item.status || 'error'),
+              触发或执行者: item.actor || '—',
+              执行耗时: formatDuration(item.durationMs),
+              发生时间: fmtDate(item.timestamp),
+              记录ID: item.id || '—',
+            },
+            ctx,
+          });
+        } finally {
+          if (document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        }
+      });
+    });
     host.querySelectorAll('.logs-unified-row[data-norm-id]').forEach((row) => {
       const openRow = () => openNormalizedDetailDrawer(itemById.get(row.getAttribute('data-norm-id')));
-      row.addEventListener('click', openRow);
+      row.addEventListener('click', (e) => {
+        if (e.target?.closest?.('[data-task-log-ask-steward]')) return;
+        openRow();
+      });
       row.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();

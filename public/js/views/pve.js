@@ -36,6 +36,8 @@ import { createPollingLoop, createRefreshQueue } from '../pve-refresh-loop.mjs';
 import { patchLiveHtml, updateGuestUsage } from '../pve-live-dom.mjs';
 import { guestMemoryCompactHtml, guestDiskMeterHtml, guestResourceDetailHtml } from './pve-usage.js';
 import { registerClientActionHandler, consumePendingAction } from '../client-action-bridge.js';
+import { launchStewardInvestigation, STEWARD_SPARKLE_SVG } from '../steward-handoff.js';
+import { detectSystemOsMeta, renderOsIconSvg } from '../os-icons.js';
 
 const STORAGE_VIEW_MODE = 'homenet.pve.viewMode';
 const STORAGE_ACTIVE_HOST = 'homenet.pve.activeHostId';
@@ -265,6 +267,52 @@ function withHostQuery(path, hostId) {
   if (!hostId || hostId === 'all') return path;
   const sep = path.includes('?') ? '&' : '?';
   return `${path}${sep}hostId=${encodeURIComponent(String(hostId))}`;
+}
+
+function getGuestOsMeta(vm, extra = {}) {
+  return detectSystemOsMeta({
+    ostype: extra.ostype ?? vm?.ostype ?? '',
+    os: extra.os ?? vm?.osName ?? vm?.os ?? '',
+    distro: extra.distro ?? vm?.distro ?? '',
+    name: extra.name ?? vm?.name ?? '',
+    type: extra.type ?? vm?.type ?? '',
+    tags: extra.tags ?? vm?.tags,
+  });
+}
+
+async function fetchPveTaskLogTail(node, upid, hostId, timeoutMs = 3000) {
+  const targetNode = String(node || '').trim();
+  const targetUpid = String(upid || '').trim();
+  if (!targetNode || !targetUpid) return '';
+  const url = withHostQuery(
+    `/api/pve/nodes/${encodeURIComponent(targetNode)}/tasks/${encodeURIComponent(targetUpid)}/log`,
+    hostId
+  );
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) return '';
+    const data = await res.json().catch(() => null);
+    const rawLines = Array.isArray(data?.lines)
+      ? data.lines
+      : Array.isArray(data?.log)
+        ? data.log
+        : [];
+    const textLines = rawLines
+      .map((ln) => (typeof ln === 'string' ? ln : String(ln?.t ?? ln?.text ?? '')))
+      .filter((ln) => ln.length > 0);
+    return textLines.slice(-120).join('\n');
+  } catch {
+    return '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function parseContentList(raw) {
@@ -3122,14 +3170,16 @@ export async function renderView(containerEl, ctx = {}) {
               : typeof vm.tags === 'string'
                 ? vm.tags.split(/[;,]+/).map((t) => t.trim()).filter(Boolean)
                 : [];
+            const osMeta = getGuestOsMeta(vm);
+            const osBadgeLabel = osMeta?.shortLabel || osMeta?.label || '';
             const actions = renderGuestSymmetricalActionsHtml(vm, caps, publicHref, { compact: true });
 
             return `
               <article class="bento-card pve-vm-card ${vm.protected ? 'is-protected' : ''} ${!isRunning ? 'is-stopped' : ''}" data-card-key="${esc(key)}">
                 <div class="pve-vm-head">
                   <div class="pve-vm-title-wrap pve-vm-clickable" data-pve-open-detail="${esc(key)}" data-rich-tip-title="${esc(vm.name || `VM ${vm.vmid}`)}" data-rich-tip="点击打开实例详情抽屉，查看单机 RRD 趋势、资源配置、快照与备份。">
-                    <span class="icon-tile sm ${isQemu ? 'tone-blue' : 'tone-teal'}" aria-hidden="true">
-                      ${isQemu ? ICONS.vm : ICONS.lxc}
+                    <span class="icon-tile sm os-icon-tile tone-${esc(osMeta?.tone || (isQemu ? 'blue' : 'teal'))}" title="${esc(osMeta?.label || (isQemu ? 'QEMU 虚拟机' : 'LXC 容器'))}" aria-label="${esc(osMeta?.label || (isQemu ? 'QEMU 虚拟机' : 'LXC 容器'))}">
+                      ${renderOsIconSvg(osMeta, { size: 20 })}
                     </span>
                     <div class="pve-vm-identity">
                       <div class="pve-vm-name-row">
@@ -3138,6 +3188,7 @@ export async function renderView(containerEl, ctx = {}) {
                       </div>
                       <div class="pve-vm-sub-row">
                         <span class="pve-vm-type-tag ${isQemu ? 'is-qemu' : 'is-lxc'}">${isQemu ? 'QEMU' : 'LXC'}</span>
+                        ${osBadgeLabel ? `<span class="badge badge-neutral pve-vm-os-tag" style="padding:1px 6px;font-size:10px;" title="${esc(osMeta.label)}">${esc(osBadgeLabel)}</span>` : ''}
                         <span class="hn-hash-label is-node is-sm pve-vm-node-tag">${esc(vm.node)}</span>
                         ${
                           vm.protected
@@ -3261,17 +3312,23 @@ export async function renderView(containerEl, ctx = {}) {
                   const st = guestStatusMeta(vm.status);
                   const cpuPct = Math.max(0, Math.min(100, Number(vm.cpuPct) || 0));
                   const uptimeVal = vm.uptimeSec ?? vm.uptime ?? 0;
+                  const osMeta = getGuestOsMeta(vm);
+                  const osBadgeLabel = osMeta?.shortLabel || osMeta?.label || '';
                   const actions = renderGuestSymmetricalActionsHtml(vm, caps, publicHref, { compact: true });
 
                   return `
                     <tr data-row-id="${esc(key)}">
                       <td>
                         <div class="pve-vm-clickable" data-pve-open-detail="${esc(key)}" style="display:flex;align-items:center;gap:9px;min-width:160px;">
+                          <span class="icon-tile sm os-icon-tile tone-${esc(osMeta?.tone || (isQemu ? 'blue' : 'teal'))}" style="width:28px;height:28px;border-radius:8px;flex-shrink:0;" title="${esc(osMeta?.label || (isQemu ? 'QEMU 虚拟机' : 'LXC 容器'))}" aria-label="${esc(osMeta?.label || (isQemu ? 'QEMU 虚拟机' : 'LXC 容器'))}">
+                            ${renderOsIconSvg(osMeta, { size: 18 })}
+                          </span>
                           <span class="hn-hash-label is-id pve-vmid-tag"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
                           <div style="min-width:0;">
                             <div style="font-weight:650;color:var(--text-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <span>${esc(vm.name || `VM ${vm.vmid}`)}</span>
                               <span class="badge ${isQemu ? 'badge-accent' : 'badge-teal'}" style="padding:1px 6px;font-size:10px;">${isQemu ? 'QEMU' : 'LXC'}</span>
+                              ${osBadgeLabel ? `<span class="badge badge-neutral pve-vm-os-tag" style="padding:1px 6px;font-size:10px;" title="${esc(osMeta.label)}">${esc(osBadgeLabel)}</span>` : ''}
                               ${vm.protected ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" data-rich-tip-title="核心保护" data-rich-tip="高危操作前需准确输入实例名称二次验证。">${ICONS.shield}</span>` : ''}
                             </div>
                             <div class="muted mono pve-table-identity-meta" style="font-size:11px;display:flex;align-items:center;gap:6px;margin-top:2px;"><span class="hn-hash-label is-node is-sm">${esc(vm.node)}</span><span>${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</span></div>
@@ -3562,7 +3619,7 @@ export async function renderView(containerEl, ctx = {}) {
   /* ==========================================================================
    * 6C. Live Task Log Stream Drawer (Auto-poll 1.5s + Abort Running Task)
    * ========================================================================== */
-  function openTaskLogDrawer({ node, upid, type = '', id = '', hostId = '' } = {}) {
+  function openTaskLogDrawer({ node, upid, type = '', id = '', hostId = '', status = '', user = '', starttime = 0, endtime = 0 } = {}) {
     const targetNode = String(node || getPrimaryNodeName()).trim();
     const targetUpid = String(upid || '').trim();
     if (!targetNode || !targetUpid) {
@@ -3574,6 +3631,8 @@ export async function renderView(containerEl, ctx = {}) {
     const effectiveHostId = hostId || state.activeHostId;
     const typeLabel = TASK_TYPE_LABELS[type] || type || 'PVE 后台任务';
     let drawerClosed = false;
+    let latestLogLines = [];
+    let latestExitStatus = String(status || '');
 
     const bodyEl = openDrawer({
       title: `实时任务日志 · ${typeLabel}`,
@@ -3587,6 +3646,7 @@ export async function renderView(containerEl, ctx = {}) {
               <span class="muted mono" style="font-size:11px;" id="pveTaskLogCount">0 行</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" id="btnTaskLogAskSteward" style="display:none;">${STEWARD_SPARKLE_SVG}<span>交由管家排查</span></button>
               <button type="button" class="btn btn-tonal btn-sm" id="btnTaskLogCopyUpid">${ICONS.copy}<span>复制 UPID</span></button>
               <button type="button" class="btn btn-tonal btn-sm" id="btnTaskLogRefresh">${ICONS.refresh}<span>刷新</span></button>
               <button type="button" class="btn btn-danger btn-sm" id="btnTaskLogAbort" style="display:none;">${ICONS.x}<span>中止任务</span></button>
@@ -3596,7 +3656,44 @@ export async function renderView(containerEl, ctx = {}) {
           <pre class="pve-task-log-box mono" id="pveTaskLogBox">正在拉取任务输出流…</pre>
         </div>
       `,
-      onMount(el) {
+      onMount(el, { close }) {
+        el.querySelector('#btnTaskLogAskSteward')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          if (!btn || btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `${STEWARD_SPARKLE_SVG}<span>发起中…</span>`;
+          try {
+            const result = await launchStewardInvestigation({
+              sourcePlugin: 'pve',
+              title: `${typeLabel}失败${id ? ` (#${id})` : ''}`,
+              summary: `PVE 后台任务「${typeLabel}」(${type || 'task'}) 执行失败，退出状态：${latestExitStatus || 'ERROR'}`,
+              target: `${targetNode}${id ? ` / #${id}` : ''}`,
+              errorText: latestExitStatus || 'ERROR',
+              logExcerpt: latestLogLines.join('\n'),
+              metadata: {
+                节点: targetNode,
+                实例ID: id ? `#${id}` : '宿主机任务',
+                任务类型: type ? `${typeLabel} (${type})` : typeLabel,
+                操作者: user || '—',
+                开始时间: starttime ? fmtEpoch(starttime) : '—',
+                耗时: starttime ? fmtDuration(starttime, endtime) : '—',
+                UPID: targetUpid,
+              },
+              ctx,
+            });
+            if (result?.ok) {
+              drawerClosed = true;
+              stopTaskLogPolling();
+              close?.();
+            }
+          } finally {
+            if (document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          }
+        });
         el.querySelector('#btnTaskLogCopyUpid')?.addEventListener('click', () => {
           copyText(targetUpid, '已复制任务 UPID');
         });
@@ -3634,6 +3731,7 @@ export async function renderView(containerEl, ctx = {}) {
       const countEl = el.querySelector('#pveTaskLogCount');
       const boxEl = el.querySelector('#pveTaskLogBox');
       const abortBtn = el.querySelector('#btnTaskLogAbort');
+      const stewardBtn = el.querySelector('#btnTaskLogAskSteward');
 
       const rawLines = Array.isArray(res?.lines)
         ? res.lines
@@ -3644,6 +3742,8 @@ export async function renderView(containerEl, ctx = {}) {
       const isActive = Boolean(res?.active || String(res?.status || '').toLowerCase() === 'running');
       const exitStatus = String(res?.exitstatus || res?.exitStatus || res?.status || '');
       const isOk = !isActive && (exitStatus === 'OK' || exitStatus.startsWith('WARNINGS:') || res?.ok === true);
+      latestLogLines = textLines;
+      latestExitStatus = exitStatus || latestExitStatus;
 
       if (statusEl) {
         if (isActive) {
@@ -3658,6 +3758,7 @@ export async function renderView(containerEl, ctx = {}) {
         }
       }
       if (abortBtn) abortBtn.style.display = isActive ? '' : 'none';
+      if (stewardBtn) stewardBtn.style.display = !isActive && !isOk ? '' : 'none';
       if (countEl) countEl.textContent = `${textLines.length} 行`;
       if (boxEl) {
         const atBottom = boxEl.scrollHeight - boxEl.scrollTop - boxEl.clientHeight < 40;
@@ -3687,10 +3788,13 @@ export async function renderView(containerEl, ctx = {}) {
         stopTaskLogPolling();
         const boxEl = el?.querySelector('#pveTaskLogBox');
         const statusEl = el?.querySelector('#pveTaskLogStatus');
+        const stewardBtn = el?.querySelector('#btnTaskLogAskSteward');
+        latestExitStatus = err?.message || latestExitStatus || '拉取任务日志失败';
         if (statusEl) {
           statusEl.className = 'badge badge-danger';
           statusEl.textContent = '拉取失败';
         }
+        if (stewardBtn) stewardBtn.style.display = '';
         if (boxEl) boxEl.textContent = err?.message || '无法读取任务日志';
       }
     };
@@ -4067,6 +4171,11 @@ export async function renderView(containerEl, ctx = {}) {
         const hasGpuPci = info.pciDevices.some((p) =>
           /gpu|amd|vga|radeon|nvidia|0300|pcie/i.test(String(typeof p === 'string' ? p : JSON.stringify(p)))
         );
+        const detailOsMeta = getGuestOsMeta(vm, {
+          ostype: info.ostype,
+          os: detailData?.osName || detailData?.os || vm.osName || vm.os || '',
+          tags: info.tags,
+        });
 
         stage.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:16px;">
@@ -4095,7 +4204,11 @@ export async function renderView(containerEl, ctx = {}) {
               </div>
               <div class="stat-mini">
                 <span class="stat-mini-label">系统类型 / 固件</span>
-                <span class="stat-mini-value" style="font-size:14px;">${esc(info.ostype)}${info.bios ? ` · ${esc(info.bios.toUpperCase())}` : ''}</span>
+                <span class="stat-mini-value" style="font-size:14px;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;" title="${esc(detailOsMeta?.label || info.ostype)}">
+                  ${renderOsIconSvg(detailOsMeta, { size: 16 })}
+                  <span>${esc(detailOsMeta?.label || info.ostype)}</span>
+                  <span class="muted mono" style="font-size:11.5px;">(${esc(info.ostype)}${info.bios ? ` · ${esc(info.bios.toUpperCase())}` : ''})</span>
+                </span>
               </div>
             </div>
 
@@ -7594,9 +7707,16 @@ export async function renderView(containerEl, ctx = {}) {
                               }
                             </td>
                             <td style="text-align:right;">
-                              <button type="button" class="btn btn-tonal btn-sm" data-task-open-log="${idx}">
-                                ${ICONS.doc}<span>查看日志</span>
-                              </button>
+                              <div style="display:inline-flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:nowrap;">
+                                ${
+                                  failed
+                                    ? `<button type="button" class="btn btn-primary btn-sm" data-task-ask-steward="${idx}">${STEWARD_SPARKLE_SVG}<span>交由管家排查</span></button>`
+                                    : ''
+                                }
+                                <button type="button" class="btn btn-tonal btn-sm" data-task-open-log="${idx}">
+                                  ${ICONS.doc}<span>查看日志</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         `;
@@ -7653,8 +7773,58 @@ export async function renderView(containerEl, ctx = {}) {
         type: t.type || '',
         id: t.id || '',
         hostId: t.hostId || state.activeHostId,
+        status: t.status || '',
+        user: t.user || '',
+        starttime: t.starttime || 0,
+        endtime: t.endtime || 0,
       });
     };
+
+    pane.querySelectorAll('[data-task-ask-steward]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        const idx = Number(btn.getAttribute('data-task-ask-steward'));
+        const t = filteredTasks[idx];
+        if (!t) return;
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `${STEWARD_SPARKLE_SVG}<span>发起中…</span>`;
+        try {
+          const targetNode = t.node || nodeName;
+          const taskHostId = t.hostId || state.activeHostId;
+          const typeCode = String(t.type || 'task');
+          const typeLabel = TASK_TYPE_LABELS[typeCode] || typeCode;
+          const statusText = String(t.status || 'ERROR');
+          const logExcerpt = t.upid
+            ? await fetchPveTaskLogTail(targetNode, t.upid, taskHostId, 3000)
+            : '';
+          await launchStewardInvestigation({
+            sourcePlugin: 'pve',
+            title: `${typeLabel}失败${t.id ? ` (#${t.id})` : ''}`,
+            summary: `PVE 后台任务「${typeLabel}」(${typeCode}) 执行失败，退出状态：${statusText}`,
+            target: `${targetNode}${t.id ? ` / #${t.id}` : ''}`,
+            errorText: statusText,
+            logExcerpt,
+            metadata: {
+              节点: targetNode,
+              实例ID: t.id ? `#${t.id}` : '宿主机任务',
+              任务类型: `${typeLabel} (${typeCode})`,
+              操作者: t.user || '—',
+              开始时间: fmtEpoch(t.starttime),
+              耗时: fmtDuration(t.starttime, t.endtime),
+              UPID: t.upid || '—',
+            },
+            ctx,
+          });
+        } finally {
+          if (document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        }
+      });
+    });
 
     pane.querySelectorAll('[data-task-open-log]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -7664,7 +7834,8 @@ export async function renderView(containerEl, ctx = {}) {
     });
 
     pane.querySelectorAll('[data-task-row-idx]').forEach((tr) => {
-      tr.addEventListener('click', () => {
+      tr.addEventListener('click', (e) => {
+        if (e.target?.closest?.('[data-task-ask-steward], [data-task-open-log]')) return;
         openTaskByIdx(Number(tr.getAttribute('data-task-row-idx')));
       });
     });

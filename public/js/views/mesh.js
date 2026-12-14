@@ -23,6 +23,7 @@ import {
 } from '../components.js';
 import { renderMeshTopology, animateCountUps, staggerReveal } from '../effects.js';
 import { renderQrSvg } from '../qrcode.js';
+import { detectSystemOsMeta, renderOsIconSvg } from '../os-icons.js';
 
 const ICONS = {
   search:
@@ -151,35 +152,23 @@ function getAllNodeRoutes(node) {
 }
 
 function detectDeviceVisual(node) {
-  const hay = [
-    node?.givenName,
-    node?.name,
-    ...(Array.isArray(node?.tags) ? node.tags : []),
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-
   const hasRoutes = getAllNodeRoutes(node).length > 0;
-  if (hasRoutes || /router|gateway|openwrt|istore|subnet|exit|nas|pve/.test(hay)) {
-    return { icon: ICONS.router, tone: 'blue', role: '路由网关' };
-  }
-  if (/docker|k8s|pod|container|compose/.test(hay)) {
-    return { icon: ICONS.container, tone: 'indigo', role: '容器节点' };
-  }
-  if (/iphone|ipad|android|pixel|phone|mobile|ios/.test(hay)) {
-    return { icon: ICONS.phone, tone: 'warn', role: '移动终端' };
-  }
-  if (/mac|mbp|imac|darwin|osx/.test(hay)) {
-    return { icon: ICONS.laptop, tone: 'teal', role: 'macOS' };
-  }
-  if (/win|desktop|pc|surface|workstation/.test(hay)) {
-    return { icon: ICONS.desktop, tone: 'blue', role: 'Windows' };
-  }
-  if (/ubuntu|debian|centos|alpine|arch|linux|vps|server|node/.test(hay)) {
-    return { icon: ICONS.linux, tone: 'ok', role: 'Linux' };
-  }
-  return { icon: ICONS.mesh, tone: node?.online ? 'ok' : 'neutral', role: 'Mesh 设备' };
+  const meta = detectSystemOsMeta({
+    os: node?.os || '',
+    name: node?.name || '',
+    givenName: node?.givenName || '',
+    tags: Array.isArray(node?.tags) ? node.tags : [],
+    hasRoutes,
+  });
+  return {
+    id: meta.id,
+    icon: renderOsIconSvg(meta, { size: 22 }),
+    iconSm: renderOsIconSvg(meta, { size: 17 }),
+    tone: meta.tone,
+    color: meta.color,
+    role: meta.label,
+    shortLabel: meta.shortLabel,
+  };
 }
 
 function modeBadge(mode, status) {
@@ -933,7 +922,7 @@ export async function renderView(containerEl, ctx = {}) {
       >
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
           <div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1;">
-            <div class="icon-tile tone-${visual.tone}" title="${esc(visual.role)}">${visual.icon}</div>
+            <div class="icon-tile os-brand-tile tone-${visual.tone} is-os-${esc(visual.id)}" title="${esc(visual.role)}">${visual.icon}</div>
             <div style="min-width:0;flex:1;">
               <div class="mesh-name-row">
                 <strong class="mesh-given-name truncate" title="自定义名称: ${esc(displayName)}">${esc(displayName)}</strong>
@@ -1055,25 +1044,29 @@ export async function renderView(containerEl, ctx = {}) {
         const displayName = n.givenName || n.name || 'unnamed';
         const rawHostname = n.name || displayName;
         const linkedVps = n.linkedVps || null;
+        const visual = detectDeviceVisual(n);
 
         return `
           <tr class="reveal-item" data-mesh-card="${esc(n.id)}">
             <td>
-              <div style="display:flex;flex-direction:column;gap:3px;">
-                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                  <span class="pulse-dot ${n.online ? 'ok ping' : 'muted'}"></span>
-                  <strong>${esc(displayName)}</strong>
-                  <button
-                    type="button"
-                    class="mesh-rename-btn icon-only"
-                    data-rename-node="${esc(n.id)}"
-                    title="重命名设备"
-                    aria-label="重命名设备 ${esc(displayName)}"
-                  >${ICONS.edit}</button>
-                </div>
-                <div class="mesh-hostname-line" style="margin-top:0;">
-                  <span class="mesh-hostname-label">设备名:</span>
-                  <code class="mesh-hostname-val">${esc(rawHostname)}</code>
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                <div class="icon-tile sm os-brand-tile tone-${visual.tone} is-os-${esc(visual.id)}" title="${esc(visual.role)}">${visual.iconSm}</div>
+                <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                    <span class="pulse-dot ${n.online ? 'ok ping' : 'muted'}"></span>
+                    <strong>${esc(displayName)}</strong>
+                    <button
+                      type="button"
+                      class="mesh-rename-btn icon-only"
+                      data-rename-node="${esc(n.id)}"
+                      title="重命名设备"
+                      aria-label="重命名设备 ${esc(displayName)}"
+                    >${ICONS.edit}</button>
+                  </div>
+                  <div class="mesh-hostname-line" style="margin-top:0;">
+                    <span class="mesh-hostname-label">设备名:</span>
+                    <code class="mesh-hostname-val">${esc(rawHostname)}</code>
+                  </div>
                 </div>
               </div>
             </td>
@@ -1522,7 +1515,7 @@ export async function renderView(containerEl, ctx = {}) {
       <div style="display:flex;flex-direction:column;gap:16px;">
         <div class="mesh-drawer-hero">
           <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1;">
-            <div class="icon-tile tone-${visual.tone}" title="${esc(visual.role)}">${visual.icon}</div>
+            <div class="icon-tile os-brand-tile tone-${visual.tone} is-os-${esc(visual.id)}" title="${esc(visual.role)}">${visual.icon}</div>
             <div style="min-width:0;flex:1;">
               <div class="mesh-name-row">
                 <strong class="mesh-given-name truncate" style="font-size:16.5px;">${esc(displayName)}</strong>
@@ -1576,6 +1569,14 @@ export async function renderView(containerEl, ctx = {}) {
               <span class="mesh-inset-val">
                 <code class="mono">${esc(rawHostname)}</code>
                 <button type="button" class="btn btn-ghost btn-sm" data-copy-ip="${esc(rawHostname)}" style="height:24px;padding:0 8px;font-size:11px;">复制</button>
+              </span>
+            </div>
+            <div class="mesh-inset-row">
+              <span class="mesh-inset-key">系统平台</span>
+              <span class="mesh-inset-val" style="display:inline-flex;align-items:center;gap:6px;">
+                ${renderOsIconSvg(visual, { size: 16 })}
+                <span>${esc(visual.role)}</span>
+                ${node.os ? `<span class="muted mono" style="font-size:11px;">(${esc(node.os)})</span>` : ''}
               </span>
             </div>
             <div class="mesh-inset-row">

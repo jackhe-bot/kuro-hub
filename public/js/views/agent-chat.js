@@ -13286,8 +13286,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!el) return;
     reconcileInlineComposerAttachments(el);
     const hasChip = Boolean(el.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
+    const hasStructuredBlock = Boolean(el.querySelector('ol, ul, blockquote'));
     const plain = String(el.textContent || '').replace(/\u00A0/g, ' ').trim();
-    if (!hasChip && !plain) {
+    if (!hasChip && !hasStructuredBlock && !plain) {
       if (el.innerHTML !== '') el.innerHTML = '';
       composerHtml = '';
       composerText = '';
@@ -38610,6 +38611,104 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 syncRichComposerState(composer);
                 return;
               }
+              // Backspace at start of an empty <li> or <blockquote> exits list/quote cleanly
+              if (e.key === 'Backspace') {
+                const startEl =
+                  range.startContainer.nodeType === Node.ELEMENT_NODE
+                    ? range.startContainer
+                    : range.startContainer.parentElement;
+                const liEl = startEl?.closest?.('li');
+                const bqEl = !liEl ? startEl?.closest?.('blockquote') : null;
+                const blockEl = liEl && composer.contains(liEl) ? liEl : bqEl && composer.contains(bqEl) ? bqEl : null;
+                if (blockEl) {
+                  const blockPlain = String(blockEl.textContent || '').replace(/\u00A0|\u200B/g, '').trim();
+                  const hasChildChip = Boolean(blockEl.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
+                  const atStart =
+                    range.startOffset === 0 &&
+                    (range.startContainer === blockEl || range.startContainer === blockEl.firstChild);
+                  if (!blockPlain && !hasChildChip && atStart) {
+                    e.preventDefault();
+                    const exitDiv = document.createElement('div');
+                    exitDiv.appendChild(document.createElement('br'));
+                    if (liEl) {
+                      const listEl = liEl.parentElement;
+                      const isOnlyItem = listEl && listEl.children.length <= 1;
+                      if (isOnlyItem && listEl.parentNode) {
+                        listEl.parentNode.replaceChild(exitDiv, listEl);
+                      } else if (listEl && listEl.parentNode) {
+                        liEl.remove();
+                        listEl.parentNode.insertBefore(exitDiv, listEl.nextSibling);
+                      }
+                    } else if (bqEl && bqEl.parentNode) {
+                      bqEl.parentNode.replaceChild(exitDiv, bqEl);
+                    }
+                    const nextRange = document.createRange();
+                    nextRange.setStart(exitDiv, 0);
+                    nextRange.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(nextRange);
+                    syncRichComposerState(composer);
+                    return;
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (e.key === 'Enter' && e.shiftKey) {
+          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
+            const range = sel.getRangeAt(0);
+            const startEl =
+              range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? range.startContainer
+                : range.startContainer.parentElement;
+            const liEl = startEl?.closest?.('li');
+            if (liEl && composer.contains(liEl)) {
+              e.preventDefault();
+              const listEl = liEl.parentElement;
+              const liPlain = String(liEl.textContent || '').replace(/\u00A0|\u200B/g, '').trim();
+              const hasChildChip = Boolean(liEl.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
+              if (!liPlain && !hasChildChip && listEl && listEl.parentNode) {
+                // Empty list item + Shift+Enter exits the list into a normal line below
+                const exitDiv = document.createElement('div');
+                exitDiv.appendChild(document.createElement('br'));
+                if (listEl.children.length <= 1) {
+                  listEl.parentNode.replaceChild(exitDiv, listEl);
+                } else {
+                  liEl.remove();
+                  listEl.parentNode.insertBefore(exitDiv, listEl.nextSibling);
+                }
+                const nextRange = document.createRange();
+                nextRange.setStart(exitDiv, 0);
+                nextRange.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nextRange);
+                syncRichComposerState(composer);
+                return;
+              }
+              // Non-empty list item + Shift+Enter creates the next list item (e.g. 1. -> 2.)
+              const afterRange = document.createRange();
+              afterRange.setStart(range.startContainer, range.startOffset);
+              afterRange.setEnd(liEl, liEl.childNodes.length);
+              const trailingFrag = afterRange.extractContents();
+              const nextLi = document.createElement('li');
+              nextLi.appendChild(trailingFrag);
+              if (!nextLi.textContent && !nextLi.querySelector('br, .ac-inline-chip, .ac-inline-att-chip')) {
+                nextLi.appendChild(document.createElement('br'));
+              }
+              if (!liEl.textContent && !liEl.querySelector('br, .ac-inline-chip, .ac-inline-att-chip')) {
+                liEl.appendChild(document.createElement('br'));
+              }
+              liEl.parentNode?.insertBefore(nextLi, liEl.nextSibling);
+              const nextRange = document.createRange();
+              nextRange.setStart(nextLi, 0);
+              nextRange.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nextRange);
+              syncRichComposerState(composer);
+              return;
             }
           }
         }
@@ -38661,34 +38760,144 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
         // Feishu-style inline Markdown triggers on Space (only when @ / menus are closed)
         if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && !mentionOpen && !skillMenuOpen) {
+          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
           const sel = window.getSelection();
           if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
             const range = sel.getRangeAt(0);
             const node = range.startContainer;
-            if (node && node.nodeType === Node.TEXT_NODE) {
+            if (node && node.nodeType === Node.TEXT_NODE && composer.contains(node)) {
               const offset = range.startOffset;
               const prefix = node.textContent.slice(0, offset);
+
+              // Check whether `node` is genuinely at the start of its visual line (not mid-line after text/chips)
+              const isNodeAtVisualLineStart = (textNode) => {
+                let cur = textNode;
+                while (cur && cur !== composer) {
+                  let prev = cur.previousSibling;
+                  while (prev) {
+                    if (prev.nodeType === Node.TEXT_NODE) {
+                      if (String(prev.textContent || '').replace(/\u200B/g, '') !== '') return false;
+                    } else if (prev.nodeType === Node.ELEMENT_NODE) {
+                      const t = prev.tagName;
+                      if (t === 'BR' || t === 'DIV' || t === 'P' || t === 'OL' || t === 'UL' || t === 'BLOCKQUOTE') {
+                        return true;
+                      }
+                      return false;
+                    }
+                    prev = prev.previousSibling;
+                  }
+                  const parent = cur.parentNode;
+                  if (!parent || parent === composer) return true;
+                  const pt = parent.tagName;
+                  if (pt === 'DIV' || pt === 'P' || pt === 'LI' || pt === 'BLOCKQUOTE') return true;
+                  cur = parent;
+                }
+                return true;
+              };
+
+              // Build structured block (<ol>/<ul>/<blockquote>) directly via DOM without execCommand
+              // so previous lines separated by <br> are NEVER overwritten or swallowed.
+              const applyLineStartBlockTrigger = (kind) => {
+                const parentEl = node.parentElement;
+                if (parentEl && (parentEl.closest('li') || parentEl.closest('blockquote'))) return false;
+                if (!isNodeAtVisualLineStart(node)) return false;
+
+                const restText = node.textContent.slice(offset);
+                let wrapperEl;
+                let focusTarget;
+                if (kind === 'ol' || kind === 'ul') {
+                  wrapperEl = document.createElement(kind);
+                  focusTarget = document.createElement('li');
+                  wrapperEl.appendChild(focusTarget);
+                } else {
+                  wrapperEl = document.createElement('blockquote');
+                  focusTarget = wrapperEl;
+                }
+
+                // Move any trailing text / inline siblings on the same visual line into focusTarget
+                if (restText) {
+                  focusTarget.appendChild(document.createTextNode(restText));
+                }
+                let sib = node.nextSibling;
+                while (sib) {
+                  const next = sib.nextSibling;
+                  if (sib.nodeType === Node.ELEMENT_NODE) {
+                    const st = sib.tagName;
+                    if (st === 'BR') {
+                      sib.remove();
+                      break;
+                    }
+                    if (st === 'DIV' || st === 'P' || st === 'OL' || st === 'UL' || st === 'BLOCKQUOTE') {
+                      break;
+                    }
+                  }
+                  focusTarget.appendChild(sib);
+                  sib = next;
+                }
+
+                if (!focusTarget.firstChild) {
+                  focusTarget.appendChild(document.createElement('br'));
+                }
+
+                const lineContainer =
+                  parentEl && parentEl !== composer && (parentEl.tagName === 'DIV' || parentEl.tagName === 'P')
+                    ? parentEl
+                    : null;
+
+                if (lineContainer && lineContainer.parentNode) {
+                  // Replace the whole line container if only this line was inside it; otherwise insert right here
+                  const hasLeadingSibs = Boolean(node.previousSibling);
+                  if (!hasLeadingSibs && !lineContainer.querySelector('br, div, p, ol, ul, blockquote')) {
+                    lineContainer.parentNode.replaceChild(wrapperEl, lineContainer);
+                  } else {
+                    const prev = node.previousSibling;
+                    node.parentNode?.insertBefore(wrapperEl, node);
+                    node.remove();
+                    if (prev && prev.nodeType === Node.ELEMENT_NODE && prev.tagName === 'BR') {
+                      prev.remove();
+                    }
+                  }
+                } else {
+                  const prev = node.previousSibling;
+                  node.parentNode?.insertBefore(wrapperEl, node);
+                  node.remove();
+                  // A block element already starts on a new line; drop a single immediate separating <br>
+                  if (prev && prev.nodeType === Node.ELEMENT_NODE && prev.tagName === 'BR') {
+                    prev.remove();
+                  }
+                }
+
+                const nextRange = document.createRange();
+                if (focusTarget.firstChild && focusTarget.firstChild.nodeType === Node.TEXT_NODE) {
+                  nextRange.setStart(focusTarget.firstChild, 0);
+                } else {
+                  nextRange.setStart(focusTarget, 0);
+                }
+                nextRange.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nextRange);
+                syncRichComposerState(composer);
+                return true;
+              };
+
               // Block-start triggers: "- ", "* ", "1. ", "> "
               if (/^[-*]$/.test(prefix) && offset === prefix.length) {
-                e.preventDefault();
-                node.textContent = node.textContent.slice(offset);
-                document.execCommand('insertUnorderedList', false);
-                syncRichComposerState(composer);
-                return;
+                if (applyLineStartBlockTrigger('ul')) {
+                  e.preventDefault();
+                  return;
+                }
               }
               if (/^1\.$/.test(prefix) && offset === prefix.length) {
-                e.preventDefault();
-                node.textContent = node.textContent.slice(offset);
-                document.execCommand('insertOrderedList', false);
-                syncRichComposerState(composer);
-                return;
+                if (applyLineStartBlockTrigger('ol')) {
+                  e.preventDefault();
+                  return;
+                }
               }
               if (/^>$/.test(prefix) && offset === prefix.length) {
-                e.preventDefault();
-                node.textContent = node.textContent.slice(offset);
-                document.execCommand('formatBlock', false, 'BLOCKQUOTE');
-                syncRichComposerState(composer);
-                return;
+                if (applyLineStartBlockTrigger('blockquote')) {
+                  e.preventDefault();
+                  return;
+                }
               }
               // Inline triggers: **bold** or `code`
               const boldMatch = prefix.match(/\*\*([^*\n]+)\*\*$/);

@@ -7806,6 +7806,40 @@ select.ac-input option {
   user-select: none;
 }
 
+.ac-rich-composer ul,
+.ac-rich-composer ol {
+  margin: 4px 0;
+  padding-left: 22px;
+}
+
+.ac-rich-composer ul {
+  list-style: disc outside;
+}
+
+.ac-rich-composer ol {
+  list-style: decimal outside;
+}
+
+.ac-rich-composer li {
+  margin: 2px 0;
+  line-height: 1.6;
+}
+
+.ac-rich-composer blockquote {
+  margin: 4px 0;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-secondary);
+}
+
+.ac-rich-composer code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-tonal);
+}
+
 .ac-inline-chip {
   display: inline-flex;
   align-items: center;

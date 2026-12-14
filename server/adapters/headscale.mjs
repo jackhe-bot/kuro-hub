@@ -56,11 +56,25 @@ function sanitizeNode(raw) {
     ])
   ).map(String);
 
+  const rawOs =
+    raw.os ||
+    raw.hostinfo?.os ||
+    raw.hostInfo?.os ||
+    raw.hostinfo?.OS ||
+    raw.hostInfo?.OS ||
+    '';
+  const clientVersion = String(
+    raw.clientVersion || raw.hostinfo?.version || raw.hostInfo?.version || ''
+  ).trim();
+  const os = String(rawOs || '').trim();
+
   return {
     id: String(raw.id || ''),
     name: String(raw.name || ''),
     givenName: String(raw.givenName || raw.name || ''),
     user: typeof raw.user === 'object' ? String(raw.user?.name || raw.user?.id || '') : String(raw.user || ''),
+    os,
+    ...(clientVersion ? { clientVersion } : {}),
     ipAddresses,
     ipv4,
     ipv6,

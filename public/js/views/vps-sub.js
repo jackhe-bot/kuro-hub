@@ -25,6 +25,7 @@ import {
 } from '../components.js';
 import { renderAreaChart, animateCountUps, staggerReveal } from '../effects.js';
 import { renderQrSvg } from '../qrcode.js';
+import { detectSystemOsMeta, renderOsIconSvg } from '../os-icons.js';
 import { createRoutingTemplateManager, routingSummary } from './routing-templates.js';
 
 const GB = 1024 * 1024 * 1024;
@@ -1254,6 +1255,7 @@ export async function renderView(containerEl, ctx = {}) {
     const renewDays = daysUntil(n.renewalDate);
     const isProbing = state.probingAll || state.probingIds.has(n.id);
     const regionCode = String(n.region || 'EDGE').trim().toUpperCase().slice(0, 4);
+    const osMeta = detectSystemOsMeta({ name: n.name, os: n.os, type: 'vps' });
     const sshCmd = buildSshCommand(n);
     const ipCopyVal = n.publicIp || n.tailscaleIp || '';
 
@@ -1265,13 +1267,14 @@ export async function renderView(containerEl, ctx = {}) {
       >
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
           <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
-            <div class="icon-tile tone-${regionTileTone(regionCode)} mono" style="font-weight:700;font-size:12px;">
-              ${esc(regionCode)}
+            <div class="icon-tile os-brand-tile tone-${osMeta.tone} is-os-${esc(osMeta.id)}" title="${esc(osMeta.label)} · ${esc(regionCode)}">
+              ${renderOsIconSvg(osMeta, { size: 22 })}
             </div>
             <div style="min-width:0;flex:1;">
               <div style="display:flex;align-items:center;gap:7px;min-width:0;">
                 <span class="pulse-dot ${!n.enabled ? 'muted' : n.status === 'online' ? 'ok ping' : 'danger'}"></span>
                 <strong class="truncate" style="font-size:15px;color:var(--text-primary);" title="${esc(n.name)}">${esc(n.name)}</strong>
+                ${n.region ? badgeHtml(regionCode, 'accent') : ''}
               </div>
               <div class="muted truncate" style="font-size:12px;margin-top:2px;">
                 ${esc(n.provider || '自建节点')} · ${n.credentialMode === 'per_subscription' ? '独立 UUID' : '静态凭据'}
@@ -1391,16 +1394,22 @@ export async function renderView(containerEl, ctx = {}) {
         const isProbing = state.probingAll || state.probingIds.has(n.id);
         const sshCmd = buildSshCommand(n);
         const ipCopyVal = n.publicIp || n.tailscaleIp || '';
+        const osMeta = detectSystemOsMeta({ name: n.name, os: n.os, type: 'vps' });
 
         return `
           <tr class="reveal-item ${pct >= 100 ? 'row-danger' : ''}" data-row-id="${esc(n.id)}">
             <td>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="pulse-dot ${!n.enabled ? 'muted' : n.status === 'online' ? 'ok ping' : 'danger'}"></span>
-                <strong>${esc(n.name)}</strong>
-                ${n.region ? badgeHtml(n.region, 'accent') : ''}
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                <div class="icon-tile sm os-brand-tile tone-${osMeta.tone} is-os-${esc(osMeta.id)}" title="${esc(osMeta.label)}">${renderOsIconSvg(osMeta, { size: 17 })}</div>
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="pulse-dot ${!n.enabled ? 'muted' : n.status === 'online' ? 'ok ping' : 'danger'}"></span>
+                    <strong>${esc(n.name)}</strong>
+                    ${n.region ? badgeHtml(n.region, 'accent') : ''}
+                  </div>
+                  <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(n.provider || '自建节点')}</div>
+                </div>
               </div>
-              <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(n.provider || '自建节点')}</div>
             </td>
             <td>
               <div class="mono" style="font-size:12px;">${esc(n.domain || '—')}</div>
