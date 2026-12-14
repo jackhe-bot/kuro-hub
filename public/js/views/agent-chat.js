@@ -34392,20 +34392,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    root.querySelectorAll('[data-jump-session-room]').forEach((btn) => {
-      if (btn.dataset.jumpSessionBound) return;
-      btn.dataset.jumpSessionBound = '1';
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const rid = String(btn.getAttribute('data-jump-session-room') || '').trim();
-        if (!rid) return;
-        missionDrawerNodeKey = '';
-        splitPinnedMsgId = '';
-        syncMissionDeckAndDrawerInPlace();
-        selectChannelInPlace(rid);
-      });
-    });
-
     bindGenUiInteractions(root, createGenUiInteractionHandlers());
   }
 
@@ -39121,6 +39107,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     if (destroyed) return;
+    missionDrawerNodeKey = '';
+    splitPinnedMsgId = '';
+    syncMissionDeckAndDrawerInPlace();
     await selectChannelInPlace(targetRoomId, { focusComposer: true });
     if (!destroyed) {
       fetchSessionsForCurrentGroup({ silent: true }).catch(() => {});

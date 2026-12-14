@@ -260,3 +260,50 @@ test('existing assistant and dm session creation remains unchanged', async () =>
     ctx.close();
   }
 });
+
+test('chief delegating from inside a #channel upgrades to spawned collaborative #channel instead of 1v1 DM', async () => {
+  const ctx = createTestDb();
+  try {
+    const res1 = await executeSessionTool({
+      db: ctx.db,
+      callerRoom: { id: 'room_parent_001', kind: 'channel', permissionMode: 'full_access' },
+      callerRole: { id: 'chief', name: '群管家' },
+      toolName: 'session_create',
+      args: {
+        title: '第一批缺陷修复任务',
+        roleId: 'developer',
+        initialMessage: '请开始修复缺陷 1 和 2',
+      },
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.kind, 'channel');
+    assert.match(res1.roomId, /^room_[0-9a-f]{12}$/);
+    assert.equal(res1.roleId, 'developer');
+    assert.deepEqual(res1.memberRoleIds, ['chief', 'developer']);
+
+    const row1 = ctx.db.db.prepare('SELECT * FROM agent_chat_rooms WHERE id = ?').get(res1.roomId);
+    assert.equal(row1.kind, 'channel');
+    assert.equal(row1.origin, 'assistant_spawn');
+    assert.equal(row1.session_group_id, '');
+    assert.equal(row1.parent_room_id, 'room_parent_001');
+    assert.equal(row1.default_role_id, 'developer');
+
+    const res2 = await executeSessionTool({
+      db: ctx.db,
+      callerRoom: { id: 'room_parent_001', kind: 'channel', permissionMode: 'full_access' },
+      callerRole: { id: 'chief', name: '群管家' },
+      toolName: 'session_create',
+      args: {
+        title: '第二批缺陷修复任务',
+        kind: 'dm',
+        roleId: 'developer',
+      },
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.kind, 'channel');
+    assert.match(res2.roomId, /^room_[0-9a-f]{12}$/);
+    assert.deepEqual(res2.memberRoleIds, ['chief', 'developer']);
+  } finally {
+    ctx.close();
+  }
+});

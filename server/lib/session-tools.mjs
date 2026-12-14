@@ -150,7 +150,7 @@ const SESSION_TOOL_SPECS = Object.freeze([
     scope: 'write',
     readOnly: false,
     description:
-      '新建一个独立会话或多人协作 # 频道：支持 kind="channel"（多人协作 # 频道，出现在侧边栏「频道」区；当用户明确说「新开频道 / 开一个频道 / 拉个群」时优先使用）、kind="assistant"（主助理·小黑的独立 1 对 1 新对话）、kind="dm"（与单个专长角色的 1 对 1 私聊新会话）。如提供 initialMessage，会在建好后自动派发首条任务指令并异步触发对应角色执行。',
+      '新建一个独立会话或多人协作 # 频道：支持 kind="channel"（多人协作 # 频道，出现在侧边栏「频道 / 助理派生」区；当你在 # 频道内把任务派给开发员/运维等角色，或用户说「新开频道 / 拉个群」时必须使用 channel，不要建到 1v1 私聊里）、kind="assistant"（主助理·小黑的独立 1 对 1 新对话）、kind="dm"（仅当用户明确要求打开 1 对 1 私聊时使用）。如提供 initialMessage，会在建好后自动派发首条任务指令并异步触发对应角色执行。',
     parameters: {
       type: 'object',
       properties: {
@@ -162,7 +162,7 @@ const SESSION_TOOL_SPECS = Object.freeze([
           type: 'string',
           enum: ['channel', 'assistant', 'dm'],
           description:
-            '会话类型：channel（新建多人协作 # 频道，出现在侧边栏「频道」区，默认拉入 chief + developer + operator + reviewer 或按 memberRoleIds 定制；当用户明确说「新开频道 / 开一个频道 / 拉个群」时优先使用 channel）、assistant（主助理·小黑的独立 1 对 1 新对话）、dm（与单个专长角色的 1 对 1 私聊新会话）。',
+            '会话类型：channel（新建协作 # 频道，出现在侧边栏「频道 / 助理派生」区；在 # 频道内派发任务给专长角色时一律优先使用 channel，传 roleId 指定主责角色如 developer）、assistant（主助理·小黑的独立 1 对 1 新对话）、dm（仅在 1 对 1 助理私聊且用户明确要求开专长角色私聊时使用）。',
         },
         roleId: {
           type: 'string',
@@ -730,9 +730,12 @@ async function handleSessionCreate({
   const rawKind = String(args.kind || '').trim().toLowerCase();
   const rawRoleId = String(args.roleId || '').trim();
   const initialMessage = String(args.initialMessage ?? args.initialPrompt ?? '').trim();
+  const callerKind = String(callerRoom?.kind || '').trim().toLowerCase();
+  const isFromChannel = callerKind === 'channel';
 
   let effectiveKind = 'assistant';
   let effectiveRoleId = 'chief';
+  let spawnedFromChannel = false;
 
   if (!perm.isGlobal) {
     if (perm.isInboxIsolated) {
@@ -759,6 +762,13 @@ async function handleSessionCreate({
     if (rawKind === 'channel') {
       effectiveKind = 'channel';
       effectiveRoleId = 'chief';
+      spawnedFromChannel = isFromChannel;
+    } else if (isFromChannel && rawKind !== 'assistant') {
+      // Delegating work from inside a #channel must create a collaborative #channel
+      // (grouped under ✦ 助理派生) rather than dumping the task into a 1v1 specialist DM.
+      effectiveKind = 'channel';
+      effectiveRoleId = rawRoleId || 'chief';
+      spawnedFromChannel = true;
     } else if (rawRoleId && rawRoleId !== 'chief') {
       effectiveKind = 'dm';
       effectiveRoleId = rawRoleId;
@@ -787,9 +797,14 @@ async function handleSessionCreate({
       }
     }
     if (sanitizedMembers.length === 0) {
-      for (const defId of DEFAULT_CHANNEL_MEMBER_ROLE_IDS) {
-        if ((validRoleIds.has(defId) || defId === 'chief') && !sanitizedMembers.includes(defId)) {
-          sanitizedMembers.push(defId);
+      if (spawnedFromChannel && rawRoleId && rawRoleId !== 'chief' && validRoleIds.has(rawRoleId)) {
+        // Keep channel-delegated task rooms focused on steward + target specialist
+        sanitizedMembers.push('chief', rawRoleId);
+      } else {
+        for (const defId of DEFAULT_CHANNEL_MEMBER_ROLE_IDS) {
+          if ((validRoleIds.has(defId) || defId === 'chief') && !sanitizedMembers.includes(defId)) {
+            sanitizedMembers.push(defId);
+          }
         }
       }
     }
@@ -833,8 +848,18 @@ async function handleSessionCreate({
       : effectiveKind === 'assistant'
         ? ASSISTANT_ROOM_ID
         : `room-dm-${effectiveRoleId}`;
-  const origin = effectiveKind === 'channel' ? 'manual' : 'agent_tool';
-  const parentRoomId = effectiveKind === 'channel' ? '' : perm.callerRoomId || '';
+  const origin =
+    effectiveKind === 'channel'
+      ? spawnedFromChannel
+        ? 'assistant_spawn'
+        : 'manual'
+      : 'agent_tool';
+  const parentRoomId =
+    effectiveKind === 'channel'
+      ? spawnedFromChannel
+        ? perm.callerRoomId || ''
+        : ''
+      : perm.callerRoomId || '';
   const autoEgmReview = effectiveKind === 'channel' || effectiveKind === 'assistant' ? 1 : 0;
   const description =
     effectiveKind === 'channel'
