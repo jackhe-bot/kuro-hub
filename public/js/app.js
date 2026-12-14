@@ -348,7 +348,6 @@ const MODE_WORK_SVG = `<svg class="mode-btn-ico" width="15" height="15" viewBox=
 const FOOT_ARTIFACTS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`;
 const FOOT_USAGE_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>`;
 const FOOT_SETTINGS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>`;
-const FOOT_VAULT_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/></svg>`;
 const PLUS_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>`;
 const PENCIL_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`;
 const TRASH_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
@@ -525,6 +524,7 @@ const AI_NAV_ITEMS = [
     tone: 'green',
     label: '密钥库',
     desc: '安全守卫托管密钥、加密凭据与访问审计日志',
+    hiddenInMenu: true,
   },
 ];
 
@@ -934,6 +934,7 @@ function getEffectiveAllNavItems() {
     ...bottomItems.map((it) => ({ ...it, groupTitle: 'Panel' })),
   ];
   const aiItems = AI_NAV_ITEMS.filter((it) => {
+    if (it.hiddenInMenu) return false;
     const pid = BUILTIN_VIEW_PLUGIN_MAP[it.id];
     return !pid || isBootstrapPluginEnabled(pid);
   });
@@ -5009,10 +5010,6 @@ function refreshWorkSidebarNav() {
   if (!pane) return;
   pane.innerHTML = renderWorkSidebarPaneHtml(store.get());
   bindWorkSidebarPaneEvents(pane);
-  const vaultFoot = document.getElementById('navFootVault');
-  if (vaultFoot) {
-    vaultFoot.style.display = isBootstrapPluginEnabled('vault') ? '' : 'none';
-  }
 }
 
 function buildShellHtml(state) {
@@ -5135,17 +5132,6 @@ function buildShellHtml(state) {
             >
               <span class="foot-svg-ic" aria-hidden="true">${FOOT_ARTIFACTS_SVG}</span>
               <span class="native-link-text">产物管理</span>
-            </button>
-            <button
-              type="button"
-              class="chat-sb-dock-item ${state.currentView === 'agent-vault' ? 'active' : ''}"
-              id="navFootVault"
-              data-nav-view="agent-vault"
-              data-view="agent-vault"
-              title="密钥库 · 安全守卫托管"
-            >
-              <span class="foot-svg-ic" aria-hidden="true">${FOOT_VAULT_SVG}</span>
-              <span class="native-link-text">密钥库</span>
             </button>
             <button
               type="button"
@@ -5517,10 +5503,6 @@ function updateShellChrome(state) {
       groupEl.querySelector('[data-toggle-group]')?.setAttribute('aria-expanded', 'true');
     }
   });
-  const vaultFoot = document.getElementById('navFootVault');
-  if (vaultFoot) {
-    vaultFoot.style.display = isBootstrapPluginEnabled('vault') ? '' : 'none';
-  }
 
   const setBadge = (key, value) => {
     const b = shell.querySelector(`[data-nav-badge="${key}"]`);
