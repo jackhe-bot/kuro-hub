@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T08:57:10.522Z",
+  "generatedAt": "2026-12-14T08:58:37.585Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -48,7 +48,7 @@
     "/js/views/homepage.js": "5d9a1882",
     "/js/views/iconhub.js": "829a598e",
     "/js/views/inbox.js": "cd6c79e8",
-    "/js/views/ledger.js": "cc8e3e40",
+    "/js/views/ledger.js": "c018f542",
     "/js/views/logs.js": "72932d72",
     "/js/views/mesh.js": "b8bfd97c",
     "/js/views/notes.js": "ed4fd3c6",

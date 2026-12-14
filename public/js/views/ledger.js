@@ -2470,8 +2470,9 @@ export async function renderView(hostEl) {
           toast('二级密码已设置并解锁往来账', 'ok');
           await loadOverview();
         } catch (err) {
+          lockSubmitting = false;
           lockError = err?.message || '设置二级密码失败';
-          renderLockView();
+          if (!destroyed) renderLockView();
         } finally {
           lockSubmitting = false;
         }
@@ -2526,6 +2527,7 @@ export async function renderView(hostEl) {
         toast('往来账已解锁', 'ok');
         await loadOverview();
       } catch (err) {
+        lockSubmitting = false;
         if (err?.status === 429) {
           const sec = Number(err.data?.retryAfterSec || 0);
           lockError = sec > 0 ? `${err.message}（约 ${Math.ceil(sec / 60)} 分钟后可重试）` : err.message;
@@ -2534,7 +2536,7 @@ export async function renderView(hostEl) {
         } else {
           lockError = err?.message || '解锁失败';
         }
-        renderLockView();
+        if (!destroyed) renderLockView();
       } finally {
         lockSubmitting = false;
       }
