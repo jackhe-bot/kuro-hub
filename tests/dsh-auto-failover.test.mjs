@@ -9,11 +9,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/index.mjs';
 import { createCircuitBreaker, defaultCircuitBreaker } from '../server/lib/model-router.mjs';
 import {
+  appendThoughtChunk,
   cleanupAgentChatTimers,
   collectFailedWorkerModels,
   ensureAgentChatSchema,
+  getBackgroundUtilityConfig,
+  hasSubstantialExecutionProgress,
+  judgeTaskFailureWithSupervisor,
   pickNextFailoverModel,
   resolveAutoFailoverCandidates,
+  resolveBackgroundUtilityModel,
+  saveBackgroundUtilityConfig,
   shouldAutoFailoverDshMessage,
   syncLiveRoomTasks,
 } from '../server/routes/agent-chat.mjs';
@@ -710,4 +716,105 @@ test('E2E 3: Multi-role workflow auto-retry avoids failed model & trips circuit 
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Unit 5: High-progress timeout blocks blind failover, background utility model config & supervisor agent judge', async () => {
+  // 1. High-progress timeout (mutating tool / many steps) must NOT blindly failover & restart
+  const codingTraces = [
+    { kind: 'tool_call', tool: 'run_command', title: 'git worktree add ../wt', status: 'completed' },
+    { kind: 'tool_call', tool: 'edit_file', title: 'edit server/routes/agent-chat.mjs', status: 'completed' },
+  ];
+  const progress = hasSubstantialExecutionProgress(codingTraces);
+  assert.equal(progress.substantial, true);
+  assert.equal(progress.hasMutatingTool, true);
+
+  const highProgressTimeout = shouldAutoFailoverDshMessage({
+    nextStatus: 'timeout',
+    meta: { modelUsed: 'antigravity/claude-sonnet-5-5-medium' },
+    content: '执行失败：timeout',
+    traces: codingTraces,
+    dshLiveReady: true,
+    hasPrompt: true,
+  });
+  assert.equal(highProgressTimeout.eligible, false);
+  assert.equal(highProgressTimeout.reason, 'timeout_after_substantive_progress');
+
+  // 2. Background utility model config: default auto (free-first) + custom override
+  const memSqlite = new DatabaseSync(':memory:');
+  const fakeDb = { db: memSqlite };
+  ensureAgentChatSchema(fakeDb);
+  assert.deepEqual(getBackgroundUtilityConfig(fakeDb), { mode: 'auto', model: '' });
+
+  const mockDsh = {
+    isModelGatewayChatReady: () => true,
+    listGatewayModels: async () => ({
+      synced: true,
+      models: [
+        { modelName: 'deepseek-chat', providerModel: 'deepseek-chat', blocked: false },
+        { modelName: 'opencode/deepseek-v4.1-flash-free', providerModel: 'opencode/deepseek-v4.1-flash-free', blocked: false },
+        { modelName: 'antigravity/gemini-4-hydrogen', providerModel: 'antigravity/gemini-4-hydrogen', blocked: false },
+      ],
+    }),
+    chatCompletionViaGateway: async ({ model, reasoningEffort }) => {
+      return {
+        model,
+        content: JSON.stringify({
+          action: 'retry_failover',
+          reason: `裁决模型=${model},effort=${reasoningEffort}`,
+        }),
+      };
+    },
+  };
+
+  const autoPicked = await resolveBackgroundUtilityModel(fakeDb, mockDsh, new Set());
+  assert.equal(autoPicked.mode, 'auto');
+  assert.equal(autoPicked.model, 'opencode/deepseek-v4.1-flash-free');
+  assert.equal(autoPicked.reasoningEffort, 'low');
+
+  // Supervisor enforces hardPreserve even if LLM outputs retry_failover on a high-progress timeout
+  const guardedVerdict = await judgeTaskFailureWithSupervisor({
+    db: fakeDb,
+    dsh: mockDsh,
+    msg: { roleId: 'developer', senderName: '开发员' },
+    nextStatus: 'timeout',
+    diagnosis: { category: 'timeout', summary: '执行超时', traceCount: 20, durationSec: 245 },
+    traces: codingTraces,
+    liveContent: '',
+    meta: {},
+  });
+  assert.equal(guardedVerdict.action, 'fail_preserve');
+  assert.equal(guardedVerdict.modelUsed, 'opencode/deepseek-v4.1-flash-free');
+
+  // Early zero-progress timeout allows supervisor to approve retry_failover
+  const earlyVerdict = await judgeTaskFailureWithSupervisor({
+    db: fakeDb,
+    dsh: mockDsh,
+    msg: { roleId: 'developer', senderName: '开发员' },
+    nextStatus: 'timeout',
+    diagnosis: { category: 'timeout', summary: '首包超时', traceCount: 0, durationSec: 15 },
+    traces: [],
+    liveContent: '',
+    meta: {},
+  });
+  assert.equal(earlyVerdict.action, 'retry_failover');
+  assert.ok(earlyVerdict.reason.includes('effort=low'));
+
+  // Custom override respected immediately
+  const saved = saveBackgroundUtilityConfig(fakeDb, {
+    mode: 'custom',
+    model: 'antigravity/gemini-4-hydrogen',
+  });
+  assert.deepEqual(saved, { mode: 'custom', model: 'antigravity/gemini-4-hydrogen' });
+  const customPicked = await resolveBackgroundUtilityModel(fakeDb, mockDsh, new Set());
+  assert.equal(customPicked.mode, 'custom');
+  assert.equal(customPicked.model, 'antigravity/gemini-4-hydrogen');
+
+  // 3. Thought chunk spacing regression checks
+  assert.equal(appendThoughtChunk('compare them', 'against the baseline'), 'compare them against the baseline');
+  assert.equal(appendThoughtChunk('Task-51 started', 'at 04:53:46'), 'Task-51 started at 04:53:46');
+  assert.equal(appendThoughtChunk('the first run', 'took only 53 seconds'), 'the first run took only 53 seconds');
+  assert.equal(appendThoughtChunk('The', 'user has said'), 'The user has said');
+  assert.equal(appendThoughtChunk('defects 1 and', '2, plus all'), 'defects 1 and 2, plus all');
+
+  memSqlite.close();
 });

@@ -29421,6 +29421,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         : 0;
     const budgetTok = Number(config?.contextBudgetTokens || 12000);
     const egmOn = config?.autoEgmReview === true;
+    const bgUtilityMode = config?.backgroundUtilityMode === 'custom' && config?.backgroundUtilityModel ? 'custom' : 'auto';
+    const bgUtilityModel = String(config?.backgroundUtilityModel || '').trim();
+    const bgModelPool = (Array.isArray(availableModels) && availableModels.length ? availableModels : Array.isArray(models) ? models : [])
+      .filter((m) => m && m.id && m.available !== false && m.enabled !== false);
+    const bgModelOptions = [...bgModelPool].sort((a, b) => {
+      const aFree = /(?:^opencode\/.*-free$|:free$|^ollama\/|^local\/|flash-free|free$)/i.test(a.id) ? 0 : 1;
+      const bFree = /(?:^opencode\/.*-free$|:free$|^ollama\/|^local\/|flash-free|free$)/i.test(b.id) ? 0 : 1;
+      if (aFree !== bFree) return aFree - bFree;
+      return String(a.id).localeCompare(String(b.id));
+    });
+    const bgHasSavedInList = bgUtilityModel && bgModelOptions.some((m) => m.id === bgUtilityModel);
     const fallbackModelShort = shortModelName(config?.defaultAcpModel || 'antigravity/gemini-4-neon');
 
     const dshStatusBadge = isDshLive
@@ -29588,6 +29599,37 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   <span class="ac-switch-slider"></span>
                   <span class="ac-engine-switch-lbl">${egmOn ? '已开启' : '已关闭（推荐）'}</span>
                 </label>
+              </div>
+            </div>
+
+            <div class="ac-engine-pref-row">
+              <div class="ac-engine-pref-info">
+                <div class="ac-engine-pref-name">后台管理与边角料任务模型</div>
+                <div class="ac-engine-pref-desc">负责任务异常/超时裁决、小黑主动管家后台分诊、频道自动命名、群聊发言裁判与协作编排等轻量任务；默认免费优先、低思考强度。</div>
+              </div>
+              <div class="ac-engine-pref-ctrl" style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:260px;">
+                <input type="hidden" id="acCfgBgUtilityMode" value="${esc(bgUtilityMode)}" />
+                <div class="ac-pref-pills" role="group" aria-label="后台管理与边角料任务模型策略">
+                  <button type="button" class="ac-pref-pill ${bgUtilityMode === 'auto' ? 'active' : ''}" data-pref-bg-mode="auto">自动（免费优先 · 低思考）</button>
+                  <button type="button" class="ac-pref-pill ${bgUtilityMode === 'custom' ? 'active' : ''}" data-pref-bg-mode="custom">手动指定模型</button>
+                </div>
+                <div id="acCfgBgUtilityModelWrap" style="width:100%;max-width:340px;${bgUtilityMode === 'custom' ? '' : 'display:none;'}">
+                  <select id="acCfgBgUtilityModel" class="ac-input" style="width:100%;height:34px;font-size:12.5px;" aria-label="指定后台与边角料任务模型">
+                    <option value="">请选择执行模型…</option>
+                    ${
+                      bgUtilityModel && !bgHasSavedInList
+                        ? `<option value="${esc(bgUtilityModel)}" selected>${esc(bgUtilityModel)}（当前已保存）</option>`
+                        : ''
+                    }
+                    ${bgModelOptions
+                      .map((m) => {
+                        const isFree = /(?:^opencode\/.*-free$|:free$|^ollama\/|^local\/|flash-free|free$)/i.test(m.id);
+                        const label = `${m.label || shortModelName(m.id)}${isFree ? ' · 免费' : ''} (${m.id})`;
+                        return `<option value="${esc(m.id)}" ${bgUtilityModel === m.id ? 'selected' : ''}>${esc(label)}</option>`;
+                      })
+                      .join('')}
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -36450,6 +36492,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (lbl) lbl.textContent = e.target.checked ? '已开启' : '已关闭（推荐）';
     });
 
+    hostEl.querySelectorAll('[data-pref-bg-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-pref-bg-mode') === 'custom' ? 'custom' : 'auto';
+        const hidden = hostEl.querySelector('#acCfgBgUtilityMode');
+        if (hidden) hidden.value = mode;
+        hostEl.querySelectorAll('[data-pref-bg-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+        const wrap = hostEl.querySelector('#acCfgBgUtilityModelWrap');
+        if (wrap) wrap.style.display = mode === 'custom' ? '' : 'none';
+      });
+    });
+
     hostEl.querySelector('#acBtnTestGateway')?.addEventListener('click', handleProbeGateway);
 
     hostEl.querySelector('#acBtnToggleGwKeyEdit')?.addEventListener('click', () => {
@@ -38624,14 +38677,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelector('#acBtnSaveConfig')?.addEventListener('click', async () => {
       try {
+        const bgMode = hostEl.querySelector('#acCfgBgUtilityMode')?.value === 'custom' ? 'custom' : 'auto';
+        const bgModel = String(hostEl.querySelector('#acCfgBgUtilityModel')?.value || '').trim();
+        if (bgMode === 'custom' && !bgModel) {
+          toast('请先选择具体的后台与边角料任务模型，或切回「自动」', 'warn');
+          return;
+        }
         const payload = {
           continuousWindowSec: Number(hostEl.querySelector('#acCfgContSec')?.value || 180),
           idleSplitMinutes: Number(hostEl.querySelector('#acCfgIdleMin')?.value ?? 0),
           contextBudgetTokens: Number(hostEl.querySelector('#acCfgBudget')?.value || 12000),
           autoEgmReview: Boolean(hostEl.querySelector('#acCfgEgm')?.checked),
+          backgroundUtilityMode: bgMode,
+          backgroundUtilityModel: bgMode === 'custom' ? bgModel : '',
         };
         await apiPut('/api/agent-chat/config', payload);
-        toast('对话体验与记忆偏好已保存', 'ok');
+        toast('对话体验与后台管理模型偏好已保存', 'ok');
         await fetchBootstrap({ silent: true });
       } catch (err) {
         toast(err?.message || '保存配置失败', 'danger');

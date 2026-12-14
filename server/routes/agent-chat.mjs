@@ -8,7 +8,9 @@ import {
   ASSISTANT_INBOX_ROOM_ID,
   buildProactivePromptContext,
   ensureAssistantInboxRoom,
+  getProactiveConfig,
   isSensitiveNote,
+  saveProactiveConfig,
   scheduleChatMemoryExtraction,
 } from '../lib/proactive-assistant.mjs';
 import {
@@ -868,11 +870,36 @@ export function isOpenCodeFreeModelId(modelId = '') {
   return cap?.pool === 'opencode_free';
 }
 
+const SUBSTANTIVE_MUTATING_TOOL_RE =
+  /(?:run_command|execute|bash|shell|terminal|edit_file|write_file|create_file|delete_file|apply_patch|git|mkdir|rm|mv|cp|sed|python|node|npm|docker)/i;
+
+export function hasSubstantialExecutionProgress(traces = [], diagnosis = null) {
+  const list = Array.isArray(traces) ? traces : [];
+  let toolCalls = 0;
+  let hasMutatingTool = false;
+  for (const tr of list) {
+    if (!tr || typeof tr !== 'object') continue;
+    const kind = String(tr.kind || tr.type || '').trim().toLowerCase();
+    const tool = String(tr.tool || tr.name || '').trim();
+    const title = String(tr.title || '').trim();
+    if (kind === 'tool_call' || kind === 'tool_result') {
+      toolCalls += 1;
+      if (SUBSTANTIVE_MUTATING_TOOL_RE.test(tool) || SUBSTANTIVE_MUTATING_TOOL_RE.test(title)) {
+        hasMutatingTool = true;
+      }
+    }
+  }
+  const traceCount = Math.max(Number(diagnosis?.traceCount || 0), list.length);
+  const substantial = hasMutatingTool || toolCalls >= 4 || traceCount >= 6;
+  return { substantial, toolCalls, hasMutatingTool, traceCount };
+}
+
 export function shouldAutoFailoverDshMessage({
   nextStatus = '',
   diagnosis = null,
   meta = null,
   content = '',
+  traces = [],
   dshLiveReady = true,
   hasPrompt = true,
   isDshTeam = false,
@@ -974,6 +1001,7 @@ export function shouldAutoFailoverDshMessage({
       status: normStatus,
       content,
       meta: safeMeta,
+      traces,
     });
   if (!isAutoRetryEligibleDiagnosis(effectiveDiagnosis, { content, meta: safeMeta })) {
     return {
@@ -985,6 +1013,24 @@ export function shouldAutoFailoverDshMessage({
       excludeOpenCodeFree: false,
       nextFailoverCount: prevCount,
     };
+  }
+
+  // Guardrail: never blindly switch models & restart from scratch when a long task
+  // already executed substantial work/mutations and then timed out.
+  if (effectiveDiagnosis.category === 'timeout') {
+    const progress = hasSubstantialExecutionProgress(traces, effectiveDiagnosis);
+    if (progress.substantial) {
+      return {
+        eligible: false,
+        reason: 'timeout_after_substantive_progress',
+        diagnosis: effectiveDiagnosis,
+        failedModel,
+        avoidModels,
+        excludeOpenCodeFree: false,
+        nextFailoverCount: prevCount,
+        progress,
+      };
+    }
   }
 
   const excludeOpenCodeFree = Boolean(
@@ -2551,13 +2597,319 @@ async function enrichRolesWithEffectiveModel(db, dsh, roles = [], preloadedModel
   });
 }
 
+const VALID_BACKGROUND_UTILITY_MODES = new Set(['auto', 'custom']);
+const FREE_BACKGROUND_MODEL_RE = /(?:^opencode\/.*-free$|:free$|^ollama\/|^local\/|flash-free|free$)/i;
+
+export function getBackgroundUtilityConfig(db) {
+  const rawMode = String(readAgentChatConfigValue(db, 'background_utility_mode') || '').trim().toLowerCase();
+  const rawModel = String(readAgentChatConfigValue(db, 'background_utility_model') || '').trim();
+  if (VALID_BACKGROUND_UTILITY_MODES.has(rawMode)) {
+    return {
+      mode: rawMode === 'custom' && rawModel ? 'custom' : 'auto',
+      model: rawModel,
+    };
+  }
+  try {
+    const proactiveCfg = db?.db ? getProactiveConfig(db) : null;
+    if (proactiveCfg?.triageModelPolicy === 'custom' && String(proactiveCfg.customTriageModel || '').trim()) {
+      return {
+        mode: 'custom',
+        model: String(proactiveCfg.customTriageModel).trim(),
+      };
+    }
+  } catch {
+    // ignore proactive lookup fallback errors
+  }
+  return { mode: 'auto', model: '' };
+}
+
+export function saveBackgroundUtilityConfig(db, { mode, model } = {}) {
+  const current = getBackgroundUtilityConfig(db);
+  const nextMode =
+    mode !== undefined
+      ? String(mode || '').trim().toLowerCase()
+      : current.mode;
+  if (!VALID_BACKGROUND_UTILITY_MODES.has(nextMode)) {
+    throw makeHttpError(400, 'backgroundUtilityMode 必须为 auto 或 custom');
+  }
+  const nextModel =
+    model !== undefined
+      ? String(model ?? '').trim()
+      : current.model;
+  if (nextModel && (nextModel.length > 150 || /[\x00-\x1f\x7f\s]/.test(nextModel))) {
+    throw makeHttpError(400, 'backgroundUtilityModel 格式无效');
+  }
+  const effectiveMode = nextMode === 'custom' && nextModel ? 'custom' : 'auto';
+  upsertConfigKey(db, 'background_utility_mode', effectiveMode);
+  upsertConfigKey(db, 'background_utility_model', nextModel);
+
+  // Keep proactive assistant (小黑主动管家) triage config synced as single source of truth
+  try {
+    if (db?.db) {
+      saveProactiveConfig(db, {
+        triageModelPolicy: effectiveMode === 'custom' ? 'custom' : 'free_first',
+        customTriageModel: effectiveMode === 'custom' ? nextModel : '',
+      });
+    }
+  } catch {
+    // ignore if proactive schema unavailable in isolated tests
+  }
+  return { mode: effectiveMode, model: nextModel };
+}
+
+export async function resolveBackgroundUtilityModel(
+  db,
+  dsh,
+  disabledSet = new Set(),
+  { gatewayModels = null, modelGateway = null } = {}
+) {
+  const isDisabled = (id) => Boolean(id && disabledSet && disabledSet.has(id));
+  const bgCfg = db?.db ? getBackgroundUtilityConfig(db) : { mode: 'auto', model: '' };
+  if (bgCfg.mode === 'custom' && bgCfg.model && !isDisabled(bgCfg.model)) {
+    return {
+      model: bgCfg.model,
+      mode: 'custom',
+      reasoningEffort: 'low',
+    };
+  }
+
+  // Auto mode: strictly prefer free / local / low-cost models first with low reasoning effort
+  const dynamicGw = modelGateway || dsh?.modelGateway || null;
+  if (dynamicGw && typeof dynamicGw.isReady === 'function' && dynamicGw.isReady()) {
+    try {
+      const resolved = dynamicGw.resolveTarget?.({ slot: 'triage' });
+      const candidates = Array.isArray(resolved?.candidates) ? resolved.candidates : [];
+      const freeCand = candidates.find(
+        (c) => c?.modelId && !isDisabled(String(c.modelId).trim()) && FREE_BACKGROUND_MODEL_RE.test(String(c.modelId).trim())
+      );
+      const anyCand =
+        freeCand ||
+        candidates.find((c) => c?.modelId && !isDisabled(String(c.modelId).trim()));
+      if (anyCand?.modelId) {
+        return {
+          model: String(anyCand.modelId).trim(),
+          mode: 'auto',
+          reasoningEffort: 'low',
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  try {
+    const gwInfo =
+      Array.isArray(gatewayModels) && gatewayModels.length > 0
+        ? {
+            synced: true,
+            models: gatewayModels.map((m) =>
+              typeof m === 'string' ? { modelName: m, providerModel: '', blocked: false } : m
+            ),
+          }
+        : typeof dsh?.listGatewayModels === 'function'
+          ? await dsh.listGatewayModels({ forceRefresh: false })
+          : null;
+    if (gwInfo?.synced && Array.isArray(gwInfo.models)) {
+      const active = gwInfo.models.filter(
+        (m) => m && !m.blocked && m.modelName && !isDisabled(m.modelName) && !isDisabled(m.providerModel)
+      );
+      if (active.length > 0) {
+        const freeMatch = active.find(
+          (m) => FREE_BACKGROUND_MODEL_RE.test(m.modelName) || FREE_BACKGROUND_MODEL_RE.test(m.providerModel || '')
+        );
+        if (freeMatch) {
+          return { model: freeMatch.modelName, mode: 'auto', reasoningEffort: 'low' };
+        }
+        const lightPatterns = [
+          /^antigravity\/gemini-4-hydrogen$/i,
+          /^codex\/gpt-5\.6-luna$/i,
+          /^gemini.*flash/i,
+          /^deepseek-flash$/i,
+        ];
+        for (const pat of lightPatterns) {
+          const hit = active.find((m) => pat.test(m.modelName) || pat.test(m.providerModel || ''));
+          if (hit) {
+            return { model: hit.modelName, mode: 'auto', reasoningEffort: 'low' };
+          }
+        }
+      }
+    }
+  } catch {
+    // fall through to standard fast resolver
+  }
+
+  const fallbackModel = await resolveGatewayChatModel(dsh, '', '', disabledSet, {
+    tier: 'fast',
+    avoidPaidApi: true,
+    gatewayModels,
+    modelGateway,
+    slot: 'triage',
+  });
+  return {
+    model: fallbackModel || 'deepseek-flash',
+    mode: 'auto',
+    reasoningEffort: 'low',
+  };
+}
+
+/**
+ * Background Supervisor Agent (后台总管理 Agent) — evaluates whether a failed/timed-out
+ * task should be preserved as-is (`fail_preserve`) or safely retried on a fallback model
+ * (`retry_failover`), using the configured background utility model (default: free-first + low effort).
+ */
+export async function judgeTaskFailureWithSupervisor({
+  db = null,
+  dsh = null,
+  msg = null,
+  nextStatus = '',
+  diagnosis = null,
+  traces = [],
+  liveContent = '',
+  meta = null,
+  timeoutMs = 6000,
+} = {}) {
+  const safeTraces = Array.isArray(traces) ? traces : [];
+  const progress = hasSubstantialExecutionProgress(safeTraces, diagnosis);
+  const category = String(diagnosis?.category || nextStatus || 'error').trim().toLowerCase();
+
+  // Deterministic hard guardrail: never blindly restart a timed-out task that already ran mutations / many tools
+  const hardPreserve = category === 'timeout' && progress.substantial;
+
+  const fallbackVerdict = hardPreserve
+    ? {
+        action: 'fail_preserve',
+        reason: `任务已执行 ${progress.toolCalls || progress.traceCount} 步操作后中断，保留现场成果不自动重跑`,
+        modelUsed: 'rule_guard',
+        mode: 'guard',
+        decidedBy: 'supervisor_guard',
+        progress,
+      }
+    : {
+        action: isAutoRetryEligibleDiagnosis(diagnosis, { content: liveContent, meta })
+          ? 'retry_failover'
+          : 'fail_preserve',
+        reason: diagnosis?.summary || '按默认失败诊断规则判定',
+        modelUsed: 'rule_fallback',
+        mode: 'fallback',
+        decidedBy: 'supervisor_fallback',
+        progress,
+      };
+
+  if (
+    !dsh ||
+    typeof dsh.chatCompletionViaGateway !== 'function' ||
+    !dsh.isModelGatewayChatReady?.()
+  ) {
+    return fallbackVerdict;
+  }
+
+  const recentTraceLines = safeTraces
+    .slice(-6)
+    .map((tr) => {
+      const k = String(tr?.kind || tr?.tool || 'step');
+      const t = String(tr?.title || tr?.tool || '').slice(0, 70);
+      const st = String(tr?.status || '');
+      const out = String(tr?.output || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      return `- [${k}/${st}] ${t}${out ? `: ${out}` : ''}`;
+    })
+    .join('\n');
+
+  const systemPrompt = [
+    '你是 Kuro Hub 后台总管理 Agent（Supervisor），负责裁决异常/超时子任务的下一步处置策略。',
+    '裁决规则：',
+    '1. 如果任务已经执行了写文件、改代码、建分支、运行命令或多步实质排查（toolCalls>=4 或 hasMutatingTool=true）后才中断/超时，必须返回 "fail_preserve"（保留现场与阶段性发现，严禁换模型从头重跑导致重复改动和浪费额度）。',
+    '2. 如果任务刚启动、几乎零进展（toolCalls<=2 且无写操作）就遇到限流(quota_limited)、执行器不可用(executor_unavailable)或首包超时，返回 "retry_failover"（允许切备模重跑）。',
+    '3. 如果是明确的非瞬态业务逻辑/参数错误，返回 "fail_preserve"。',
+    '严格只输出 JSON，不要输出任何额外文字：{"action":"fail_preserve"|"retry_failover","reason":"25字以内中文理由"}',
+  ].join('\n');
+
+  const userPrompt = [
+    `角色: ${msg?.senderName || msg?.roleId || 'agent'}`,
+    `状态: ${nextStatus} | 诊断分类: ${category} | 耗时: ${diagnosis?.durationSec ?? 0}s`,
+    `进展统计: traceCount=${progress.traceCount}, toolCalls=${progress.toolCalls}, hasMutatingTool=${progress.hasMutatingTool}`,
+    `错误摘要: ${String(diagnosis?.summary || meta?.error || '').slice(0, 220)}`,
+    recentTraceLines ? `最近执行轨迹:\n${recentTraceLines}` : '最近执行轨迹: 无',
+  ].join('\n');
+
+  const controller = new AbortController();
+  let timer = null;
+  try {
+    const disabledSet = db?.db ? new Set(getDisabledModelIds(db)) : new Set();
+    const picked = await resolveBackgroundUtilityModel(db, dsh, disabledSet);
+    const judgeTimeoutMs = clampInt(timeoutMs, 6000, 1000, 15000);
+    const runTask = (async () => {
+      let slotAcquired = false;
+      try {
+        await acquireGatewayCallSlot(controller.signal);
+        slotAcquired = true;
+        if (controller.signal.aborted) return null;
+        return await dsh.chatCompletionViaGateway({
+          model: picked.model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.1,
+          reasoningEffort: picked.reasoningEffort || 'low',
+          maxTokens: 160,
+          timeoutMs: judgeTimeoutMs,
+          signal: controller.signal,
+        });
+      } finally {
+        if (slotAcquired) releaseGatewayCallSlot();
+      }
+    })();
+    runTask.catch(() => {});
+
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('supervisor_judge_timeout'));
+      }, judgeTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+
+    const res = await Promise.race([runTask, timeoutPromise]);
+    const rawText = String(res?.content || '').trim();
+    const stripped = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const jsonMatch = stripped.match(/\{[\s\S]*\}/);
+    const parsed = jsonMatch ? parseJsonSafe(jsonMatch[0], null) : null;
+    const rawAction = String(parsed?.action || '').trim().toLowerCase();
+    const parsedAction =
+      rawAction === 'retry_failover' || rawAction === 'fail_preserve'
+        ? rawAction
+        : fallbackVerdict.action;
+
+    // Enforce deterministic safety floor: never override hardPreserve into blind restart
+    const finalAction = hardPreserve ? 'fail_preserve' : parsedAction;
+    const cleanReason =
+      String(parsed?.reason || '').replace(/\s+/g, ' ').trim().slice(0, 60) || fallbackVerdict.reason;
+
+    return {
+      action: finalAction,
+      reason: cleanReason,
+      modelUsed: String(res?.model || picked.model || '').trim(),
+      mode: picked.mode,
+      decidedBy: 'supervisor_agent',
+      progress,
+    };
+  } catch {
+    return fallbackVerdict;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function getEnrichedPublicConfig(db, dsh) {
   const pub = dsh.getPublicConfig();
+  const bgUtility = getBackgroundUtilityConfig(db);
   return {
     ...pub,
     executionMode: getEffectiveExecutionMode(db, dsh),
     disabledModelIds: getDisabledModelIds(db),
     autoRoutingPreset: getAutoRoutingPreset(db),
+    backgroundUtilityMode: bgUtility.mode,
+    backgroundUtilityModel: bgUtility.model,
   };
 }
 
@@ -7294,10 +7646,8 @@ export async function judgeGroupChatSpeakers({
     const judgeTask = (async () => {
       let judgeSlotAcquired = false;
       try {
-        const model = await resolveGatewayChatModel(dsh, '', '', disabledSet, {
-          tier: 'fast',
-          avoidPaidApi: true,
-        });
+        const bgPicked = await resolveBackgroundUtilityModel(db, dsh, disabledSet);
+        const model = bgPicked.model;
         if (controller.signal.aborted) return null;
         await acquireGatewayCallSlot(controller.signal);
         judgeSlotAcquired = true;
@@ -7309,7 +7659,7 @@ export async function judgeGroupChatSpeakers({
             { role: 'user', content: userPrompt },
           ],
           temperature: 0.1,
-          reasoningEffort: 'low',
+          reasoningEffort: bgPicked.reasoningEffort || 'low',
           maxTokens: 160,
           timeoutMs: judgeTimeoutMs,
           signal: controller.signal,
@@ -7920,6 +8270,7 @@ export async function generateAiChannelName({
   content = '',
   pageContext = null,
   specialistNames = [],
+  db = null,
   dsh = null,
   modelGateway = null,
   preloadedModels = null,
@@ -7983,8 +8334,10 @@ export async function generateAiChannelName({
   try {
     const invokePromise = (async () => {
       if (useDynamicGw) {
+        const bgCfg = (db || dsh?.db)?.db ? getBackgroundUtilityConfig(db || dsh?.db) : { mode: 'auto', model: '' };
         const res = await effectiveGw.chatCompletion({
-          slot: 'fast',
+          slot: 'triage',
+          ...(bgCfg.mode === 'custom' && bgCfg.model ? { modelId: bgCfg.model } : {}),
           messages,
           maxTokens: 48,
           temperature: 0.2,
@@ -8002,13 +8355,11 @@ export async function generateAiChannelName({
         typeof dsh?.listGatewayModels === 'function'
       ) {
         try {
-          fastModel = await resolveGatewayChatModel(dsh, '', '', new Set(), {
-            tier: 'fast',
-            avoidPaidApi: true,
+          const bgPicked = await resolveBackgroundUtilityModel(db || dsh?.db || null, dsh, new Set(), {
             gatewayModels: preloadedModels,
             modelGateway: effectiveGw,
-            slot: 'fast',
           });
+          fastModel = bgPicked.model;
         } catch {
           fastModel = '';
         }
@@ -11888,10 +12239,8 @@ export async function generateCollabWorkPlan({
     const planTask = (async () => {
       let slotAcquired = false;
       try {
-        const model = await resolveGatewayChatModel(dsh, '', '', disabledSet, {
-          tier: 'fast',
-          avoidPaidApi: true,
-        });
+        const bgPicked = await resolveBackgroundUtilityModel(db, dsh, disabledSet);
+        const model = bgPicked.model;
         if (controller.signal.aborted) return null;
         await acquireGatewayCallSlot(controller.signal);
         slotAcquired = true;
@@ -11903,7 +12252,7 @@ export async function generateCollabWorkPlan({
             { role: 'user', content: userPrompt },
           ],
           temperature: 0.1,
-          reasoningEffort: 'low',
+          reasoningEffort: bgPicked.reasoningEffort || 'low',
           maxTokens: 900,
           timeoutMs: planTimeoutMs,
           signal: controller.signal,
@@ -17425,7 +17774,7 @@ async function maybeTriggerCollabSynthesis({ db, dsh, roomId, collabBatchId, rol
         promptContext: '',
         userContent: synthesisPrompt,
         acpModelId: synthAcpModel,
-        ttl: 900,
+        ttl: 7200,
         effort: null,
         permissionMode: normalizePermissionMode(room?.permissionMode),
       });
@@ -19425,7 +19774,7 @@ async function dispatchRoleMessagesInRoom({
           promptContext: dshPromptContext,
           userContent: effectiveUserContent,
           acpModelId: selectedAcpModel,
-          ttl: 900,
+          ttl: 7200,
           effort: dshScheduledEffort,
           permissionMode: roomPermissionMode,
         });
@@ -19465,7 +19814,7 @@ async function dispatchRoleMessagesInRoom({
         spec = {
           role: targetRoleId,
           prompt: fullPrompt,
-          ttl: 900,
+          ttl: 7200,
         };
       }
       const createT0 = Date.now();
@@ -24574,11 +24923,13 @@ const THOUGHT_STANDALONE_PREV_WORDS = new Set([
   'config', 'token', 'tokens', 'model', 'models', 'usage', 'error', 'errors',
   'timeout', 'retry', 'retries', 'output', 'result', 'results', 'data', 'limit',
   'query', 'table', 'summary', 'report', 'service', 'services', 'container',
-  'containers', 'branch', 'commit', 'test', 'tests',
+  'containers', 'branch', 'commit', 'test', 'tests', 'them', 'started', 'run',
+  'running', 'from', 'user', 'batch', 'section',
 ]);
 
 const THOUGHT_STANDALONE_NEXT_WORDS = new Set([
   'a', 'an', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'or', 'and',
+  'against', 'took', 'user', 'section', 'batch', 'started',
   'but', 'is', 'are', 'was', 'were', 'be', 'not', 'it', 'its', 'the', 'this',
   'that', 'these', 'those', 'all', 'any', 'no', 'one', 'two', 'three', 'four',
   'five', 'ten', 'more', 'less', 'only', 'also', 'now', 'here', 'there', 'each',
@@ -24715,8 +25066,8 @@ export function appendThoughtChunk(existing = '', chunk = '') {
   const prevWordRaw = prev.match(/(?:^|[^A-Za-z])([A-Za-z]{2,})$/)?.[1] || '';
   const prevWord = /^[A-Z]?[a-z]+$/.test(prevWordRaw) ? prevWordRaw.toLowerCase() : '';
 
-  // Standalone English word followed by uppercase acronym (the + LIMIT, in + SQLite, via + DSH)
-  if (prevWord && THOUGHT_STANDALONE_PREV_WORDS.has(prevWord) && /^[A-Z]{2,}\b/.test(next)) {
+  // Standalone English word followed by uppercase acronym or standalone digit (the + LIMIT, and + 2, batch + 1)
+  if (prevWord && THOUGHT_STANDALONE_PREV_WORDS.has(prevWord) && (/^[A-Z]{2,}\b/.test(next) || /^\d+\b/.test(next))) {
     return `${prev} ${next}`;
   }
 
@@ -25256,12 +25607,40 @@ export async function syncLiveRoomTasks(
               diagnosis: failoverDiag,
               meta: diagMetaForFailover,
               content: liveContent,
+              traces: nextTraces,
               dshLiveReady: Boolean(dsh?.isLiveReady?.()),
               hasPrompt: Boolean(failoverPrompt?.userContent),
               isDshTeam: Boolean(msg.dshTeam),
               maxSwitches: 2,
             });
-            if (failoverEval.eligible) {
+            let supervisorVerdict = null;
+            if (failoverEval.eligible || failoverEval.reason === 'timeout_after_substantive_progress') {
+              try {
+                supervisorVerdict = await judgeTaskFailureWithSupervisor({
+                  db,
+                  dsh,
+                  msg,
+                  nextStatus,
+                  diagnosis: failoverDiag,
+                  traces: nextTraces,
+                  liveContent,
+                  meta: diagMetaForFailover,
+                });
+                curLiveMeta.supervisorVerdict = {
+                  action: supervisorVerdict.action,
+                  reason: supervisorVerdict.reason,
+                  modelUsed: supervisorVerdict.modelUsed,
+                  mode: supervisorVerdict.mode,
+                  decidedBy: supervisorVerdict.decidedBy,
+                  decidedAt: nowIso(),
+                };
+              } catch {
+                supervisorVerdict = null;
+              }
+            }
+            const allowAutoFailover =
+              failoverEval.eligible && (!supervisorVerdict || supervisorVerdict.action === 'retry_failover');
+            if (allowAutoFailover) {
               const failoverKey = `${msg.id}:${tid}`;
               if (activeDshAutoFailovers.has(failoverKey)) {
                 postPendingKeys.push(`${tid}:running:${isPlaceholderAgentContent(liveContent) ? 'p' : 'c'}`);
@@ -25327,7 +25706,7 @@ export async function syncLiveRoomTasks(
                     promptContext: failoverPrompt.promptContext || '',
                     userContent: failoverPrompt.userContent,
                     acpModelId: pickedFallback.model,
-                    ttl: 900,
+                    ttl: 7200,
                     effort: pickedFallback.effort ?? null,
                     permissionMode: normalizePermissionMode(
                       failoverPrompt.permissionMode || syncRoom?.permissionMode
@@ -25435,7 +25814,7 @@ export async function syncLiveRoomTasks(
                 promptContext: '',
                 userContent: contUserContent,
                 acpModelId: contModel,
-                ttl: 900,
+                ttl: 7200,
                 effort: null,
                 permissionMode: normalizePermissionMode(syncRoom?.permissionMode),
               });
@@ -28819,7 +29198,7 @@ function scheduleModelGatewayExecution(
               promptContext: dshHandoffPromptContext,
               userContent: effectiveContent,
               acpModelId: dshModel,
-              ttl: 900,
+              ttl: 7200,
               effort: dshScheduledEffort,
               permissionMode: roomPermissionMode,
             });
@@ -28852,7 +29231,7 @@ function scheduleModelGatewayExecution(
                 `[当前指令]\n${effectiveContent}`,
                 12000 - nonAcpHandoffSandboxPrefix.length
               )}`,
-              ttl: 900,
+              ttl: 7200,
             };
           }
           const created = await dsh.createTask(spec);
@@ -30246,7 +30625,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             promptContext: `[定时任务: ${schedule.name || '未命名计划'}]\n\n${UNATTENDED_SCHEDULE_DIRECTIVE}`,
             userContent: schedule.goal,
             acpModelId: acpModel,
-            ttl: 900,
+            ttl: 7200,
             effort: dshResolved.effort ?? null,
             permissionMode: 'full_access',
           });
@@ -30254,7 +30633,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
           spec = {
             role: schedule.roleId || 'chief',
             prompt: unattendedPrompt.slice(0, 14000),
-            ttl: 900,
+            ttl: 7200,
           };
         }
         const created = await dsh.createTask(spec, {
@@ -30450,7 +30829,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             promptContext: unattendedContextBlock,
             userContent: schedule.goal,
             acpModelId: effModel,
-            ttl: 900,
+            ttl: 7200,
             effort: effDshEffort,
             permissionMode: schedRoomPermissionMode,
           })
@@ -30461,7 +30840,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
               unattendedPrompt,
               14000 - schedNonAcpSandboxPrefix.length
             )}`,
-            ttl: 900,
+            ttl: 7200,
           };
       const created = await dsh.createTask(spec, {
         idempotencyKey: makeIdempotencyKey(`sched-${schedule.id}`),
@@ -31748,6 +32127,14 @@ export async function handleAgentChatRoutes(ctx) {
       }
       saveAutoRoutingPreset(db, rawPreset);
       updatedFields.push('autoRoutingPreset');
+    }
+
+    if (body.backgroundUtilityMode !== undefined || body.backgroundUtilityModel !== undefined) {
+      const savedBg = saveBackgroundUtilityConfig(db, {
+        mode: body.backgroundUtilityMode,
+        model: body.backgroundUtilityModel,
+      });
+      updatedFields.push(`backgroundUtility(${savedBg.mode}${savedBg.model ? `:${savedBg.model}` : ''})`);
     }
 
     if (body.modelGatewayUrl !== undefined) {
