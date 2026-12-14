@@ -4569,6 +4569,68 @@ export class DshAdapter {
     return out;
   }
 
+  _mergeDynamicProviderModelsIntoCatalog(baseList) {
+    if (!this.modelGateway || typeof this.modelGateway.listProviders !== 'function') {
+      return baseList;
+    }
+    let providers = [];
+    try {
+      providers = this.modelGateway.listProviders({ includeDisabled: false, includeModels: true }) || [];
+    } catch {
+      return baseList;
+    }
+    if (!Array.isArray(providers) || providers.length === 0) {
+      return baseList;
+    }
+
+    const out = [...baseList];
+    const byId = new Map(out.map((item) => [item.id, item]));
+
+    for (const prov of providers) {
+      if (!prov || !prov.enabled) continue;
+      const models = Array.isArray(prov.models) ? prov.models : [];
+      for (const m of models) {
+        const modelId = String(m?.modelId || m?.id || '').trim();
+        if (!modelId) continue;
+        const isDisabledInCatalog = m.enabled === false;
+        const existing = byId.get(modelId);
+        if (existing) {
+          existing.dynamicProviderId = existing.dynamicProviderId || prov.id;
+          existing.dynamicProviderName = existing.dynamicProviderName || prov.name;
+          existing.dynamicCatalogId = existing.dynamicCatalogId || m.id;
+          existing.dynamicProtocol = existing.dynamicProtocol || prov.protocol;
+          if (!existing.gatewayManaged) existing.gatewayManaged = true;
+          continue;
+        }
+        const providerKey = String(prov.presetId || prov.protocol || 'custom').trim().toLowerCase();
+        const eff = inferModelEfforts({ id: modelId, provider: providerKey });
+        const entry = {
+          id: modelId,
+          label: String(m.label || modelId),
+          provider: providerKey,
+          executor: 'model-gateway',
+          available: !isDisabledInCatalog,
+          isAcp: isAcpModelEntry({ id: modelId, provider: providerKey }),
+          isDshSchedulable: false,
+          efforts: eff.efforts,
+          defaultEffort: eff.defaultEffort,
+          reason: isDisabledInCatalog ? '已在模型网关停用' : '',
+          gatewayManaged: true,
+          gatewaySynced: true,
+          blocked: isDisabledInCatalog,
+          dynamicProviderId: prov.id,
+          dynamicProviderName: prov.name,
+          dynamicCatalogId: m.id,
+          dynamicProtocol: prov.protocol,
+          apiBase: prov.baseUrl || '',
+        };
+        byId.set(modelId, entry);
+        out.push(entry);
+      }
+    }
+    return out;
+  }
+
   async fetchModels({ forceRefresh = false } = {}) {
     const cfg = this.getEffectiveConfig();
     const liveReady = this.isLiveReady();
@@ -4616,10 +4678,11 @@ export class DshAdapter {
     const [baseList, gw] = await Promise.all([planModelsPromise, gatewayModelsPromise]);
 
     const resolvedGatewayModels = gw && Array.isArray(gw.models) ? gw.models : [];
-    const result =
+    const mergedLegacy =
       gw && gw.synced && Array.isArray(gw.models)
         ? this._mergeGatewayModelsIntoCatalog(baseList, gw.models)
         : [...baseList];
+    const result = this._mergeDynamicProviderModelsIntoCatalog(mergedLegacy);
 
     Object.defineProperty(result, 'gatewayModels', {
       value: resolvedGatewayModels,

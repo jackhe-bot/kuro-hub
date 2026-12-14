@@ -677,6 +677,40 @@ test('LiteLLM master-key /key/info 404 falls back to /user/info + /spend/logs, a
     assert.equal(tickRes.providersSynced, 1);
     assert.equal(tickRes.dshModelsRefreshed, true);
     assert.equal(tickRes.dshQuotaRefreshed, true);
+
+    // DshAdapter.fetchModels merges enabled dynamic ModelGateway providers into unified catalog (SSOT)
+    const { DshAdapter } = await import('../server/adapters/dsh.mjs');
+    const mockDsh = new DshAdapter(
+      { demoMode: true, dsh: {} },
+      null,
+      {
+        modelGateway: {
+          listProviders: () => [
+            {
+              id: 'prov_cli_bridge',
+              name: '本地 CLI 桥接',
+              presetId: 'cli-acp-bridge',
+              protocol: 'openai-chat',
+              baseUrl: 'http://127.0.0.1:8788/v1',
+              enabled: true,
+              models: [
+                { id: 'cat_1', modelId: 'cli/my-custom-model', label: 'My CLI Model', enabled: true },
+                { id: 'cat_2', modelId: 'cli/disabled-model', label: 'Disabled Model', enabled: false },
+              ],
+            },
+          ],
+        },
+      }
+    );
+    const mergedModels = await mockDsh.fetchModels({ forceRefresh: true });
+    const foundEnabled = mergedModels.find((m) => m.id === 'cli/my-custom-model');
+    const foundDisabled = mergedModels.find((m) => m.id === 'cli/disabled-model');
+    assert.ok(foundEnabled, 'dynamic provider model should appear in unified fetchModels catalog');
+    assert.equal(foundEnabled.available, true);
+    assert.equal(foundEnabled.dynamicProviderId, 'prov_cli_bridge');
+    assert.ok(foundDisabled, 'disabled dynamic model should retain blocked state');
+    assert.equal(foundDisabled.available, false);
+    assert.equal(foundDisabled.blocked, true);
   } finally {
     await closeServer(mockServer);
   }

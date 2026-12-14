@@ -54,6 +54,39 @@ export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' }
   return `<span class="ac-hash-label${toneCls}${extraCls ? ` ${extraCls}` : ''}"><span class="ac-hash-sym">${esc(prefix)}</span><span class="ac-hash-txt">${esc(clean)}</span></span>`;
 }
 
+export function resolveGatewayConsoleUrl(rawUrl) {
+  const safe = safeUrl(rawUrl);
+  if (!safe) return '';
+  try {
+    const u = new URL(safe);
+    const isLiteLlm = /:4400\b|:4000\b|litellm/i.test(safe);
+    const cleanPath = String(u.pathname || '').replace(/\/+$/, '');
+    if (isLiteLlm && (!cleanPath || cleanPath === '/v1')) {
+      return `${u.origin}/ui`;
+    }
+    return safe;
+  } catch {
+    return safe;
+  }
+}
+
+function resolveModelGatewayPanelImportUrl() {
+  const relPath = '../components/model-gateway-panel.js';
+  const absPath = '/js/components/model-gateway-panel.js';
+  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
+  const manifestMap =
+    manifest && typeof manifest === 'object'
+      ? manifest.assets && typeof manifest.assets === 'object'
+        ? manifest.assets
+        : manifest
+      : null;
+  const ver =
+    manifestMap && typeof manifestMap[absPath] === 'string' && manifestMap[absPath].trim()
+      ? manifestMap[absPath].trim()
+      : '';
+  return ver ? `${relPath}?v=${encodeURIComponent(ver)}` : relPath;
+}
+
 const AC_ICONS = Object.freeze({
   paperclip: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
   sparkles: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>`,
@@ -27932,6 +27965,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const gwUrl = data.gatewayUrl || config?.modelGatewayUrl || '';
     const safeGwUrl = safeUrl(gwUrl);
+    const safeGwConsoleUrl = resolveGatewayConsoleUrl(safeGwUrl);
     const sourceMode = data.sourceMode || 'demo';
 
     let gwPillCls = hasKey && gwInfo.synced ? 'ok' : sourceMode === 'live' ? 'ok' : hasKey && !gwInfo.synced ? 'danger' : 'warn';
@@ -27977,8 +28011,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <span class="${gwSyncing ? 'ac-spin' : ''}" style="display:inline-flex;">${AC_ICONS.refresh}</span>
               <span>${gwSyncing ? '同步中…' : '从网关同步'}</span>
             </button>
-            <button type="button" class="ac-btn primary sm" id="acBtnToggleAddGwModel">${gwFormMode === 'add' ? '收起表单' : `${AC_ICONS.plus}<span>新增模型</span>`}</button>
-            ${safeGwUrl ? `<a class="ac-btn subtle sm" href="${esc(safeGwUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">网关控制台 ↗</a>` : ''}
+            <button type="button" class="ac-btn primary sm" id="acBtnOpenAddProviderModal">${AC_ICONS.plus}<span>添加 Provider / 模型</span></button>
+            <button type="button" class="ac-btn subtle sm" id="acBtnGoModelGatewaySettings" title="打开模型网关完整设置">${AC_ICONS.settings}<span>网关配置</span></button>
+            ${safeGwConsoleUrl ? `<a class="ac-btn subtle sm" href="${esc(safeGwConsoleUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">网关控制台 ↗</a>` : ''}
           `
               : `
             <div class="ac-seg" role="group" aria-label="统计周期">
@@ -37021,14 +37056,46 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnSyncGwModels')?.addEventListener('click', () => handleSyncGatewayModels({ showToast: true }));
     hostEl.querySelector('#acBtnInlineSaveGwKey')?.addEventListener('click', handleInlineSaveGatewayKey);
 
-    hostEl.querySelector('#acBtnToggleAddGwModel')?.addEventListener('click', () => {
-      if (gwFormMode === 'add') {
-        resetGwForm();
-      } else {
-        resetGwForm();
-        gwFormMode = 'add';
+    hostEl.querySelector('#acBtnOpenAddProviderModal')?.addEventListener('click', async () => {
+      try {
+        const mod = await import(resolveModelGatewayPanelImportUrl());
+        if (destroyed) return;
+        if (typeof mod?.openAddProviderModal !== 'function') {
+          toast('模型网关组件未就绪，请刷新后重试', 'warn');
+          return;
+        }
+        const curGwUrl = usageData?.gatewayUrl || config?.modelGatewayUrl || '';
+        const curGwConsoleUrl = resolveGatewayConsoleUrl(curGwUrl);
+        mod.openAddProviderModal({
+          gatewayConsoleUrl: curGwConsoleUrl,
+          onCreated: async () => {
+            if (destroyed) return;
+            await fetchUsage({ days: usageDays, silent: true, force: true });
+            await fetchBootstrap({ silent: true });
+          },
+          onOpenLegacyLiteLLMForm: () => {
+            if (destroyed) return;
+            resetGwForm();
+            gwFormMode = 'add';
+            render();
+          },
+        });
+      } catch (err) {
+        if (!destroyed) toast(err?.message || '打开添加 Provider 弹窗失败', 'danger');
       }
-      render();
+    });
+
+    hostEl.querySelector('#acBtnGoModelGatewaySettings')?.addEventListener('click', () => {
+      try {
+        sessionStorage.setItem('settingsInitialTab', 'model-gateway');
+      } catch {
+        // ignore storage errors
+      }
+      if (typeof ctx?.openSettings === 'function') {
+        ctx.openSettings({ tab: 'model-gateway' });
+      } else {
+        window.location.hash = '#/settings?tab=model-gateway';
+      }
     });
 
     hostEl.querySelector('#acBtnGwFormCancel')?.addEventListener('click', () => {

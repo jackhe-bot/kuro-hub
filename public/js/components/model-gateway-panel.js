@@ -13,7 +13,7 @@ import {
   esc,
   fmtDate,
   fmtRelative,
-  openModal,
+  safeUrl,
   toast,
 } from '../components.js';
 
@@ -96,13 +96,67 @@ const PRESET_MONOS = {
   qwen: 'QW',
   moonshot: 'KM',
   zhipu: 'GL',
+  volcengine: 'ARK',
+  mistral: 'MS',
   ollama: 'OL',
+  'cli-acp-bridge': 'ACP',
+  lmstudio: 'LM',
   litellm: 'LL',
   newapi: 'NA',
   cliproxyapi: 'CP',
   vllm: 'VL',
   custom: 'CU',
 };
+
+const ADD_MODAL_CATEGORY_TABS = [
+  { id: 'all', label: '全部' },
+  { id: 'direct', label: '🔑 直接 API' },
+  { id: 'gateway', label: '🌐 网关 / 聚合' },
+  { id: 'local', label: '💻 CLI / 本地' },
+  { id: 'custom', label: '⚙️ 自定义' },
+];
+
+function isPrivateHttpsUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!/^https:\/\//i.test(s)) return false;
+  try {
+    const host = new URL(s).hostname.toLowerCase();
+    if (host === 'localhost' || host === '::1' || /^127\./.test(host)) return true;
+    if (/^10\./.test(host) || /^192\.168\./.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
+    if (host.endsWith('.local') || host.endsWith('.lan')) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function getProtocolShortName(protocolId, protocolsList = DEFAULT_PROTOCOLS) {
+  const id = String(protocolId || 'openai-chat').trim().toLowerCase();
+  const hit = (Array.isArray(protocolsList) ? protocolsList : DEFAULT_PROTOCOLS).find((p) => p.id === id);
+  if (hit?.shortName) return hit.shortName;
+  if (id === 'openai-chat') return 'OpenAI Chat';
+  if (id === 'openai-responses') return 'OpenAI Responses';
+  if (id === 'anthropic-messages') return 'Anthropic';
+  if (id === 'gemini-native') return 'Gemini Native';
+  if (id === 'ollama-native') return 'Ollama';
+  return id;
+}
+
+function parseExtraModelIds(rawText = '') {
+  const parts = String(rawText || '')
+    .split(/[\s,，;；\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const id of parts) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
 
 export function ensureModelGatewayStyles() {
   if (typeof document === 'undefined') return;
@@ -708,7 +762,860 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
 }
 
 /* ============================================================================
- * Export 2: Full Dynamic Model Gateway Management Panel (Settings → 模型网关)
+ * Export 2: Unified 2-Step「添加 Provider / 模型」Modal (Reusable Everywhere)
+ * ============================================================================ */
+export function openAddProviderModal(options = {}) {
+  if (typeof document === 'undefined') return null;
+  ensureModelGatewayStyles();
+
+  // Close any previously open instance cleanly
+  const prevBackdrop = document.getElementById('mgAddProviderModalBackdrop');
+  if (prevBackdrop) {
+    if (typeof prevBackdrop.__mgCleanup === 'function') {
+      prevBackdrop.__mgCleanup();
+    } else {
+      prevBackdrop.remove();
+    }
+  }
+
+  let closed = false;
+  let step = 1; // 1 = preset chooser, 2 = configure & create
+  let loadingPresets = !(Array.isArray(options.presets) && options.presets.length > 0);
+  let loadError = '';
+  let presets = Array.isArray(options.presets) ? [...options.presets] : [];
+  let protocols =
+    Array.isArray(options.protocols) && options.protocols.length > 0
+      ? [...options.protocols]
+      : [...DEFAULT_PROTOCOLS];
+
+  let activeCategory = 'all';
+  let searchQuery = '';
+
+  let selectedPreset = null;
+  let draft = null;
+  let tlsTouched = false;
+  let showSecret = false;
+  let checkedSampleIds = new Set();
+  let extraModelsText = '';
+  let syncAfterCreate = true;
+  let testing = false;
+  let submitting = false;
+  let probeResult = null;
+
+  const safeGwConsoleUrl = options.gatewayConsoleUrl ? safeUrl(options.gatewayConsoleUrl) : '';
+  const hasLegacyHandler = typeof options.onOpenLegacyLiteLLMForm === 'function';
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'mgAddProviderModalBackdrop';
+  backdrop.className = 'mg-add-modal-backdrop';
+  backdrop.innerHTML = `<div class="mg-add-modal" role="dialog" aria-modal="true" aria-labelledby="mgAddModalTitle"></div>`;
+  const modalEl = backdrop.querySelector('.mg-add-modal');
+  document.body.appendChild(backdrop);
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('keydown', onKeyDown);
+    backdrop.remove();
+    if (typeof options.onClose === 'function') {
+      try {
+        options.onClose();
+      } catch {
+        // ignore callback error
+      }
+    }
+  }
+  backdrop.__mgCleanup = close;
+
+  function onKeyDown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!submitting) close();
+    }
+  }
+  window.addEventListener('keydown', onKeyDown);
+
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop && !submitting) close();
+  });
+
+  function selectPreset(preset) {
+    selectedPreset = preset || {
+      id: 'custom',
+      name: '自定义厂商 / 网关',
+      category: 'custom',
+      protocol: 'openai-chat',
+      defaultBaseUrl: '',
+      requiresApiKey: true,
+      sampleModels: [],
+    };
+    draft = createDraftFromPreset(selectedPreset);
+    draft.tlsInsecure = isPrivateHttpsUrl(draft.baseUrl);
+    tlsTouched = false;
+    showSecret = false;
+    const samples = Array.isArray(selectedPreset.sampleModels) ? selectedPreset.sampleModels : [];
+    checkedSampleIds = new Set(samples.map((m) => m.id).filter(Boolean));
+    extraModelsText = '';
+    syncAfterCreate = true;
+    testing = false;
+    submitting = false;
+    probeResult = null;
+    step = 2;
+    render();
+    requestAnimationFrame(() => {
+      if (closed) return;
+      const focusTarget =
+        !draft.baseUrl
+          ? '#mgWizBaseUrl'
+          : draft.allowNoKey || draft.protocol === 'ollama-native'
+            ? '#mgWizName'
+            : '#mgWizApiKey';
+      modalEl.querySelector(focusTarget)?.focus();
+    });
+  }
+
+  function getFilteredPresets() {
+    const q = String(searchQuery || '').trim().toLowerCase();
+    return presets.filter((p) => {
+      if (activeCategory !== 'all' && p.category !== activeCategory) return false;
+      if (!q) return true;
+      const sampleHit = Array.isArray(p.sampleModels)
+        ? p.sampleModels.some(
+            (m) =>
+              String(m.id || '').toLowerCase().includes(q) ||
+              String(m.label || '').toLowerCase().includes(q)
+          )
+        : false;
+      return (
+        String(p.name || '').toLowerCase().includes(q) ||
+        String(p.id || '').toLowerCase().includes(q) ||
+        String(p.description || '').toLowerCase().includes(q) ||
+        String(p.protocol || '').toLowerCase().includes(q) ||
+        getProtocolShortName(p.protocol, protocols).toLowerCase().includes(q) ||
+        sampleHit
+      );
+    });
+  }
+
+  function renderPresetCardsHtml() {
+    if (loadingPresets) {
+      return `
+        <div class="mg-wiz-grid">
+          <div class="mg-wiz-preset-card"><div class="skeleton-row" style="width:62%;height:16px;"></div><div class="skeleton-row" style="width:94%;height:30px;margin-top:6px;"></div></div>
+          <div class="mg-wiz-preset-card"><div class="skeleton-row" style="width:55%;height:16px;"></div><div class="skeleton-row" style="width:88%;height:30px;margin-top:6px;"></div></div>
+          <div class="mg-wiz-preset-card"><div class="skeleton-row" style="width:68%;height:16px;"></div><div class="skeleton-row" style="width:90%;height:30px;margin-top:6px;"></div></div>
+        </div>
+      `;
+    }
+
+    if (loadError) {
+      return `
+        <div class="mg-wiz-empty">
+          <div style="font-weight:700;color:var(--danger-text);margin-bottom:6px;">加载厂商预设失败：${esc(loadError)}</div>
+          <button type="button" class="btn btn-primary btn-sm" id="mgWizRetryPresets">重试加载</button>
+        </div>
+      `;
+    }
+
+    const list = getFilteredPresets();
+    if (list.length === 0) {
+      return `
+        <div class="mg-wiz-empty">
+          <div>没有匹配 “${esc(searchQuery)}” 的厂商或模型预设</div>
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-tonal btn-sm" data-wiz-pick-custom="1">直接使用自定义协议接入 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="mg-wiz-grid">
+        ${list
+          .map((p) => {
+            const samples = Array.isArray(p.sampleModels) ? p.sampleModels : [];
+            const protoShort = getProtocolShortName(p.protocol, protocols);
+            let samplePillHtml = '';
+            if (samples.length > 0) {
+              const previewNames = samples
+                .slice(0, 2)
+                .map((m) => m.id)
+                .filter(Boolean)
+                .join(' · ');
+              const suffix = samples.length > 2 ? ` 等 ${samples.length} 个预设模型` : ` · ${samples.length} 个预设模型`;
+              samplePillHtml = `<span class="mg-wiz-sample-pill" title="${esc(samples.map((m) => m.id).join(', '))}">${esc(previewNames)}${esc(suffix)}</span>`;
+            } else {
+              samplePillHtml = `<span class="mg-wiz-sample-pill">自动同步上游 /v1/models</span>`;
+            }
+
+            return `
+              <button type="button" class="mg-wiz-preset-card" data-wiz-preset="${esc(p.id)}">
+                <div class="mg-wiz-preset-head">
+                  <span class="mg-provider-avatar" data-tone="${esc(p.category || 'custom')}">${esc(getPresetBadgeCode(p.id, p.name))}</span>
+                  <div class="mg-wiz-preset-title-col">
+                    <div class="mg-wiz-preset-name" title="${esc(p.name)}">${esc(p.name)}</div>
+                    <div class="mg-wiz-preset-badges">
+                      <span class="mg-proto-tag proto-${esc(p.protocol)}">${esc(protoShort)}</span>
+                      ${p.requiresApiKey === false ? `<span class="mg-mode-chip">免 Key</span>` : ''}
+                      ${p.defaultQuotaMode === 'provider-balance-api' ? `<span class="mg-mode-chip">官方余额</span>` : ''}
+                      ${p.defaultQuotaMode === 'gateway-admin-api' ? `<span class="mg-mode-chip">网关额度</span>` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div class="mg-wiz-preset-desc">${esc(p.description || '')}</div>
+                <div class="mg-wiz-preset-samples">${samplePillHtml}</div>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderWizardProbeHtml() {
+    if (!probeResult) return '';
+    if (probeResult.ok) {
+      const sampleNames = Array.isArray(probeResult.sampleModels)
+        ? probeResult.sampleModels.slice(0, 5).map((m) => m.id || m.label).filter(Boolean).join(', ')
+        : '';
+      return `
+        <div class="mg-probe-banner ok" role="status">
+          <div>
+            <div class="mg-probe-title">
+              <span>✓ 连接成功</span>
+              <span class="mono">${esc(String(probeResult.latencyMs ?? 0))} ms</span>
+              <span>· 发现 ${esc(String(Number(probeResult.modelCount || 0)))} 个上游模型</span>
+            </div>
+            ${sampleNames ? `<div class="mg-probe-detail mono">示例：${esc(sampleNames)}${probeResult.modelCount > 5 ? ' …' : ''}</div>` : ''}
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="mgWizDismissProbe" aria-label="关闭诊断">×</button>
+        </div>
+      `;
+    }
+    const diag = diagnoseProbeFailure(probeResult);
+    return `
+      <div class="mg-probe-banner error" role="alert">
+        <div>
+          <div class="mg-probe-title">
+            <span>✕ ${esc(diag.title)}</span>
+            ${probeResult.latencyMs ? `<span class="mono">${esc(String(probeResult.latencyMs))} ms</span>` : ''}
+          </div>
+          <div class="mg-probe-detail">${esc(diag.raw)}</div>
+          ${diag.hint ? `<div class="mg-probe-detail">建议：${esc(diag.hint)}</div>` : ''}
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="mgWizDismissProbe" aria-label="关闭诊断">×</button>
+      </div>
+    `;
+  }
+
+  function renderStep1BodyHtml() {
+    const counts = { all: presets.length, direct: 0, gateway: 0, local: 0, custom: 0 };
+    for (const p of presets) {
+      if (counts[p.category] !== undefined) counts[p.category] += 1;
+    }
+
+    return `
+      <div class="mg-wiz-toolbar">
+        <div class="mg-wiz-tabs" role="tablist" aria-label="接入方式分类">
+          ${ADD_MODAL_CATEGORY_TABS.map(
+            (tab) => `
+            <button type="button" role="tab" class="mg-wiz-tab ${activeCategory === tab.id ? 'active' : ''}" data-wiz-cat="${esc(tab.id)}" aria-selected="${activeCategory === tab.id}">
+              <span>${esc(tab.label)}</span>
+              ${!loadingPresets ? `<span class="mg-wiz-tab-cnt">${counts[tab.id] ?? 0}</span>` : ''}
+            </button>
+          `
+          ).join('')}
+        </div>
+        <div class="mg-wiz-search-wrap">
+          <span class="mg-wiz-search-ico" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+          </span>
+          <input
+            type="search"
+            class="mg-wiz-search"
+            id="mgWizSearchInput"
+            value="${esc(searchQuery)}"
+            placeholder="搜索厂商或模型，如 OpenAI / Claude / DeepSeek / CLI / Ollama..."
+            autocomplete="off"
+          />
+        </div>
+      </div>
+      <div id="mgWizGridHost">
+        ${renderPresetCardsHtml()}
+      </div>
+    `;
+  }
+
+  function renderStep2BodyHtml() {
+    if (!draft || !selectedPreset) return '';
+    const samples = Array.isArray(selectedPreset.sampleModels) ? selectedPreset.sampleModels : [];
+    const protoShort = getProtocolShortName(draft.protocol, protocols);
+    const keyOptional = Boolean(draft.allowNoKey || draft.protocol === 'ollama-native');
+
+    return `
+      <div class="mg-wiz-step2-bar">
+        <button type="button" class="btn btn-ghost btn-sm" id="mgWizBackStep1" ${submitting ? 'disabled' : ''}>← 换一个厂商</button>
+        <div class="mg-wiz-selected-meta">
+          <span class="mg-provider-avatar" data-tone="${esc(selectedPreset.category || 'custom')}">${esc(getPresetBadgeCode(selectedPreset.id, selectedPreset.name))}</span>
+          <div style="min-width:0;">
+            <div style="font-size:13.5px;font-weight:700;color:var(--text-primary);">${esc(selectedPreset.name)}</div>
+            <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+              <span class="mg-proto-tag proto-${esc(draft.protocol)}">${esc(protoShort)}</span>
+              ${selectedPreset.requiresApiKey === false ? `<span class="mg-mode-chip">免 Key</span>` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${
+        selectedPreset.id === 'cli-acp-bridge'
+          ? `
+        <div class="mg-wiz-cli-tip">
+          <span style="font-size:15px;line-height:1.2;">💻</span>
+          <div>
+            <strong>本地 CLI / ACP OpenAI 兼容桥接</strong>：直接连接本机或局域网启动的 OpenAI 兼容桥接端点（如 <span class="mono">agy acp</span> / <span class="mono">codex</span> / <span class="mono">claude</span> / <span class="mono">opencode</span> 或本地代理，默认 <span class="mono">http://127.0.0.1:8788/v1</span>）。默认无需 API Key，可在下方勾选推荐标识、追加任意自定义 Model ID，或由上游 <span class="mono">/v1/models</span> 自动拉取。
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      <div class="mg-vault-note">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>API Key 将通过后端 AES-256-GCM Vault 加密入库，绝不明文存储或回传前端。</span>
+      </div>
+
+      ${renderWizardProbeHtml()}
+
+      <form id="mgWizConfigForm" autocomplete="off" style="display:flex;flex-direction:column;gap:13px;">
+        <div class="mg-form-grid">
+          <div class="mg-field">
+            <label class="mg-label" for="mgWizName">显示名称 *</label>
+            <input class="mg-input" id="mgWizName" type="text" required maxlength="80" value="${esc(draft.name)}" placeholder="例如：OpenAI 官方 / 本地 CLI 桥接" />
+          </div>
+
+          <div class="mg-field">
+            <label class="mg-label" for="mgWizProtocol">线协议 (Wire Protocol)</label>
+            <select class="mg-select mono" id="mgWizProtocol">
+              ${protocols
+                .map(
+                  (p) =>
+                    `<option value="${esc(p.id)}" ${draft.protocol === p.id ? 'selected' : ''}>${esc(p.shortName || p.name)} (${esc(p.id)})</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+
+          <div class="mg-field is-full">
+            <label class="mg-label" for="mgWizBaseUrl">
+              <span>API Base URL *</span>
+              <span class="mg-label-hint mono">自动规范化路径，避免重复 /v1</span>
+            </label>
+            <input class="mg-input mono" id="mgWizBaseUrl" type="url" required value="${esc(draft.baseUrl)}" placeholder="https://api.openai.com/v1" spellcheck="false" />
+          </div>
+
+          <div class="mg-field is-full">
+            <div class="mg-label">
+              <label for="mgWizApiKey">
+                API Key
+                <span class="mg-label-hint">${keyOptional ? '· 当前配置允许免密钥（可选）' : '· 将写入 AES-256-GCM Vault'}</span>
+              </label>
+            </div>
+            <div class="mg-secret-row">
+              <input
+                class="mg-input mono"
+                id="mgWizApiKey"
+                type="${showSecret ? 'text' : 'password'}"
+                autocomplete="new-password"
+                spellcheck="false"
+                value="${esc(draft.apiKey)}"
+                placeholder="${keyOptional ? '本地服务 / CLI 桥接通常可留空' : '粘贴 API Key (sk-...)'}"
+              />
+              <button type="button" class="btn btn-tonal btn-sm" id="mgWizToggleSecret">${showSecret ? '隐藏' : '显示'}</button>
+            </div>
+          </div>
+
+          <div class="mg-field is-full">
+            <div class="mg-check-row">
+              <label class="mg-check">
+                <input type="checkbox" id="mgWizAllowNoKey" ${draft.allowNoKey ? 'checked' : ''} />
+                <span>允许无 API Key（本地 Ollama / CLI 桥接 / vLLM）</span>
+              </label>
+              <label class="mg-check">
+                <input type="checkbox" id="mgWizTlsInsecure" ${draft.tlsInsecure ? 'checked' : ''} />
+                <span>信任自签名 TLS 证书（局域网私有 HTTPS 自动勾选）</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="mg-wiz-models-box">
+          <div class="mg-wiz-models-head">
+            <span class="mg-subbox-title">初始模型与上游同步</span>
+            ${
+              samples.length > 0
+                ? `<button type="button" class="btn btn-ghost btn-sm" id="mgWizToggleAllSamples">${checkedSampleIds.size === samples.length ? '取消全选' : '全选推荐模型'} (${checkedSampleIds.size}/${samples.length})</button>`
+                : `<span class="mg-label-hint">该预设默认通过上游接口拉取模型</span>`
+            }
+          </div>
+
+          ${
+            samples.length > 0
+              ? `
+            <div class="mg-wiz-chip-grid" id="mgWizSampleChips">
+              ${samples
+                .map((m) => {
+                  const isChecked = checkedSampleIds.has(m.id);
+                  return `
+                    <button
+                      type="button"
+                      class="mg-wiz-model-chip ${isChecked ? 'checked' : ''}"
+                      data-wiz-sample-id="${esc(m.id)}"
+                      aria-pressed="${isChecked}"
+                      title="${esc(m.label || m.id)}"
+                    >
+                      <span class="mg-wiz-model-chip-check">${isChecked ? '✓' : '+'}</span>
+                      <span>${esc(m.id)}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+
+          <div class="mg-field">
+            <label class="mg-label" for="mgWizExtraModels">
+              <span>追加自定义模型 ID（可选，逗号分隔）</span>
+            </label>
+            <input
+              class="mg-input mono"
+              id="mgWizExtraModels"
+              type="text"
+              value="${esc(extraModelsText)}"
+              placeholder="例如：gpt-4.1-mini, deepseek-r1, my-custom-model"
+              spellcheck="false"
+            />
+          </div>
+
+          <label class="mg-check">
+            <input type="checkbox" id="mgWizSyncAfterCreate" ${syncAfterCreate ? 'checked' : ''} />
+            <span>创建后立即从上游拉取完整模型列表（/v1/models）</span>
+          </label>
+        </div>
+      </form>
+    `;
+  }
+
+  function renderFooterHtml() {
+    if (step === 1) {
+      return `
+        <div class="mg-add-modal-foot-left">
+          ${
+            safeGwConsoleUrl || hasLegacyHandler
+              ? `
+            <div class="mg-add-modal-shortcut">
+              ${
+                safeGwConsoleUrl
+                  ? `<span>需要直接修改 LiteLLM 网关路由？打开</span><a class="mg-add-modal-link" href="${esc(safeGwConsoleUrl)}" target="_blank" rel="noopener noreferrer">网关控制台 (/ui) ↗</a>`
+                  : ''
+              }
+              ${
+                hasLegacyHandler
+                  ? `${safeGwConsoleUrl ? `<span style="opacity:0.5;">·</span>` : ''}<button type="button" class="mg-add-modal-link" id="mgWizOpenLegacyLiteLLM">${safeGwConsoleUrl ? '或手动追加单条 LiteLLM 路由' : '手动追加单条 LiteLLM 路由'}</button>`
+                  : ''
+              }
+            </div>
+          `
+              : `<span class="mg-label-hint">点击任意预设卡片进入连接与模型配置</span>`
+          }
+        </div>
+        <div class="mg-add-modal-foot-right">
+          <button type="button" class="btn btn-ghost btn-sm" id="mgWizCancelBtn">取消</button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="mg-add-modal-foot-left">
+        <button type="button" class="btn btn-tonal btn-sm" id="mgWizTestBtn" ${testing || submitting ? 'disabled' : ''}>
+          ${testing ? '探测中…' : '⚡ 测试连接'}
+        </button>
+      </div>
+      <div class="mg-add-modal-foot-right">
+        <button type="button" class="btn btn-ghost btn-sm" id="mgWizCancelBtn" ${submitting ? 'disabled' : ''}>取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="mgWizSubmitBtn" ${submitting ? 'disabled' : ''}>
+          ${submitting ? '创建并同步中…' : syncAfterCreate ? '创建并同步模型' : '创建 Provider'}
+        </button>
+      </div>
+    `;
+  }
+
+  function bindPresetCardEvents(container) {
+    if (!container) return;
+    container.querySelectorAll('[data-wiz-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-wiz-preset');
+        const found = presets.find((p) => p.id === pid);
+        selectPreset(found);
+      });
+    });
+    container.querySelector('[data-wiz-pick-custom]')?.addEventListener('click', () => {
+      const customPreset = presets.find((p) => p.id === 'custom') || null;
+      selectPreset(customPreset);
+    });
+    container.querySelector('#mgWizRetryPresets')?.addEventListener('click', () => {
+      fetchPresetsCatalog();
+    });
+  }
+
+  async function handleWizardTest() {
+    if (!draft || testing) return;
+    let payload;
+    try {
+      payload = buildProviderPayloadFromDraft(draft);
+    } catch (err) {
+      toast(err?.message || '配置校验失败', 'warn');
+      return;
+    }
+    if (!payload.baseUrl) {
+      toast('请先填写 API Base URL 再测试连接', 'warn');
+      modalEl.querySelector('#mgWizBaseUrl')?.focus();
+      return;
+    }
+    testing = true;
+    probeResult = null;
+    render();
+    try {
+      const res = await apiPost('/api/model-gateway/providers/test', payload);
+      if (closed) return;
+      probeResult = res?.result || { ok: false, error: '未收到探测结果' };
+      if (probeResult.ok) {
+        toast(`连接成功 (${probeResult.latencyMs} ms · 发现 ${probeResult.modelCount} 个模型)`, 'ok');
+      } else {
+        toast(diagnoseProbeFailure(probeResult).title, 'danger');
+      }
+    } catch (err) {
+      if (!closed) {
+        probeResult = { ok: false, error: err?.message || '连接探测失败', statusCode: err?.status || 0 };
+        toast(err?.message || '连接探测失败', 'danger');
+      }
+    } finally {
+      testing = false;
+      if (!closed) render();
+    }
+  }
+
+  async function handleWizardSubmit() {
+    if (!draft || submitting) return;
+    let payload;
+    try {
+      payload = buildProviderPayloadFromDraft(draft);
+    } catch (err) {
+      toast(err?.message || '表单校验失败', 'warn');
+      return;
+    }
+    if (!payload.name) {
+      toast('请填写 Provider 显示名称', 'warn');
+      modalEl.querySelector('#mgWizName')?.focus();
+      return;
+    }
+    if (!payload.baseUrl) {
+      toast('请填写 API Base URL', 'warn');
+      modalEl.querySelector('#mgWizBaseUrl')?.focus();
+      return;
+    }
+    if (!payload.allowNoKey && payload.protocol !== 'ollama-native' && !payload.apiKey) {
+      toast('请填写 API Key（若上游免密钥，请勾选「允许无 API Key」）', 'warn');
+      modalEl.querySelector('#mgWizApiKey')?.focus();
+      return;
+    }
+
+    submitting = true;
+    render();
+
+    try {
+      // 1. Create provider (skip automatic full preset seeding so we honor checked sample pills exactly)
+      const createRes = await apiPost('/api/model-gateway/providers', {
+        ...payload,
+        seedPresetModels: false,
+      });
+      const createdProvider = createRes?.provider;
+      if (!createdProvider?.id) {
+        throw new Error('创建 Provider 失败：服务端未返回 Provider ID');
+      }
+
+      // 2. Upsert checked sample models + custom comma-separated models
+      const samples = Array.isArray(selectedPreset?.sampleModels) ? selectedPreset.sampleModels : [];
+      const selectedSamples = samples.filter((m) => checkedSampleIds.has(m.id));
+      const extraIds = parseExtraModelIds(extraModelsText);
+      const modelPayloads = [];
+      const seenIds = new Set();
+
+      for (const m of selectedSamples) {
+        if (!m?.id || seenIds.has(m.id)) continue;
+        seenIds.add(m.id);
+        modelPayloads.push({
+          modelId: m.id,
+          label: m.label || m.id,
+          enabled: true,
+          source: 'preset',
+          contextWindow: Number(m.contextWindow || 0),
+          tags: Array.isArray(m.tags) ? m.tags : [],
+          inputPricePer1M: Number(m.inputPricePer1M || 0),
+          outputPricePer1M: Number(m.outputPricePer1M || 0),
+        });
+      }
+      for (const extraId of extraIds) {
+        if (seenIds.has(extraId)) continue;
+        seenIds.add(extraId);
+        modelPayloads.push({
+          modelId: extraId,
+          label: extraId,
+          enabled: true,
+          source: 'manual',
+        });
+      }
+
+      let addedManualCount = 0;
+      if (modelPayloads.length > 0) {
+        const results = await Promise.allSettled(
+          modelPayloads.map((mp) =>
+            apiPost(`/api/model-gateway/providers/${encodeURIComponent(createdProvider.id)}/models`, mp)
+          )
+        );
+        addedManualCount = results.filter((r) => r.status === 'fulfilled').length;
+      }
+
+      // 3. Optionally sync upstream models gracefully
+      let syncSummary = null;
+      let syncErrorMsg = '';
+      if (syncAfterCreate) {
+        try {
+          syncSummary = await apiPost(
+            `/api/model-gateway/providers/${encodeURIComponent(createdProvider.id)}/models/sync`,
+            {}
+          );
+        } catch (syncErr) {
+          syncErrorMsg = syncErr?.message || '上游 /v1/models 拉取失败';
+        }
+      }
+
+      if (syncSummary) {
+        const totalDiscovered = Number(syncSummary.discoveredCount ?? syncSummary.models?.length ?? 0);
+        toast(
+          `已创建「${createdProvider.name}」并同步 ${totalDiscovered} 个上游模型`,
+          'ok'
+        );
+      } else if (syncErrorMsg) {
+        toast(
+          `已创建「${createdProvider.name}」（上游拉取未成功：${syncErrorMsg}${addedManualCount ? `，已保留 ${addedManualCount} 个预选模型` : ''}）`,
+          'warn'
+        );
+      } else {
+        toast(
+          `已创建 Provider「${createdProvider.name}」${addedManualCount ? `（含 ${addedManualCount} 个模型）` : ''}`,
+          'ok'
+        );
+      }
+
+      close();
+      if (typeof options.onCreated === 'function') {
+        await options.onCreated(createdProvider, { syncSummary, syncErrorMsg, addedManualCount });
+      }
+    } catch (err) {
+      submitting = false;
+      if (!closed) {
+        toast(err?.message || '创建 Provider 失败', 'danger');
+        render();
+      }
+    }
+  }
+
+  function render() {
+    if (closed) return;
+    const title = step === 1 ? '添加 Provider / 模型' : `配置 ${selectedPreset?.name || 'Provider'}`;
+    const subtitle =
+      step === 1
+        ? '选择直接 API 厂商、聚合网关或本地 CLI / 推理服务，自动预填协议与模型'
+        : '配置连接地址、加密密钥与初始模型清单，创建后可自动同步上游模型';
+
+    modalEl.innerHTML = `
+      <div class="mg-add-modal-head">
+        <div class="mg-add-modal-head-left">
+          <div class="mg-add-modal-title-row">
+            <h2 class="mg-add-modal-title" id="mgAddModalTitle">${esc(title)}</h2>
+            <span class="mg-add-modal-step-pill">步骤 ${step} / 2</span>
+          </div>
+          <div class="mg-add-modal-sub">${esc(subtitle)}</div>
+        </div>
+        <button type="button" class="mg-add-modal-close" id="mgWizCloseX" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="mg-add-modal-body">
+        ${step === 1 ? renderStep1BodyHtml() : renderStep2BodyHtml()}
+      </div>
+      <div class="mg-add-modal-foot">
+        ${renderFooterHtml()}
+      </div>
+    `;
+
+    // Bind common chrome
+    modalEl.querySelector('#mgWizCloseX')?.addEventListener('click', () => {
+      if (!submitting) close();
+    });
+    modalEl.querySelector('#mgWizCancelBtn')?.addEventListener('click', () => {
+      if (!submitting) close();
+    });
+
+    if (step === 1) {
+      modalEl.querySelectorAll('[data-wiz-cat]').forEach((tabBtn) => {
+        tabBtn.addEventListener('click', () => {
+          const nextCat = tabBtn.getAttribute('data-wiz-cat') || 'all';
+          if (nextCat === activeCategory) return;
+          activeCategory = nextCat;
+          render();
+        });
+      });
+
+      const searchEl = modalEl.querySelector('#mgWizSearchInput');
+      searchEl?.addEventListener('input', (e) => {
+        searchQuery = e.target.value;
+        const gridHost = modalEl.querySelector('#mgWizGridHost');
+        if (gridHost) {
+          gridHost.innerHTML = renderPresetCardsHtml();
+          bindPresetCardEvents(gridHost);
+        }
+      });
+
+      bindPresetCardEvents(modalEl.querySelector('#mgWizGridHost'));
+
+      modalEl.querySelector('#mgWizOpenLegacyLiteLLM')?.addEventListener('click', () => {
+        close();
+        options.onOpenLegacyLiteLLMForm?.();
+      });
+    } else {
+      modalEl.querySelector('#mgWizBackStep1')?.addEventListener('click', () => {
+        if (submitting) return;
+        step = 1;
+        probeResult = null;
+        render();
+      });
+      modalEl.querySelector('#mgWizDismissProbe')?.addEventListener('click', () => {
+        probeResult = null;
+        render();
+      });
+      modalEl.querySelector('#mgWizName')?.addEventListener('input', (e) => {
+        if (draft) draft.name = e.target.value;
+      });
+      modalEl.querySelector('#mgWizProtocol')?.addEventListener('change', (e) => {
+        if (!draft) return;
+        draft.protocol = e.target.value;
+        if (draft.protocol === 'ollama-native') draft.allowNoKey = true;
+        render();
+      });
+      modalEl.querySelector('#mgWizBaseUrl')?.addEventListener('input', (e) => {
+        if (!draft) return;
+        draft.baseUrl = e.target.value;
+        if (!tlsTouched) {
+          const shouldAutoInsecure = isPrivateHttpsUrl(draft.baseUrl);
+          if (draft.tlsInsecure !== shouldAutoInsecure) {
+            draft.tlsInsecure = shouldAutoInsecure;
+            const tlsChk = modalEl.querySelector('#mgWizTlsInsecure');
+            if (tlsChk) tlsChk.checked = shouldAutoInsecure;
+          }
+        }
+      });
+      modalEl.querySelector('#mgWizApiKey')?.addEventListener('input', (e) => {
+        if (draft) draft.apiKey = e.target.value;
+      });
+      modalEl.querySelector('#mgWizToggleSecret')?.addEventListener('click', () => {
+        showSecret = !showSecret;
+        const inp = modalEl.querySelector('#mgWizApiKey');
+        const btn = modalEl.querySelector('#mgWizToggleSecret');
+        if (inp) inp.type = showSecret ? 'text' : 'password';
+        if (btn) btn.textContent = showSecret ? '隐藏' : '显示';
+      });
+      modalEl.querySelector('#mgWizAllowNoKey')?.addEventListener('change', (e) => {
+        if (!draft) return;
+        draft.allowNoKey = Boolean(e.target.checked);
+        render();
+      });
+      modalEl.querySelector('#mgWizTlsInsecure')?.addEventListener('change', (e) => {
+        if (!draft) return;
+        tlsTouched = true;
+        draft.tlsInsecure = Boolean(e.target.checked);
+      });
+      modalEl.querySelectorAll('[data-wiz-sample-id]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const sid = chip.getAttribute('data-wiz-sample-id');
+          if (!sid) return;
+          if (checkedSampleIds.has(sid)) checkedSampleIds.delete(sid);
+          else checkedSampleIds.add(sid);
+          render();
+        });
+      });
+      modalEl.querySelector('#mgWizToggleAllSamples')?.addEventListener('click', () => {
+        const samples = Array.isArray(selectedPreset?.sampleModels) ? selectedPreset.sampleModels : [];
+        if (checkedSampleIds.size === samples.length) {
+          checkedSampleIds.clear();
+        } else {
+          checkedSampleIds = new Set(samples.map((m) => m.id).filter(Boolean));
+        }
+        render();
+      });
+      modalEl.querySelector('#mgWizExtraModels')?.addEventListener('input', (e) => {
+        extraModelsText = e.target.value;
+      });
+      modalEl.querySelector('#mgWizSyncAfterCreate')?.addEventListener('change', (e) => {
+        syncAfterCreate = Boolean(e.target.checked);
+        const submitBtn = modalEl.querySelector('#mgWizSubmitBtn');
+        if (submitBtn && !submitting) {
+          submitBtn.textContent = syncAfterCreate ? '创建并同步模型' : '创建 Provider';
+        }
+      });
+      modalEl.querySelector('#mgWizConfigForm')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleWizardSubmit();
+      });
+      modalEl.querySelector('#mgWizTestBtn')?.addEventListener('click', handleWizardTest);
+      modalEl.querySelector('#mgWizSubmitBtn')?.addEventListener('click', handleWizardSubmit);
+    }
+  }
+
+  async function fetchPresetsCatalog() {
+    loadingPresets = true;
+    loadError = '';
+    render();
+    try {
+      const res = await apiGet('/api/model-gateway/presets');
+      if (closed) return;
+      presets = Array.isArray(res?.presets) ? res.presets : [];
+      if (Array.isArray(res?.protocols) && res.protocols.length) {
+        protocols = res.protocols;
+      }
+      loadingPresets = false;
+      render();
+    } catch (err) {
+      if (closed) return;
+      loadingPresets = false;
+      loadError = err?.message || '无法加载预设列表';
+      render();
+    }
+  }
+
+  render();
+  if (loadingPresets) {
+    fetchPresetsCatalog();
+  }
+
+  return { close };
+}
+
+/* ============================================================================
+ * Export 3: Full Dynamic Model Gateway Management Panel (Settings → 模型网关)
  * ============================================================================ */
 export function renderModelGatewayPanel(hostEl, ctx = {}) {
   ensureModelGatewayStyles();
@@ -830,68 +1737,17 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
   }
 
   function openPresetPickerModal() {
-    const groupedHtml = PRESET_CATEGORIES.map((cat) => {
-      const items = presets.filter((p) => p.category === cat.id);
-      if (items.length === 0) return '';
-      return `
-        <div class="mg-preset-group">
-          <div class="mg-preset-group-title">
-            <span>${esc(cat.label)}</span>
-            <span class="mg-label-hint">· ${esc(cat.desc)}</span>
-          </div>
-          <div class="mg-preset-grid">
-            ${items
-              .map(
-                (p) => `
-              <button type="button" class="mg-preset-card" data-pick-preset="${esc(p.id)}">
-                <div class="mg-preset-card-top">
-                  <span class="mg-provider-avatar" data-tone="${esc(p.category || 'custom')}">${esc(getPresetBadgeCode(p.id, p.name))}</span>
-                  <div style="min-width:0;">
-                    <div class="mg-preset-name">${esc(p.name)}</div>
-                  </div>
-                </div>
-                <div class="mg-preset-desc">${esc(p.description || '')}</div>
-                <div class="mg-preset-foot">
-                  <span class="mg-proto-tag proto-${esc(p.protocol)}">${esc(p.protocol)}</span>
-                  ${p.requiresApiKey === false ? `<span class="mg-mode-chip">免 Key</span>` : ''}
-                  ${p.defaultQuotaMode === 'provider-balance-api' ? `<span class="mg-mode-chip">官方余额</span>` : ''}
-                  ${p.defaultQuotaMode === 'gateway-admin-api' ? `<span class="mg-mode-chip">网关额度</span>` : ''}
-                </div>
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    openModal({
-      title: '添加模型 Provider',
-      subtitle: '从 17 个主流厂商、聚合网关与本地推理预设中一键预填协议与额度配置',
-      width: 780,
-      contentHtml: `<div class="mg-preset-modal">${groupedHtml || '<div class="mg-card-sub">暂无可用预设</div>'}</div>`,
-      onMount(bodyEl, { close }) {
-        bodyEl.querySelectorAll('[data-pick-preset]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const presetId = btn.getAttribute('data-pick-preset');
-            const preset = getPresetById(presetId) || { id: 'custom', name: '自定义厂商 / 网关', protocol: 'openai-chat' };
-            close();
-            activeSubTab = 'providers';
-            selectedProviderId = '__new__';
-            draft = createDraftFromPreset(preset);
-            draftDirty = true;
-            showSecret = false;
-            showExtraHeaders = false;
-            probeResult = null;
-            manualModelOpen = false;
-            render();
-            requestAnimationFrame(() => {
-              const focusTarget = draft.baseUrl ? '#mgInputApiKey' : '#mgInputBaseUrl';
-              hostEl.querySelector(focusTarget)?.focus();
-            });
-          });
-        });
+    openAddProviderModal({
+      presets,
+      protocols,
+      onCreated: async (createdProvider) => {
+        if (destroyed) return;
+        activeSubTab = 'providers';
+        if (createdProvider?.id) {
+          selectedProviderId = createdProvider.id;
+        }
+        probeResult = null;
+        await loadAll({ preserveSelection: true });
       },
     });
   }
