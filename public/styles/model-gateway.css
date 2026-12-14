@@ -1068,7 +1068,7 @@
 .mg-usage-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   padding: 4px 2px 24px;
   max-width: 1360px;
   margin: 0 auto;
@@ -1404,9 +1404,30 @@
   line-height: 1.55;
 }
 
-/* Legacy view wrapper inside agent-usage.js */
+/* Legacy view wrapper inside agent-usage.js — align inner viewport flush with .mg-usage-header */
 .mg-legacy-host {
-  min-height: 520px;
+  min-height: 0;
+  width: 100%;
+}
+
+.mg-legacy-host .ac-root.ac-root-page {
+  min-height: 0;
+  height: auto;
+  gap: 14px;
+}
+
+.mg-legacy-host .ac-usage-viewport,
+.mg-legacy-host .ac-quota-viewport {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  gap: 14px;
+}
+
+.mg-legacy-host .ac-usage-subbar {
+  padding: 8px 14px;
+  border-radius: var(--radius-sub, 16px);
 }
 
 /* ============================================================================

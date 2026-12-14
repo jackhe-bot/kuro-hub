@@ -110,7 +110,8 @@ export function ensureModelGatewayStyles() {
   const link = document.createElement('link');
   link.id = MG_CSS_ID;
   link.rel = 'stylesheet';
-  link.href = MG_CSS_HREF;
+  const assetVer = window.__KURO_ASSET_MANIFEST__?.assets?.[MG_CSS_HREF] || '';
+  link.href = assetVer ? `${MG_CSS_HREF}?v=${encodeURIComponent(assetVer)}` : MG_CSS_HREF;
   document.head.appendChild(link);
 }
 

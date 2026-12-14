@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T04:46:40.302Z",
+  "generatedAt": "2026-12-14T04:54:12.614Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -11,7 +11,7 @@
     "/js/client-action-bridge.js": "56246708",
     "/js/components.js": "a8636ff0",
     "/js/components/home-bento-widgets.js": "697b98a5",
-    "/js/components/model-gateway-panel.js": "d1d5c6dc",
+    "/js/components/model-gateway-panel.js": "e8bbf5e1",
     "/js/components/plugin-manager.js": "2a260528",
     "/js/components/role-plugin-matrix.js": "60c86942",
     "/js/components/virtual-list.js": "214ec0e4",
@@ -76,7 +76,7 @@
     "/portal-icons/icon-26.svg": "8dc85149",
     "/portal-icons/icon-27.svg": "27c3aeec",
     "/portal-icons/icon-30.svg": "6032cd09",
-    "/styles/agent-chat.css": "1637662e",
+    "/styles/agent-chat.css": "000acd35",
     "/styles/app.css": "9892a122",
     "/styles/artifact-preview-modal.css": "a1afa2b9",
     "/styles/feishu-md-editor.css": "253e4e34",
@@ -89,7 +89,7 @@
     "/styles/logs-center.css": "fccc223b",
     "/styles/manual-rules.css": "38cfaa69",
     "/styles/mesh-routing.css": "b5f43283",
-    "/styles/model-gateway.css": "9e741566",
+    "/styles/model-gateway.css": "85ec6da4",
     "/styles/personal-space.css": "c5aaffb0",
     "/styles/plugin-manager.css": "59ea624e",
     "/styles/proactive-assistant.css": "1dafa07d",

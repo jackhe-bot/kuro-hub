@@ -6486,6 +6486,14 @@ select.ac-input option {
   margin: 0 auto;
 }
 
+.mg-legacy-host .ac-usage-viewport,
+.mg-legacy-host .ac-quota-viewport {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  gap: 14px;
+}
+
 .ac-gw-conn-strip {
   display: flex;
   align-items: center;
@@ -7386,26 +7394,27 @@ select.ac-input option {
 
 .ac-quota-split {
   display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: minmax(0, 1.72fr) minmax(0, 1fr);
+  gap: 14px;
   align-items: stretch;
 }
 
 .ac-usage-card.is-compact {
-  padding: 11px 13px;
-  border-radius: 18px;
-  gap: 8px;
+  padding: 13px 16px;
+  border-radius: 20px;
+  gap: 10px;
 }
 
 .ac-usage-card.is-compact .ac-bar-svg {
-  min-height: 148px;
-  max-height: 168px;
+  min-height: 158px;
+  max-height: 178px;
 }
 
 .ac-donut-layout.is-compact {
   display: flex;
   align-items: center;
   gap: 18px;
+  flex: 1;
 }
 
 .ac-donut-box.is-compact,
@@ -7437,9 +7446,9 @@ select.ac-input option {
 .ac-role-usage-list.is-compact {
   flex: 1;
   min-width: 0;
-  max-height: 158px;
+  max-height: 208px;
   overflow-y: auto;
-  gap: 5px;
+  gap: 6px;
 }
 
 .ac-role-usage-list.is-compact .ac-role-usage-row {
