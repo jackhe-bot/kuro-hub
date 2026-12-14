@@ -78,8 +78,8 @@ const MEMORY_TOOL_SPECS = Object.freeze([
         },
         category: {
           type: 'string',
-          enum: ['preference', 'fact', 'project', 'routine', 'all', ''],
-          description: '可选：按记忆分类过滤。',
+          enum: ['preference', 'fact', 'project', 'routine', 'all'],
+          description: '可选：按记忆分类过滤（不传或传 all 表示全部）。',
         },
         limit: {
           type: 'integer',
