@@ -22,6 +22,7 @@ import {
 import {
   ASSISTANT_INBOX_ROOM_ID,
   ASSISTANT_ROOM_ID,
+  buildProactivePromptContext,
   callLowCostTriageModel,
   checkOverdueOpenLoops,
   computeEmailFingerprint,
@@ -2375,8 +2376,21 @@ export async function askInboxItem(
     content: cleanPrompt,
   });
 
+  let inboxProactiveContext = '';
+  try {
+    inboxProactiveContext = buildProactivePromptContext(db, {
+      roleId: 'chief',
+      query: cleanPrompt,
+      includeConcerns: true,
+      maxChars: 1400,
+    });
+  } catch {
+    inboxProactiveContext = '';
+  }
+
   const systemPrompt = [
     '你是 Kuro Hub 收件箱条目就地问答助手（小黑）。请严格围绕当前单一收件箱条目的上下文，用简洁、直接、结构化的中文回答用户追问。严禁编造未出现的日志或数据；如信息不足，明确指出需要核查的具体面板或命令。',
+    ...(inboxProactiveContext ? [inboxProactiveContext] : []),
     REPLY_MARKDOWN_FORMAT_PROMPT,
   ].join('\n\n');
   const contextText = buildItemScopedContextText(item);

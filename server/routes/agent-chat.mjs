@@ -10,6 +10,7 @@ import {
   ensureAssistantInboxRoom,
   getProactiveConfig,
   isSensitiveNote,
+  runChatMemoryExtractionNow,
   saveProactiveConfig,
   scheduleChatMemoryExtraction,
 } from '../lib/proactive-assistant.mjs';
@@ -147,6 +148,10 @@ import {
   isSkillToolName,
 } from '../lib/skill-tools.mjs';
 import {
+  MEMORY_TOOL_DEFINITIONS,
+  createMemoryToolExecutor,
+} from '../lib/memory-tools.mjs';
+import {
   SEMANTIC_DSH_HANDOFF_SENTINEL,
   buildSemanticHandoffDirectivePrompt,
   detectMissingToolDeadEnd,
@@ -157,11 +162,13 @@ import {
 import {
   DEFAULT_MAX_LOOP_ROUNDS,
   DEFAULT_MAX_STEERING_FOLLOWUPS,
+  assembleCacheFriendlyMessages,
   createBuiltinLoopRuntime,
   createDshWorkerRuntime,
   createLocalAcpRuntime,
   createRuntimeRegistry,
   defaultApprovalGate,
+  estimateTextTokens,
   executeDshDelegateTool,
   isDshDelegateToolName,
   runAgentLoop,
@@ -191,6 +198,74 @@ function isRoleAllowedForHubData(db, roleId) {
     return Boolean(isRoleAllowedForHomenetMcp(db, roleId));
   }
   return true;
+}
+
+export function packHistoryTurnsByBudget(
+  historyTurns = [],
+  contextBudgetTokens = 12000,
+  { minTurns = 6, maxTurns = 40, budgetRatio = 0.55 } = {}
+) {
+  const list = Array.isArray(historyTurns) ? historyTurns : [];
+  if (list.length === 0) return [];
+  const safeBudget = clampInt(contextBudgetTokens, 12000, 1000, 128000);
+  const tokenLimit = Math.max(800, Math.floor(safeBudget * budgetRatio));
+  const packedRev = [];
+  let usedTokens = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (packedRev.length >= maxTurns) break;
+    const turn = list[i];
+    if (!turn || !turn.role) continue;
+    const turnText = typeof turn.content === 'string' ? turn.content : JSON.stringify(turn.content ?? '');
+    const turnTokens = estimateTextTokens(turnText) + 6;
+    if (packedRev.length >= minTurns && usedTokens + turnTokens > tokenLimit) {
+      break;
+    }
+    packedRev.push(turn);
+    usedTokens += turnTokens;
+  }
+  return packedRev.reverse();
+}
+
+function triggerPostCompletionMemoryExtraction(
+  db,
+  {
+    roomId = '',
+    room = null,
+    messageId = '',
+    roleId = '',
+    actionDelivered = false,
+    genUiBlocks = null,
+  } = {}
+) {
+  if (!db?.db || !roomId) return;
+  try {
+    const effectiveRoom = room || getRoomById(db, roomId);
+    const rawMembers = effectiveRoom?.memberRoleIds ?? effectiveRoom?.member_role_ids;
+    const allowedRoleIds = Array.isArray(rawMembers)
+      ? rawMembers.map((id) => String(id || '').trim()).filter(Boolean)
+      : [];
+    const cleanRoleId =
+      String(
+        roleId ||
+          (effectiveRoom?.kind === 'assistant' && !effectiveRoom?.defaultRoleId
+            ? 'chief'
+            : effectiveRoom?.defaultRoleId || allowedRoleIds[0] || 'chief')
+      ).trim() || 'chief';
+    if (cleanRoleId && !allowedRoleIds.includes(cleanRoleId)) {
+      allowedRoleIds.push(cleanRoleId);
+    }
+    scheduleChatMemoryExtraction(db, {
+      roomId,
+      messageId: String(messageId || ''),
+      roleId: cleanRoleId,
+      targetRoleIds: allowedRoleIds,
+      allowedRoleIds,
+      actionDelivered: Boolean(actionDelivered),
+      ...(genUiBlocks ? { genUiBlocks } : {}),
+    });
+  } catch {
+    // Non-blocking proactive memory extraction hook
+  }
 }
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
@@ -10016,6 +10091,12 @@ export async function spawnOrReuseSubagent({
       ts: nowIso(nowMs + 4),
     });
   }
+  triggerPostCompletionMemoryExtraction(db, {
+    roomId: subagentId,
+    room: subagentRoomBeforeDispatch,
+    messageId: firstSubAgentMsg?.id || subUserMsgId,
+    roleId: targetRole.id,
+  });
 
   db.addAudit({
     actor,
@@ -19137,7 +19218,7 @@ async function dispatchRoleMessagesInRoom({
       proactiveBrainText = buildProactivePromptContext(db, {
         roleId: effectiveBrainRoleId,
         query: cleanedDirectiveText || content,
-        includeConcerns: isAssistantRoom || effectiveBrainRoleId === 'chief',
+        includeConcerns: effectiveBrainRoleId === 'chief',
       });
     } catch {
       proactiveBrainText = '';
@@ -26195,6 +26276,15 @@ export async function syncLiveRoomTasks(
               modelUsed: String(curLiveMeta?.modelUsed || curLiveMeta?.acpModel || ''),
               ts,
             });
+            if (nextStatus === 'completed') {
+              triggerPostCompletionMemoryExtraction(db, {
+                roomId,
+                messageId: msg.id,
+                roleId: msg.roleId || msg.role_id || '',
+                actionDelivered: hasDeliveredClientAction(curLiveMeta?.uiBlocks),
+                genUiBlocks: curLiveMeta?.uiBlocks || null,
+              });
+            }
           }
           if (isTerminalStatus || nextStatus === 'approval_required') {
             emitAgentChatEvent('rooms_changed', { roomId, action: 'message_updated', at: ts });
@@ -27108,6 +27198,14 @@ function scheduleDemoExecution(
         modelUsed: completed.finalModel || selectedModel || '',
         ts,
       });
+      triggerPostCompletionMemoryExtraction(db, {
+        roomId,
+        room,
+        messageId,
+        roleId: role?.id || '',
+        actionDelivered: hasDeliveredClientAction(nextMeta?.uiBlocks),
+        genUiBlocks: nextMeta?.uiBlocks || null,
+      });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
       if (syncedTodos.length > 0) {
         emitAgentChatEvent('todos_updated', { roomId, at: ts });
@@ -27681,6 +27779,13 @@ export async function dispatchSessionMessageFromTool({
     nowMs,
   });
 
+  triggerPostCompletionMemoryExtraction(db, {
+    roomId: cleanRoomId,
+    room: updatedRoom,
+    messageId: userMsgId,
+    roleId: routing.primaryRoleId,
+  });
+
   const refreshedToolUserRow = db.db
     .prepare('SELECT * FROM agent_chat_messages WHERE id = ?')
     .get(userMsgId);
@@ -27781,10 +27886,24 @@ function scheduleModelGatewayExecution(
     roomPermissionMode === 'sandbox'
       ? SESSION_TOOL_OPENAI_DEFS.filter((def) => SANDBOX_READONLY_SESSION_TOOLS.has(def?.function?.name))
       : SESSION_TOOL_OPENAI_DEFS;
+  const memoryToolsEnabled = Boolean(db?.db && !isGroupSocialRoute);
+  const effectiveMemoryToolDefs =
+    roomPermissionMode === 'sandbox'
+      ? MEMORY_TOOL_DEFINITIONS.filter((def) => def?.function?.name === 'memory_search')
+      : MEMORY_TOOL_DEFINITIONS;
+  const memToolExec = memoryToolsEnabled
+    ? createMemoryToolExecutor({
+        db,
+        roleId: role?.id || 'chief',
+        roomId: room?.id || roomId || '',
+        roomKind: room?.kind || 'assistant',
+      })
+    : null;
   const gatewayTools = [
     ...(sessionToolsEnabled ? effectiveSessionToolDefs : []),
     ...(hubReadToolsEnabled ? HUB_READ_TOOL_OPENAI_DEFS : []),
     ...(skillToolsEnabled ? SKILL_TOOL_OPENAI_DEFS : []),
+    ...(memoryToolsEnabled ? effectiveMemoryToolDefs : []),
   ];
   const controller = new AbortController();
   activeGatewayControllers.set(messageId, controller);
@@ -27850,51 +27969,55 @@ function scheduleModelGatewayExecution(
       if (controller.signal.aborted) return;
       const panelCards = snapshots.map((s) => s.panelCard).filter(Boolean);
 
-      const sysLines = [
+      // Split system prompt into immutable static prefix (high KV prompt-cache hit rate)
+      // vs volatile per-turn dynamic context attached near the tail before the final user message.
+      const staticSysLines = [
         `你是 Kuro Hub 中的「${speakerName}」（${role.title || role.name}）。`,
       ];
+      const dynamicCtxLines = [];
+
       const liveSessionMetaText = buildSessionMetadataAwarenessBlock(db, room, role, userContent);
       if (liveSessionMetaText && !String(proactiveBrainText || '').includes('[本角色会话实况')) {
-        sysLines.push(liveSessionMetaText);
+        dynamicCtxLines.push(liveSessionMetaText);
       }
       if (!isSocialFastChat) {
-        sysLines.push(KURO_HUB_SYSTEM_MANIFEST);
+        staticSysLines.push(KURO_HUB_SYSTEM_MANIFEST);
       }
-      if (
-        !isSocialFastChat &&
-        (detectSensitiveCredentialIntent(effectiveContent) ||
-          role?.id === 'guardian' ||
-          role?.id === 'chief' ||
-          role?.id === 'reviewer')
-      ) {
-        sysLines.push(
-          buildSensitiveCredentialIronLawPrompt({
-            roleId: role?.id || 'chief',
-            isMultiRole: room?.kind === 'channel' && room?.id !== ASSISTANT_ROOM_ID,
-            vault: resolvedVault,
-          })
-        );
+      const roleRequiresVaultLaw =
+        role?.id === 'guardian' || role?.id === 'chief' || role?.id === 'reviewer';
+      const turnTriggersVaultLaw = !roleRequiresVaultLaw && detectSensitiveCredentialIntent(effectiveContent);
+      if (!isSocialFastChat && (roleRequiresVaultLaw || turnTriggersVaultLaw)) {
+        const vaultLawPrompt = buildSensitiveCredentialIronLawPrompt({
+          roleId: role?.id || 'chief',
+          isMultiRole: room?.kind === 'channel' && room?.id !== ASSISTANT_ROOM_ID,
+          vault: resolvedVault,
+        });
+        if (roleRequiresVaultLaw) {
+          staticSysLines.push(vaultLawPrompt);
+        } else {
+          dynamicCtxLines.push(vaultLawPrompt);
+        }
       }
       if (role.definition || role.desc) {
-        sysLines.push(`职责：${role.definition || role.desc}`);
+        staticSysLines.push(`职责：${role.definition || role.desc}`);
       }
       if (Array.isArray(coSpeakers) && coSpeakers.length > 1) {
-        sysLines.push(
+        dynamicCtxLines.push(
           `[本轮同场协同分工] 本轮由 ${coSpeakers.join('、')} 共同回复，请只从你（${speakerName}）的专业视角给出精炼见解，不要重复其他成员职责或泛泛长篇大论。`
         );
       }
       // Audit P1-8: Use progressive-disclosure roleSkillsText from assembleRoomContext (skip on isSocialFastChat)
       if (!isSocialFastChat && String(roleSkillsText || '').trim()) {
-        sysLines.push(String(roleSkillsText).trim());
+        staticSysLines.push(String(roleSkillsText).trim());
       }
-      sysLines.push(
+      staticSysLines.push(
         '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
       );
       if (!isSocialFastChat) {
-        sysLines.push(REPLY_MARKDOWN_FORMAT_PROMPT);
+        staticSysLines.push(REPLY_MARKDOWN_FORMAT_PROMPT);
       }
       if (dshHandoffEnabled && !(allowHubData && isHubQueryTurn)) {
-        sysLines.push(
+        staticSysLines.push(
           buildSemanticHandoffDirectivePrompt({
             permissionMode: roomPermissionMode,
             liveReady: dshHandoffEnabled,
@@ -27902,18 +28025,23 @@ function scheduleModelGatewayExecution(
         );
       }
       if (allowHubData && !isSocialFastChat) {
-        sysLines.push(buildHubReadToolManifestPrompt());
+        staticSysLines.push(buildHubReadToolManifestPrompt());
       }
       if (sessionToolsEnabled) {
         if (roomPermissionMode === 'sandbox') {
-          sysLines.push(
+          staticSysLines.push(
             '[会话操控工具能力（沙箱只读）] 当前仅开放只读会话查询工具（session_list / session_read），可查询会话和跨会话读取历史，禁止新建、发指令或修改会话。每次读取其他会话后，请在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
           );
         } else {
-          sysLines.push(
+          staticSysLines.push(
             '[会话操控工具能力] 你已配备 5 个原生会话管理工具（session_list / session_read / session_create / session_send / session_manage），像 Codex 一样按需自主调用：可查询会话、跨会话按需读取历史、开启新空白会话并派发首条任务、向其他会话发指令、或归档/恢复/收起/取消收起/重命名/置顶/停止会话（不支持永久删除）。每次新建、读取或操作其他会话后，必须在回复中保留工具返回的 [会话名](kuro-session://<roomId>) 链接供用户一键直达。'
           );
         }
+      }
+      if (memoryToolsEnabled) {
+        staticSysLines.push(
+          '[长期记忆工具] 当用户明确要求记住偏好、规则或长期事实（如“记住…”）、需要回忆过往习惯，或要求忘记已过时事实时，可立即调用 memory_save / memory_search / memory_delete 完成持久化管理。\n严禁将密码、Token、API Key 等敏感凭据存入长期记忆（敏感凭据一律使用安全保险库 Vault）。'
+        );
       }
       if (room?.kind === 'subagent' || !isSocialFastChat) {
         const subGuidance = buildSubagentPromptGuidance({
@@ -27921,11 +28049,11 @@ function scheduleModelGatewayExecution(
           roleId: role?.id || '',
         });
         if (subGuidance) {
-          sysLines.push(subGuidance);
+          staticSysLines.push(subGuidance);
         }
       }
       if (roomPermissionMode === 'sandbox') {
-        sysLines.push(
+        staticSysLines.push(
           '[执行权限模式：沙箱只读] 用户已手动将当前会话切换为沙箱受限模式，仅可做只读查询与分析，不得执行任何写操作。'
         );
       }
@@ -27945,15 +28073,15 @@ function scheduleModelGatewayExecution(
               })();
         if (gwAvailableRoles.length > 1) {
           const channelMemberNames = gwAvailableRoles.map((r) => r.name || r.id);
-          sysLines.push(
+          staticSysLines.push(
             `[群聊真实认知] 本频道当前共有 ${channelMemberNames.length} 位在线成员（${channelMemberNames.join('、')}），全员均在线待命，由群管家按话题分批安排发言。严禁编造“这里只有我在线”“其他人在潜水/离线”等与事实不符的话术！`
           );
           if (isGroupSocialRoute) {
-            sysLines.push(
+            staticSysLines.push(
               '当前为多人频道群聊招呼/集体互动，请以你的角色身份用 1~2 句自然简短的话回应即可（不堆砌长文、不编造工具调用）；如你是群管家，简短欢迎并介绍一下在场团队即可。'
             );
           } else {
-            sysLines.push(
+            staticSysLines.push(
               '[群聊回复结构规范] 严禁把过程旁白或占位语（如“我先查一下…”、“正在检查…”、“Waiting for…”）写进最终回复正文；遇到多点运维、排查或操作汇报时，优先用简短小节组织（`### 结论`、`### 已执行` / `### 关键发现`、`### 需要注意`、`### 待确认` / `### 下一步`），每条精简扼要，便于群内快速扫读。'
             );
           }
@@ -27963,38 +28091,38 @@ function scheduleModelGatewayExecution(
         ? 'none'
         : resolveGenUiPromptMode(effectiveContent, { panelCards });
       if (genUiMode === 'full') {
-        sysLines.push(GEN_UI_SYSTEM_PROMPT);
+        dynamicCtxLines.push(GEN_UI_SYSTEM_PROMPT);
       } else if (genUiMode === 'interactive') {
-        sysLines.push(GEN_UI_INTERACTIVE_PROMPT);
+        dynamicCtxLines.push(GEN_UI_INTERACTIVE_PROMPT);
       }
       if (panelCards.length > 0) {
-        sysLines.push(
+        dynamicCtxLines.push(
           '前端会在你的回复下方自动渲染结构化实时状态卡片（panelCards），因此请直接给出 1~3 句简洁精准的结论与建议，无需重复堆砌冗长字段清单。'
         );
       }
       if (safeWriteResult?.actionSummary) {
-        sysLines.push(
+        dynamicCtxLines.push(
           `[已完成的安全写操作回执]\n${safeWriteResult.actionSummary}\n请基于该真实操作结果直接向用户确认完成情况。`
         );
       }
       if (snapshots.length > 0) {
-        sysLines.push(
+        dynamicCtxLines.push(
           `[当前面板实时数据快照]\n${snapshots
             .map((s) => `- ${s.label || s.view}: ${s.summaryText}`)
             .join('\n')}`
         );
       }
       if (String(peerCoordinationText || '').trim()) {
-        sysLines.push(String(peerCoordinationText).trim());
+        dynamicCtxLines.push(String(peerCoordinationText).trim());
       }
       if (String(proactiveBrainText || '').trim()) {
-        sysLines.push(String(proactiveBrainText).trim());
+        dynamicCtxLines.push(String(proactiveBrainText).trim());
       }
       if (String(quoteAnchorText || '').trim() && !multiQuotePrefix) {
-        sysLines.push(String(quoteAnchorText).trim());
+        dynamicCtxLines.push(String(quoteAnchorText).trim());
       }
       if (String(layer2Text || '').trim()) {
-        sysLines.push(String(layer2Text).trim());
+        dynamicCtxLines.push(String(layer2Text).trim());
       }
       const archivedRecall = buildArchivedHistoryRecallBlock({
         messages: existingMessages,
@@ -28010,7 +28138,7 @@ function scheduleModelGatewayExecution(
         !String(layer2Text || '').includes('[按需回溯 · 本房间已折叠/压缩历史') &&
         !String(layer2Text || '').includes('[历史回溯检查]')
       ) {
-        sysLines.push(archivedRecall.text);
+        dynamicCtxLines.push(archivedRecall.text);
       }
 
       // Build recent OpenAI chat history from active segment after last divider / role /compact cut
@@ -28070,7 +28198,7 @@ function scheduleModelGatewayExecution(
         }
         const txt = String(m.content || '').trim();
         if (!txt) continue;
-        let turnContent = txt.slice(0, 2000);
+        let turnContent = txt.slice(0, 2400);
         if (!isQuoted && isBulkyProactiveBriefing(normalizedMsg)) {
           const oneLine = txt.replace(/\s+/g, ' ').trim();
           const brief = oneLine.length > 120 ? `${oneLine.slice(0, 117)}...` : oneLine;
@@ -28092,7 +28220,17 @@ function scheduleModelGatewayExecution(
           content: turnContent,
         });
       }
-      const recentHistory = historyTurns.slice(-10);
+      const roomBudgetTokens = clampInt(
+        room?.contextBudgetTokens ?? room?.context_budget_tokens,
+        12000,
+        1000,
+        128000
+      );
+      const recentHistory = packHistoryTurnsByBudget(historyTurns, roomBudgetTokens, {
+        minTurns: 6,
+        maxTurns: 40,
+        budgetRatio: 0.55,
+      });
       const lastTurn = recentHistory[recentHistory.length - 1];
       if (
         lastTurn &&
@@ -28105,7 +28243,7 @@ function scheduleModelGatewayExecution(
       if (snapshots.length === 0 && recentHistory.length === 0 && !isSocialFastChat && promptContext) {
         // Only attach compact room header when no turn history is passed (avoids duplicating history & GenUI prompt)
         const compactRoomHeader = String(promptContext).split('\n\n')[0] || '';
-        if (compactRoomHeader) sysLines.push(compactRoomHeader.slice(0, 600));
+        if (compactRoomHeader) dynamicCtxLines.push(compactRoomHeader.slice(0, 600));
       }
 
       const finalUserMessage =
@@ -28122,12 +28260,14 @@ function scheduleModelGatewayExecution(
             }
           : { role: 'user', content: effectiveContent };
 
-      const baseSysLines = [...sysLines];
-      const baseLlmMessages = [
-        { role: 'system', content: baseSysLines.join('\n\n') },
-        ...recentHistory,
-        finalUserMessage,
-      ];
+      const baseStaticSysLines = [...staticSysLines];
+      const baseDynamicCtxLines = [...dynamicCtxLines];
+      const baseLlmMessages = assembleCacheFriendlyMessages({
+        staticSystemSections: baseStaticSysLines,
+        dynamicContextSections: baseDynamicCtxLines,
+        historyTurns: recentHistory,
+        userMessage: finalUserMessage,
+      });
 
       const disabledGwSet = new Set(getDisabledModelIds(db));
       if (Array.isArray(avoidModels) && avoidModels.length > 0) {
@@ -28308,14 +28448,12 @@ function scheduleModelGatewayExecution(
       }
 
       const llmMessages = canSelfEscalate
-        ? [
-            {
-              role: 'system',
-              content: [...baseSysLines, MODEL_SELF_ESCALATION_PROTOCOL_PROMPT].join('\n\n'),
-            },
-            ...recentHistory,
-            finalUserMessage,
-          ]
+        ? assembleCacheFriendlyMessages({
+            staticSystemSections: [...baseStaticSysLines, MODEL_SELF_ESCALATION_PROTOCOL_PROMPT],
+            dynamicContextSections: baseDynamicCtxLines,
+            historyTurns: recentHistory,
+            userMessage: finalUserMessage,
+          })
         : baseLlmMessages;
 
       const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 45 });
@@ -28479,6 +28617,18 @@ function scheduleModelGatewayExecution(
               });
             };
 
+            const candCapInfo = getModelCapability(cand.model);
+            const candModelCtxWindow = Number(
+              candCapInfo?.contextWindow || candCapInfo?.contextWindowTokens || 0
+            );
+            const effectiveCompactionWindow = Math.max(
+              4000,
+              Math.min(
+                candModelCtxWindow > 0 ? candModelCtxWindow : 128000,
+                Math.max(roomBudgetTokens * 2, 16000)
+              )
+            );
+
             const loopOut = await runAgentLoop({
               roomId,
               messageId,
@@ -28486,6 +28636,12 @@ function scheduleModelGatewayExecution(
               model: cand.model,
               messages: llmMessages,
               tools: gatewayTools,
+              compaction: {
+                enabled: true,
+                contextWindowTokens: effectiveCompactionWindow,
+                triggerRatio: 0.75,
+                keepRecentMessages: 6,
+              },
               signal: controller.signal,
               maxRounds: MAX_TOTAL_ROUNDS,
               maxSteeringFollowups: MAX_STEERING_FOLLOWUPS,
@@ -28657,6 +28813,38 @@ function scheduleModelGatewayExecution(
                       output: toolRes?.ok
                         ? `${toolRes.summary || 'DSH 委派完成'}（${elapsedMs}ms）`
                         : `DSH 委派失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                      at: traceAt,
+                    },
+                  };
+                }
+                if (memToolExec && memToolExec.canHandle(fnName)) {
+                  const toolStartedAt = Date.now();
+                  const toolRes =
+                    roomPermissionMode === 'sandbox' && fnName !== 'memory_search'
+                      ? {
+                          ok: false,
+                          error: '当前会话处于沙箱只读模式，仅允许调用 memory_search 检索记忆。',
+                        }
+                      : await memToolExec.execute(fnName, parsedArgs);
+                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                  const memLabelMap = {
+                    memory_save: '写入长期记忆',
+                    memory_search: '检索长期记忆',
+                    memory_delete: '删除过时记忆',
+                  };
+                  const toolLabel = memLabelMap[fnName] || fnName;
+                  return {
+                    result: toolRes,
+                    trace: {
+                      id: generateId('tr'),
+                      tool: fnName,
+                      name: toolLabel,
+                      status: toolRes?.ok !== false ? 'ok' : 'error',
+                      elapsedMs,
+                      output:
+                        toolRes?.ok !== false
+                          ? `${toolLabel}：${String(toolRes?.summary || toolRes?.message || '完成')}（${elapsedMs}ms）`
+                          : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
                       at: traceAt,
                     },
                   };
@@ -28912,14 +29100,12 @@ function scheduleModelGatewayExecution(
               handoffNoteLines.push(
                 '请直接围绕用户原始问题给出深度、严谨、完整的高质量回答；不要提及内部交接协议或任何 [[MODEL_ESCALATE]] 标记。'
               );
-              const handoffMessages = [
-                {
-                  role: 'system',
-                  content: [...baseSysLines, handoffNoteLines.join('\n')].join('\n\n'),
-                },
-                ...recentHistory,
-                finalUserMessage,
-              ];
+              const handoffMessages = assembleCacheFriendlyMessages({
+                staticSystemSections: [...baseStaticSysLines, handoffNoteLines.join('\n')],
+                dynamicContextSections: baseDynamicCtxLines,
+                historyTurns: recentHistory,
+                userMessage: finalUserMessage,
+              });
 
               handoffDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 45 });
               const handoffRes = await dsh.chatCompletionViaGateway({
@@ -29708,6 +29894,14 @@ function scheduleModelGatewayExecution(
         modelUsed: gwRes.model || selectedModel || '',
         ts,
       });
+      triggerPostCompletionMemoryExtraction(db, {
+        roomId,
+        room,
+        messageId,
+        roleId: role?.id || '',
+        actionDelivered: hasDeliveredClientAction(nextMeta?.uiBlocks),
+        genUiBlocks: nextMeta?.uiBlocks || null,
+      });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
       if (syncedTodos.length > 0) {
         emitAgentChatEvent('todos_updated', { roomId, at: ts });
@@ -30177,6 +30371,14 @@ function scheduleLocalAcpExecution(
         modelUsed: confirmedFullModel || selectedModel || '',
         ts,
       });
+      triggerPostCompletionMemoryExtraction(db, {
+        roomId,
+        room,
+        messageId,
+        roleId: role?.id || '',
+        actionDelivered: hasDeliveredClientAction(nextMeta?.uiBlocks),
+        genUiBlocks: nextMeta?.uiBlocks || null,
+      });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
       if (syncedTodos.length > 0) {
         emitAgentChatEvent('todos_updated', { roomId, at: ts });
@@ -30532,6 +30734,14 @@ function scheduleLocalAcpExecution(
           modelUsed: completed.finalModel || selectedModel || '',
           ts,
         });
+        triggerPostCompletionMemoryExtraction(db, {
+          roomId,
+          room,
+          messageId,
+          roleId: role?.id || '',
+          actionDelivered: hasDeliveredClientAction(fallbackNextMeta?.uiBlocks),
+          genUiBlocks: fallbackNextMeta?.uiBlocks || null,
+        });
         emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
         if (currentMeta?.collabStage === 'worker' && currentMeta?.collabBatchId) {
           void advanceSequentialWorkflow({
@@ -30681,6 +30891,19 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
     const agentMsgId = hasValidRoom ? generateId('msg') : '';
     const triggerContent = `⏰ 【无人值守定时任务 · ${schedule.name}】\n${schedule.goal}`;
 
+    let schedProactiveBrainText = '';
+    try {
+      const schedRoleId = String(roleObj.id || 'chief').trim() || 'chief';
+      schedProactiveBrainText = buildProactivePromptContext(db, {
+        roleId: schedRoleId,
+        query: String(schedule.goal || schedule.name || ''),
+        includeConcerns: schedRoleId === 'chief',
+        maxChars: 1400,
+      });
+    } catch {
+      schedProactiveBrainText = '';
+    }
+
     let promptContext = '';
     if (hasValidRoom) {
       db.db
@@ -30721,6 +30944,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         targetRoleId: roleObj.id,
         roleContextRow: getRoleContextRow(db, effectiveRoomId, roleObj.id),
         currentQuery: schedule.goal,
+        proactiveBrainText: schedProactiveBrainText,
         nowMs: triggerNowMs,
       });
       promptContext = assembled.promptContext || '';
@@ -30728,6 +30952,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
 
     const unattendedContextBlock = [
       promptContext,
+      !hasValidRoom && schedProactiveBrainText ? schedProactiveBrainText : '',
       `[定时任务: ${schedule.name}]`,
       UNATTENDED_SCHEDULE_DIRECTIVE,
     ]
@@ -30837,7 +31062,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         : {
             role: roleObj.id,
             prompt: `${schedNonAcpSandboxPrefix}${buildTailPreservingPrompt(
-              promptContext,
+              promptContext || schedProactiveBrainText,
               unattendedPrompt,
               14000 - schedNonAcpSandboxPrefix.length
             )}`,
@@ -30946,6 +31171,14 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         at: tsAgent,
       });
       emitAgentChatEvent('rooms_changed', { roomId: effectiveRoomId, action: 'schedule_message', at: tsAgent });
+      if (agentStatus === 'completed') {
+        triggerPostCompletionMemoryExtraction(db, {
+          roomId: effectiveRoomId,
+          room: effectiveRoom,
+          messageId: agentMsgId,
+          roleId: roleObj.id,
+        });
+      }
     }
     if (liveReady && dshTaskId) {
       scheduleLiveDshSyncPump(db, dsh, { immediate: true });
@@ -34498,6 +34731,32 @@ export async function handleAgentChatRoutes(ctx) {
     const segmentStartedAt = closingSegment[0]?.createdAt || ts;
     const segmentEndedAt = closingSegment[closingSegment.length - 1]?.createdAt || ts;
 
+    // Pre-/clear non-blocking memory harvest on the active segment BEFORE inserting the divider
+    if (closingSegment.length > 0) {
+      try {
+        const clearMemberRoles = Array.isArray(room?.memberRoleIds)
+          ? room.memberRoleIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const clearRoleId =
+          room?.kind === 'assistant' && (!room?.defaultRoleId || room.defaultRoleId === 'chief')
+            ? 'chief'
+            : String(room?.defaultRoleId || clearMemberRoles[0] || 'chief').trim() || 'chief';
+        if (clearRoleId && !clearMemberRoles.includes(clearRoleId)) {
+          clearMemberRoles.push(clearRoleId);
+        }
+        void runChatMemoryExtractionNow(db, {
+          roomId,
+          roleId: clearRoleId,
+          targetRoleIds: clearMemberRoles,
+          allowedRoleIds: clearMemberRoles,
+        }).catch(() => {
+          // Non-blocking pre-clear memory harvest
+        });
+      } catch {
+        // Non-blocking pre-clear memory harvest
+      }
+    }
+
     const dividerId = generateId('div');
     const dividerContent = String(body?.reason ?? '').trim() || '上下文已清空 · 以下开启新对话';
     const dividerMeta = {
@@ -34742,17 +35001,17 @@ export async function handleAgentChatRoutes(ctx) {
     }
 
     let btwProactiveBrainText = '';
+    try {
+      btwProactiveBrainText = buildProactivePromptContext(db, {
+        roleId: targetRoleId,
+        query: question,
+        includeConcerns: targetRoleId === 'chief',
+      });
+    } catch {
+      btwProactiveBrainText = '';
+    }
     const btwSnapshots = [];
     if (roleCanAccessHub) {
-      try {
-        btwProactiveBrainText = buildProactivePromptContext(db, {
-          roleId: targetRoleId,
-          query: question,
-          includeConcerns: room.kind === 'assistant' || targetRoleId === 'chief',
-        });
-      } catch {
-        btwProactiveBrainText = '';
-      }
       const btwCopilotCtx = buildCopilotCtx(ctx, actor);
       if (btwCopilotCtx) {
         const btwViews = inferQueriedPanelViews(question, pageContext);
@@ -36875,11 +37134,15 @@ export async function handleAgentChatRoutes(ctx) {
       const latestRoomForPostStats = getRoomById(db, roomId);
       try {
         const extractedRoleIds = Array.isArray(routing?.targetRoleIds) ? routing.targetRoleIds.filter(Boolean) : [];
+        const roomMemberRoleIds = Array.isArray(latestRoomForPostStats?.memberRoleIds)
+          ? latestRoomForPostStats.memberRoleIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const allowedRoleIds = [...new Set([...roomMemberRoleIds, ...extractedRoleIds])];
         const primaryRoleId =
           extractedRoleIds[0] ||
-          (latestRoomForPostStats?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID
+          (latestRoomForPostStats?.kind === 'assistant' && !latestRoomForPostStats?.defaultRoleId
             ? 'chief'
-            : String(latestRoomForPostStats?.defaultRoleId || latestRoomForPostStats?.default_role_id || '').trim());
+            : String(latestRoomForPostStats?.defaultRoleId || latestRoomForPostStats?.default_role_id || 'chief').trim());
         const actionDelivered = (Array.isArray(agentMessages) ? agentMessages : []).some((m) =>
           hasDeliveredClientAction(m?.uiBlocks || m?.meta?.uiBlocks)
         );
@@ -36888,6 +37151,7 @@ export async function handleAgentChatRoutes(ctx) {
           messageId: userMessage?.id || '',
           roleId: primaryRoleId,
           targetRoleIds: extractedRoleIds,
+          allowedRoleIds,
           actionDelivered,
         });
       } catch {

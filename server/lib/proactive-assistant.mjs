@@ -59,7 +59,7 @@ function getProactiveDbKey(db) {
   return db?.db || db || null;
 }
 
-function setProactiveRuntimeDeps(db, deps = {}) {
+export function setProactiveRuntimeDeps(db, deps = {}) {
   const key = getProactiveDbKey(db);
   if (!key || (typeof key !== 'object' && typeof key !== 'function')) return;
   const prev = proactiveRuntimeDepsByDb.get(key) || {};
@@ -74,6 +74,17 @@ function getProactiveRuntimeDeps(db) {
   const key = getProactiveDbKey(db);
   if (!key || (typeof key !== 'object' && typeof key !== 'function')) return null;
   return proactiveRuntimeDepsByDb.get(key) || null;
+}
+
+export function isProactiveLlmReady(db, runtimeCfg = null, llmCaller = null) {
+  if (typeof llmCaller === 'function') return true;
+  try {
+    if (getProactiveRuntimeDeps(db)?.modelGateway?.isReady?.()) return true;
+  } catch {
+    // ignore runtime dependency lookup errors
+  }
+  const effectiveCfg = runtimeCfg || resolveRuntimeGatewayConfig(db);
+  return Boolean(effectiveCfg?.modelGatewayKey);
 }
 
 export const DEFAULT_PROACTIVE_CONFIG = Object.freeze({
@@ -463,6 +474,9 @@ export function ensureProactiveSchema(db) {
       source_id TEXT NOT NULL DEFAULT '',
       scope TEXT NOT NULL DEFAULT 'global',
       role_id TEXT NOT NULL DEFAULT '',
+      last_accessed_at TEXT NOT NULL DEFAULT '',
+      access_count INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -631,10 +645,55 @@ export function ensureProactiveSchema(db) {
   if (!memCols.has('role_id')) {
     db.db.exec("ALTER TABLE assistant_memories ADD COLUMN role_id TEXT NOT NULL DEFAULT ''");
   }
+  if (!memCols.has('last_accessed_at')) {
+    db.db.exec("ALTER TABLE assistant_memories ADD COLUMN last_accessed_at TEXT NOT NULL DEFAULT ''");
+  }
+  if (!memCols.has('access_count')) {
+    db.db.exec('ALTER TABLE assistant_memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!memCols.has('expires_at')) {
+    db.db.exec("ALTER TABLE assistant_memories ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''");
+  }
   db.db.exec(`
     CREATE INDEX IF NOT EXISTS idx_assistant_memories_scope_role
       ON assistant_memories(scope, role_id, status, pinned DESC, updated_at DESC);
   `);
+
+  // FTS5 virtual table for hybrid memory retrieval (graceful fallback if unavailable)
+  try {
+    db.db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS assistant_memories_fts USING fts5(
+        memory_id UNINDEXED,
+        scope UNINDEXED,
+        role_id UNINDEXED,
+        category UNINDEXED,
+        content,
+        tokenize='unicode61'
+      );
+    `);
+    const ftsCount = db.db.prepare('SELECT COUNT(*) AS cnt FROM assistant_memories_fts').get()?.cnt || 0;
+    if (ftsCount === 0) {
+      const activeRows = db.db
+        .prepare("SELECT id, scope, role_id, category, content FROM assistant_memories WHERE status IN ('active', 'pinned')")
+        .all();
+      if (activeRows.length > 0) {
+        const insFts = db.db.prepare(
+          'INSERT INTO assistant_memories_fts (memory_id, scope, role_id, category, content) VALUES (?, ?, ?, ?, ?)'
+        );
+        for (const r of activeRows) {
+          insFts.run(
+            String(r.id || ''),
+            String(r.scope || 'global'),
+            String(r.role_id || ''),
+            String(r.category || 'fact'),
+            String(r.content || '')
+          );
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback when SQLite FTS5 is unavailable in the runtime build
+  }
 
   // Smooth online SQLite migration for assistant_open_loops.triage_level
   const loopCols = new Set(
@@ -1921,6 +1980,86 @@ export function normalizeMemoryScopeAndRole(
   return { scope: 'role', roleId: candidateRole };
 }
 
+const MEMORY_HALF_LIFE_DAYS = Object.freeze({
+  project: 45,
+  fact: 90,
+  routine: 120,
+  preference: 180,
+});
+
+function normalizeMemoryExpiresAt(raw) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return new Date(raw).toISOString();
+  }
+  const s = String(raw).trim();
+  if (!s) return '';
+  const parsed = Date.parse(s);
+  if (!Number.isFinite(parsed)) return '';
+  return new Date(parsed).toISOString();
+}
+
+export function deleteMemoryFtsRow(db, id) {
+  if (!db?.db || !id) return;
+  try {
+    db.db.prepare('DELETE FROM assistant_memories_fts WHERE memory_id = ?').run(String(id));
+  } catch {
+    // Graceful fallback when FTS5 table is unavailable
+  }
+}
+
+export function syncMemoryFtsRow(db, row) {
+  if (!db?.db || !row?.id) return;
+  try {
+    const id = String(row.id);
+    const status = String(row.status || 'active').trim().toLowerCase();
+    db.db.prepare('DELETE FROM assistant_memories_fts WHERE memory_id = ?').run(id);
+    if (status === 'active' || status === 'pinned') {
+      db.db
+        .prepare(
+          'INSERT INTO assistant_memories_fts (memory_id, scope, role_id, category, content) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(
+          id,
+          String(row.scope || 'global'),
+          String(row.role_id ?? row.roleId ?? ''),
+          String(row.category || 'fact'),
+          String(row.content || '')
+        );
+    }
+  } catch {
+    // Graceful fallback when FTS5 table is unavailable
+  }
+}
+
+function buildSafeFtsMatchQuery(query) {
+  const raw = String(query || '').trim();
+  if (!raw) return '';
+  const seen = new Set();
+  const terms = [];
+  const pushTerm = (t) => {
+    const clean = String(t || '')
+      .replace(/["'^*():+\-~`\\]/g, '')
+      .trim();
+    if (!clean || clean.length < 2) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    terms.push(`"${clean}"`);
+  };
+  for (const m of raw.matchAll(/[A-Za-z0-9_.-]{2,}/g)) {
+    pushTerm(m[0]);
+    if (terms.length >= 12) break;
+  }
+  if (terms.length < 12) {
+    for (const seg of raw.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+      pushTerm(seg[0]);
+      if (terms.length >= 12) break;
+    }
+  }
+  return terms.join(' OR ');
+}
+
 export function serializeMemoryRow(row) {
   if (!row) return null;
   return {
@@ -1934,6 +2073,9 @@ export function serializeMemoryRow(row) {
     status: row.status,
     sourceType: row.source_type || 'manual',
     sourceId: row.source_id || '',
+    lastAccessedAt: row.last_accessed_at || '',
+    accessCount: Number(row.access_count || 0),
+    expiresAt: row.expires_at || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1953,6 +2095,7 @@ export function listMemories(
     roleId = '',
     includeGlobal = false,
     includeSuperseded = false,
+    includeExpired = false,
     limit = 100,
   } = {}
 ) {
@@ -1965,11 +2108,19 @@ export function listMemories(
     clauses.push("status != 'deleted'");
   } else if (cleanStatus === 'active') {
     clauses.push("status IN ('active', 'pinned')");
+    if (!parseBool(includeExpired, false)) {
+      clauses.push("(expires_at = '' OR expires_at > ?)");
+      params.push(nowIso());
+    }
   } else if (VALID_MEMORY_STATUSES.has(cleanStatus)) {
     clauses.push('status = ?');
     params.push(cleanStatus);
   } else {
     clauses.push("status IN ('active', 'pinned')");
+    if (!parseBool(includeExpired, false)) {
+      clauses.push("(expires_at = '' OR expires_at > ?)");
+      params.push(nowIso());
+    }
   }
 
   const cleanScope = String(scope || '').trim().toLowerCase();
@@ -2034,18 +2185,22 @@ export function createMemory(db, input = {}) {
   const pinned = Boolean(input.pinned) ? 1 : 0;
   const sourceType = String(input.sourceType ?? input.source_type ?? 'manual').trim().slice(0, 32) || 'manual';
   const sourceId = String(input.sourceId ?? input.source_id ?? '').trim().slice(0, 128);
+  const expiresAt = normalizeMemoryExpiresAt(input.expiresAt ?? input.expires_at ?? '');
 
   const id = generateId('amem');
   const ts = nowIso();
   db.db
     .prepare(
       `INSERT INTO assistant_memories (
-        id, scope, role_id, category, content, confidence, pinned, status, source_type, source_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+        id, scope, role_id, category, content, confidence, pinned, status, source_type, source_id,
+        last_accessed_at, access_count, expires_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, '', 0, ?, ?, ?)`
     )
-    .run(id, scope, roleId, category, content, rawConf, pinned, sourceType, sourceId, ts, ts);
+    .run(id, scope, roleId, category, content, rawConf, pinned, sourceType, sourceId, expiresAt, ts, ts);
 
-  return serializeMemoryRow(db.db.prepare('SELECT * FROM assistant_memories WHERE id = ?').get(id));
+  const createdRow = db.db.prepare('SELECT * FROM assistant_memories WHERE id = ?').get(id);
+  syncMemoryFtsRow(db, createdRow);
+  return serializeMemoryRow(createdRow);
 }
 
 export function updateMemory(db, id, patch = {}) {
@@ -2121,16 +2276,23 @@ export function updateMemory(db, id, patch = {}) {
     }
   }
 
+  let expiresAt = existing.expires_at || '';
+  if (patch.expiresAt !== undefined || patch.expires_at !== undefined) {
+    expiresAt = normalizeMemoryExpiresAt(patch.expiresAt ?? patch.expires_at ?? '');
+  }
+
   const ts = nowIso();
   db.db
     .prepare(
       `UPDATE assistant_memories
-       SET scope = ?, role_id = ?, category = ?, content = ?, confidence = ?, pinned = ?, status = ?, updated_at = ?
+       SET scope = ?, role_id = ?, category = ?, content = ?, confidence = ?, pinned = ?, status = ?, expires_at = ?, updated_at = ?
        WHERE id = ?`
     )
-    .run(scope, roleId, category, content, confidence, pinned, status, ts, existing.id);
+    .run(scope, roleId, category, content, confidence, pinned, status, expiresAt, ts, existing.id);
 
-  return serializeMemoryRow(db.db.prepare('SELECT * FROM assistant_memories WHERE id = ?').get(existing.id));
+  const updatedRow = db.db.prepare('SELECT * FROM assistant_memories WHERE id = ?').get(existing.id);
+  syncMemoryFtsRow(db, updatedRow);
+  return serializeMemoryRow(updatedRow);
 }
 
 export function deleteMemory(db, id) {
@@ -2143,15 +2305,21 @@ export function deleteMemory(db, id) {
   }
   const ts = nowIso();
   db.db.prepare("UPDATE assistant_memories SET status = 'deleted', updated_at = ? WHERE id = ?").run(ts, existing.id);
+  deleteMemoryFtsRow(db, existing.id);
   return { id: existing.id, deleted: true };
 }
 
-function memorySimilarity(a, b) {
+export function memorySimilarity(a, b) {
   const na = normalizeMatchText(a);
   const nb = normalizeMatchText(b);
   if (!na || !nb) return 0;
   if (na === nb) return 1;
-  if (na.includes(nb) || nb.includes(na)) return 0.85;
+  if (na.includes(nb) || nb.includes(na)) {
+    const lenRatio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
+    if (lenRatio >= 0.55) {
+      return 0.85;
+    }
+  }
   const ka = extractKeywords(na);
   const kb = extractKeywords(nb);
   if (ka.size === 0 || kb.size === 0) return 0;
@@ -2159,7 +2327,203 @@ function memorySimilarity(a, b) {
   for (const t of ka) {
     if (kb.has(t)) inter++;
   }
-  return inter / Math.min(ka.size, kb.size);
+  return (2 * inter) / (ka.size + kb.size);
+}
+
+function isMemoryCoveredInSummary(summaryMd, memoryContent) {
+  const ns = normalizeMatchText(summaryMd);
+  const nm = normalizeMatchText(memoryContent);
+  if (!ns || !nm) return false;
+  if (ns.includes(nm)) return true;
+  const ks = extractKeywords(ns);
+  const km = extractKeywords(nm);
+  if (km.size === 0) return false;
+  let covered = 0;
+  for (const t of km) {
+    if (ks.has(t)) covered++;
+  }
+  return covered / km.size >= 0.45;
+}
+
+export function searchMemoriesHybrid(
+  db,
+  {
+    query = '',
+    roleId = '',
+    scope = 'combined',
+    category = '',
+    limit = 12,
+    touchAccess = false,
+    includePinnedWhenNoMatch = false,
+    nowMs = Date.now(),
+  } = {}
+) {
+  ensureProactiveSchema(db);
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 12));
+  const cleanQuery = String(query || '').trim();
+  const cleanScope = String(scope || 'combined').trim().toLowerCase() || 'combined';
+  const rawRole = String(roleId || '').trim().toLowerCase();
+  const cleanRoleId = rawRole && rawRole !== 'global' && ROLE_ID_RE.test(rawRole) ? rawRole : '';
+  const cleanCat = String(category || '').trim().toLowerCase();
+  const effectiveNowMs = toTimestampMs(nowMs);
+  const nowStr = nowIso(effectiveNowMs);
+
+  const clauses = ["status IN ('active', 'pinned')", "(expires_at = '' OR expires_at > ?)"];
+  const params = [nowStr];
+
+  if (cleanScope === 'global') {
+    clauses.push("scope = 'global'");
+  } else if (cleanScope === 'role') {
+    if (!cleanRoleId) {
+      return [];
+    }
+    clauses.push("scope = 'role' AND role_id = ?");
+    params.push(cleanRoleId);
+  } else {
+    // combined (default): strictly global ∪ role:<cleanRoleId>
+    if (cleanRoleId) {
+      clauses.push("(scope = 'global' OR (scope = 'role' AND role_id = ?))");
+      params.push(cleanRoleId);
+    } else {
+      clauses.push("scope = 'global'");
+    }
+  }
+
+  if (cleanCat && cleanCat !== 'all' && VALID_MEMORY_CATEGORIES.has(cleanCat)) {
+    clauses.push('category = ?');
+    params.push(cleanCat);
+  }
+
+  const whereSql = clauses.join(' AND ');
+  const baseRows = db.db
+    .prepare(`SELECT * FROM assistant_memories WHERE ${whereSql} ORDER BY pinned DESC, updated_at DESC LIMIT 400`)
+    .all(...params);
+
+  const rowMap = new Map();
+  for (const r of baseRows) {
+    rowMap.set(r.id, r);
+  }
+
+  // FTS5 BM25 match (safe sanitized query, graceful fallback if FTS5 unavailable)
+  const ftsBonusMap = new Map();
+  if (cleanQuery) {
+    const ftsQuery = buildSafeFtsMatchQuery(cleanQuery);
+    if (ftsQuery) {
+      try {
+        const ftsRows = db.db
+          .prepare(
+            'SELECT memory_id, bm25(assistant_memories_fts) AS rank FROM assistant_memories_fts WHERE assistant_memories_fts MATCH ? ORDER BY rank LIMIT 80'
+          )
+          .all(ftsQuery);
+        const missingIds = [];
+        for (const fr of ftsRows) {
+          const mid = String(fr.memory_id || '').trim();
+          if (!mid) continue;
+          const rawRank = Number(fr.rank);
+          const mag = Number.isFinite(rawRank) ? Math.abs(rawRank) : 0;
+          const bonus = Math.min(40, 14 + Math.min(26, Math.log1p(mag) * 12));
+          ftsBonusMap.set(mid, bonus);
+          if (!rowMap.has(mid)) {
+            missingIds.push(mid);
+          }
+        }
+        // Pull any FTS-matched rows beyond the 400 recent window under the EXACT SAME isolation/expiry predicate
+        if (missingIds.length > 0) {
+          const placeholders = missingIds.map(() => '?').join(', ');
+          const extraRows = db.db
+            .prepare(`SELECT * FROM assistant_memories WHERE ${whereSql} AND id IN (${placeholders})`)
+            .all(...params, ...missingIds);
+          for (const er of extraRows) {
+            rowMap.set(er.id, er);
+          }
+        }
+      } catch {
+        // Ignore FTS5 errors gracefully and rely on keyword/CJK overlap
+      }
+    }
+  }
+
+  const queryTokens = cleanQuery ? extractKeywords(cleanQuery) : new Set();
+  const lowerQuery = cleanQuery.toLowerCase();
+
+  const scored = [];
+  for (const row of rowMap.values()) {
+    const content = String(row.content || '');
+    const ftsBonus = ftsBonusMap.get(row.id) || 0;
+    let queryHits = 0;
+    if (cleanQuery) {
+      if (queryTokens.size > 0) {
+        const rowTokens = extractKeywords(content);
+        for (const t of queryTokens) {
+          if (rowTokens.has(t)) queryHits++;
+        }
+      }
+      if (queryHits === 0 && lowerQuery && content.toLowerCase().includes(lowerQuery)) {
+        queryHits = 1;
+      }
+    }
+
+    const isPinned = Number(row.pinned) === 1;
+    const isTextMatch = ftsBonus > 0 || queryHits > 0;
+    if (cleanQuery && !isTextMatch && !(includePinnedWhenNoMatch && isPinned)) {
+      continue;
+    }
+
+    const keywordBonus = Math.min(70, queryHits * 14);
+    const pinnedBonus = isPinned ? 32 : 0;
+    const roleBonus = row.scope === 'role' ? 6 : 0;
+
+    const refTs = row.last_accessed_at || row.updated_at || row.created_at;
+    const refMs = Date.parse(refTs || '');
+    const ageDays = Number.isFinite(refMs) ? Math.max(0, (effectiveNowMs - refMs) / 86_400_000) : 0;
+    const halfLifeDays = MEMORY_HALF_LIFE_DAYS[row.category] || 90;
+    const decayFactor = isPinned ? 1.0 : 0.45 + 0.55 * Math.exp((-ageDays * Math.LN2) / halfLifeDays);
+
+    const accessCount = Math.max(0, Number(row.access_count || 0));
+    const accessBoost = Math.min(10, Math.log2(1 + accessCount) * 3);
+
+    const confidence = Math.min(1, Math.max(0, Number(row.confidence ?? 0.85)));
+    const confMult = 0.6 + 0.4 * confidence;
+
+    const score = (10 + ftsBonus + keywordBonus + pinnedBonus + roleBonus + accessBoost) * decayFactor * confMult;
+    scored.push({
+      row,
+      score,
+      ftsMatched: ftsBonus > 0,
+      queryHits,
+    });
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      String(b.row.updated_at || '').localeCompare(String(a.row.updated_at || ''))
+  );
+
+  const picked = scored.slice(0, safeLimit);
+  const results = picked.map((item) => ({
+    ...serializeMemoryRow(item.row),
+    score: Math.round(item.score * 100) / 100,
+    ftsMatched: item.ftsMatched,
+    queryHits: item.queryHits,
+  }));
+
+  if (touchAccess === true && results.length > 0) {
+    try {
+      const touchStmt = db.db.prepare(
+        'UPDATE assistant_memories SET last_accessed_at = ?, access_count = COALESCE(access_count, 0) + 1 WHERE id = ?'
+      );
+      for (const item of results) {
+        touchStmt.run(nowStr, item.id);
+        item.lastAccessedAt = nowStr;
+        item.accessCount = Number(item.accessCount || 0) + 1;
+      }
+    } catch {
+      // Access tracking must never cause a read failure
+    }
+  }
+
+  return results;
 }
 
 function findBestScopedMemoryMatch(rows, content) {
@@ -2185,6 +2549,8 @@ export function applyMemoryMutationOp(
     category = 'fact',
     content = '',
     confidence = 0.85,
+    pinned = false,
+    expiresAt = '',
     sourceType = 'chat',
     sourceId = '',
   } = {}
@@ -2204,11 +2570,15 @@ export function applyMemoryMutationOp(
     ? String(category).trim().toLowerCase()
     : 'fact';
   const cleanConf = Number.isFinite(Number(confidence)) ? Math.min(1, Math.max(0.1, Number(confidence))) : 0.85;
+  const cleanPinned = Boolean(pinned);
+  const cleanExpiresAt = normalizeMemoryExpiresAt(expiresAt);
   const ts = nowIso();
 
   const scopedRows = db.db
-    .prepare("SELECT * FROM assistant_memories WHERE status IN ('active', 'pinned') AND scope = ? AND role_id = ?")
-    .all(targetScope, targetRoleId);
+    .prepare(
+      "SELECT * FROM assistant_memories WHERE status IN ('active', 'pinned') AND (expires_at = '' OR expires_at > ?) AND scope = ? AND role_id = ?"
+    )
+    .all(ts, targetScope, targetRoleId);
 
   if (cleanOp === 'DELETE') {
     let matched = cleanTargetId ? scopedRows.find((r) => r.id === cleanTargetId) || null : null;
@@ -2233,6 +2603,7 @@ export function applyMemoryMutationOp(
     db.db
       .prepare("UPDATE assistant_memories SET status = 'superseded', updated_at = ? WHERE id = ?")
       .run(ts, matched.id);
+    deleteMemoryFtsRow(db, matched.id);
     const updated = db.db.prepare('SELECT * FROM assistant_memories WHERE id = ?').get(matched.id);
     return {
       ok: true,
@@ -2263,10 +2634,13 @@ export function applyMemoryMutationOp(
         };
       }
       const mergedConf = Math.max(Number(bestMatch.confidence || 0.8), cleanConf);
+      const nextPinned = cleanPinned ? 1 : Number(bestMatch.pinned || 0);
+      const nextExpiresAt = cleanExpiresAt || bestMatch.expires_at || '';
       db.db
-        .prepare('UPDATE assistant_memories SET confidence = ?, updated_at = ? WHERE id = ?')
-        .run(mergedConf, ts, bestMatch.id);
+        .prepare('UPDATE assistant_memories SET confidence = ?, pinned = ?, expires_at = ?, updated_at = ? WHERE id = ?')
+        .run(mergedConf, nextPinned, nextExpiresAt, ts, bestMatch.id);
       const updated = db.db.prepare('SELECT * FROM assistant_memories WHERE id = ?').get(bestMatch.id);
+      syncMemoryFtsRow(db, updated);
       return {
         ok: true,
         op: 'ADD',
@@ -2282,7 +2656,8 @@ export function applyMemoryMutationOp(
       category: cleanCat,
       content: cleanContent,
       confidence: cleanConf,
-      pinned: false,
+      pinned: cleanPinned,
+      expiresAt: cleanExpiresAt,
       sourceType,
       sourceId,
     });
@@ -2322,7 +2697,8 @@ export function applyMemoryMutationOp(
         category: cleanCat || matched.category,
         content: cleanContent,
         confidence: cleanConf,
-        pinned: false,
+        pinned: cleanPinned,
+        expiresAt: cleanExpiresAt,
         sourceType,
         sourceId,
       });
@@ -2340,13 +2716,15 @@ export function applyMemoryMutationOp(
     db.db
       .prepare("UPDATE assistant_memories SET status = 'superseded', updated_at = ? WHERE id = ?")
       .run(ts, matched.id);
+    deleteMemoryFtsRow(db, matched.id);
     const created = createMemory(db, {
       scope: targetScope,
       roleId: targetRoleId,
       category: cleanCat || matched.category,
       content: cleanContent,
       confidence: cleanConf,
-      pinned: false,
+      pinned: cleanPinned,
+      expiresAt: cleanExpiresAt,
       sourceType,
       sourceId,
     });
@@ -2366,7 +2744,8 @@ export function applyMemoryMutationOp(
     category: cleanCat,
     content: cleanContent,
     confidence: cleanConf,
-    pinned: false,
+    pinned: cleanPinned,
+    expiresAt: cleanExpiresAt,
     sourceType,
     sourceId,
   });
@@ -2793,7 +3172,7 @@ export async function consolidateRoleMemorySummary(
   let modelUsed = 'deterministic_fallback';
 
   const runtimeCfg = resolveRuntimeGatewayConfig(db);
-  if (typeof llmCaller === 'function' || Boolean(runtimeCfg.modelGatewayKey)) {
+  if (isProactiveLlmReady(db, runtimeCfg, llmCaller)) {
     const llmRes = await callLowCostTriageModel(db, {
       llmCaller,
       maxTokens: 700,
@@ -2822,7 +3201,7 @@ export async function consolidateRoleMemorySummary(
   // Ensure every pinned memory's core essence isn't silently dropped by an LLM summary
   const pinnedMemories = memories.filter((m) => m.pinned);
   if (pinnedMemories.length > 0 && modelUsed !== 'deterministic_fallback') {
-    const missingPinned = pinnedMemories.filter((m) => memorySimilarity(summaryMd, m.content) < 0.45);
+    const missingPinned = pinnedMemories.filter((m) => !isMemoryCoveredInSummary(summaryMd, m.content));
     if (missingPinned.length > 0) {
       const extraLines = missingPinned.map((m) => `- [锁定] ${redactSecrets(m.content)}`).join('\n');
       summaryMd = `${summaryMd}\n${extraLines}`.trim().slice(0, 4000);
@@ -5152,9 +5531,8 @@ export async function generateNextStepSuggestionsForEvent(
       return fallback;
     }
 
-    const hasInjectedCaller = typeof llmCaller === 'function';
-    const runtimeCfg = hasInjectedCaller ? null : resolveRuntimeGatewayConfig(db);
-    if (!hasInjectedCaller && !runtimeCfg?.modelGatewayKey) {
+    const runtimeCfg = typeof llmCaller === 'function' ? null : resolveRuntimeGatewayConfig(db);
+    if (!isProactiveLlmReady(db, runtimeCfg, llmCaller)) {
       return fallback;
     }
 
@@ -5394,7 +5772,7 @@ export async function enqueueProactiveEvent(
   const canCallLlm =
     !skipLlm &&
     (allActiveConcerns.length > 0 || customFocusText.length > 0) &&
-    (typeof llmCaller === 'function' || Boolean(runtimeCfg.modelGatewayKey));
+    isProactiveLlmReady(db, runtimeCfg, llmCaller);
   if (canCallLlm) {
     llmCalled = true;
     const concernBrief = allActiveConcerns
@@ -6040,22 +6418,185 @@ function isPseudoClientActionOpenLoop(item) {
   return PSEUDO_CLIENT_ACTION_OPEN_LOOP_RE.test(combined);
 }
 
-async function extractMemoriesFromMessageList(
-  db,
-  {
+function loadMemoryConcernRules(db) {
+  if (!db?.db) {
+    return { total: 0, allDisabled: false, enabledRules: [] };
+  }
+  try {
+    const rows = db.db
+      .prepare(
+        "SELECT id, title, criteria, enabled FROM assistant_concerns WHERE deleted_at = '' AND rule_type = 'memory' ORDER BY enabled DESC, updated_at DESC"
+      )
+      .all();
+    const enabledRules = rows
+      .filter((r) => Number(r.enabled) === 1)
+      .map((r) => ({
+        id: String(r.id || ''),
+        title: String(r.title || '').trim(),
+        criteria: String(r.criteria || '').trim(),
+      }));
+    return {
+      total: rows.length,
+      allDisabled: rows.length > 0 && enabledRules.length === 0,
+      enabledRules,
+    };
+  } catch {
+    return { total: 0, allDisabled: false, enabledRules: [] };
+  }
+}
+
+function collectAllowedExtractionRoleIds(activeRoleId, allowedRoleIds = [], targetRoleIds = []) {
+  const out = [];
+  const pushRole = (r) => {
+    const clean = String(r || '').trim().toLowerCase();
+    if (clean && clean !== 'global' && ROLE_ID_RE.test(clean) && !out.includes(clean)) {
+      out.push(clean);
+    }
+  };
+  if (Array.isArray(allowedRoleIds) && allowedRoleIds.length > 0) {
+    for (const r of allowedRoleIds) pushRole(r);
+  } else if (Array.isArray(targetRoleIds) && targetRoleIds.length > 1) {
+    for (const r of targetRoleIds) pushRole(r);
+  }
+  pushRole(activeRoleId);
+  if (out.length === 0) out.push('chief');
+  return out;
+}
+
+function fetchConflictCheckMemories(db, { allowedRoles = ['chief'], transcript = '' } = {}) {
+  const safeRoles = allowedRoles.filter((r) => r && r !== 'global' && ROLE_ID_RE.test(r));
+  const nowStr = nowIso();
+  const seen = new Set();
+  const combined = [];
+  const pushMem = (m) => {
+    if (!m || !m.id || seen.has(m.id)) return;
+    if (containsSensitiveSecret(m.content) || isSensitiveNote({ content: m.content })) return;
+    seen.add(m.id);
+    combined.push(m);
+  };
+
+  // 1. Top 20 newest memories strictly within (global ∪ allowedRoles)
+  try {
+    let recentRows = [];
+    if (safeRoles.length > 0) {
+      const placeholders = safeRoles.map(() => '?').join(', ');
+      recentRows = db.db
+        .prepare(
+          `SELECT * FROM assistant_memories
+           WHERE status IN ('active', 'pinned')
+             AND (expires_at = '' OR expires_at > ?)
+             AND (scope = 'global' OR (scope = 'role' AND role_id IN (${placeholders})))
+           ORDER BY pinned DESC, updated_at DESC
+           LIMIT 20`
+        )
+        .all(nowStr, ...safeRoles);
+    } else {
+      recentRows = db.db
+        .prepare(
+          `SELECT * FROM assistant_memories
+           WHERE status IN ('active', 'pinned')
+             AND (expires_at = '' OR expires_at > ?)
+             AND scope = 'global'
+           ORDER BY pinned DESC, updated_at DESC
+           LIMIT 20`
+        )
+        .all(nowStr);
+    }
+    for (const r of recentRows) pushMem(serializeMemoryRow(r));
+  } catch {
+    // Fallback cleanly if query fails
+  }
+
+  // 2. Top 20 hybrid-relevant memories against the transcript (catches older conflicting memories beyond #25!)
+  const querySnippet = String(transcript || '').trim().slice(0, 1200);
+  if (querySnippet) {
+    const hybridPool = [];
+    if (safeRoles.length <= 1) {
+      const res = searchMemoriesHybrid(db, {
+        query: querySnippet,
+        roleId: safeRoles[0] || '',
+        scope: safeRoles[0] ? 'combined' : 'global',
+        limit: 20,
+        touchAccess: false,
+      });
+      hybridPool.push(...res);
+    } else {
+      hybridPool.push(
+        ...searchMemoriesHybrid(db, {
+          query: querySnippet,
+          scope: 'global',
+          limit: 12,
+          touchAccess: false,
+        })
+      );
+      for (const rid of safeRoles) {
+        hybridPool.push(
+          ...searchMemoriesHybrid(db, {
+            query: querySnippet,
+            roleId: rid,
+            scope: 'role',
+            limit: 12,
+            touchAccess: false,
+          })
+        );
+      }
+      hybridPool.sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+    }
+    let addedHybrid = 0;
+    for (const m of hybridPool) {
+      if (addedHybrid >= 20 || combined.length >= 40) break;
+      if (!seen.has(m.id)) {
+        pushMem(m);
+        if (seen.has(m.id)) addedHybrid++;
+      }
+    }
+  }
+
+  return combined.slice(0, 40);
+}
+
+export async function extractMemoriesFromMessageList(db, optsOrMessages = {}, extraOpts = {}) {
+  const opts = Array.isArray(optsOrMessages)
+    ? { ...(extraOpts && typeof extraOpts === 'object' ? extraOpts : {}), messages: optsOrMessages }
+    : optsOrMessages && typeof optsOrMessages === 'object'
+      ? optsOrMessages
+      : {};
+  const {
     messages = [],
     roomId = ASSISTANT_ROOM_ID,
     roleId = 'chief',
+    allowedRoleIds = [],
+    targetRoleIds = [],
+    ignoreMemoryRules = false,
     sourceId = '',
     cfg = null,
     actionDelivered = false,
     genUiBlocks = null,
     llmCaller = null,
     fallbackOnLlmError = false,
-  } = {}
-) {
+  } = opts;
+
+  ensureProactiveSchema(db);
   const effectiveCfg = cfg || getProactiveConfig(db);
   const activeRoleId = String(roleId || 'chief').trim().toLowerCase() || 'chief';
+
+  // Wire rule_type = 'memory' concern rules
+  const memoryRuleState = loadMemoryConcernRules(db);
+  if (!ignoreMemoryRules && memoryRuleState.allDisabled) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'memory_rules_disabled',
+      extracted: 0,
+      roleId: activeRoleId,
+      memoriesAdded: 0,
+      memoriesUpdated: 0,
+      memoriesDeleted: 0,
+      memoriesMerged: 0,
+      memoriesSkippedPinned: 0,
+      openLoopsAdded: 0,
+    };
+  }
 
   // Strict #密钥 / credential sensitivity guard — filter sensitive turns before LLM
   const safeMsgs = (Array.isArray(messages) ? messages : []).filter((m) => {
@@ -6068,6 +6609,7 @@ async function extractMemoriesFromMessageList(
     return {
       ok: true,
       skipped: true,
+      extracted: 0,
       roleId: activeRoleId,
       memoriesAdded: 0,
       memoriesUpdated: 0,
@@ -6094,11 +6636,14 @@ async function extractMemoriesFromMessageList(
     })
     .join('\n');
 
-  const existingMemories = listMemories(db, {
-    roleId: activeRoleId,
-    includeGlobal: true,
-    limit: 25,
-  }).filter((m) => !containsSensitiveSecret(m.content) && !isSensitiveNote({ content: m.content }));
+  const normalizedAllowedRoles = collectAllowedExtractionRoleIds(activeRoleId, allowedRoleIds, targetRoleIds);
+  const allowedRoleSet = new Set(normalizedAllowedRoles);
+  const isMultiRole = normalizedAllowedRoles.length > 1;
+
+  const existingMemories = fetchConflictCheckMemories(db, {
+    allowedRoles: normalizedAllowedRoles,
+    transcript,
+  });
   const existingMemoryContext =
     existingMemories.length > 0
       ? existingMemories
@@ -6109,13 +6654,34 @@ async function extractMemoriesFromMessageList(
           .join('\n')
       : '（暂无已有记忆）';
 
+  const memoryRulesText =
+    memoryRuleState.enabledRules.length > 0
+      ? memoryRuleState.enabledRules
+          .slice(0, 10)
+          .map((r) => `- ${r.title}：${r.criteria.slice(0, 600)}`)
+          .join('\n')
+      : '';
+
   const memoryOps = [];
   let extractedLoops = [];
   let usedLlmSuccess = false;
 
   const runtimeCfg = resolveRuntimeGatewayConfig(db);
-  if (typeof llmCaller === 'function' || Boolean(runtimeCfg.modelGatewayKey)) {
+  const llmReady = isProactiveLlmReady(db, runtimeCfg, llmCaller);
+  if (llmReady) {
     try {
+      const scopeRulePrompt = isMultiRole
+        ? `作用域规则：跨角色通用个人偏好/作息/身份事实用 scope="global"（roleId=""）；属于某一特定角色的专业规范/技术栈/工作流/项目约定用 scope="role"，且 roleId 必须从参与角色列表 [${normalizedAllowedRoles.join(', ')}] 中按内容归属准确选择（无法明确归属时填 "${activeRoleId}"）。`
+        : `作用域规则：跨角色通用个人偏好/作息/身份事实用 scope="global"（roleId=""）；仅属于当前角色「${activeRoleId}」的专业规范/技术栈/工作流/项目约定用 scope="role" 且 roleId="${activeRoleId}"。`;
+
+      const userPromptParts = [
+        `【当前活跃角色】${activeRoleId}`,
+        ...(isMultiRole ? [`【本对话参与角色列表】${normalizedAllowedRoles.join('、')}`] : []),
+        ...(memoryRulesText ? [`【用户自定义记忆提炼标准】\n${memoryRulesText}`] : []),
+        `【已有记忆（最多 40 条，按最新与相关度混合召回）】\n${existingMemoryContext}`,
+        `【最近对话】\n${transcript}`,
+      ];
+
       const llmRes = await callLowCostTriageModel(db, {
         cfg: effectiveCfg,
         llmCaller,
@@ -6123,24 +6689,30 @@ async function extractMemoriesFromMessageList(
         temperature: 0.15,
         systemPrompt:
           `你是 Kuro Hub 的长期记忆维护器（Mem0 模式）。请对照“已有记忆”和“最近对话”，判断需要执行哪些记忆变更操作（memoryOps）及待跟进事项（openLoops）。\n` +
-          `作用域规则：跨角色通用个人偏好/作息/身份事实用 scope="global"（roleId=""）；仅属于当前角色「${activeRoleId}」的专业规范/技术栈/工作流/项目约定用 scope="role" 且 roleId="${activeRoleId}"。\n` +
+          `${scopeRulePrompt}\n` +
+          (memoryRulesText
+            ? '若提供了【用户自定义记忆提炼标准】，请严格按用户设定的提炼标准与过滤要求筛选记忆。\n'
+            : '') +
           `操作类型：ADD（新增不重复记忆）、UPDATE（覆盖更新已有记忆，必须填写 targetId）、DELETE（废止不再成立的已有记忆，必须填写 targetId）、NOOP（无变更）。标记为 pinned 的记忆不可被覆盖或删除。\n` +
           `伪待办抑制：若助理已通过前端直达动作完成打开 VNC/控制台/终端或页面跳转，不要生成“确认是否需要进入控制台/打开页面”等伪待跟进事项。\n` +
           `仅输出严格 JSON：{"memoryOps":[{"op":"ADD|UPDATE|DELETE|NOOP","targetId":"","scope":"global|role","roleId":"${activeRoleId}","category":"preference|fact|project|routine","content":"...","confidence":0.85}],"openLoops":[{"title":"...","detail":"...","priority":"high|normal|low","dueAt":""}]}。若无有效变更则返回空数组。`,
-        userPrompt: `【当前活跃角色】${activeRoleId}\n【已有记忆（最多 25 条）】\n${existingMemoryContext}\n\n【最近对话】\n${transcript}`,
+        userPrompt: userPromptParts.join('\n\n'),
       });
       if (llmRes?.ok) {
         const parsed = parseJsonObjectFromLlm(llmRes.content);
         if (parsed) {
           usedLlmSuccess = true;
+          const resolveRoleIdForOp = (opScope, rawRole) => {
+            if (opScope !== 'role') return '';
+            const clean = String(rawRole ?? '').trim().toLowerCase();
+            if (clean && allowedRoleSet.has(clean)) return clean;
+            return activeRoleId;
+          };
           if (Array.isArray(parsed.memoryOps)) {
             for (const rawOp of parsed.memoryOps) {
               if (!rawOp || typeof rawOp !== 'object') continue;
               const opScope = String(rawOp.scope || '').trim().toLowerCase();
-              const opRoleId =
-                opScope === 'role'
-                  ? String(rawOp.roleId ?? rawOp.role_id ?? activeRoleId).trim().toLowerCase() || activeRoleId
-                  : '';
+              const opRoleId = resolveRoleIdForOp(opScope, rawOp.roleId ?? rawOp.role_id);
               memoryOps.push({
                 op: rawOp.op || 'ADD',
                 targetId: rawOp.targetId ?? rawOp.target_id ?? '',
@@ -6157,10 +6729,7 @@ async function extractMemoriesFromMessageList(
             for (const item of parsed.memories) {
               if (!item || typeof item !== 'object') continue;
               const itemScope = String(item.scope || '').trim().toLowerCase();
-              const itemRoleId =
-                itemScope === 'role'
-                  ? String(item.roleId ?? item.role_id ?? activeRoleId).trim().toLowerCase() || activeRoleId
-                  : '';
+              const itemRoleId = resolveRoleIdForOp(itemScope, item.roleId ?? item.role_id);
               memoryOps.push({
                 op: 'ADD',
                 targetId: '',
@@ -6182,7 +6751,7 @@ async function extractMemoriesFromMessageList(
 
   const shouldRunDeterministicFallback =
     (!usedLlmSuccess && fallbackOnLlmError) ||
-    (typeof llmCaller !== 'function' && !runtimeCfg.modelGatewayKey);
+    !llmReady;
 
   if (shouldRunDeterministicFallback) {
     // Lightweight deterministic fallback when gateway key is absent or offline
@@ -6262,6 +6831,7 @@ async function extractMemoriesFromMessageList(
   return {
     ok: true,
     roleId: activeRoleId,
+    extracted: memoriesAdded + memoriesUpdated,
     memoriesAdded,
     memoriesUpdated,
     memoriesDeleted,
@@ -6278,6 +6848,8 @@ export async function runChatMemoryExtractionNow(
     messageId = '',
     roleId = '',
     targetRoleIds = [],
+    allowedRoleIds = [],
+    ignoreMemoryRules = false,
     actionDelivered = false,
     genUiBlocks = null,
     llmCaller = null,
@@ -6290,6 +6862,7 @@ export async function runChatMemoryExtractionNow(
     return {
       ok: true,
       skipped: true,
+      extracted: 0,
       roleId: 'chief',
       memoriesAdded: 0,
       memoriesUpdated: 0,
@@ -6326,7 +6899,7 @@ export async function runChatMemoryExtractionNow(
   const activeRoleId = inferChatExtractionRoleId(db, {
     roomId: targetRoomId,
     roleId,
-    targetRoleIds,
+    targetRoleIds: Array.isArray(allowedRoleIds) && allowedRoleIds.length > 0 ? allowedRoleIds : targetRoleIds,
     recentMsgs,
   });
 
@@ -6334,6 +6907,9 @@ export async function runChatMemoryExtractionNow(
     messages: recentMsgs,
     roomId: targetRoomId,
     roleId: activeRoleId,
+    allowedRoleIds: Array.isArray(allowedRoleIds) && allowedRoleIds.length > 0 ? allowedRoleIds : targetRoleIds,
+    targetRoleIds,
+    ignoreMemoryRules: Boolean(ignoreMemoryRules),
     sourceId: messageId || targetRoomId,
     cfg,
     actionDelivered,
@@ -6574,28 +7150,58 @@ export async function runAssistantAutoFold(
   };
 }
 
-export function scheduleChatMemoryExtraction(
-  db,
-  {
+export function scheduleChatMemoryExtraction(db, optsOrRoomId = {}, extraOpts = {}) {
+  const opts =
+    typeof optsOrRoomId === 'string'
+      ? { ...(extraOpts && typeof extraOpts === 'object' ? extraOpts : {}), roomId: optsOrRoomId }
+      : optsOrRoomId && typeof optsOrRoomId === 'object'
+        ? optsOrRoomId
+        : {};
+  const {
     roomId = ASSISTANT_ROOM_ID,
     messageId = '',
     roleId = '',
     targetRoleIds = [],
+    allowedRoleIds = [],
+    ignoreMemoryRules = false,
     actionDelivered = false,
     genUiBlocks = null,
     delayMs = DEFAULT_CHAT_EXTRACT_DEBOUNCE_MS,
     llmCaller = null,
-  } = {}
-) {
+  } = opts;
+
+  ensureProactiveSchema(db);
   const key = String(roomId || ASSISTANT_ROOM_ID).trim() || ASSISTANT_ROOM_ID;
+  const safeDelay = Math.max(0, Number(delayMs) || 0);
+
+  const memoryRuleState = loadMemoryConcernRules(db);
+  if (!ignoreMemoryRules && memoryRuleState.allDisabled) {
+    const prev = chatExtractTimers.get(key);
+    if (prev) {
+      clearTimeout(prev);
+      chatExtractTimers.delete(key);
+    }
+    return {
+      ok: true,
+      scheduled: false,
+      skipped: true,
+      reason: 'memory_rules_disabled',
+      extracted: 0,
+      roomId: key,
+      roleId: String(roleId || ''),
+      delayMs: safeDelay,
+    };
+  }
+
   const prev = chatExtractTimers.get(key);
   if (prev) {
     clearTimeout(prev);
     chatExtractTimers.delete(key);
   }
 
-  const safeDelay = Math.max(0, Number(delayMs) || 0);
   const cleanTargetRoles = Array.isArray(targetRoleIds) ? [...targetRoleIds] : [];
+  const cleanAllowedRoles =
+    Array.isArray(allowedRoleIds) && allowedRoleIds.length > 0 ? [...allowedRoleIds] : cleanTargetRoles;
   const timer = setTimeout(() => {
     chatExtractTimers.delete(key);
     runChatMemoryExtractionNow(db, {
@@ -6603,6 +7209,8 @@ export function scheduleChatMemoryExtraction(
       messageId,
       roleId,
       targetRoleIds: cleanTargetRoles,
+      allowedRoleIds: cleanAllowedRoles,
+      ignoreMemoryRules: Boolean(ignoreMemoryRules),
       actionDelivered: Boolean(actionDelivered),
       genUiBlocks,
       llmCaller,
@@ -7067,9 +7675,7 @@ export async function runProactiveScan(
           };
           const willRunTriageLlm =
             (activeGmailConcerns.length > 0 || String(cfg.focusInstructions || '').trim().length > 0) &&
-            (typeof llmCaller === 'function' ||
-              Boolean(resolveRuntimeGatewayConfig(db).modelGatewayKey) ||
-              Boolean(getProactiveRuntimeDeps(db)?.modelGateway?.isReady?.()));
+            isProactiveLlmReady(db, null, llmCaller);
           const nextActions = willRunTriageLlm
             ? buildNextStepSuggestions(emailItemPayload)
             : await generateNextStepSuggestionsForEvent(db, emailItemPayload, { llmCaller, cfg });
@@ -7612,7 +8218,7 @@ export async function generateDailyBriefing(
         : '已为你整理好当前各数据源最新状态。';
 
     const runtimeCfg = resolveRuntimeGatewayConfig(db);
-    if (totalSignals > 0 && (typeof llmCaller === 'function' || Boolean(runtimeCfg.modelGatewayKey))) {
+    if (totalSignals > 0 && isProactiveLlmReady(db, runtimeCfg, llmCaller)) {
       const customFocusText = String(cfg.focusInstructions || '').trim();
       const digestInput = sections
         .map((sec) => `[${sec.title}] ${sec.items.map((i) => i.label).join('；')}`)
@@ -7663,12 +8269,37 @@ export async function generateDailyBriefing(
 // C12. Dual-Layer Prompt Context Injection (< 1800 chars, Strict Role Isolation)
 // =============================================================================
 
+function clipSectionToBudget(sectionLines, maxLen) {
+  if (!Array.isArray(sectionLines) || sectionLines.length === 0) return '';
+  const safeBudget = Math.max(40, Math.floor(Number(maxLen) || 0));
+  let out = '';
+  for (let i = 0; i < sectionLines.length; i++) {
+    const line = String(sectionLines[i] || '');
+    if (!line) continue;
+    const candidate = out ? `${out}\n${line}` : line;
+    if (candidate.length <= safeBudget) {
+      out = candidate;
+      continue;
+    }
+    // Guarantee at least the header + first content item (clipped cleanly) so a section never vanishes
+    if (i <= 1) {
+      const avail = safeBudget - (out ? out.length + 1 : 0);
+      if (avail > 6) {
+        const clippedLine = `${line.slice(0, avail - 1)}…`;
+        out = out ? `${out}\n${clippedLine}` : clippedLine;
+      }
+    }
+    break;
+  }
+  return out;
+}
+
 export function buildProactivePromptContext(
   db,
-  { roleId = 'chief', query = '', includeConcerns = undefined, maxChars = 1800 } = {}
+  { roleId = 'chief', query = '', includeConcerns = undefined, maxChars = 2600 } = {}
 ) {
   ensureProactiveSchema(db);
-  const hardLimit = Math.min(1799, Math.max(200, Number(maxChars) || 1799));
+  const hardLimit = Math.min(3600, Math.max(400, Number(maxChars) || 2600));
   const rawRole = String(roleId || 'chief').trim().toLowerCase();
   const cleanRoleId = rawRole && ROLE_ID_RE.test(rawRole) ? rawRole : 'chief';
   const effectiveIncludeConcerns =
@@ -7703,101 +8334,116 @@ export function buildProactivePromptContext(
     return '';
   }
 
-  const lines = ['[小黑主动中枢上下文（仅供参考，勿编造未提及事实）]'];
+  const headerLine = '[小黑主动中枢上下文（仅供参考，勿编造未提及事实）]';
+  const remaining = Math.max(200, hardLimit - headerLine.length - 1);
+
+  const globalBudget = effectiveIncludeConcerns
+    ? Math.min(480, Math.floor(remaining * 0.18))
+    : Math.min(760, Math.floor(remaining * 0.35));
+  const roleBudget = effectiveIncludeConcerns
+    ? Math.min(480, Math.floor(remaining * 0.18))
+    : Math.min(760, Math.floor(remaining * 0.35));
+  const recallBudget = effectiveIncludeConcerns
+    ? Math.min(480, Math.floor(remaining * 0.18))
+    : Math.min(680, Math.floor(remaining * 0.30));
+  const focusBudget = Math.min(400, Math.floor(remaining * 0.15));
+  const concernsBudget = Math.min(480, Math.floor(remaining * 0.18));
+  const loopsBudget = Math.min(340, Math.floor(remaining * 0.13));
+
+  const sections = [headerLine];
   const summarySnapshotParts = [];
-  const summaryBudget = effectiveIncludeConcerns ? 380 : 560;
 
   // 1. [全局个人习惯摘要]
   if (hasGlobalLayer) {
-    lines.push('[全局个人习惯摘要]');
+    const secLines = ['[全局个人习惯摘要]'];
     if (globalProfile.summaryMd) {
-      const clipped = globalProfile.summaryMd.slice(0, summaryBudget).trim();
+      const clipped = globalProfile.summaryMd.slice(0, Math.max(120, globalBudget)).trim();
       for (const l of clipped.split('\n').map((s) => s.trim()).filter(Boolean)) {
-        lines.push(l);
+        secLines.push(l);
       }
       summarySnapshotParts.push(clipped);
     } else {
       for (const m of globalMemories.slice(0, 4)) {
         const tag = m.pinned ? '[锁定]' : `[${m.category}]`;
         const snippet = m.content.slice(0, 75);
-        lines.push(`- ${tag} ${snippet}`);
+        secLines.push(`- ${tag} ${snippet}`);
         summarySnapshotParts.push(m.content);
         summarySnapshotParts.push(snippet);
       }
     }
+    const block = clipSectionToBudget(secLines, globalBudget);
+    if (block) sections.push(block);
   }
 
   // 2. [${roleId} 专属长期经验]
   if (cleanRoleId !== 'global' && hasRoleLayer) {
-    lines.push(`[${cleanRoleId} 专属长期经验]`);
+    const secLines = [`[${cleanRoleId} 专属长期经验]`];
     if (roleProfile?.summaryMd) {
-      const clipped = roleProfile.summaryMd.slice(0, summaryBudget).trim();
+      const clipped = roleProfile.summaryMd.slice(0, Math.max(120, roleBudget)).trim();
       for (const l of clipped.split('\n').map((s) => s.trim()).filter(Boolean)) {
-        lines.push(l);
+        secLines.push(l);
       }
       summarySnapshotParts.push(clipped);
     } else {
       for (const m of roleMemories.slice(0, 4)) {
         const tag = m.pinned ? '[锁定]' : `[${m.category}]`;
         const snippet = m.content.slice(0, 75);
-        lines.push(`- ${tag} ${snippet}`);
+        secLines.push(`- ${tag} ${snippet}`);
         summarySnapshotParts.push(m.content);
         summarySnapshotParts.push(snippet);
       }
     }
+    const block = clipSectionToBudget(secLines, roleBudget);
+    if (block) sections.push(block);
   }
 
-  // 3. [相关细粒度记忆召回] — strictly scoped to (global ∪ cleanRoleId)
+  // 3. [相关细粒度记忆召回] — FTS5 + CJK hybrid recall with access tracking, strictly scoped to (global ∪ cleanRoleId)
   const summaryCombinedText = summarySnapshotParts.join('\n');
-  const candidateMemories = [...globalMemories, ...roleMemories];
-  const queryTokens = query ? extractKeywords(query) : new Set();
+  const hybridCandidates = searchMemoriesHybrid(db, {
+    query,
+    roleId: cleanRoleId,
+    scope: cleanRoleId === 'global' ? 'global' : 'combined',
+    limit: 12,
+    touchAccess: true,
+    includePinnedWhenNoMatch: true,
+  });
 
-  const recalledMemories = candidateMemories
+  const recalledMemories = hybridCandidates
     .filter((m) => {
       const text = String(m.content || '').trim();
       if (!text) return false;
       return !summaryCombinedText.includes(text);
     })
-    .map((m) => {
-      let queryHits = 0;
-      if (queryTokens.size > 0) {
-        const mt = extractKeywords(m.content);
-        for (const t of queryTokens) {
-          if (mt.has(t)) queryHits++;
-        }
-      }
-      const score = (m.pinned ? 30 : 0) + queryHits * 15 + (m.scope === 'role' ? 5 : 0);
-      return { m, queryHits, score };
-    })
-    .filter((x) => (queryTokens.size > 0 ? x.queryHits > 0 || x.m.pinned : x.m.pinned || x.score > 0))
-    .sort((a, b) => b.score - a.score || String(b.m.updatedAt || '').localeCompare(String(a.m.updatedAt || '')))
-    .slice(0, 6)
-    .map((x) => x.m);
+    .slice(0, 6);
 
   if (recalledMemories.length > 0) {
-    lines.push('[相关细粒度记忆召回]');
+    const secLines = ['[相关细粒度记忆召回]'];
     for (const m of recalledMemories) {
       const pinTag = m.pinned ? '[锁定]' : `[${m.category}]`;
       const roleTag = m.scope === 'role' ? `[${m.roleId}]` : '';
-      lines.push(`- ${pinTag}${roleTag} ${m.content.slice(0, 80)}`);
+      secLines.push(`- ${pinTag}${roleTag} ${m.content.slice(0, 80)}`);
     }
+    const block = clipSectionToBudget(secLines, recallBudget);
+    if (block) sections.push(block);
   }
 
-  // 4. Concerns & Open Loops (default true for chief, false for specialists)
+  // 4. Concerns & Open Loops (default true for chief, false for specialists) — protected by dedicated section budgets
   if (effectiveIncludeConcerns) {
     if (customFocusText) {
-      lines.push('【用户手写动态关注清单（最高优先级）】');
+      const secLines = ['【用户手写动态关注清单（最高优先级）】'];
       for (const fl of customFocusText
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 6)) {
-        lines.push(`- ${fl.slice(0, 80)}`);
+        secLines.push(`- ${fl.slice(0, 80)}`);
       }
+      const block = clipSectionToBudget(secLines, focusBudget);
+      if (block) sections.push(block);
     }
 
     if (concerns.length > 0) {
-      lines.push('【长期关注清单】');
+      const secLines = ['【长期关注清单】'];
       for (const c of concerns) {
         const compactCriteria = String(c.criteria || '')
           .replace(/^#{1,6}\s*/gm, '')
@@ -7806,31 +8452,27 @@ export function buildProactivePromptContext(
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 48);
-        lines.push(`- ${c.title}（${c.sources.join('/')}，${c.priority}）：${compactCriteria}`);
+        secLines.push(`- ${c.title}（${c.sources.join('/')}，${c.priority}）：${compactCriteria}`);
       }
+      const block = clipSectionToBudget(secLines, concernsBudget);
+      if (block) sections.push(block);
     }
 
     if (openLoops.length > 0) {
-      lines.push('【待跟进事项】');
+      const secLines = ['【待跟进事项】'];
       for (const l of openLoops) {
         const tag = l.status === 'due' ? '[已到期]' : '[跟进中]';
         const dueStr = l.dueAt ? `（截止 ${l.dueAt.slice(0, 10)}）` : '';
-        lines.push(`- ${tag} ${l.title.slice(0, 60)}${dueStr}`);
+        secLines.push(`- ${tag} ${l.title.slice(0, 60)}${dueStr}`);
       }
+      const block = clipSectionToBudget(secLines, loopsBudget);
+      if (block) sections.push(block);
     }
   }
 
-  let out = '';
-  for (const line of lines) {
-    const candidate = out ? `${out}\n${line}` : line;
-    if (candidate.length > hardLimit) {
-      break;
-    }
-    out = candidate;
-  }
-
-  if (out.length >= 1800) {
-    out = `${out.slice(0, 1796)}...`;
+  let out = sections.join('\n');
+  if (out.length > hardLimit) {
+    out = `${out.slice(0, Math.max(0, hardLimit - 3))}...`;
   }
   return out;
 }

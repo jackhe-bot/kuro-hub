@@ -37,6 +37,10 @@ import {
   executeSkillTool,
 } from '../lib/skill-tools.mjs';
 import {
+  MEMORY_MCP_TOOLS,
+  createMemoryToolExecutor,
+} from '../lib/memory-tools.mjs';
+import {
   ALL_EXTERNAL_MCPS,
   ALL_HOMENET_SCOPES,
   CORE_HUB_SCOPES,
@@ -967,6 +971,40 @@ function buildSkillMcpTools() {
       return res;
     },
   }));
+}
+
+function buildMemoryMcpTools() {
+  return (Array.isArray(MEMORY_MCP_TOOLS) ? MEMORY_MCP_TOOLS : []).map((def) => {
+    const toolName = String(def?.name || '').trim();
+    const isReadOnly = toolName === 'memory_search';
+    return {
+      name: toolName,
+      scope: isReadOnly ? 'read' : 'write',
+      acceptedScopes: isReadOnly ? ['read', 'write', 'personal_notes'] : ['write', 'personal_notes'],
+      domain: 'memory',
+      description: String(def?.description || ''),
+      inputSchema:
+        def?.inputSchema && typeof def.inputSchema === 'object'
+          ? structuredClone(def.inputSchema)
+          : { type: 'object', properties: {} },
+      ...(isReadOnly ? { annotations: { readOnlyHint: true } } : {}),
+      async handler(args, ctx, principal) {
+        const callerRoleId =
+          String(principal?.requestRole || principal?.boundRoleId || '').trim() || 'chief';
+        const executor = createMemoryToolExecutor({
+          db: ctx.db,
+          roleId: callerRoleId,
+          roomId: String(args?.roomId || args?.room_id || '').trim(),
+          roomKind: callerRoleId === 'chief' ? 'assistant' : 'dm',
+        });
+        const res = await executor.execute(toolName, args || {});
+        if (res && res.ok === false) {
+          throw makeHttpError(res.statusCode || 400, res.error || `记忆工具 ${toolName} 执行失败`);
+        }
+        return res;
+      },
+    };
+  });
 }
 
 const MCP_TOOLS = [
@@ -3517,6 +3555,8 @@ for (const tool of MCP_TOOLS) {
 }
 
 const MCP_TOOLS_BY_NAME = new Map(MCP_TOOLS.map((t) => [t.name, t]));
+const MEMORY_MCP_TOOL_LIST = buildMemoryMcpTools();
+const MEMORY_MCP_TOOLS_BY_NAME = new Map(MEMORY_MCP_TOOL_LIST.map((t) => [t.name, t]));
 
 const LEGACY_TOOL_PREFIX_TO_PLUGIN = Object.freeze([
   ['personal_notes_', 'personal-notes'],
@@ -3638,6 +3678,23 @@ function collectVisibleMcpTools(ctx, principal) {
     ...(t.annotations ? { annotations: t.annotations } : {}),
   }));
 
+  // Expose built-in AI Memory MCP tools (memory_save / memory_search / memory_delete)
+  // to principals with write or personal_notes scope so ACP/CLI roles can manage long-term memory
+  // without altering read-only scope tool counts.
+  if (principal.scopes.has('write') || principal.scopes.has('personal_notes')) {
+    const existingNames = new Set(visibleTools.map((t) => t.name));
+    for (const mt of MEMORY_MCP_TOOL_LIST) {
+      if (!mt.name || existingNames.has(mt.name)) continue;
+      existingNames.add(mt.name);
+      visibleTools.push({
+        name: mt.name,
+        description: mt.description,
+        inputSchema: mt.inputSchema,
+        ...(mt.annotations ? { annotations: mt.annotations } : {}),
+      });
+    }
+  }
+
   if (pluginHost?.mcpHub && typeof pluginHost.mcpHub.listEffectiveTools === 'function') {
     const seenNames = new Set(visibleTools.map((t) => t.name));
     const access = buildDynamicMcpAccessOptions(ctx.db, principal, pluginHost);
@@ -3690,7 +3747,7 @@ function isMutatingToolCall(tool, args) {
 
 async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
   const startMs = Date.now();
-  const tool = MCP_TOOLS_BY_NAME.get(toolName);
+  const tool = MCP_TOOLS_BY_NAME.get(toolName) || MEMORY_MCP_TOOLS_BY_NAME.get(toolName);
   if (!tool) {
     return {
       unknownTool: true,
@@ -3731,7 +3788,10 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
   const effectiveScopes =
     principal.effectiveScopes instanceof Set ? principal.effectiveScopes : principal.scopes;
 
-  if (!effectiveScopes.has(tool.scope)) {
+  const hasRequiredScope = Array.isArray(tool.acceptedScopes)
+    ? tool.acceptedScopes.some((s) => effectiveScopes.has(s))
+    : effectiveScopes.has(tool.scope);
+  if (!hasRequiredScope) {
     const durationMs = Date.now() - startMs;
     const activeRole = principal.requestRole || principal.boundRoleId || '';
     const denyMsg = activeRole
@@ -4019,8 +4079,8 @@ async function handleSingleJsonRpcMessage(msg, ctx, principal, sessionMeta) {
 
     const toolArgs = params.arguments || {};
 
-    // Built-in static tool: check plugin enablement gate first
-    if (MCP_TOOLS_BY_NAME.has(toolName)) {
+    // Built-in static tool or built-in memory tool: check plugin enablement gate first
+    if (MCP_TOOLS_BY_NAME.has(toolName) || MEMORY_MCP_TOOLS_BY_NAME.has(toolName)) {
       const pluginGate = getStaticToolPluginGate(toolName, ctx.pluginHost);
       if (pluginGate.disabled) {
         const errCode =

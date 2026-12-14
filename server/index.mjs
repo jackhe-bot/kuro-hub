@@ -45,7 +45,12 @@ import {
 } from './routes/agent-chat.mjs';
 import { handleMcpAdminRoutes, handleMcpProtocolRoutes } from './routes/mcp.mjs';
 import { handleProactiveRoutes } from './routes/proactive.mjs';
-import { ASSISTANT_ROOM_ID, clearProactiveTimers, startProactiveEngine } from './lib/proactive-assistant.mjs';
+import {
+  ASSISTANT_ROOM_ID,
+  buildProactivePromptContext,
+  clearProactiveTimers,
+  startProactiveEngine,
+} from './lib/proactive-assistant.mjs';
 import { handleBackupRoutes } from './routes/backup.mjs';
 import { handleClientActionRoutes } from './routes/client-actions.mjs';
 import { handleVaultRoutes } from './routes/vault.mjs';
@@ -402,9 +407,24 @@ export function createApp(configOverrides = {}) {
         ? 'operator'
         : 'chief';
 
+    let autoProactiveBrainText = '';
+    try {
+      autoProactiveBrainText = buildProactivePromptContext(targetDb, {
+        roleId: targetRole,
+        query: String(directivePrompt || combinedText || ''),
+        includeConcerns: targetRole === 'chief',
+        maxChars: 1200,
+      });
+    } catch {
+      autoProactiveBrainText = '';
+    }
+    const enrichedDirectivePrompt = autoProactiveBrainText
+      ? `${autoProactiveBrainText}\n\n${directivePrompt}`
+      : directivePrompt;
+
     const taskRes = await dsh.createTask({
       role: targetRole,
-      prompt: directivePrompt,
+      prompt: enrichedDirectivePrompt,
       ttl: 900,
     });
     const dshTaskId = String(

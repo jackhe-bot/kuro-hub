@@ -1272,7 +1272,81 @@ export function buildAcpTaskSpec({
     if (contextBudget <= 0) {
       finalContext = '';
     } else if (finalContext.length > contextBudget) {
-      if (contextBudget <= CONTEXT_ELLIPSIS.length + 40) {
+      // Detect and preserve long-term memory block so head+tail truncation never amputates it from the middle
+      const MEMORY_MARKER_RE =
+        /\[小黑主动中枢上下文[^\n]*\]|\[长期记忆[^\n]*\]|\[全局个人习惯摘要\]|【用户手写动态关注清单[^\n]*】/;
+      const MEMORY_CONT_RE =
+        /^(?:\[小黑主动中枢上下文|\[长期记忆|\[全局个人习惯摘要\]|\[[a-z0-9_-]+\s*专属长期经验\]|\[相关细粒度记忆召回\]|\[用户长期关注规则\]|\[关注规则\]|\[未闭环事项\]|\[待办\/未闭环\]|【用户手写动态关注清单)/i;
+      const maxPreservedMemoryChars = Math.min(2200, Math.max(240, Math.floor(contextBudget * 0.35)));
+      let preservedMemory = '';
+      let contextWithoutMemory = finalContext;
+
+      if (MEMORY_MARKER_RE.test(finalContext)) {
+        const paragraphs = finalContext.split(/\n{2,}/);
+        const memoryParts = [];
+        const restParts = [];
+        let insideMemorySection = false;
+        for (const para of paragraphs) {
+          const trimmedPara = para.trim();
+          if (!trimmedPara) continue;
+          const hasMarker = MEMORY_MARKER_RE.test(trimmedPara);
+          if (hasMarker || (insideMemorySection && MEMORY_CONT_RE.test(trimmedPara))) {
+            insideMemorySection = true;
+            if (trimmedPara.length <= maxPreservedMemoryChars) {
+              memoryParts.push(trimmedPara);
+            } else {
+              // Single-newline oversized block: extract from memory marker up to next section or budget
+              const match = trimmedPara.match(MEMORY_MARKER_RE);
+              const startIdx = match?.index ?? 0;
+              const before = trimmedPara.slice(0, startIdx).trim();
+              const afterStart = trimmedPara.slice(startIdx);
+              const nextSectionMatch = afterStart
+                .slice(1)
+                .match(/\n(?:\[(?!小黑主动中枢上下文|长期记忆|全局个人习惯摘要|[a-z0-9_-]+\s*专属长期经验|相关细粒度记忆召回|用户长期关注规则|关注规则|未闭环事项|待办\/未闭环)|===\s|---\s)/i);
+              const endOffset = nextSectionMatch ? nextSectionMatch.index + 1 : afterStart.length;
+              const memSlice = afterStart.slice(0, Math.min(endOffset, maxPreservedMemoryChars)).trim();
+              const trailing = afterStart.slice(endOffset).trim();
+              if (before) restParts.push(before);
+              if (memSlice) memoryParts.push(memSlice);
+              if (trailing) restParts.push(trailing);
+              insideMemorySection = false;
+            }
+          } else {
+            insideMemorySection = false;
+            restParts.push(trimmedPara);
+          }
+        }
+        if (memoryParts.length > 0) {
+          preservedMemory = memoryParts.join('\n\n').slice(0, maxPreservedMemoryChars).trim();
+          contextWithoutMemory = restParts.join('\n\n');
+        }
+      }
+
+      if (preservedMemory) {
+        const midEllipsis = CONTEXT_ELLIPSIS;
+        const overheadWithBoth = preservedMemory.length + midEllipsis.length * 2;
+        if (contextBudget > overheadWithBoth + 80) {
+          const keepTotal = contextBudget - overheadWithBoth;
+          if (contextWithoutMemory.length <= keepTotal) {
+            finalContext = contextWithoutMemory
+              ? `${contextWithoutMemory}\n\n${preservedMemory}`
+              : preservedMemory;
+          } else {
+            const keepHead = Math.ceil(keepTotal * 0.45);
+            const keepTail = keepTotal - keepHead;
+            finalContext = `${contextWithoutMemory.slice(0, keepHead)}${midEllipsis}${preservedMemory}${midEllipsis}${contextWithoutMemory.slice(-keepTail)}`;
+          }
+        } else {
+          // Very tight budget: prioritize preserved memory + tail
+          const memCap = Math.min(preservedMemory.length, Math.max(120, Math.floor(contextBudget * 0.6)));
+          const memChunk = preservedMemory.slice(0, memCap);
+          const tailCap = Math.max(0, contextBudget - memChunk.length - 2);
+          finalContext =
+            tailCap > 0 && contextWithoutMemory
+              ? `${memChunk}\n\n${contextWithoutMemory.slice(-tailCap)}`
+              : memChunk.slice(0, contextBudget);
+        }
+      } else if (contextBudget <= CONTEXT_ELLIPSIS.length + 40) {
         finalContext = finalContext.slice(-contextBudget);
       } else {
         const keepTotal = contextBudget - CONTEXT_ELLIPSIS.length;
