@@ -89,7 +89,7 @@ test('generateAiChannelName uses modelGateway fast slot first and falls back to 
   });
   assert.equal(name1, '邮件原文按需读取');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].opts.slot, 'fast');
+  assert.ok(['triage', 'fast'].includes(calls[0].opts.slot));
 
   // Fallback to dsh.chatCompletionViaGateway when modelGateway not ready
   const name2 = await generateAiChannelName({

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T05:18:17.749Z",
+  "generatedAt": "2026-12-14T05:25:16.075Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -36,7 +36,7 @@
     "/js/theme-init.js": "150076df",
     "/js/unified-select.js": "1bb348e1",
     "/js/views/agent-artifacts.js": "030d3ec6",
-    "/js/views/agent-chat.js": "b626688b",
+    "/js/views/agent-chat.js": "b47ddaa1",
     "/js/views/agent-digest.js": "0e8a9bc2",
     "/js/views/agent-schedules.js": "d543d62c",
     "/js/views/agent-settings.js": "e5e1a681",
@@ -76,7 +76,7 @@
     "/portal-icons/icon-26.svg": "8dc85149",
     "/portal-icons/icon-27.svg": "27c3aeec",
     "/portal-icons/icon-30.svg": "6032cd09",
-    "/styles/agent-chat.css": "000acd35",
+    "/styles/agent-chat.css": "cd156ce3",
     "/styles/app.css": "9892a122",
     "/styles/artifact-preview-modal.css": "a1afa2b9",
     "/styles/feishu-md-editor.css": "253e4e34",

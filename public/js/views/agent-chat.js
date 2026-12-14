@@ -28390,21 +28390,39 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               .join('')
           : `<div class="ac-pool-empty">${renderViewLoadingStageHtml({ title: '正在加载四池配额与实时水位…', compact: true, tone: 'purple' })}</div>`;
 
+        const TIER_FALLBACK_LABELS = {
+          background: '后台分诊',
+          L0: '极速直答',
+          L1: '轻量问答',
+          L2: '常规协作',
+          L3: '深度开发',
+          L4: '复杂架构',
+          L5: '终极推理',
+        };
         const tierChipsHtml = tierPreview.length
           ? `
             <div class="ac-tier-preview-strip" aria-label="L0–L5 分层选型实时预览">
               ${tierPreview
                 .map((t) => {
-                  const tierCode = String(t?.tier || '').trim();
+                  const rawCode = String(t?.tier || '').trim();
+                  const isBg = rawCode.toLowerCase() === 'background';
+                  const tierBadge = isBg ? 'BG' : rawCode.toUpperCase();
                   const fullLbl = String(t?.label || '').trim();
-                  const shortLbl = fullLbl.length > 2 ? fullLbl.slice(0, 2) : fullLbl;
+                  const strippedLbl = fullLbl
+                    .replace(new RegExp(`^${rawCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[·\\-—:：/]*\\s*`, 'i'), '')
+                    .trim();
+                  const cleanLbl =
+                    strippedLbl && strippedLbl.toLowerCase() !== rawCode.toLowerCase()
+                      ? strippedLbl
+                      : TIER_FALLBACK_LABELS[isBg ? 'background' : tierBadge] || '';
                   const primaryId = String(t?.primary || '').trim();
                   const parsed = primaryId ? parseModelEffortVariant(primaryId) : null;
-                  const modelShort = parsed?.baseShort || shortModelName(primaryId) || '—';
+                  const rawShort = parsed?.baseShort || shortModelName(primaryId) || '—';
+                  const modelShort = rawShort.replace(/^(?:opencode|antigravity|codex|openai-api)\//i, '');
                   const effKey = String(t?.effort || '').trim().toLowerCase();
                   const effShort = effKey === 'medium' ? 'Med' : (formatThoughtShort(effKey) || effKey);
                   const tip = [
-                    `${tierCode}${fullLbl ? ` ${fullLbl}` : ''}`,
+                    `${tierBadge}${cleanLbl ? ` · ${cleanLbl}` : ''}`,
                     primaryId ? `模型：${primaryId}` : '',
                     effKey ? `思考：${formatThoughtShort(effKey) || effKey}` : '',
                     t?.pool ? `池：${t.pool}` : '',
@@ -28412,13 +28430,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     .filter(Boolean)
                     .join(' · ');
                   return `
-                    <span class="ac-tier-chip" title="${esc(tip)}">
-                      <span class="ac-tier-code mono">${esc(tierCode)}</span>
-                      ${shortLbl ? `<span class="ac-tier-lbl">${esc(shortLbl)}</span>` : ''}
-                      <span class="ac-tier-arrow" aria-hidden="true">→</span>
-                      <span class="ac-tier-model mono">${esc(modelShort)}</span>
-                      ${effShort ? `<span class="ac-tier-eff mono">· ${esc(effShort)}</span>` : ''}
-                    </span>
+                    <div class="ac-tier-chip ${isBg ? 'is-bg' : ''}" title="${esc(tip)}">
+                      <div class="ac-tier-chip-top">
+                        <span class="ac-tier-code mono">${esc(tierBadge)}</span>
+                        ${cleanLbl ? `<span class="ac-tier-lbl">${esc(cleanLbl)}</span>` : ''}
+                        ${effShort ? `<span class="ac-tier-eff mono">${esc(effShort)}</span>` : ''}
+                      </div>
+                      <div class="ac-tier-model mono">${esc(modelShort)}</div>
+                    </div>
                   `;
                 })
                 .join('')}
@@ -28431,7 +28450,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-router-head">
               <div class="ac-router-title-wrap">
                 <span class="ac-router-title">✦ 智能自动路由</span>
-                <span class="ac-router-sub">四池配额感知 · 思考强度解耦</span>
+                <span class="ac-router-sub">多池配额感知 · 思考强度解耦</span>
               </div>
               <div class="ac-seg ac-router-preset-seg" role="radiogroup" aria-label="自动路由全局策略">
                 ${presets
