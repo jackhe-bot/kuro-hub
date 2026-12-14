@@ -989,3 +989,39 @@ export default {
     fs.rmSync(tmpExtRoot, { recursive: true, force: true });
   }
 });
+
+test('Plugin Configuration Center UI uses Full-Width Card Wall + Right Slide-Out Config Drawer portal below README modal', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const jsSrc = fs.readFileSync(path.join(root, 'public', 'js', 'components', 'plugin-manager.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(root, 'public', 'styles', 'plugin-manager.css'), 'utf8');
+
+  // Old split-view workbench removed; full-width card wall & sticky filter bar present
+  assert.equal(jsSrc.includes('pm-workbench'), false, 'old split-view pm-workbench must be removed');
+  assert.match(jsSrc, /pm-card-filter-bar/);
+  assert.match(jsSrc, /pm-card-grid/);
+  assert.match(jsSrc, /pm-plugin-card/);
+  assert.match(jsSrc, /data-pm-source=/);
+  assert.match(jsSrc, /data-pm-card-config=/);
+  assert.match(jsSrc, /data-pm-card-readme=/);
+
+  // Right slide-out config drawer portal with Escape guard & cleanup
+  assert.match(jsSrc, /pmConfigDrawerBackdrop/);
+  assert.match(jsSrc, /pm-config-drawer/);
+  assert.match(jsSrc, /document\.getElementById\('pmReadmeFloatBackdrop'\)/);
+  assert.match(jsSrc, /destroyConfigDrawerImmediate\(\)/);
+
+  // Panel Layout Organizer & Floating README Modal preserved
+  assert.match(jsSrc, /data-pm-subtab="panel-layout"/);
+  assert.match(jsSrc, /pmReadmeFloatBackdrop/);
+
+  // CSS layout & z-index layering (Config Drawer 11000 < Floating README 12000)
+  assert.match(cssSrc, /\.pm-card-filter-bar\s*\{[\s\S]*?position:\s*sticky/);
+  assert.match(cssSrc, /\.pm-card-grid\s*\{[\s\S]*?repeat\(auto-fill,\s*minmax\(292px,\s*1fr\)\)/);
+  assert.match(cssSrc, /\.pm-config-drawer-backdrop\s*\{[\s\S]*?z-index:\s*11000/);
+  assert.match(cssSrc, /\.pm-readme-float-backdrop\s*\{[\s\S]*?z-index:\s*12000/);
+
+  // Balanced CSS braces
+  const openBraces = (cssSrc.match(/\{/g) || []).length;
+  const closeBraces = (cssSrc.match(/\}/g) || []).length;
+  assert.equal(openBraces, closeBraces, 'plugin-manager.css braces must be balanced');
+});

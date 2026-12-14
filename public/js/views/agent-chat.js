@@ -17167,11 +17167,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     introSections.push('', '### 完整执行结果报告', '', reportBody);
 
-    await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(newRoomId)}/messages`, {
+    // When the schedule ran under chief (steward), omit explicitRoleIds so semantic routing & Step 2c auto-join
+    // can automatically pull relevant specialists (developer / ops / researcher / security) into the new channel.
+    const initialMsgBody = {
       content: introSections.join('\n'),
-      explicitRoleIds: [targetRoleId],
       inFlightPolicy: 'auto',
-    });
+    };
+    if (targetRoleId && targetRoleId !== 'chief') {
+      initialMsgBody.explicitRoleIds = [targetRoleId];
+    }
+    await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(newRoomId)}/messages`, initialMsgBody);
 
     // Auto-mark completed/failed run as handled so user doesn't have to mark it twice
     if (!stInfo.isRunning && (run.isPending === true || run.isUnread === true || !run.seenAt)) {

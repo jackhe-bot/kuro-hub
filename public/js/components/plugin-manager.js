@@ -1181,6 +1181,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       if (activeCategory !== 'all' && resolvePluginUiCategory(p) !== activeCategory) return false;
       if (statusFilter === 'enabled' && !p.enabled) return false;
       if (statusFilter === 'disabled' && p.enabled) return false;
+      if (sourceFilter !== 'all' && String(p.source || 'builtin').toLowerCase() !== sourceFilter) return false;
       if (!q) return true;
       return (
         String(p.name || '').toLowerCase().includes(q) ||
@@ -1214,17 +1215,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       const match = plugins.find((p) => String(p.id || '').toLowerCase() === targetId);
       pendingInitialPluginId = '';
       if (match) {
-        selectPlugin(match.id, targetTab, { openMobile: true, forceReload: true, skipDirtyConfirm: true });
+        selectPlugin(match.id, targetTab, { forceReload: true, skipDirtyConfirm: true });
         return;
       }
     }
-    if (activeSubtab !== 'plugins' || !plugins.length) return;
-    const stillExists = selectedPluginId && plugins.some((p) => p.id === selectedPluginId);
+    if (!drawerOpen || !selectedPluginId) return;
+    const stillExists = plugins.some((p) => p.id === selectedPluginId);
     if (!stillExists) {
-      const first = getFilteredPlugins()[0] || plugins[0];
-      if (first) {
-        selectPlugin(first.id, '', { openMobile: false, forceReload: true, skipDirtyConfirm: true });
-      }
+      closeConfigDrawer({ skipDirtyConfirm: true });
     } else if (!detail || detail.id !== selectedPluginId) {
       fetchSelectedDetail();
     }
@@ -1236,11 +1234,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     const disabledCount = totalCount - enabledCount;
     const panelCount = plugins.filter((p) => resolvePluginUiCategory(p) === 'panel').length;
     const bgCount = totalCount - panelCount;
-    const customCount = plugins.filter((p) => p.source === 'custom' || p.source === 'extension').length;
+    const builtinCount = plugins.filter((p) => String(p.source || 'builtin').toLowerCase() === 'builtin').length;
+    const extensionCount = plugins.filter((p) => String(p.source || '').toLowerCase() === 'extension').length;
+    const customOnlyCount = plugins.filter((p) => String(p.source || '').toLowerCase() === 'custom').length;
+    const customCount = extensionCount + customOnlyCount;
     const mcpToolsTotal = plugins.reduce((acc, p) => acc + (p.enabled && p.mcpEnabled ? Number(p.mcpSummary?.toolCount || 0) : 0), 0);
 
     const subtabBtn = hostEl.querySelector('[data-pm-subtab="plugins"]');
-    if (subtabBtn) subtabBtn.textContent = `🧩 全部插件 (${totalCount})`;
+    if (subtabBtn) subtabBtn.textContent = `🧩 插件目录 (${totalCount})`;
 
     const statsHost = hostEl.querySelector('.pm-header-stats');
     if (statsHost) {
@@ -1265,6 +1266,13 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       const cntEl = btn.querySelector('.pm-cat-count');
       if (cid && cntEl) cntEl.textContent = String(catCounts[cid] || 0);
     });
+
+    const srcCounts = { all: totalCount, builtin: builtinCount, extension: extensionCount, custom: customOnlyCount };
+    hostEl.querySelectorAll('[data-pm-source]').forEach((btn) => {
+      const sid = btn.getAttribute('data-pm-source');
+      const cntEl = btn.querySelector('.pm-cat-count');
+      if (sid && cntEl) cntEl.textContent = String(srcCounts[sid] || 0);
+    });
   }
 
   async function loadPlugins({ silent = false, refreshSelectedDetail = false } = {}) {
@@ -1280,14 +1288,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       capabilities = Array.isArray(res?.capabilities) ? res.capabilities : [];
       loading = false;
       loadError = '';
-      if (silent && activeSubtab === 'plugins' && hostEl.querySelector('#pmListRowsHost')) {
+      if (silent && activeSubtab === 'plugins' && hostEl.querySelector('#pmCardWallHost')) {
         updateSummaryChromeInPlace();
-        updatePluginListRows();
+        updatePluginCardWall();
       } else {
         render();
       }
       tryOpenPendingInitialPlugin();
-      if (refreshSelectedDetail && selectedPluginId && plugins.some((p) => p.id === selectedPluginId)) {
+      if (refreshSelectedDetail && drawerOpen && selectedPluginId && plugins.some((p) => p.id === selectedPluginId)) {
         await fetchSelectedDetail({ silent: true, preserveDirty: true });
       }
     } catch (err) {
@@ -1301,8 +1309,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   async function handleTogglePlugin(pluginId, nextEnabled, { cascade = false } = {}) {
     if (!pluginId || togglingIds.has(pluginId)) return;
     togglingIds.add(pluginId);
-    updatePluginListRows();
-    if (pluginId === selectedPluginId) renderInspectorPane();
+    updatePluginCardWall();
+    if (drawerOpen && pluginId === selectedPluginId) renderConfigDrawer();
     try {
       const res = await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/toggle`, {
         enabled: Boolean(nextEnabled),
@@ -1316,7 +1324,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
           : `已停用插件（影响 ${affected.length} 项）`,
         'ok'
       );
-      await loadPlugins({ silent: true, refreshSelectedDetail: affected.includes(selectedPluginId) });
+      await loadPlugins({ silent: true, refreshSelectedDetail: drawerOpen && affected.includes(selectedPluginId) });
       await notifyBootstrapRefresh();
     } catch (err) {
       if (destroyed) return;
@@ -1325,7 +1333,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         const deps = Array.isArray(err.data?.dependents) ? err.data.dependents : [];
         const depLabels = deps.map((id) => plugins.find((p) => p.id === id)?.name || id);
         togglingIds.delete(pluginId);
-        render();
+        updatePluginCardWall();
+        if (drawerOpen && pluginId === selectedPluginId) renderConfigDrawer();
         const confirmed = await confirmAction({
           title: '存在依赖插件，是否级联停用？',
           message: `以下已启用插件依赖「${pluginId}」：${depLabels.join('、') || deps.join(', ')}。点击确认将一并停用这些插件。`,
@@ -1341,7 +1350,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         const deps = Array.isArray(err.data?.disabledDependencies) ? err.data.disabledDependencies : [];
         const depLabels = deps.map((id) => plugins.find((p) => p.id === id)?.name || id);
         togglingIds.delete(pluginId);
-        render();
+        updatePluginCardWall();
+        if (drawerOpen && pluginId === selectedPluginId) renderConfigDrawer();
         const confirmed = await confirmAction({
           title: '前置依赖未启用，是否级联启用？',
           message: `启用「${pluginId}」需要先启用以下依赖插件：${depLabels.join('、') || deps.join(', ')}。`,
@@ -1357,8 +1367,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     } finally {
       togglingIds.delete(pluginId);
       if (!destroyed) {
-        updatePluginListRows();
-        if (pluginId === selectedPluginId) renderInspectorPane();
+        updatePluginCardWall();
+        if (drawerOpen && pluginId === selectedPluginId) renderConfigDrawer();
       }
     }
   }
@@ -1375,10 +1385,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       await apiDelete(`/api/plugins/custom/${encodeURIComponent(plugin.id)}`);
       toast(`已删除自定义插件「${plugin.name}」`, 'ok');
       if (selectedPluginId === plugin.id) {
-        selectedPluginId = '';
-        detail = null;
-        readme = null;
-        mobileInspectorOpen = false;
+        await closeConfigDrawer({ skipDirtyConfirm: true });
       }
       await loadPlugins({ silent: true });
       await notifyBootstrapRefresh();
@@ -1534,11 +1541,128 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     }
   }
 
+  function getDrawerPanelEl() {
+    return drawerBackdropEl?.querySelector?.('#pmConfigDrawer') || null;
+  }
+
+  function syncActiveCardHighlight() {
+    hostEl.querySelectorAll('.pm-plugin-card[data-pm-select]').forEach((card) => {
+      card.classList.toggle('is-active', Boolean(drawerOpen && card.getAttribute('data-pm-select') === selectedPluginId));
+    });
+  }
+
+  function destroyConfigDrawerImmediate() {
+    if (drawerCloseTimer) {
+      clearTimeout(drawerCloseTimer);
+      drawerCloseTimer = null;
+    }
+    if (drawerKeydownHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', drawerKeydownHandler);
+      drawerKeydownHandler = null;
+    }
+    if (drawerBackdropEl) {
+      drawerBackdropEl.remove();
+      drawerBackdropEl = null;
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.remove('pm-config-drawer-open');
+    }
+    drawerOpen = false;
+    selectedPluginId = '';
+    detail = null;
+    readme = null;
+    dirtyTabs.clear();
+  }
+
+  async function closeConfigDrawer({ skipDirtyConfirm = false } = {}) {
+    if (!drawerOpen && !drawerBackdropEl) return true;
+    if (!skipDirtyConfirm && dirtyTabs.size > 0) {
+      const ok = await confirmAction({
+        title: '有未保存的配置修改',
+        message: '当前插件存在尚未保存的修改，关闭配置抽屉将会放弃这些改动。是否继续关闭？',
+        confirmLabel: '放弃并关闭',
+        danger: true,
+      });
+      if (!ok || destroyed) return false;
+    }
+    teardownCustomPanel();
+    drawerOpen = false;
+    selectedPluginId = '';
+    detail = null;
+    readme = null;
+    dirtyTabs.clear();
+    syncActiveCardHighlight();
+
+    if (drawerKeydownHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', drawerKeydownHandler);
+      drawerKeydownHandler = null;
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.remove('pm-config-drawer-open');
+    }
+    if (drawerBackdropEl) {
+      const elToRemove = drawerBackdropEl;
+      elToRemove.classList.remove('is-open');
+      if (drawerCloseTimer) clearTimeout(drawerCloseTimer);
+      drawerCloseTimer = setTimeout(() => {
+        if (!drawerOpen && elToRemove === drawerBackdropEl) {
+          elToRemove.remove();
+          drawerBackdropEl = null;
+        }
+        drawerCloseTimer = null;
+      }, 240);
+    }
+    return true;
+  }
+
+  function ensureConfigDrawerMounted() {
+    if (destroyed || typeof document === 'undefined' || !document.body) return null;
+    if (drawerCloseTimer) {
+      clearTimeout(drawerCloseTimer);
+      drawerCloseTimer = null;
+    }
+    if (!drawerBackdropEl || !drawerBackdropEl.isConnected) {
+      const backdrop = document.createElement('div');
+      backdrop.id = 'pmConfigDrawerBackdrop';
+      backdrop.className = 'pm-config-drawer-backdrop';
+      backdrop.innerHTML = `<aside class="pm-config-drawer" id="pmConfigDrawer" role="dialog" aria-modal="true" aria-label="插件配置抽屉"></aside>`;
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) {
+          closeConfigDrawer();
+        }
+      });
+      document.body.appendChild(backdrop);
+      drawerBackdropEl = backdrop;
+      requestAnimationFrame(() => {
+        if (drawerOpen && drawerBackdropEl === backdrop) {
+          backdrop.classList.add('is-open');
+        }
+      });
+    } else {
+      drawerBackdropEl.classList.add('is-open');
+    }
+
+    document.body.classList.add('pm-config-drawer-open');
+
+    if (!drawerKeydownHandler && typeof window !== 'undefined') {
+      drawerKeydownHandler = (e) => {
+        if (e.key !== 'Escape' || !drawerOpen || destroyed) return;
+        // Floating README modal or confirm/custom modal closes FIRST — never dismiss drawer underneath
+        if (document.getElementById('pmReadmeFloatBackdrop')) return;
+        if (document.querySelector('#modalHost .modal-backdrop:not(.closing)')) return;
+        e.preventDefault();
+        closeConfigDrawer();
+      };
+      window.addEventListener('keydown', drawerKeydownHandler);
+    }
+    return getDrawerPanelEl();
+  }
+
   function markInspectorDirty(tabName) {
     if (!tabName) return;
     if (!dirtyTabs.has(tabName)) {
       dirtyTabs.add(tabName);
-      const pane = hostEl.querySelector('#pmInspectorPane');
+      const pane = getDrawerPanelEl();
       if (pane) {
         const tabBtn = pane.querySelector(`[data-pm-dtab="${CSS.escape(tabName)}"]`);
         if (tabBtn && !tabBtn.querySelector('.pm-tab-dirty-dot')) {
@@ -1549,25 +1673,27 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         }
         const badge = pane.querySelector(`[data-pm-dirty-badge="${CSS.escape(tabName)}"]`);
         if (badge) badge.style.display = 'inline-flex';
+        const headerDirty = pane.querySelector('#pmDrawerDirtyPill');
+        if (headerDirty) headerDirty.style.display = 'inline-flex';
       }
     }
   }
 
   async function fetchSelectedDetail({ silent = false, preserveDirty = false, resetTabs = null } = {}) {
     const pid = selectedPluginId;
-    if (!pid || destroyed) return;
+    if (!pid || !drawerOpen || destroyed) return;
     const seq = ++detailRequestSeq;
     if (!silent) {
       loadingDetail = true;
       detailError = '';
-      renderInspectorPane();
+      renderConfigDrawer();
     }
     try {
       const [dRes, rRes] = await Promise.allSettled([
         apiGet(`/api/plugins/${encodeURIComponent(pid)}`),
         apiGet(`/api/plugins/${encodeURIComponent(pid)}/readme`),
       ]);
-      if (destroyed || seq !== detailRequestSeq || pid !== selectedPluginId) return;
+      if (destroyed || !drawerOpen || seq !== detailRequestSeq || pid !== selectedPluginId) return;
       if (dRes.status !== 'fulfilled' || !dRes.value?.plugin) {
         throw dRes.reason || new Error('加载插件详情失败');
       }
@@ -1576,18 +1702,18 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       initInspectorDrafts(detail, { tabs: resetTabs, preserveDirty });
       loadingDetail = false;
       detailError = '';
-      renderInspectorPane();
+      renderConfigDrawer();
     } catch (err) {
-      if (destroyed || seq !== detailRequestSeq || pid !== selectedPluginId) return;
+      if (destroyed || !drawerOpen || seq !== detailRequestSeq || pid !== selectedPluginId) return;
       loadingDetail = false;
       detailError = err?.message || '无法读取插件详情';
-      renderInspectorPane();
+      renderConfigDrawer();
     }
   }
 
-  async function selectPlugin(pluginId, tab = '', { openMobile = false, forceReload = false, skipDirtyConfirm = false } = {}) {
-    if (!pluginId) return;
-    const switchedPlugin = selectedPluginId && selectedPluginId !== pluginId;
+  async function selectPlugin(pluginId, tab = '', { forceReload = false, skipDirtyConfirm = false } = {}) {
+    if (!pluginId || destroyed) return;
+    const switchedPlugin = drawerOpen && selectedPluginId && selectedPluginId !== pluginId;
     if (switchedPlugin && !skipDirtyConfirm && dirtyTabs.size > 0) {
       const ok = await confirmAction({
         title: '有未保存的配置修改',
@@ -1597,12 +1723,10 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       });
       if (!ok || destroyed) return;
     }
-    const switchedSubtab = activeSubtab !== 'plugins';
-    if (switchedSubtab) activeSubtab = 'plugins';
     const isNewPlugin = selectedPluginId !== pluginId;
     if (isNewPlugin) teardownCustomPanel();
     selectedPluginId = pluginId;
-    if (openMobile) mobileInspectorOpen = true;
+    drawerOpen = true;
     const normalizedTab = normalizeInspectorTabKey(tab);
     if (normalizedTab) {
       detailTab = normalizedTab;
@@ -1616,28 +1740,17 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       toolRunning = '';
       dirtyTabs.clear();
     }
-    if (switchedSubtab || !hostEl.querySelector('#pmInspectorPane')) {
-      render();
-    } else {
-      const wb = hostEl.querySelector('.pm-workbench');
-      if (wb) wb.classList.toggle('is-mobile-detail', Boolean(mobileInspectorOpen));
-      hostEl.querySelectorAll('[data-pm-select]').forEach((row) => {
-        row.classList.toggle('is-selected', row.getAttribute('data-pm-select') === selectedPluginId);
-      });
-    }
-    if (openMobile && typeof window !== 'undefined' && window.innerWidth <= 960) {
-      hostEl.querySelector('#pmInspectorPane')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    }
+    ensureConfigDrawerMounted();
+    syncActiveCardHighlight();
     if (isNewPlugin || forceReload || !detail || detail.id !== pluginId) {
       fetchSelectedDetail();
     } else {
-      renderInspectorPane();
+      renderConfigDrawer();
     }
   }
 
-  // Compatibility alias for deep-links & Panel Layout "外观" button
-  function openPluginDetailDrawer(pluginId, initialTab = 'config') {
-    selectPlugin(pluginId, initialTab, { openMobile: true, forceReload: true });
+  function openPluginDetailDrawer(pluginId, initialTab = '', opts = {}) {
+    return selectPlugin(pluginId, initialTab, { forceReload: true, ...opts });
   }
 
   function renderSchemaFieldsHtml(schemaList, { scopeAttr = 'cfg' } = {}) {
@@ -2305,81 +2418,68 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     `;
   }
 
-  function renderInspectorPane() {
-    const container = hostEl.querySelector('#pmInspectorPane');
+  function renderConfigDrawer({ resetScroll = false } = {}) {
+    if (!drawerOpen || !selectedPluginId) return;
+    const container = ensureConfigDrawerMounted();
     if (!container) return;
 
-    const mobileBackBar = `
-      <div class="pm-mobile-back-bar">
-        <button type="button" class="btn btn-ghost btn-sm" id="btnPmMobileBack">← 返回插件列表</button>
-      </div>
-    `;
-
-    if (!selectedPluginId) {
-      container.innerHTML = `
-        ${mobileBackBar}
-        <div style="padding:48px 24px;">
-          ${emptyStateHtml({
-            title: '请从左侧选择一个插件',
-            desc: '点击左侧任意插件即可直接查看和配置参数、导航外观、AI / MCP 工具与主动接入策略',
-          })}
-        </div>
-      `;
-      container.querySelector('#btnPmMobileBack')?.addEventListener('click', () => {
-        mobileInspectorOpen = false;
-        hostEl.querySelector('.pm-workbench')?.classList.remove('is-mobile-detail');
-      });
-      return;
-    }
+    const prevBody = container.querySelector('.pm-config-drawer-body');
+    const prevScrollTop = !resetScroll && prevBody ? prevBody.scrollTop : 0;
 
     if (loadingDetail) {
       const summary = plugins.find((x) => x.id === selectedPluginId);
       container.innerHTML = `
-        ${mobileBackBar}
-        ${
-          summary
-            ? `<div class="pm-inspector-head">
-                 <div class="pm-inspector-ident">
-                   ${renderPluginIconHtml(summary)}
-                   <div class="pm-inspector-title-wrap">
-                     <div class="pm-inspector-title-row">
-                       <h3 class="pm-inspector-name">${esc(summary.uiOverride?.customName || summary.name)}</h3>
-                       <span class="pm-pill mono">${esc(summary.id)}</span>
-                     </div>
-                     <p class="pm-inspector-desc">${esc(summary.description || '')}</p>
-                   </div>
-                 </div>
-               </div>`
-            : ''
-        }
-        <div class="pm-inspector-body">
+        <div class="pm-config-drawer-head">
+          <div class="pm-inspector-ident">
+            ${summary ? renderPluginIconHtml(summary) : ''}
+            <div class="pm-inspector-title-wrap">
+              <div class="pm-inspector-title-row">
+                <h3 class="pm-inspector-name">${esc(summary?.uiOverride?.customName || summary?.name || selectedPluginId)}</h3>
+                <span class="pm-pill mono">${esc(selectedPluginId)}</span>
+              </div>
+              <p class="pm-inspector-desc">${esc(summary?.description || '正在加载插件配置…')}</p>
+            </div>
+          </div>
+          <div class="pm-config-drawer-head-actions">
+            <button type="button" class="pm-config-drawer-close" id="btnPmDrawerClose" aria-label="关闭配置抽屉" title="关闭 (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="pm-config-drawer-body">
           <div class="skeleton-row" style="width:45%;height:18px;border-radius:8px;"></div>
           <div class="skeleton-row" style="width:100%;height:140px;border-radius:14px;"></div>
           <div class="skeleton-row" style="width:100%;height:120px;border-radius:14px;"></div>
         </div>
       `;
-      container.querySelector('#btnPmMobileBack')?.addEventListener('click', () => {
-        mobileInspectorOpen = false;
-        hostEl.querySelector('.pm-workbench')?.classList.remove('is-mobile-detail');
-      });
+      container.querySelector('#btnPmDrawerClose')?.addEventListener('click', () => closeConfigDrawer());
       return;
     }
 
     if (detailError || !detail) {
       container.innerHTML = `
-        ${mobileBackBar}
-        <div style="padding:36px 24px;">
-          ${emptyStateHtml({
-            title: '加载插件详情失败',
-            desc: detailError || '未找到该插件',
-            actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryDetail">重试</button>`,
-          })}
+        <div class="pm-config-drawer-head">
+          <div class="pm-inspector-ident">
+            <div class="pm-inspector-title-wrap">
+              <div class="pm-inspector-title-row">
+                <h3 class="pm-inspector-name">${esc(selectedPluginId)}</h3>
+              </div>
+              <p class="pm-inspector-desc">加载插件配置失败</p>
+            </div>
+          </div>
+          <div class="pm-config-drawer-head-actions">
+            <button type="button" class="pm-config-drawer-close" id="btnPmDrawerClose" aria-label="关闭配置抽屉" title="关闭 (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="pm-config-drawer-body">
+          <div style="padding:28px 12px;">
+            ${emptyStateHtml({
+              title: '加载插件详情失败',
+              desc: detailError || '未找到该插件',
+              actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnRetryDetail">重试</button>`,
+            })}
+          </div>
         </div>
       `;
-      container.querySelector('#btnPmMobileBack')?.addEventListener('click', () => {
-        mobileInspectorOpen = false;
-        hostEl.querySelector('.pm-workbench')?.classList.remove('is-mobile-detail');
-      });
+      container.querySelector('#btnPmDrawerClose')?.addEventListener('click', () => closeConfigDrawer());
       container.querySelector('#btnRetryDetail')?.addEventListener('click', () => fetchSelectedDetail());
       return;
     }
@@ -2388,7 +2488,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
     const p = detail;
     const pluginId = p.id;
-    const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, cls: '' };
+    const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, shortLabel: p.source, cls: '' };
     const uiCat = resolvePluginUiCategory(p);
     const displayName = p.uiOverride?.customName || p.name;
     const isToggling = togglingIds.has(pluginId);
@@ -2479,9 +2579,9 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               ? renderAgentTab()
               : renderOverviewTab();
 
+    container.setAttribute('aria-label', `${displayName} 插件配置`);
     container.innerHTML = `
-      ${mobileBackBar}
-      <div class="pm-inspector-head">
+      <div class="pm-config-drawer-head">
         <div class="pm-inspector-ident">
           ${renderPluginIconHtml(p)}
           <div class="pm-inspector-title-wrap">
@@ -2489,12 +2589,13 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               <h3 class="pm-inspector-name">${esc(displayName)}</h3>
               <span class="pm-pill mono">${esc(p.id)} · v${esc(p.version)}</span>
               <span class="pm-pill ${uiCat === 'panel' ? 'is-cat-panel' : 'is-cat-bg'}">${uiCat === 'panel' ? '🖥️ 可见面板' : '⚙️ 后台能力'}</span>
-              <span class="pm-pill ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
+              <span class="pm-pill ${esc(srcMeta.cls)}">${esc(srcMeta.shortLabel || srcMeta.label)}</span>
+              <span class="pm-dirty-pill" id="pmDrawerDirtyPill" style="display:${dirtyTabs.size > 0 ? 'inline-flex' : 'none'};">● 有未保存修改</span>
             </div>
             <p class="pm-inspector-desc">${esc(p.description || '暂无插件简介')}</p>
           </div>
         </div>
-        <div class="pm-inspector-head-actions">
+        <div class="pm-config-drawer-head-actions">
           <button type="button" class="btn btn-tonal btn-sm" id="btnInspectorFloatReadme" title="在浮窗中预览 README 文档">📖 浮窗预览文档</button>
           ${
             p.source === 'custom'
@@ -2509,22 +2610,27 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               <span class="pm-switch-track"></span>
             </label>
           </div>
+          <button type="button" class="pm-config-drawer-close" id="btnPmDrawerClose" aria-label="关闭配置抽屉" title="关闭 (Esc)">✕</button>
         </div>
       </div>
 
-      <div class="pm-inspector-tabs-bar" role="tablist">
+      <div class="pm-config-drawer-tabs pm-inspector-tabs-bar" role="tablist">
         ${allowedTabOrder.map((tk) => renderTabButtonHtml(tk)).join('')}
       </div>
 
-      <div class="pm-inspector-body">
+      <div class="pm-config-drawer-body">
         ${bodyHtml}
       </div>
     `;
 
+    const nextBody = container.querySelector('.pm-config-drawer-body');
+    if (nextBody && prevScrollTop > 0) {
+      nextBody.scrollTop = prevScrollTop;
+    }
+
     // Header actions
-    container.querySelector('#btnPmMobileBack')?.addEventListener('click', () => {
-      mobileInspectorOpen = false;
-      hostEl.querySelector('.pm-workbench')?.classList.remove('is-mobile-detail');
+    container.querySelector('#btnPmDrawerClose')?.addEventListener('click', () => {
+      closeConfigDrawer();
     });
     container.querySelector('#btnInspectorFloatReadme')?.addEventListener('click', () => {
       openReadmeFloatModal(p);
@@ -2546,13 +2652,13 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     container.querySelectorAll('[data-pm-dtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         detailTab = btn.getAttribute('data-pm-dtab') || allowedTabOrder[0] || 'overview';
-        renderInspectorPane();
+        renderConfigDrawer({ resetScroll: true });
       });
     });
     container.querySelectorAll('[data-pm-jump-dtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         detailTab = normalizeInspectorTabKey(btn.getAttribute('data-pm-jump-dtab') || '') || allowedTabOrder[0] || 'overview';
-        renderInspectorPane();
+        renderConfigDrawer({ resetScroll: true });
       });
     });
 
@@ -2601,7 +2707,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     container.querySelector('#btnSavePluginBasicConfig')?.addEventListener('click', async () => {
       if (saving) return;
       saving = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         const payload = { config: configDraft };
         if (secretDraft) payload.secretValue = secretDraft;
@@ -2617,7 +2723,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '保存插件配置失败', 'danger');
       } finally {
         saving = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
     container.querySelector('#btnPurgePluginStorage')?.addEventListener('click', async () => {
@@ -2629,7 +2735,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       });
       if (!ok) return;
       saving = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         await apiDelete(`/api/plugins/${encodeURIComponent(pluginId)}/storage`);
         toast('插件隔离数据已清空', 'ok');
@@ -2638,7 +2744,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '清空插件隔离数据失败', 'danger');
       } finally {
         saving = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
 
@@ -2656,7 +2762,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     container.querySelector('#btnResetUiOverride')?.addEventListener('click', async () => {
       if (saving) return;
       saving = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         await apiDelete(`/api/plugins/${encodeURIComponent(pluginId)}/ui-override`);
         toast('已恢复默认外观与导航', 'ok');
@@ -2668,7 +2774,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '恢复默认外观失败', 'danger');
       } finally {
         saving = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
 
@@ -2676,7 +2782,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       e.preventDefault();
       if (saving) return;
       saving = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         const chosenGroup = navDraft.customGroupId.trim();
         const isStandaloneTarget = chosenGroup === STANDALONE_GROUP_ID || navDraft.customZone === 'panel-bottom';
@@ -2735,7 +2841,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '保存外观覆盖失败', 'danger');
       } finally {
         saving = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
 
@@ -2772,7 +2878,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       btn.addEventListener('click', () => {
         const fn = btn.getAttribute('data-tool-test-toggle');
         openTesterTool = openTesterTool === fn ? '' : fn;
-        renderInspectorPane();
+        renderConfigDrawer();
       });
     });
     container.querySelectorAll('[data-tool-args]').forEach((ta) => {
@@ -2796,7 +2902,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
           }
         }
         toolRunning = fn;
-        renderInspectorPane();
+        renderConfigDrawer();
         try {
           const res = await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/mcp/test`, {
             toolName: fn,
@@ -2809,14 +2915,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
           toast(err?.message || '工具测试调用失败', 'danger');
         } finally {
           toolRunning = '';
-          renderInspectorPane();
+          renderConfigDrawer();
         }
       });
     });
     container.querySelector('#btnSyncExternalMcp')?.addEventListener('click', async () => {
       if (syncingMcp) return;
       syncingMcp = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         const res = await apiPost(`/api/plugins/${encodeURIComponent(pluginId)}/mcp/sync`, { force: true });
         toast(`已同步 ${res?.tools?.length ?? 0} 个外部 MCP 工具`, 'ok');
@@ -2825,14 +2931,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '同步外部 MCP 工具失败', 'danger');
       } finally {
         syncingMcp = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
     container.querySelector('#pmMcpConfigForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (saving) return;
       saving = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         const toolsOverride = {};
         for (const [rawName, modeVal] of Object.entries(mcpDraft.explicitToolOverrides || {})) {
@@ -2859,7 +2965,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '保存 AI/MCP 配置失败', 'danger');
       } finally {
         saving = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
 
@@ -2868,7 +2974,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     container.querySelector('#pmAgentTriggerMode')?.addEventListener('change', (e) => {
       agentDraft.triggerMode = e.target.value;
       dirtyTabs.add('agent');
-      renderInspectorPane();
+      renderConfigDrawer();
     });
     container.querySelector('#pmAgentAutonomy')?.addEventListener('change', (e) => { agentDraft.defaultAutonomy = e.target.value; markInspectorDirty('agent'); });
     container.querySelector('#pmAgentPollEndpoint')?.addEventListener('input', (e) => { agentDraft.pollEndpoint = e.target.value; markInspectorDirty('agent'); });
@@ -2882,7 +2988,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       e.preventDefault();
       if (saving) return;
       saving = true;
-      renderInspectorPane();
+      renderConfigDrawer();
       try {
         const redlines = agentDraft.redlinesText
           .split('\n')
@@ -2910,7 +3016,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         toast(err?.message || '保存 Agent 主动接入配置失败', 'danger');
       } finally {
         saving = false;
-        renderInspectorPane();
+        renderConfigDrawer();
       }
     });
   }
@@ -3768,15 +3874,12 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   }
 
   /* ==========================================================================
-   * Main Render — Crystal-Clear Two-Category Plugin Catalog
+   * Main Render — Full-Width Multi-Column Card Wall + Sticky Liquid Glass Filter Bar
    * ========================================================================== */
-  function renderPluginCapTagsHtml(p) {
+  function renderPluginCardCapsHtml(p) {
     const { sections, customPanels } = resolvePluginSettingsUI(p);
     const toolCount = Number(p.mcpSummary?.toolCount || p.mcpSummary?.tools?.length || 0);
     const tags = [];
-    if (sections.hasConfigFields) tags.push(`<span class="pm-row-mini-tag">参数</span>`);
-    if (sections.hasIsolatedStorage) tags.push(`<span class="pm-row-mini-tag">独立库</span>`);
-    if (sections.hasAppearance) tags.push(`<span class="pm-row-mini-tag">外观</span>`);
     if (sections.hasMcp) {
       if (p.enabled && p.mcpEnabled) {
         tags.push(`<span class="pm-row-mini-tag is-mcp-on mono">MCP${toolCount > 0 ? ` ${toolCount}` : ''}</span>`);
@@ -3784,97 +3887,127 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         tags.push(`<span class="pm-row-mini-tag is-mcp-off">MCP 关</span>`);
       }
     }
+    if (sections.hasIsolatedStorage) tags.push(`<span class="pm-row-mini-tag">独立库</span>`);
     if (sections.hasAgent) tags.push(`<span class="pm-row-mini-tag is-agent-tag">主动源</span>`);
-    if (customPanels.length > 0) tags.push(`<span class="pm-row-mini-tag is-custom-panel">自定义面板</span>`);
-    if (p.secretConfigured) tags.push(`<span class="pm-row-mini-tag is-key" title="已托管 Vault 凭据">🔑</span>`);
-    return tags.join('');
+    if (customPanels.length > 0) tags.push(`<span class="pm-row-mini-tag is-custom-panel">自定义配置</span>`);
+    if (sections.hasConfigFields) tags.push(`<span class="pm-row-mini-tag">参数</span>`);
+    if (p.secretConfigured) tags.push(`<span class="pm-row-mini-tag is-key" title="已托管 Vault 凭据">🔑 Vault</span>`);
+    return tags.slice(0, 4).join('');
   }
 
-  function renderSinglePluginRowHtml(p) {
-    const isSelected = p.id === selectedPluginId;
+  function renderSinglePluginCardHtml(p) {
+    const isActive = Boolean(drawerOpen && p.id === selectedPluginId);
     const isToggling = togglingIds.has(p.id);
     const displayName = p.uiOverride?.customName || p.name;
-    const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, cls: '' };
+    const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, shortLabel: p.source, cls: '' };
+    const capsHtml = renderPluginCardCapsHtml(p);
     return `
-      <div class="pm-list-row ${isSelected ? 'is-selected' : ''} ${p.enabled ? '' : 'is-disabled'}" data-pm-select="${esc(p.id)}" role="button" tabindex="0">
-        <div class="pm-list-row-top">
-          <div class="pm-list-row-main">
+      <article
+        class="pm-plugin-card ${isActive ? 'is-active' : ''} ${p.enabled ? '' : 'is-disabled'}"
+        data-pm-select="${esc(p.id)}"
+        role="button"
+        tabindex="0"
+        aria-label="${esc(displayName)}，点击打开配置抽屉"
+      >
+        <div class="pm-plugin-card-top">
+          <div class="pm-plugin-card-ident">
             ${renderPluginIconHtml(p)}
-            <div class="pm-list-row-text">
-              <div class="pm-list-row-title">
-                <span class="pm-list-row-name" title="${esc(displayName)}">${esc(displayName)}</span>
-                <span class="pm-row-src-tag ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
+            <div class="pm-plugin-card-title-col">
+              <div class="pm-plugin-card-name-row">
+                <span class="pm-plugin-card-name" title="${esc(displayName)}">${esc(displayName)}</span>
+                <span class="pm-row-src-tag ${esc(srcMeta.cls)}">${esc(srcMeta.shortLabel || srcMeta.label)}</span>
               </div>
-              <div class="pm-list-row-meta">
-                <span class="pm-row-dot ${p.enabled ? 'is-on' : ''}">${p.enabled ? '已启用' : '已停用'}</span>
-                ${renderPluginCapTagsHtml(p)}
-              </div>
+              <div class="pm-plugin-card-id mono" title="${esc(p.id)}">${esc(p.id)}</div>
             </div>
           </div>
-          <div class="pm-list-row-switch" data-pm-switch-stop="1">
+          <div class="pm-plugin-card-switch" data-pm-switch-stop="1">
             <label class="pm-switch" title="${p.enabled ? '点击停用插件' : '点击启用插件'}">
               <input type="checkbox" data-pm-toggle="${esc(p.id)}" ${p.enabled ? 'checked' : ''} ${isToggling ? 'disabled' : ''} />
               <span class="pm-switch-track"></span>
             </label>
           </div>
         </div>
-        <div class="pm-list-row-actions" data-pm-switch-stop="1">
-          <button type="button" class="pm-row-action-btn" data-pm-row-config="${esc(p.id)}" title="查看和修改插件配置">⚙️ 配置</button>
-          <button type="button" class="pm-row-action-btn is-doc" data-pm-row-readme="${esc(p.id)}" title="在浮窗中预览 README 文档">📖 文档</button>
+
+        <div class="pm-plugin-card-mid">
+          <p class="pm-plugin-card-desc" title="${esc(p.description || '')}">${esc(p.description || '暂无插件简介')}</p>
+          ${capsHtml ? `<div class="pm-plugin-card-caps">${capsHtml}</div>` : ''}
         </div>
-      </div>
+
+        <div class="pm-plugin-card-foot">
+          <span class="pm-card-status ${p.enabled ? 'is-on' : ''}">${p.enabled ? '● 已启用' : '○ 已停用'}</span>
+          <div class="pm-plugin-card-actions" data-pm-switch-stop="1">
+            <button type="button" class="pm-card-btn is-config" data-pm-card-config="${esc(p.id)}" title="打开插件配置抽屉">⚙ 配置</button>
+            <button type="button" class="pm-card-btn is-doc" data-pm-card-readme="${esc(p.id)}" title="在浮窗中预览 README 文档">📖 文档</button>
+          </div>
+        </div>
+      </article>
     `;
   }
 
-  function renderPluginListRowsHtml() {
+  function renderPluginCardSectionHtml({ kind, title, subtitle, list }) {
+    return `
+      <section class="pm-wall-section" aria-label="${esc(title)}">
+        <div class="pm-wall-section-head is-${esc(kind)}">
+          <div class="pm-wall-section-title-row">
+            <h2 class="pm-wall-section-title">${esc(title)}</h2>
+            <span class="pm-pill mono">${list.length}</span>
+          </div>
+          <p class="pm-wall-section-sub">${esc(subtitle)}</p>
+        </div>
+        <div class="pm-card-grid">
+          ${list.map((p) => renderSinglePluginCardHtml(p)).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderPluginCardWallHtml() {
     const filtered = getFilteredPlugins();
+    const hasFilters = Boolean(
+      searchQuery.trim() || statusFilter !== 'all' || activeCategory !== 'all' || sourceFilter !== 'all'
+    );
     if (!filtered.length) {
       return `
-        <div style="padding:24px 8px;">
+        <div class="pm-wall-empty">
           ${emptyStateHtml({
             title: '未找到匹配的插件',
-            desc: '请尝试清空搜索关键词或切换筛选条件',
+            desc: '请尝试清空搜索关键词或切换状态、分类与来源筛选条件',
+            actionHtml: hasFilters
+              ? `<button type="button" class="btn btn-tonal btn-sm" id="btnPmResetFilters">重置筛选条件</button>`
+              : '',
           })}
         </div>
       `;
-    }
-
-    if (activeCategory !== 'all') {
-      return filtered.map((p) => renderSinglePluginRowHtml(p)).join('');
     }
 
     const panelList = filtered.filter((p) => resolvePluginUiCategory(p) === 'panel');
     const bgList = filtered.filter((p) => resolvePluginUiCategory(p) !== 'panel');
 
     const sections = [];
-    if (panelList.length > 0) {
-      sections.push(`
-        <div class="pm-catalog-section-head is-panel">
-          <div class="pm-catalog-section-title-row">
-            <span class="pm-catalog-section-title">🖥️ 可见面板插件</span>
-            <span class="pm-pill mono">${panelList.length}</span>
-          </div>
-          <div class="pm-catalog-section-sub">映射到左侧 Panel 侧边栏与首页卡片，可在「Panel 导航编排」自由拖拽分组</div>
-        </div>
-        ${panelList.map((p) => renderSinglePluginRowHtml(p)).join('')}
-      `);
+    if ((activeCategory === 'all' || activeCategory === 'panel') && panelList.length > 0) {
+      sections.push(
+        renderPluginCardSectionHtml({
+          kind: 'panel',
+          title: '🖥️ 可见面板插件',
+          subtitle: '映射到左侧 Panel 侧边栏与首页卡片，可在「Panel 导航编排」自由拖拽分组',
+          list: panelList,
+        })
+      );
     }
-    if (bgList.length > 0) {
-      sections.push(`
-        <div class="pm-catalog-section-head is-background">
-          <div class="pm-catalog-section-title-row">
-            <span class="pm-catalog-section-title">⚙️ 后台能力插件</span>
-            <span class="pm-pill mono">${bgList.length}</span>
-          </div>
-          <div class="pm-catalog-section-sub">后台运行，为系统提供模型、密钥、安全、网关、备份及 AI / MCP 核心能力</div>
-        </div>
-        ${bgList.map((p) => renderSinglePluginRowHtml(p)).join('')}
-      `);
+    if ((activeCategory === 'all' || activeCategory === 'background') && bgList.length > 0) {
+      sections.push(
+        renderPluginCardSectionHtml({
+          kind: 'background',
+          title: '⚙️ 后台能力插件',
+          subtitle: '后台运行，为系统提供模型、密钥、安全、网关、备份及 AI / MCP 核心能力',
+          list: bgList,
+        })
+      );
     }
     return sections.join('');
   }
 
-  function bindListRowEvents(scopeEl) {
+  function bindCardWallEvents(scopeEl) {
     if (!scopeEl) return;
     scopeEl.querySelectorAll('[data-pm-switch-stop]').forEach((wrap) => {
       wrap.addEventListener('click', (e) => e.stopPropagation());
@@ -3886,56 +4019,66 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         if (id) handleTogglePlugin(id, Boolean(chk.checked));
       });
     });
-    scopeEl.querySelectorAll('[data-pm-row-config]').forEach((btn) => {
+    scopeEl.querySelectorAll('[data-pm-card-config]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const id = btn.getAttribute('data-pm-row-config');
-        if (id) selectPlugin(id, '', { openMobile: true });
+        const id = btn.getAttribute('data-pm-card-config');
+        if (id) selectPlugin(id, '');
       });
     });
-    scopeEl.querySelectorAll('[data-pm-row-readme]').forEach((btn) => {
+    scopeEl.querySelectorAll('[data-pm-card-readme]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const id = btn.getAttribute('data-pm-row-readme');
+        const id = btn.getAttribute('data-pm-card-readme');
         if (id) openReadmeFloatModal(id);
       });
     });
-    scopeEl.querySelectorAll('[data-pm-select]').forEach((row) => {
-      row.addEventListener('click', () => {
-        const id = row.getAttribute('data-pm-select');
-        if (id) selectPlugin(id, '', { openMobile: true });
+    scopeEl.querySelectorAll('[data-pm-select]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const id = card.getAttribute('data-pm-select');
+        if (id) selectPlugin(id, '');
       });
-      row.addEventListener('keydown', (e) => {
-        if (e.target !== row) return;
+      card.addEventListener('keydown', (e) => {
+        if (e.target !== card) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          const id = row.getAttribute('data-pm-select');
-          if (id) selectPlugin(id, '', { openMobile: true });
+          const id = card.getAttribute('data-pm-select');
+          if (id) selectPlugin(id, '');
         }
       });
     });
+    scopeEl.querySelector('#btnPmResetFilters')?.addEventListener('click', () => {
+      searchQuery = '';
+      statusFilter = 'all';
+      activeCategory = 'all';
+      sourceFilter = 'all';
+      render();
+    });
   }
 
-  function updatePluginListRows() {
-    const rowsHost = hostEl.querySelector('#pmListRowsHost');
-    if (!rowsHost) return;
-    rowsHost.innerHTML = renderPluginListRowsHtml();
-    bindListRowEvents(rowsHost);
+  function updatePluginCardWall() {
+    const wallHost = hostEl.querySelector('#pmCardWallHost');
+    if (!wallHost) return;
+    wallHost.innerHTML = renderPluginCardWallHtml();
+    bindCardWallEvents(wallHost);
   }
 
   function render() {
     if (destroyed) return;
-    if (activeSubtab !== 'plugins') teardownCustomPanel();
 
     const totalCount = plugins.length;
     const enabledCount = plugins.filter((p) => p.enabled).length;
     const disabledCount = totalCount - enabledCount;
     const panelCount = plugins.filter((p) => resolvePluginUiCategory(p) === 'panel').length;
     const bgCount = totalCount - panelCount;
-    const customCount = plugins.filter((p) => p.source === 'custom' || p.source === 'extension').length;
+    const builtinCount = plugins.filter((p) => String(p.source || 'builtin').toLowerCase() === 'builtin').length;
+    const extensionCount = plugins.filter((p) => String(p.source || '').toLowerCase() === 'extension').length;
+    const customOnlyCount = plugins.filter((p) => String(p.source || '').toLowerCase() === 'custom').length;
+    const customCount = extensionCount + customOnlyCount;
     const mcpToolsTotal = plugins.reduce((acc, p) => acc + (p.enabled && p.mcpEnabled ? Number(p.mcpSummary?.toolCount || 0) : 0), 0);
 
     const catCounts = { all: totalCount, panel: panelCount, background: bgCount };
+    const srcCounts = { all: totalCount, builtin: builtinCount, extension: extensionCount, custom: customOnlyCount };
 
     hostEl.innerHTML = `
       <div class="pm-root">
@@ -3945,7 +4088,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
                 <h1 class="pm-page-title">插件配置中心</h1>
                 <div class="pm-subtabs" role="tablist">
-                  <button type="button" class="pm-subtab ${activeSubtab === 'plugins' ? 'active' : ''}" data-pm-subtab="plugins">🧩 全部插件 (${totalCount})</button>
+                  <button type="button" class="pm-subtab ${activeSubtab === 'plugins' ? 'active' : ''}" data-pm-subtab="plugins">🧩 插件目录 (${totalCount})</button>
                   <button type="button" class="pm-subtab ${activeSubtab === 'panel-layout' ? 'active' : ''}" data-pm-subtab="panel-layout">🗂️ Panel 导航编排</button>
                 </div>
               </div>
@@ -3968,9 +4111,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
         ${
           loading
-            ? `<div style="display:flex;flex-direction:column;gap:10px;padding:12px 0;">
-                 <div class="skeleton-row" style="width:40%;height:16px;border-radius:8px;"></div>
-                 <div class="skeleton-row" style="width:100%;height:380px;border-radius:16px;"></div>
+            ? `<div style="display:flex;flex-direction:column;gap:12px;padding:8px 0;">
+                 <div class="skeleton-row" style="width:100%;height:56px;border-radius:16px;"></div>
+                 <div class="pm-card-grid">
+                   <div class="skeleton-row" style="width:100%;height:158px;border-radius:18px;"></div>
+                   <div class="skeleton-row" style="width:100%;height:158px;border-radius:18px;"></div>
+                   <div class="skeleton-row" style="width:100%;height:158px;border-radius:18px;"></div>
+                   <div class="skeleton-row" style="width:100%;height:158px;border-radius:18px;"></div>
+                 </div>
                </div>`
             : loadError
               ? emptyStateHtml({
@@ -3981,21 +4129,24 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               : activeSubtab === 'panel-layout'
                 ? renderPanelLayoutSubtab()
                 : `
-                <div class="pm-workbench ${mobileInspectorOpen ? 'is-mobile-detail' : ''}">
-                  <aside class="pm-list-pane" id="pmPluginListPane" aria-label="插件目录">
-                    <div class="pm-list-controls">
+                <div class="pm-catalog-shell">
+                  <div class="pm-card-filter-bar" role="region" aria-label="插件筛选栏">
+                    <div class="pm-filter-primary">
                       <div class="pm-search-wrap">
                         <span class="pm-search-ico" aria-hidden="true">
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                         </span>
-                        <input type="text" class="pm-search-input" id="pmSearchInput" placeholder="搜索插件名称、ID 或能力…" value="${esc(searchQuery)}" />
+                        <input type="text" class="pm-search-input" id="pmSearchInput" placeholder="搜索插件名称、ID 或能力..." value="${esc(searchQuery)}" />
                       </div>
                       <div class="pm-status-seg" role="tablist" aria-label="启用状态筛选">
                         <button type="button" class="pm-status-btn ${statusFilter === 'all' ? 'active' : ''}" data-pm-status="all">全部 (${totalCount})</button>
                         <button type="button" class="pm-status-btn ${statusFilter === 'enabled' ? 'active' : ''}" data-pm-status="enabled">已启用 (${enabledCount})</button>
                         <button type="button" class="pm-status-btn ${statusFilter === 'disabled' ? 'active' : ''}" data-pm-status="disabled">已停用 (${disabledCount})</button>
                       </div>
-                      <div class="pm-list-cat-strip pm-ui-cat-strip" role="tablist" aria-label="插件可见性分类">
+                    </div>
+
+                    <div class="pm-filter-secondary">
+                      <div class="pm-cat-pills" role="tablist" aria-label="插件可见性分类">
                         ${UI_CATEGORY_FILTERS.map(
                           (c) => `
                           <button
@@ -4010,13 +4161,27 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
                         `
                         ).join('')}
                       </div>
+                      <span class="pm-filter-divider" aria-hidden="true"></span>
+                      <div class="pm-source-pills" role="tablist" aria-label="插件来源筛选">
+                        ${SOURCE_FILTER_OPTIONS.map(
+                          (s) => `
+                          <button
+                            type="button"
+                            class="pm-source-pill ${sourceFilter === s.id ? 'active' : ''}"
+                            data-pm-source="${esc(s.id)}"
+                          >
+                            <span>${esc(s.label)}</span>
+                            <span class="pm-cat-count">${srcCounts[s.id] || 0}</span>
+                          </button>
+                        `
+                        ).join('')}
+                      </div>
                     </div>
-                    <div class="pm-list-rows" id="pmListRowsHost">
-                      ${renderPluginListRowsHtml()}
-                    </div>
-                  </aside>
+                  </div>
 
-                  <section class="pm-inspector-pane" id="pmInspectorPane" aria-label="插件配置工作区"></section>
+                  <div class="pm-card-wall" id="pmCardWallHost">
+                    ${renderPluginCardWallHtml()}
+                  </div>
                 </div>
               `
         }
@@ -4024,9 +4189,6 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     `;
 
     bindMainEvents();
-    if (!loading && !loadError && activeSubtab === 'plugins') {
-      renderInspectorPane();
-    }
     if (!loading && !loadError && activeSubtab === 'panel-layout' && renamingGroupId) {
       const inp = hostEl.querySelector('#pmGroupRenameInput');
       if (inp) {
@@ -4643,7 +4805,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         hostEl.querySelectorAll('[data-pm-status]').forEach((b) =>
           b.classList.toggle('active', b.getAttribute('data-pm-status') === statusFilter)
         );
-        updatePluginListRows();
+        updatePluginCardWall();
       });
     });
 
@@ -4653,17 +4815,29 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         hostEl.querySelectorAll('[data-pm-cat]').forEach((b) =>
           b.classList.toggle('active', b.getAttribute('data-pm-cat') === activeCategory)
         );
-        updatePluginListRows();
+        updatePluginCardWall();
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-source]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-pm-source') || 'all';
+        if (next === sourceFilter) return;
+        sourceFilter = next;
+        hostEl.querySelectorAll('[data-pm-source]').forEach((b) =>
+          b.classList.toggle('active', b.getAttribute('data-pm-source') === sourceFilter)
+        );
+        updatePluginCardWall();
       });
     });
 
     const searchInput = hostEl.querySelector('#pmSearchInput');
     searchInput?.addEventListener('input', (e) => {
       searchQuery = e.target.value;
-      updatePluginListRows();
+      updatePluginCardWall();
     });
 
-    bindListRowEvents(hostEl.querySelector('#pmListRowsHost'));
+    bindCardWallEvents(hostEl.querySelector('#pmCardWallHost'));
 
     if (activeSubtab === 'panel-layout') {
       bindPanelLayoutEvents();
@@ -4693,6 +4867,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   return () => {
     destroyed = true;
     teardownCustomPanel();
+    destroyConfigDrawerImmediate();
     closeReadmeFloatModal();
     if (typeof window !== 'undefined') {
       window.removeEventListener('kuro:open-plugin-config', onExternalOpenPlugin);

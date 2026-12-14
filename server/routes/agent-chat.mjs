@@ -36252,9 +36252,14 @@ export async function handleAgentChatRoutes(ctx) {
               ? rawMembersForJudge.map((id) => String(id || '').trim()).filter(Boolean)
               : []
         );
-        const availableRolesForJudge = roles.filter(
-          (r) => r.enabled !== false && judgeMemberSet.has(r.id)
+        const hasChannelSpecialists = [...judgeMemberSet].some(
+          (id) => id && id !== 'chief' && roleById.has(id) && !roleById.get(id)?.isReviewer
         );
+        // When a channel currently only has chief (steward), expose all enabled non-reviewer roles
+        // to the speaker judge so Step 2c can auto-join the matching domain specialist(s).
+        const availableRolesForJudge = hasChannelSpecialists
+          ? roles.filter((r) => r.enabled !== false && judgeMemberSet.has(r.id))
+          : roles.filter((r) => r.enabled !== false && !r.isReviewer);
         const judgedRouting = await judgeGroupChatSpeakers({
           dsh,
           db,
@@ -36322,6 +36327,12 @@ export async function handleAgentChatRoutes(ctx) {
           action: 'auto_join_room_roles',
           target: roomId,
           detail: `Auto-joined roles [${autoJoinedRoleIds.join(',')}] into channel "${room.name}"`,
+        });
+        emitAgentChatEvent('rooms_changed', {
+          roomId,
+          action: 'auto_join_roles',
+          autoJoinedRoleIds,
+          at: userTs,
         });
       } else {
         db.db

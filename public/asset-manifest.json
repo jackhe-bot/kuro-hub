@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T04:38:30.629Z",
+  "generatedAt": "2026-12-14T04:46:40.302Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -12,7 +12,7 @@
     "/js/components.js": "a8636ff0",
     "/js/components/home-bento-widgets.js": "697b98a5",
     "/js/components/model-gateway-panel.js": "d1d5c6dc",
-    "/js/components/plugin-manager.js": "956bb6f0",
+    "/js/components/plugin-manager.js": "2a260528",
     "/js/components/role-plugin-matrix.js": "60c86942",
     "/js/components/virtual-list.js": "214ec0e4",
     "/js/effects.js": "d85fe0e1",
@@ -36,7 +36,7 @@
     "/js/theme-init.js": "150076df",
     "/js/unified-select.js": "1bb348e1",
     "/js/views/agent-artifacts.js": "030d3ec6",
-    "/js/views/agent-chat.js": "61cc77a9",
+    "/js/views/agent-chat.js": "f5bb65f9",
     "/js/views/agent-digest.js": "0e8a9bc2",
     "/js/views/agent-schedules.js": "d543d62c",
     "/js/views/agent-settings.js": "e5e1a681",
@@ -91,7 +91,7 @@
     "/styles/mesh-routing.css": "b5f43283",
     "/styles/model-gateway.css": "9e741566",
     "/styles/personal-space.css": "c5aaffb0",
-    "/styles/plugin-manager.css": "e8eb5339",
+    "/styles/plugin-manager.css": "59ea624e",
     "/styles/proactive-assistant.css": "1dafa07d",
     "/styles/role-plugin-matrix.css": "b369dc02",
     "/styles/tokens.css": "359b04ff",
