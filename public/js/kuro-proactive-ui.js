@@ -11,7 +11,7 @@
 
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from './api.js';
 import { esc, fmtRelative, fmtDate, toast as defaultToast } from './components.js';
-import { mountFeishuMdEditor } from './feishu-md-editor.js?v=20261214v163';
+import { mountFeishuMdEditor } from './feishu-md-editor.js';
 
 /* ============================================================================
  * 0. Constants, Metadata & Inline Lucide-Style SVGs (Zero External CDN)

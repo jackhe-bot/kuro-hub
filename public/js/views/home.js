@@ -10,7 +10,7 @@ import { auditPresentation } from '../audit-format.js';
 import { createPollingLoop } from '../pve-refresh-loop.mjs';
 import { normalizeDomainHost } from '../hub-linkage.js';
 import { uploadPersonalImage } from '../personal-utils.js';
-import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
+import { createKuroRichEditor } from '../kuro-rich-editor.js';
 import {
   ensureHomeBentoStyles,
   HOME_BENTO_SLOTS,

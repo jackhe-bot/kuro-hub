@@ -18,7 +18,7 @@ import {
   safeUrl,
   toast,
 } from '../components.js';
-import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
+import { createKuroRichEditor } from '../kuro-rich-editor.js';
 import {
   downloadAuthedFile,
   fmtNoteDateTime,

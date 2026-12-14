@@ -26,7 +26,7 @@ import {
   Link,
   Placeholder,
   Markdown,
-} from '../vendor/kuro-md-editor.mjs?v=20261205v14';
+} from '../vendor/kuro-md-editor.mjs';
 
 /* ============================================================================
  * 1. Lucide 16px SVG Icon Library (Strictly stroke-based, zero raw letter icons)

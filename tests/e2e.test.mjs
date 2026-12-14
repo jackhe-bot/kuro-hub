@@ -2065,12 +2065,12 @@ test('测试 9：红队安全回归测试（CSRF / 路径穿越 / 认证绕过 /
     assert.ok(htmlCsp.includes("script-src 'self'"), 'HTML CSP must enforce script-src self');
     assert.ok(!/script-src[^;]*unsafe-inline/i.test(htmlCsp), 'HTML CSP must NOT allow unsafe-inline in script-src');
     assert.ok(htmlCsp.includes("frame-ancestors 'none'"));
-    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(indexRes.text), 'index.html must not contain inline <script>');
+    assert.ok(!/<script(?![^>]*\bsrc=)(?![^>]*\btype=["']importmap["'])[^>]*>/i.test(indexRes.text), 'index.html must not contain executable inline <script>');
     assert.ok(indexRes.text.includes('/js/theme-init.js'), 'index.html must load external /js/theme-init.js');
 
     const shareHtmlRes = await reqJson(baseUrl, '/share/test-token');
     assert.equal(shareHtmlRes.status, 200);
-    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(shareHtmlRes.text), 'share.html must not contain inline <script>');
+    assert.ok(!/<script(?![^>]*\bsrc=)(?![^>]*\btype=["']importmap["'])[^>]*>/i.test(shareHtmlRes.text), 'share.html must not contain executable inline <script>');
     assert.equal(shareHtmlRes.headers.get('x-frame-options'), 'DENY');
 
     const themeJsRes = await reqJson(baseUrl, '/js/theme-init.js');

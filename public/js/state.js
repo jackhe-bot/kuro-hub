@@ -2,7 +2,7 @@
  * HomeNet Hub — Lightweight Reactive Store (Chat | Work Dual-Mode + Channels Sync)
  */
 
-import { apiGet } from './api.js?v=20261205v9';
+import { apiGet } from './api.js';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 

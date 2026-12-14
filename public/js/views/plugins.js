@@ -7,19 +7,9 @@
  */
 
 function resolvePluginManagerImportUrl() {
-  const absPath = '/js/components/plugin-manager.js';
-  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
-  const manifestMap =
-    manifest && typeof manifest === 'object'
-      ? manifest.assets && typeof manifest.assets === 'object'
-        ? manifest.assets
-        : manifest
-      : null;
-  const ver =
-    manifestMap && typeof manifestMap[absPath] === 'string' && manifestMap[absPath].trim()
-      ? manifestMap[absPath].trim()
-      : '20261214v162';
-  return `../components/plugin-manager.js?v=${encodeURIComponent(ver)}`;
+  // JS ES modules resolve through `<script type="importmap">` so static & dynamic
+  // imports share a single module instance without `?v=` multi-instantiation.
+  return '../components/plugin-manager.js';
 }
 
 function resolveInitialPluginId(ctx = {}) {

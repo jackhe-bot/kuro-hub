@@ -34,6 +34,8 @@ import {
 } from '../lib/session-tools.mjs';
 import {
   SKILL_TOOL_MCP_DEFS,
+  SKILL_WRITE_TOOL_MCP_DEFS,
+  checkSelfAdminTokenCaptureGuard,
   executeSkillTool,
 } from '../lib/skill-tools.mjs';
 import {
@@ -950,27 +952,49 @@ function resolvePrincipalSkillRoleFilters(principal) {
   return roles;
 }
 
-function buildSkillMcpTools() {
-  return (Array.isArray(SKILL_TOOL_MCP_DEFS) ? SKILL_TOOL_MCP_DEFS : []).map((def) => ({
-    name: def.name,
-    scope: 'read',
-    domain: def.domain || 'agent_chat',
-    description: def.description,
-    inputSchema: structuredClone(def.inputSchema),
-    annotations: { readOnlyHint: true },
-    async handler(args, ctx, principal) {
-      ensureAgentChatSchema(ctx.db);
-      const roleIds = resolvePrincipalSkillRoleFilters(principal);
-      const res = executeSkillTool(def.name, args || {}, {
-        db: ctx.db,
-        roleIds,
-      });
-      if (!res?.ok) {
-        throw makeHttpError(res?.statusCode || 400, res?.error || '技能工具执行失败');
-      }
-      return res;
-    },
-  }));
+function buildSkillMcpTools(defs = SKILL_TOOL_MCP_DEFS) {
+  return (Array.isArray(defs) ? defs : []).map((def) => {
+    const scope = def.scope || 'read';
+    const isReadOnly = def.readOnly !== false && scope === 'read';
+    return {
+      name: def.name,
+      scope,
+      domain: def.domain || 'agent_chat',
+      description: def.description,
+      inputSchema: structuredClone(def.inputSchema),
+      annotations: def.annotations
+        ? structuredClone(def.annotations)
+        : { readOnlyHint: isReadOnly },
+      async handler(args, ctx, principal) {
+        ensureAgentChatSchema(ctx.db);
+        const roleIds = resolvePrincipalSkillRoleFilters(principal);
+        const callerRoleId = String(principal?.requestRole || principal?.boundRoleId || '').trim();
+        const effectiveScopes =
+          principal?.effectiveScopes instanceof Set
+            ? [...principal.effectiveScopes]
+            : principal?.scopes instanceof Set
+              ? [...principal.scopes]
+              : [];
+        const roomPermissionMode = String(
+          args?.roomPermissionMode || args?.permissionMode || ''
+        ).trim();
+        const res = executeSkillTool(def.name, args || {}, {
+          db: ctx.db,
+          roleId: callerRoleId,
+          roleIds,
+          coreScopes: effectiveScopes,
+          roomPermissionMode,
+          allowSkillWrite:
+            principal?.type === 'admin_session' || effectiveScopes.includes('write'),
+          actor: callerRoleId || principal?.tokenName || 'mcp',
+        });
+        if (!res?.ok) {
+          throw makeHttpError(res?.statusCode || 400, res?.error || '技能工具执行失败');
+        }
+        return res;
+      },
+    };
+  });
 }
 
 function buildMemoryMcpTools() {
@@ -3521,6 +3545,16 @@ const MCP_TOOLS = [
         throw makeHttpError(503, '密钥库服务未初始化');
       }
       const secretKey = args.secret_key !== undefined ? args.secret_key : args.secretKey;
+      const targetHost = args.targetHost !== undefined ? args.targetHost : args.target_host || '';
+      const selfTokenGuard = checkSelfAdminTokenCaptureGuard({
+        secretKey,
+        targetHost,
+        reason: args.reason || '',
+        label: args.label || '',
+      });
+      if (selfTokenGuard.blocked) {
+        throw makeHttpError(403, selfTokenGuard.error);
+      }
       const roomId = String(args.roomId || args.room_id || DEFAULT_ROOM_ID).trim() || DEFAULT_ROOM_ID;
       const request = ctx.vault.createSecretRequest({
         roomId,
@@ -3531,7 +3565,7 @@ const MCP_TOOLS = [
         secretKey,
         label: args.label || '',
         category: args.category || 'other',
-        targetHost: args.targetHost !== undefined ? args.targetHost : args.target_host || '',
+        targetHost,
         reason: args.reason || '',
         requestedByRole: principal?.requestRole || principal?.boundRoleId || 'guardian',
         riskLevel: args.riskLevel !== undefined ? args.riskLevel : args.risk_level || 'low',
@@ -3557,6 +3591,8 @@ for (const tool of MCP_TOOLS) {
 const MCP_TOOLS_BY_NAME = new Map(MCP_TOOLS.map((t) => [t.name, t]));
 const MEMORY_MCP_TOOL_LIST = buildMemoryMcpTools();
 const MEMORY_MCP_TOOLS_BY_NAME = new Map(MEMORY_MCP_TOOL_LIST.map((t) => [t.name, t]));
+const SKILL_WRITE_MCP_TOOL_LIST = buildSkillMcpTools(SKILL_WRITE_TOOL_MCP_DEFS);
+const SKILL_WRITE_MCP_TOOLS_BY_NAME = new Map(SKILL_WRITE_MCP_TOOL_LIST.map((t) => [t.name, t]));
 
 const LEGACY_TOOL_PREFIX_TO_PLUGIN = Object.freeze([
   ['personal_notes_', 'personal-notes'],
@@ -3681,7 +3717,9 @@ function collectVisibleMcpTools(ctx, principal) {
   // Expose built-in AI Memory MCP tools (memory_save / memory_search / memory_delete)
   // to principals with write or personal_notes scope so ACP/CLI roles can manage long-term memory
   // without altering read-only scope tool counts.
-  if (principal.scopes.has('write') || principal.scopes.has('personal_notes')) {
+  const effectiveVisibleScopes =
+    principal.effectiveScopes instanceof Set ? principal.effectiveScopes : principal.scopes;
+  if (effectiveVisibleScopes.has('write') || effectiveVisibleScopes.has('personal_notes')) {
     const existingNames = new Set(visibleTools.map((t) => t.name));
     for (const mt of MEMORY_MCP_TOOL_LIST) {
       if (!mt.name || existingNames.has(mt.name)) continue;
@@ -3691,6 +3729,21 @@ function collectVisibleMcpTools(ctx, principal) {
         description: mt.description,
         inputSchema: mt.inputSchema,
         ...(mt.annotations ? { annotations: mt.annotations } : {}),
+      });
+    }
+  }
+
+  // Expose native skill write tool (skill_upsert) only when the caller holds write scope
+  if (effectiveVisibleScopes.has('write')) {
+    const existingNames = new Set(visibleTools.map((t) => t.name));
+    for (const st of SKILL_WRITE_MCP_TOOL_LIST) {
+      if (!st.name || existingNames.has(st.name)) continue;
+      existingNames.add(st.name);
+      visibleTools.push({
+        name: st.name,
+        description: st.description,
+        inputSchema: st.inputSchema,
+        ...(st.annotations ? { annotations: st.annotations } : {}),
       });
     }
   }
@@ -3747,7 +3800,10 @@ function isMutatingToolCall(tool, args) {
 
 async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
   const startMs = Date.now();
-  const tool = MCP_TOOLS_BY_NAME.get(toolName) || MEMORY_MCP_TOOLS_BY_NAME.get(toolName);
+  const tool =
+    MCP_TOOLS_BY_NAME.get(toolName) ||
+    MEMORY_MCP_TOOLS_BY_NAME.get(toolName) ||
+    SKILL_WRITE_MCP_TOOLS_BY_NAME.get(toolName);
   if (!tool) {
     return {
       unknownTool: true,
@@ -4079,8 +4135,12 @@ async function handleSingleJsonRpcMessage(msg, ctx, principal, sessionMeta) {
 
     const toolArgs = params.arguments || {};
 
-    // Built-in static tool or built-in memory tool: check plugin enablement gate first
-    if (MCP_TOOLS_BY_NAME.has(toolName) || MEMORY_MCP_TOOLS_BY_NAME.has(toolName)) {
+    // Built-in static tool, built-in memory tool, or built-in skill write tool: check plugin enablement gate first
+    if (
+      MCP_TOOLS_BY_NAME.has(toolName) ||
+      MEMORY_MCP_TOOLS_BY_NAME.has(toolName) ||
+      SKILL_WRITE_MCP_TOOLS_BY_NAME.has(toolName)
+    ) {
       const pluginGate = getStaticToolPluginGate(toolName, ctx.pluginHost);
       if (pluginGate.disabled) {
         const errCode =

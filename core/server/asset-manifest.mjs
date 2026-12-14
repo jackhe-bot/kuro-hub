@@ -19,6 +19,17 @@ export const ASSET_MANIFEST_SCRIPT_PATH = '/js/asset-manifest.js';
 const HTML_URL_ATTR_RE = /\b(href|src)=(["'])([^"']+)\2/gi;
 const EXTERNAL_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const CLOSING_HEAD_RE = /<\/head>/i;
+const IMPORT_MAP_TAG_RE = /<script\b[^>]*\btype=(["'])importmap\1/i;
+const MODULE_SCRIPT_TAG_RE = /<script\b[^>]*\btype=(["'])module\1/i;
+
+function escapeJsonForInlineScript(jsonStr) {
+  return String(jsonStr)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
 
 function isRewriteableLocalAssetPath(assetPath) {
   return (
@@ -107,13 +118,76 @@ export function renderAssetManifestScript(manifest) {
       }
     }
   }
-  const safeJson = JSON.stringify(cleanAssets)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+  const safeJson = escapeJsonForInlineScript(JSON.stringify(cleanAssets));
   return `window.__KURO_ASSET_MANIFEST__=${safeJson};\n`;
+}
+
+/**
+ * Builds a deterministic JSON string for `<script type="importmap">` mapping
+ * every `.js` / `.mjs` module key in `manifest.assets` (e.g. `/js/views/agent-chat.js`)
+ * to its content-hashed URL (`/js/views/agent-chat.js?v=<hash>`).
+ *
+ * Returns `''` when the manifest contains no JS/MJS entries.
+ *
+ * @param {{ assets?: Record<string, string> } | null | undefined} manifest
+ * @returns {string}
+ */
+export function buildImportMapJson(manifest) {
+  const rawAssets = manifest && typeof manifest === 'object' ? manifest.assets : null;
+  if (!rawAssets || typeof rawAssets !== 'object' || Array.isArray(rawAssets)) {
+    return '';
+  }
+
+  const imports = {};
+  let count = 0;
+  for (const key of Object.keys(rawAssets).sort()) {
+    if (typeof key !== 'string' || !key.startsWith('/')) continue;
+    if (!key.endsWith('.js') && !key.endsWith('.mjs')) continue;
+    const val = rawAssets[key];
+    if (typeof val !== 'string' || !val.trim()) continue;
+    imports[key] = `${key}?v=${val.trim()}`;
+    count += 1;
+  }
+
+  if (count === 0) return '';
+  return escapeJsonForInlineScript(JSON.stringify({ imports }));
+}
+
+/**
+ * Computes the CSP `'sha256-...'` source expression for the serialized importmap JSON
+ * so strict `script-src 'self'` policies can authorize `<script type="importmap">`
+ * without enabling `'unsafe-inline'`.
+ *
+ * @param {string | { assets?: Record<string, string> } | null | undefined} manifestOrJson
+ * @returns {string}
+ */
+export function computeImportMapCspHash(manifestOrJson) {
+  const json =
+    typeof manifestOrJson === 'string'
+      ? manifestOrJson
+      : buildImportMapJson(manifestOrJson);
+  if (!json) return '';
+  const digest = crypto.createHash('sha256').update(json, 'utf8').digest('base64');
+  return `'sha256-${digest}'`;
+}
+
+/**
+ * Returns `baseCsp` with the importmap `'sha256-...'` hash appended to `script-src`
+ * when a non-empty importmap exists. Preserves `script-src 'self'` and never adds
+ * `'unsafe-inline'`.
+ *
+ * @param {string} baseCsp
+ * @param {string | { assets?: Record<string, string> } | null | undefined} manifestOrJson
+ * @returns {string}
+ */
+export function buildHtmlCspWithImportMap(baseCsp, manifestOrJson) {
+  const csp = String(baseCsp || '');
+  const hashToken = computeImportMapCspHash(manifestOrJson);
+  if (!csp || !hashToken || csp.includes(hashToken)) return csp;
+  if (/(?:^|;\s*)script-src\b/i.test(csp)) {
+    return csp.replace(/((?:^|;\s*)script-src\b[^;]*)/i, `$1 ${hashToken}`);
+  }
+  return `${csp}; script-src 'self' ${hashToken}`;
 }
 
 /**
@@ -174,6 +248,22 @@ export function rewriteHtmlAssetVersions(html, manifest) {
 
     return `${attr}=${quote}${assetPath}?${nextQuery}${hashSuffix}${quote}`;
   });
+
+  // Inject `<script type="importmap">` inside `<head>` BEFORE any `<script type="module">`
+  // so static and dynamic relative JS imports resolve to the exact same content-hashed module instance.
+  const importMapJson = buildImportMapJson(manifest);
+  if (importMapJson && CLOSING_HEAD_RE.test(rewritten) && !IMPORT_MAP_TAG_RE.test(rewritten)) {
+    const headCloseMatch = CLOSING_HEAD_RE.exec(rewritten);
+    const moduleScriptMatch = MODULE_SCRIPT_TAG_RE.exec(rewritten);
+    const importMapTag = `  <script type="importmap">${importMapJson}</script>\n`;
+    if (moduleScriptMatch && headCloseMatch && moduleScriptMatch.index < headCloseMatch.index) {
+      const lineStart = rewritten.lastIndexOf('\n', moduleScriptMatch.index);
+      const insertAt = lineStart >= 0 ? lineStart + 1 : moduleScriptMatch.index;
+      rewritten = `${rewritten.slice(0, insertAt)}${importMapTag}${rewritten.slice(insertAt)}`;
+    } else if (headCloseMatch) {
+      rewritten = rewritten.replace(CLOSING_HEAD_RE, (match) => `${importMapTag}${match}`);
+    }
+  }
 
   // Inject CSP-safe external script tag before </head> so window.__KURO_ASSET_MANIFEST__
   // is synchronously available before module scripts without violating `script-src 'self'`.

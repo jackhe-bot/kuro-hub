@@ -9,7 +9,7 @@ import {
   ensureModelGatewayStyles,
   renderDynamicQuotaWallHtml,
 } from '../components/model-gateway-panel.js';
-import { renderAgentHubView } from './agent-chat.js?v=20261213v159';
+import { renderAgentHubView } from './agent-chat.js';
 
 function openModelGatewaySettings(ctx) {
   try {

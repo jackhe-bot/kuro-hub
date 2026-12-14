@@ -6,22 +6,22 @@
  *   同角色多子代理并发、飞书式消息引用回复、OpenBot 风格耗时/上下文/工具/审批/EGM 展示
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js';
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, renderViewLoadingStageHtml, safeUrl, toast } from '../components.js';
-import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js?v=20261209v107';
+import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js';
 import {
   renderGenUiBlocksHtml,
   bindGenUiInteractions,
   hasInteractiveGenUiBlocks,
-} from '../gen-ui.js?v=20261212v135';
+} from '../gen-ui.js';
 import {
   mountAssistantBrainPane,
   mountProactiveSettingsSection,
   mountRoleMemoryPanel,
   mountScheduledConcernsPanel,
-} from '../kuro-proactive-ui.js?v=20261213v156';
-import { mountRolePluginMatrix } from '../components/role-plugin-matrix.js?v=20261214v2';
-import { mountFeishuMdEditor } from '../feishu-md-editor.js?v=20261214v163';
+} from '../kuro-proactive-ui.js';
+import { mountRolePluginMatrix } from '../components/role-plugin-matrix.js';
+import { mountFeishuMdEditor } from '../feishu-md-editor.js';
 import {
   attachFeishuChatComposer,
   mountFeishuChatComposerOnTextarea,
@@ -30,9 +30,9 @@ import {
   renderFeishuFormatBarHtml,
   bindFeishuFormatBar,
   syncFeishuFormatBarState,
-} from '../components/feishu-chat-composer.js?v=20261214v163';
-import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js?v=20261212v153';
-import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js?v=20261206v73';
+} from '../components/feishu-chat-composer.js';
+import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js';
+import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js';
 import {
   extractActiveChiefMission,
   extractKeyBriefForGroupChat,
@@ -48,11 +48,11 @@ import {
   resolveDefaultSplitNodeKey,
   resolveDefaultSplitTab,
   stripLeadingEnglishPreamble,
-} from './chief-mission-deck.js?v=20261212v151';
+} from './chief-mission-deck.js';
 import {
   shouldRenderDigestCard,
   renderStructuredDigestCardHtml,
-} from './agent-digest.js?v=20261214v161';
+} from './agent-digest.js';
 
 const expandedDigestRawMsgIds = new Set();
 
@@ -4949,7 +4949,7 @@ export function renderInlineMarkdown(
   const backtickLinkTokens = [];
   const normalizedSrc = String(src || '')
     .replace(
-      /\[`([^`\n]{1,120})`\]\(file:\/\/([^\s)<>"]+)\)/g,
+      /\[`([^`\n]{1,120})`\]\(file:\/\/((?:[^\s()<>"]|\([^\s()<>"]*\))+)\)/g,
       (_, rawLabel, rawPath) => {
         const idx = backtickLinkTokens.length;
         backtickLinkTokens.push(
@@ -4959,7 +4959,7 @@ export function renderInlineMarkdown(
       }
     )
     .replace(
-      /\[`([^`\n]{1,120})`\]\((https?:\/\/[^\s)<>"]+|\/[^\s)<>"]*)\)/g,
+      /\[`([^`\n]{1,120})`\]\((https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))+|\/(?:[^\s()<>"]|\([^\s()<>"]*\))*)\)/g,
       (full, rawLabel, rawHref) => {
         const safeHref = safeUrl(rawHref, { allowRelative: true });
         if (!safeHref) return full;
@@ -5040,7 +5040,7 @@ export function renderInlineMarkdown(
   }
   if (preProcessed.includes('![')) {
     preProcessed = preProcessed.replace(
-      /!\[([^\]\n]{0,160})\]\(([^\s)<>"']+)\)/g,
+      /!\[([^\]\n]{0,160})\]\(((?:[^\s()<>"']|\([^\s()<>"']*\))+)\)/g,
       (full, rawAlt, rawUrl) => {
         const tokenIdx = mediaTokens.length;
         const renderedMedia = renderInlineMediaTokenHtml(rawAlt, rawUrl, {
@@ -5056,7 +5056,7 @@ export function renderInlineMarkdown(
   if (preProcessed.includes('](')) {
     preProcessed = preProcessed
       .replace(
-        /\[([^\]\n]{1,512})\]\((https?:\/\/[^\s)<>"]+|\/[^\s)<>"]*)\)/g,
+        /\[([^\]\n]{1,512})\]\((https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))+|\/(?:[^\s()<>"]|\([^\s()<>"]*\))*)\)/g,
         (full, rawLabel, rawHref) => {
           const safeHref = safeUrl(rawHref, { allowRelative: true });
           if (!safeHref) return full;
@@ -5071,7 +5071,7 @@ export function renderInlineMarkdown(
         }
       )
       .replace(
-        /\[([^\]\n]{1,120})\]\(file:\/\/([^\s)<>"]+)\)/g,
+        /\[([^\]\n]{1,120})\]\(file:\/\/((?:[^\s()<>"]|\([^\s()<>"]*\))+)\)/g,
         (_, rawLabel, rawPath) => {
           const tokenIdx = linkTokens.length;
           linkTokens.push(
@@ -5145,6 +5145,96 @@ export function renderInlineMarkdown(
     : rendered;
 }
 
+export function splitMarkdownTableRow(line) {
+  let s = String(line || '').trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) {
+    let bsCount = 0;
+    for (let k = s.length - 2; k >= 0 && s[k] === '\\'; k -= 1) bsCount += 1;
+    if (bsCount % 2 === 0) s = s.slice(0, -1);
+  }
+  const cells = [];
+  let cur = '';
+  let inCode = false;
+  let codeTicks = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\\' && !inCode && i + 1 < s.length && s[i + 1] === '|') {
+      cur += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      let run = 1;
+      while (i + run < s.length && s[i + run] === '`') run += 1;
+      if (!inCode) {
+        inCode = true;
+        codeTicks = run;
+      } else if (run === codeTicks) {
+        inCode = false;
+        codeTicks = 0;
+      }
+      cur += s.slice(i, i + run);
+      i += run - 1;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function splitMarkdownFencedSegments(text) {
+  const allLines = String(text || '').split('\n');
+  const segments = [];
+  let textLines = [];
+  let i = 0;
+  while (i < allLines.length) {
+    const line = allLines[i];
+    const openMatch = line.match(/^\s*(`{3,}|~{3,})([^\n]*)$/);
+    if (openMatch) {
+      const fenceStr = openMatch[1];
+      const fenceChar = fenceStr[0];
+      const fenceLen = fenceStr.length;
+      const infoRaw = openMatch[2] || '';
+      // Per CommonMark, backtick fence info strings cannot contain backticks (prevents inline ```code``` from opening a fence)
+      if (!(fenceChar === '`' && infoRaw.includes('`'))) {
+        if (textLines.length > 0) {
+          segments.push({ type: 'text', lines: textLines });
+          textLines = [];
+        }
+        const infoTrim = infoRaw.trim();
+        const langTokenMatch = infoTrim.match(/^([a-zA-Z0-9_+#.-]{1,24})(?:\s|$)/);
+        const lang = langTokenMatch ? langTokenMatch[1] : 'code';
+        const codeLines = [];
+        i += 1;
+        const closeRe = new RegExp(`^\\s*${fenceChar === '`' ? '`' : '~'}{${fenceLen},}\\s*$`);
+        while (i < allLines.length) {
+          if (closeRe.test(allLines[i])) {
+            i += 1;
+            break;
+          }
+          codeLines.push(allLines[i]);
+          i += 1;
+        }
+        segments.push({ type: 'code', lang, body: codeLines.join('\n') });
+        continue;
+      }
+    }
+    textLines.push(line);
+    i += 1;
+  }
+  if (textLines.length > 0 || segments.length === 0) {
+    segments.push({ type: 'text', lines: textLines });
+  }
+  return segments;
+}
+
 export function renderMarkdownLite(
   raw,
   {
@@ -5164,12 +5254,17 @@ export function renderMarkdownLite(
       matchedInlineAttIds,
       usedInlineAttIndices,
     });
+  const renderTableCell = (cellRaw) => {
+    const brToken = '\x02MDBR\x03';
+    const parts = String(cellRaw ?? '').split(/(`[^`\n]+`)/g);
+    const pre = parts
+      .map((p, idx) => (idx % 2 === 1 ? p : p.replace(/<br\s*\/?>/gi, brToken)))
+      .join('');
+    return renderInline(pre).replace(/\x02MDBR\x03/g, '<br>');
+  };
   let skippedDuplicateMedia = false;
 
-  const splitTableRow = (line) => {
-    const trimmed = String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '');
-    return trimmed.split('|').map((cell) => cell.trim());
-  };
+  const splitTableRow = splitMarkdownTableRow;
 
   const isTableSep = (line) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(String(line || ''));
 
@@ -5203,22 +5298,52 @@ export function renderMarkdownLite(
           blk.kind === 'table')
     );
 
-  const blocks = text.split(/```([\s\S]*?)```/g);
+  const parseListLine = (line) => {
+    const rawLine = String(line || '');
+    const ulMatch = rawLine.match(/^([ \t]*)([-*•])\s+(.*)$/);
+    if (ulMatch) {
+      const indent = ulMatch[1].replace(/\t/g, '  ').length;
+      return { kind: 'ul', indent, start: 1, text: ulMatch[3] };
+    }
+    const olMatch = rawLine.match(/^([ \t]*)(\d+)[.)]\s+(.*)$/);
+    if (olMatch) {
+      const indent = olMatch[1].replace(/\t/g, '  ').length;
+      return { kind: 'ol', indent, start: Number(olMatch[2]), text: olMatch[3] };
+    }
+    return null;
+  };
+
+  const renderListNode = (node) => {
+    const tag = node.kind === 'ol' ? 'ol' : 'ul';
+    const cls = node.kind === 'ol' ? 'ac-md-ol' : 'ac-md-ul';
+    const startAttr =
+      node.kind === 'ol' && Number.isFinite(node.start) && node.start !== 1
+        ? ` start="${Math.max(0, Math.floor(node.start))}"`
+        : '';
+    const itemsHtml = node.items
+      .map((item) => {
+        const childrenHtml = item.children.map(renderListNode).join('');
+        if (node.kind === 'ul') {
+          const taskMatch = item.text.match(/^\[(x|X| )\]\s+(.*)$/);
+          if (taskMatch) {
+            const done = taskMatch[1].toLowerCase() === 'x';
+            return `<li class="ac-md-task ${done ? 'is-done' : ''}"><span class="ac-md-check" aria-hidden="true">${done ? '✓' : ''}</span><span>${renderInline(taskMatch[2])}</span>${childrenHtml}</li>`;
+          }
+        }
+        return `<li>${renderInline(item.text)}${childrenHtml}</li>`;
+      })
+      .join('');
+    return `<${tag} class="${cls}"${startAttr}>${itemsHtml}</${tag}>`;
+  };
+
+  const segments = splitMarkdownFencedSegments(text);
   const renderedBlocks = [];
 
-  for (let i = 0; i < blocks.length; i += 1) {
-    if (i % 2 === 1) {
-      const rawBlock = blocks[i].replace(/^\n/, '').replace(/\n$/, '');
-      const firstNl = rawBlock.indexOf('\n');
-      let lang = 'code';
-      let body = rawBlock;
-      if (firstNl >= 0) {
-        const firstLine = rawBlock.slice(0, firstNl).trim();
-        if (/^[a-zA-Z0-9_+#.-]{1,24}$/.test(firstLine)) {
-          lang = firstLine;
-          body = rawBlock.slice(firstNl + 1);
-        }
-      }
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg.type === 'code') {
+      const lang = seg.lang || 'code';
+      const body = seg.body || '';
       renderedBlocks.push({
         kind: 'code',
         html: `
@@ -5234,7 +5359,8 @@ export function renderMarkdownLite(
       continue;
     }
 
-    const lines = blocks[i].split('\n');
+    const lines = seg.lines;
+    const hasNextCodeSeg = i + 1 < segments.length && segments[i + 1]?.type === 'code';
     let idx = 0;
     let paraLines = [];
 
@@ -5275,13 +5401,13 @@ export function renderMarkdownLite(
 
       // Blank line -> true paragraph break (preserve structural-block split if this is the trailing newline right before ```)
       if (!trimmed) {
-        flushPara(idx === lines.length - 1 && i + 1 < blocks.length);
+        flushPara(idx === lines.length - 1 && hasNextCodeSeg);
         idx += 1;
         continue;
       }
 
       // Standalone Markdown image / video line (![alt](url))
-      const standaloneMediaMatch = trimmed.match(/^!\[([^\]\n]{0,160})\]\(([^\s)<>"']+)\)$/);
+      const standaloneMediaMatch = trimmed.match(/^!\[([^\]\n]{0,160})\]\(((?:[^\s()<>"']|\([^\s()<>"']*\))+)\)$/);
       if (standaloneMediaMatch && isSafeInlineMediaUrl(standaloneMediaMatch[2])) {
         const mediaBlockHtml = renderInlineMediaTokenHtml(standaloneMediaMatch[1], standaloneMediaMatch[2], {
           block: true,
@@ -5305,12 +5431,12 @@ export function renderMarkdownLite(
         continue;
       }
 
-      // Headings (# to ####)
-      const hMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
+      // Headings (# to ######)
+      const hMatch = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*$/);
       if (hMatch) {
         flushPara(false);
         const lvl = hMatch[1].length;
-        const tag = lvl === 1 ? 'h2' : lvl === 2 ? 'h3' : lvl === 3 ? 'h4' : 'h5';
+        const tag = lvl === 1 ? 'h2' : lvl === 2 ? 'h3' : lvl === 3 ? 'h4' : lvl === 4 ? 'h5' : 'h6';
         renderedBlocks.push({
           kind: 'h',
           level: lvl,
@@ -5367,13 +5493,13 @@ export function renderMarkdownLite(
               : '';
         const isWideTable = headers.length >= 4;
         const thHtml = headers
-          .map((h, ci) => `<th${colClassAttr(ci)}>${renderInline(h)}</th>`)
+          .map((h, ci) => `<th${colClassAttr(ci)}>${renderTableCell(h)}</th>`)
           .join('');
         const trHtml = bodyRows
           .map(
             (cols) =>
               `<tr>${headers
-                .map((_, ci) => `<td${colClassAttr(ci)}>${renderInline(cols[ci] ?? '')}</td>`)
+                .map((_, ci) => `<td${colClassAttr(ci)}>${renderTableCell(cols[ci] ?? '')}</td>`)
                 .join('')}</tr>`
           )
           .join('');
@@ -5428,43 +5554,57 @@ export function renderMarkdownLite(
         continue;
       }
 
-      // Unordered list (- / * / •) + Task checkboxes
-      if (/^\s*[-*•]\s+/.test(line)) {
+      // Nested Unordered / Ordered lists (+ Task checkboxes + <ol start="N">)
+      const firstListEntry = parseListLine(line);
+      if (firstListEntry) {
         flushPara(true);
-        const items = [];
-        while (idx < lines.length && /^\s*[-*•]\s+/.test(lines[idx])) {
-          const itemRaw = lines[idx].replace(/^\s*[-*•]\s+/, '');
-          const taskMatch = itemRaw.match(/^\[(x|X| )\]\s+(.*)$/);
-          if (taskMatch) {
-            const done = taskMatch[1].toLowerCase() === 'x';
-            items.push(
-              `<li class="ac-md-task ${done ? 'is-done' : ''}"><span class="ac-md-check" aria-hidden="true">${done ? '✓' : ''}</span><span>${renderInline(taskMatch[2])}</span></li>`
-            );
-          } else {
-            items.push(`<li>${renderInline(itemRaw)}</li>`);
+        const listEntries = [firstListEntry];
+        idx += 1;
+        while (idx < lines.length) {
+          const nextEntry = parseListLine(lines[idx]);
+          if (!nextEntry) break;
+          listEntries.push(nextEntry);
+          idx += 1;
+        }
+        const rootLists = [];
+        const stack = [];
+        for (const entry of listEntries) {
+          while (stack.length > 0 && entry.indent < stack[stack.length - 1].indent) {
+            stack.pop();
           }
-          idx += 1;
+          const top = stack[stack.length - 1];
+          if (!top) {
+            const node = { kind: entry.kind, indent: entry.indent, start: entry.start, items: [] };
+            rootLists.push(node);
+            stack.push(node);
+          } else if (entry.indent > top.indent) {
+            const parentItem = top.items[top.items.length - 1];
+            const childNode = { kind: entry.kind, indent: entry.indent, start: entry.start, items: [] };
+            if (parentItem) {
+              parentItem.children.push(childNode);
+            } else {
+              rootLists.push(childNode);
+            }
+            stack.push(childNode);
+          } else if (top.kind !== entry.kind) {
+            stack.pop();
+            const siblingNode = { kind: entry.kind, indent: entry.indent, start: entry.start, items: [] };
+            const parentTop = stack[stack.length - 1];
+            if (parentTop && parentTop.items.length > 0) {
+              parentTop.items[parentTop.items.length - 1].children.push(siblingNode);
+            } else {
+              rootLists.push(siblingNode);
+            }
+            stack.push(siblingNode);
+          }
+          stack[stack.length - 1].items.push({ text: entry.text, children: [] });
         }
-        renderedBlocks.push({
-          kind: 'ul',
-          html: `<ul class="ac-md-ul">${items.join('')}</ul>`,
-        });
-        continue;
-      }
-
-      // Ordered list (1. / 1) )
-      if (/^\s*\d+[.)]\s+/.test(line)) {
-        flushPara(true);
-        const items = [];
-        while (idx < lines.length && /^\s*\d+[.)]\s+/.test(lines[idx])) {
-          const itemRaw = lines[idx].replace(/^\s*\d+[.)]\s+/, '');
-          items.push(`<li>${renderInline(itemRaw)}</li>`);
-          idx += 1;
+        for (const rl of rootLists) {
+          renderedBlocks.push({
+            kind: rl.kind,
+            html: renderListNode(rl),
+          });
         }
-        renderedBlocks.push({
-          kind: 'ol',
-          html: `<ol class="ac-md-ol">${items.join('')}</ol>`,
-        });
         continue;
       }
 
@@ -5473,7 +5613,7 @@ export function renderMarkdownLite(
       idx += 1;
     }
 
-    flushPara(i + 1 < blocks.length);
+    flushPara(hasNextCodeSeg);
   }
 
   const totalBlocks = renderedBlocks.length;
@@ -6050,18 +6190,108 @@ export function renderSpawnedChannelCardHtml(
   `;
 }
 
-const __acHubSwrCache = {
-  bootstrap: null,
-  schedules: null,
-  schedResults: null,
-  schedTabUserChoice: '', // '' | 'results' | 'plans'
-  usage: null,
-  usageDays: 7,
-  messagesByRoom: new Map(),
-};
+export function parseScheduleResultSeedMessage(msg, rawContentOverride = null) {
+  if (!msg || typeof msg !== 'object') return null;
+  const rawText = String(rawContentOverride !== null ? rawContentOverride : msg.content || '');
+  const isUser = msg.senderType === 'user';
+  const hasMetaSeed = msg.meta?.seedKind === 'schedule_result';
+  const legacyHeadMatch = isUser
+    ? rawText.match(/^以下是定时任务「(.+?)」的无人值守执行结果/)
+    : null;
+  const isLegacySeed = Boolean(legacyHeadMatch && rawText.includes('### 完整执行结果报告'));
+  if (!hasMetaSeed && !isLegacySeed) return null;
+
+  const cleanLegacyName = legacyHeadMatch
+    ? String(legacyHeadMatch[1] || '').replace(/^\*\*(.*)\*\*$/, '$1').trim()
+    : '';
+  const seedTaskName = String(msg.meta?.taskName || cleanLegacyName || '定时任务').trim();
+
+  let seedTime = String(msg.meta?.timeStr || '').trim();
+  if (!seedTime) {
+    const timeMatch = rawText.match(/^-\s*\*\*执行时间\*\*[：:]\s*(.+)$/m);
+    if (timeMatch) seedTime = String(timeMatch[1] || '').replace(/\s*\(Asia\/Shanghai\)\s*$/i, '').trim();
+  }
+
+  let seedStatus = String(msg.meta?.statusLabel || '').trim();
+  if (!seedStatus) {
+    const stMatch = rawText.match(/^-\s*\*\*执行状态\*\*[：:]\s*(.+)$/m);
+    if (stMatch) seedStatus = String(stMatch[1] || '').trim();
+  }
+
+  const reportMarker = '### 完整执行结果报告';
+  const markerIdx = rawText.indexOf(reportMarker);
+  const seedReportBody =
+    markerIdx >= 0 ? rawText.slice(markerIdx + reportMarker.length).trim() : rawText.trim();
+
+  const plainPreview = seedReportBody
+    .replace(/```[\s\S]*?```/g, ' [代码片段] ')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const seedPreviewSnippet =
+    plainPreview.length > 220 ? `${plainPreview.slice(0, 220)}…` : plainPreview || '点击展开查看完整定时任务执行报告';
+
+  return {
+    taskName: seedTaskName,
+    timeStr: seedTime,
+    statusLabel: seedStatus,
+    reportBody: seedReportBody || rawText,
+    previewSnippet: seedPreviewSnippet,
+    totalChars: rawText.length,
+  };
+}
+
+export function renderScheduleResultSeedCardHtml(
+  msg,
+  { isExpanded = false, rawContentOverride = null, mdRenderOpts = {} } = {}
+) {
+  const parsed = parseScheduleResultSeedMessage(msg, rawContentOverride);
+  if (!parsed) return '';
+  const isSeedExp = Boolean(isExpanded);
+  const msgId = String(msg?.id || '');
+  return `
+    <div class="ac-sched-seed-card ${isSeedExp ? 'is-expanded' : ''}" data-seed-msg-id="${esc(msgId)}">
+      <div class="ac-sched-seed-head">
+        <div class="ac-sched-seed-title-row">
+          <span class="ac-sched-seed-badge">📋 定时任务执行结果</span>
+          <span class="ac-sched-seed-name">${esc(parsed.taskName)}</span>
+          ${parsed.statusLabel ? `<span class="ac-sched-seed-status">${esc(parsed.statusLabel)}</span>` : ''}
+        </div>
+        <div class="ac-sched-seed-meta">
+          ${parsed.timeStr ? `<span>${esc(parsed.timeStr)}</span>` : ''}
+          <span>${parsed.totalChars.toLocaleString()} 字</span>
+          <button type="button" class="ac-sched-seed-toggle" data-toggle-long-msg="${esc(msgId)}" aria-expanded="${String(isSeedExp)}">${isSeedExp ? '收起报告 ▲' : '展开完整报告 ▼'}</button>
+        </div>
+      </div>
+      ${
+        isSeedExp
+          ? `<div class="ac-sched-seed-body ac-md">${renderMarkdownLite(parsed.reportBody, mdRenderOpts)}</div>`
+          : `<div class="ac-sched-seed-preview">${esc(parsed.previewSnippet)}</div>`
+      }
+    </div>
+  `;
+}
+
+const __acHubSwrCache =
+  globalThis.__AC_HUB_SWR_CACHE__ ||
+  (globalThis.__AC_HUB_SWR_CACHE__ = {
+    bootstrap: null,
+    schedules: null,
+    schedResults: null,
+    schedTabUserChoice: '', // '' | 'results' | 'plans'
+    usage: null,
+    usageDays: 7,
+    messagesByRoom: new Map(),
+  });
 
 // Module-level store of in-flight optimistic messages so concurrent SSE refreshes never wipe them
-const pendingOptimisticByRoom = new Map(); // roomId -> Map<optId, msgObj>
+const pendingOptimisticByRoom =
+  globalThis.__AC_PENDING_OPTIMISTIC__ ||
+  (globalThis.__AC_PENDING_OPTIMISTIC__ = new Map()); // roomId -> Map<optId, msgObj>
 
 function registerOptimisticMessages(roomId, msgList = []) {
   if (!roomId || !Array.isArray(msgList) || msgList.length === 0) return;
@@ -6327,6 +6557,97 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let composerText = '';
   let composerHtml = '';
   let composerAttachments = []; // Array<{ id, title, mimeType, category, previewUrl, sizeBytes }>
+  const ROOM_DRAFTS_STORAGE_KEY = 'kuro_ac_room_drafts_v1';
+  const ROOM_DRAFTS_MAX = 30;
+  const roomDraftsById = new Map(); // roomId -> { text, html, attachments }
+  try {
+    const rawDrafts = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(ROOM_DRAFTS_STORAGE_KEY) : null;
+    if (rawDrafts) {
+      const parsed = JSON.parse(rawDrafts);
+      const entries = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? Object.entries(parsed)
+          : [];
+      for (const item of entries.slice(-ROOM_DRAFTS_MAX)) {
+        const rid = Array.isArray(item) ? String(item[0] || '').trim() : '';
+        const val = Array.isArray(item) ? item[1] : null;
+        if (!rid || !val || typeof val !== 'object') continue;
+        const txt = String(val.text || '');
+        const html = String(val.html || '');
+        const atts = Array.isArray(val.attachments) ? val.attachments.filter((a) => a && typeof a === 'object') : [];
+        if (txt.trim() || html.trim() || atts.length > 0) {
+          roomDraftsById.set(rid, { text: txt, html, attachments: atts });
+        }
+      }
+    }
+  } catch {
+    // ignore sessionStorage read/parse errors
+  }
+
+  function persistRoomDraftsToStorage() {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      while (roomDraftsById.size > ROOM_DRAFTS_MAX) {
+        const oldestKey = roomDraftsById.keys().next().value;
+        if (oldestKey === undefined) break;
+        roomDraftsById.delete(oldestKey);
+      }
+      sessionStorage.setItem(ROOM_DRAFTS_STORAGE_KEY, JSON.stringify(Array.from(roomDraftsById.entries())));
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+  }
+
+  function saveCurrentRoomComposerDraft(roomId = activeRoomId) {
+    const rid = String(roomId || '').trim();
+    if (!rid) return;
+    if (pageMode === 'chat') {
+      const compEl = hostEl.querySelector('#acComposer');
+      if (compEl) {
+        syncRichComposerState(compEl);
+      }
+    }
+    const txt = String(composerText || '');
+    const html = String(composerHtml || '');
+    const atts = Array.isArray(composerAttachments)
+      ? composerAttachments.map((a) => (a && typeof a === 'object' ? { ...a } : a)).filter(Boolean)
+      : [];
+    if (!txt.trim() && !html.trim() && atts.length === 0) {
+      if (roomDraftsById.delete(rid)) {
+        persistRoomDraftsToStorage();
+      }
+      return;
+    }
+    roomDraftsById.delete(rid);
+    roomDraftsById.set(rid, { text: txt, html, attachments: atts });
+    persistRoomDraftsToStorage();
+  }
+
+  function clearSavedRoomComposerDraft(roomId = activeRoomId) {
+    const rid = String(roomId || '').trim();
+    if (!rid) return;
+    if (roomDraftsById.delete(rid)) {
+      persistRoomDraftsToStorage();
+    }
+  }
+
+  function restoreRoomComposerDraft(roomId) {
+    const rid = String(roomId || '').trim();
+    const saved = rid ? roomDraftsById.get(rid) : null;
+    if (saved) {
+      composerText = String(saved.text || '');
+      composerHtml =
+        String(saved.html || '') || (composerText ? esc(composerText).replace(/\n/g, '<br>') : '');
+      composerAttachments = Array.isArray(saved.attachments)
+        ? saved.attachments.map((a) => (a && typeof a === 'object' ? { ...a } : a)).filter(Boolean)
+        : [];
+    } else {
+      composerText = '';
+      composerHtml = '';
+      composerAttachments = [];
+    }
+  }
   let teamEgmMode = false;
   let replyToMessages = []; // Array<{ id, sender, excerpt, time, roleId }>
   let sending = false;
@@ -7499,6 +7820,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     // ignore storage read error
   }
   const collapsedLongMsgIds = new Set();
+  const expandedLongMsgIds = new Set();
   const expandedHandoffMsgIds = new Set();
   const expandedThinkingMsgIds = new Set();
   const expandedThinkingToolsMsgIds = new Set();
@@ -8369,6 +8691,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let schedResultsBusyIds = new Set();
   let schedResultsMarkAllBusy = false;
   let schedResultsSearchTimer = null;
+  let skillSearchTimer = null;
+  let roleSearchTimer = null;
   let activeHistoryModalRedraw = null;
   let schedEngineFilter = 'all'; // all | local | dsh
   let schedFormMode = ''; // '' | 'add' | 'edit'
@@ -8905,10 +9229,48 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function toggleLongMessageInPlace(msgId, triggerBtn = null) {
     if (!msgId) return;
-    const willExpand = collapsedLongMsgIds.has(msgId);
-    if (willExpand) collapsedLongMsgIds.delete(msgId);
-    else collapsedLongMsgIds.add(msgId);
+    const seedCard = hostEl.querySelector(`.ac-sched-seed-card[data-seed-msg-id="${CSS.escape(msgId)}"]`);
+    if (seedCard) {
+      const streamEl = hostEl?.querySelector?.('#acStream');
+      const msgEl =
+        triggerBtn?.closest?.('.ac-msg') ||
+        streamEl?.querySelector?.(`[data-msg-id="${CSS.escape(msgId)}"]`) ||
+        null;
+      const prevTop = msgEl ? msgEl.getBoundingClientRect().top : null;
+      const prevScrollTop = streamEl ? streamEl.scrollTop : 0;
+
+      if (expandedLongMsgIds.has(msgId)) expandedLongMsgIds.delete(msgId);
+      else expandedLongMsgIds.add(msgId);
+
+      updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+
+      const nextStream = hostEl?.querySelector?.('#acStream');
+      if (nextStream) {
+        const nextMsgEl = nextStream.querySelector(`[data-msg-id="${CSS.escape(msgId)}"]`);
+        if (nextMsgEl && prevTop !== null) {
+          const delta = nextMsgEl.getBoundingClientRect().top - prevTop;
+          if (Math.abs(delta) > 2) {
+            nextStream.scrollTop = Math.max(0, nextStream.scrollTop + delta);
+          }
+        } else {
+          nextStream.scrollTop = prevScrollTop;
+        }
+      }
+      return;
+    }
+
     const wrap = hostEl.querySelector(`[data-long-msg-wrap="${CSS.escape(msgId)}"]`);
+    const isDefaultCollapsed = wrap?.getAttribute('data-default-collapsed') === '1';
+    let willExpand;
+    if (isDefaultCollapsed) {
+      willExpand = !expandedLongMsgIds.has(msgId);
+      if (willExpand) expandedLongMsgIds.add(msgId);
+      else expandedLongMsgIds.delete(msgId);
+    } else {
+      willExpand = collapsedLongMsgIds.has(msgId);
+      if (willExpand) collapsedLongMsgIds.delete(msgId);
+      else collapsedLongMsgIds.add(msgId);
+    }
     if (wrap) {
       wrap.classList.toggle('is-expanded', willExpand);
       wrap.classList.toggle('is-collapsed', !willExpand);
@@ -9353,7 +9715,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     streamAutoFollowRafId = requestAnimationFrame(() => {
       streamAutoFollowRafId = null;
       if (destroyed || pageMode !== 'chat' || userDetachedScroll) return;
-      const el = streamEl && el.isConnected ? streamEl : hostEl.querySelector('#acStream');
+      const el = streamEl && streamEl.isConnected ? streamEl : hostEl.querySelector('#acStream');
       if (!el) return;
       const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
       if (dist > 2) {
@@ -10519,7 +10881,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       if (destroyed || seq !== channelSwitchSeq) return;
     }
-    const changed = activeRoomId !== targetRoomId;
+    const prevRoomId = activeRoomId;
+    const changed = prevRoomId !== targetRoomId;
+    if (changed && prevRoomId) {
+      saveCurrentRoomComposerDraft(prevRoomId);
+    }
     activeRoomId = targetRoomId;
     const nextActiveRoom = activeRoom();
     if (isSubagentRoom(nextActiveRoom)) {
@@ -10574,9 +10940,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       reportsRoleFilter = '';
       expandedReportMsgIds.clear();
       roomSwapAnimPending = true;
-      composerText = '';
-      composerHtml = '';
-      composerAttachments = [];
+      restoreRoomComposerDraft(targetRoomId);
       mentionOpen = false;
       skillMenuOpen = false;
       sessionPopOpen = false;
@@ -10747,6 +11111,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         roomArtifacts = [];
         activeSubagents = [];
         contextStats = null;
+        if (activeRoomId && activeRoomId !== pendingRoomId) {
+          saveCurrentRoomComposerDraft(activeRoomId);
+        }
         activeRoomId = pendingRoomId;
         inboxFilter = 'all';
         ensureValidRightTabForRoom(activeRoom(), { preferDefault: true });
@@ -10764,9 +11131,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     artifactCurrentFolder = '';
         reportsRoleFilter = '';
         expandedReportMsgIds.clear();
-        composerText = '';
-        composerHtml = '';
-        composerAttachments = [];
+        restoreRoomComposerDraft(activeRoomId);
         mentionOpen = false;
         skillMenuOpen = false;
         sessionPopOpen = false;
@@ -10886,7 +11251,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       activeRoomId = resolveInitialRoomId(rooms, data, [pendingRoomId, activeRoomId, storePreferredId]);
       if (resolvedPending) pendingRoomId = '';
       if (prevBootRoomId && prevBootRoomId !== activeRoomId) {
+        saveCurrentRoomComposerDraft(prevBootRoomId);
+        restoreRoomComposerDraft(activeRoomId);
         resetMissionUiState();
+      } else if (!prevBootRoomId && activeRoomId && !composerText && !composerHtml && composerAttachments.length === 0) {
+        restoreRoomComposerDraft(activeRoomId);
       }
       ensureValidRightTabForRoom(activeRoom(), { preferDefault: !prevBootRoomId || prevBootRoomId !== activeRoomId });
       rightTabPinnedByRoute = false;
@@ -13376,6 +13745,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     composerText = '';
     composerHtml = '';
     composerAttachments = [];
+    clearSavedRoomComposerDraft(activeRoomId);
     replyToMessages = [];
     mentionOpen = false;
     skillMenuOpen = false;
@@ -15507,6 +15877,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     composerText = '';
     composerHtml = '';
     composerAttachments = [];
+    clearSavedRoomComposerDraft(sendRoomId);
     replyToMessages = [];
     if (composerEl) composerEl.innerHTML = '';
     hostEl.querySelector('#acMentionPop')?.classList.remove('open');
@@ -17168,17 +17539,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         run.failure ||
         '（本次执行未产生文本输出）'
     ).trim();
-    const maxBodyChars = 17200;
-    const reportBody =
-      fullReportBody.length > maxBodyChars
-        ? `${fullReportBody.slice(0, maxBodyChars)}\n\n> （报告内容较长，以上已保留前 ${maxBodyChars} 字；完整全文可随时在定时任务历史弹窗中复制）`
-        : fullReportBody;
-
     const createRes = await apiPost('/api/agent-chat/rooms', {
       name: roomTitle,
       topic: `基于定时任务「${taskName}」(${timeStr}) 无人值守执行结果展开后续讨论`,
       defaultRoleId: targetRoleId,
-      contextBudgetTokens: 16000,
+      contextBudgetTokens: 32000,
       autoEgmReview: false,
       members: Array.from(memberSet),
       sourceScheduleRunId: run.id,
@@ -17236,13 +17601,33 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         taskGoal.length > 1200 ? `${taskGoal.slice(0, 1200)}…` : taskGoal
       );
     }
-    introSections.push('', '### 完整执行结果报告', '', reportBody);
+    const SEED_MAX_CHARS = 19000;
+    const truncSuffix =
+      '\n\n> （报告内容较长，以上已保留核心部分；完整全文可随时在定时任务历史弹窗中复制）';
+    const prefixStr = `${introSections.join('\n')}\n\n### 完整执行结果报告\n\n`;
+    const availBodyChars = Math.max(200, SEED_MAX_CHARS - prefixStr.length - truncSuffix.length);
+    const reportBody =
+      fullReportBody.length > availBodyChars
+        ? `${fullReportBody.slice(0, availBodyChars)}${truncSuffix}`
+        : fullReportBody;
+    let seedContent = `${prefixStr}${reportBody}`;
+    if (seedContent.length > SEED_MAX_CHARS) {
+      seedContent = `${seedContent.slice(0, SEED_MAX_CHARS - 1)}…`;
+    }
 
     // When the schedule ran under chief (steward), omit explicitRoleIds so semantic routing & Step 2c auto-join
     // can automatically pull relevant specialists (developer / ops / researcher / security) into the new channel.
     const initialMsgBody = {
-      content: introSections.join('\n'),
+      content: seedContent,
       inFlightPolicy: 'auto',
+      meta: {
+        seedKind: 'schedule_result',
+        scheduleRunId: run.id,
+        taskName,
+        timeStr,
+        statusLabel: stInfo?.label || '',
+        modelStr,
+      },
     };
     if (targetRoleId && targetRoleId !== 'chief') {
       initialMsgBody.explicitRoleIds = [targetRoleId];
@@ -17320,7 +17705,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const name = String(schedFormDraft.name || '').trim();
     const goal = String(schedFormDraft.goal || '').trim();
     if (!name || !goal) {
-      toast('请填写任务名称与任务说明', 'warn');
+      toast(!name && !goal ? '请填写任务名称与任务说明' : !name ? '请填写任务名称' : '请填写任务说明与执行指令', 'warn');
+      if (!name) {
+        document.querySelector('#acSchedModalBackdrop #acSchedName')?.focus();
+      } else if (typeof schedGoalEditor?.focus === 'function') {
+        schedGoalEditor.focus();
+      } else {
+        document
+          .querySelector(
+            '#acSchedModalBackdrop .fme-editable, #acSchedModalBackdrop [contenteditable="true"], #acSchedModalBackdrop #acSchedGoal'
+          )
+          ?.focus();
+      }
       return;
     }
 
@@ -17392,7 +17788,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       activeSchedModalSubmit.disabled = true;
       activeSchedModalSubmit.textContent = '保存中…';
     }
-    render({ preserveFocus: false });
     try {
       const res = await apiPost('/api/agent-chat/schedules', payload);
       if (destroyed) return;
@@ -20697,8 +21092,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       !isUser && !isStreamingStatus && m.elapsedMs ? fmtElapsed(m.elapsedMs) : '',
     ].filter(Boolean);
 
+    const schedSeedInfo =
+      !isStreamingStatus && !useGroupChatBriefCard && !hasDotReport
+        ? parseScheduleResultSeedMessage(m, bodyContentPre)
+        : null;
+    const isSchedSeedMsg = Boolean(schedSeedInfo);
+
     return `
-      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${isAwaitingUserInteraction ? ' is-awaiting-interaction' : ''}${hasDotReport ? ' is-dot-report-msg' : ''}${isRawCollabStep ? ' is-raw-collab-step' : ''}${isCollabWorkerMsg ? ' is-collab-worker' : ''}${useGroupChatBriefCard ? ' is-gc-brief-msg' : ''}${isInspectingBriefCard ? ' is-inspecting' : ''}${interToneCls ? ` ${interToneCls}` : ''}${m._optimistic ? ' is-optimistic' : ''}" data-msg-id="${esc(m.id)}"${isCollabWorkflowMsg && briefNodeKey ? ` data-mc-brief-node="${esc(briefNodeKey)}"` : ''} data-reply-style="${esc(replyStyle.kind)}">
+      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}${isSchedSeedMsg ? ' is-sched-seed-msg' : ''}${isAwaitingUserInteraction ? ' is-awaiting-interaction' : ''}${hasDotReport ? ' is-dot-report-msg' : ''}${isRawCollabStep ? ' is-raw-collab-step' : ''}${isCollabWorkerMsg ? ' is-collab-worker' : ''}${useGroupChatBriefCard ? ' is-gc-brief-msg' : ''}${isInspectingBriefCard ? ' is-inspecting' : ''}${interToneCls ? ` ${interToneCls}` : ''}${m._optimistic ? ' is-optimistic' : ''}" data-msg-id="${esc(m.id)}"${isCollabWorkflowMsg && briefNodeKey ? ` data-mc-brief-node="${esc(briefNodeKey)}"` : ''} data-reply-style="${esc(replyStyle.kind)}">
         ${isUser ? avatarHtml : ''}
         <div class="ac-msg-col">
           <div class="ac-msg-meta${isCollabWorkflowMsg ? ' is-gc-workflow-meta' : ''}${inMultiChannel && !isUser ? ' is-gc-minimal-meta' : ''}">
@@ -20739,7 +21140,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 `
             }
           </div>
-          <div class="ac-msg-bubble ${replyStyleCls}${hasDotReport ? ' has-dot-report' : ''}${useGroupChatBriefCard ? ' ac-gc-brief-card' : ''}${isInspectingBriefCard ? ' is-inspecting' : ''}${isThinkingOnlyBubble ? ' is-thinking-only' : ''}">
+          <div class="ac-msg-bubble ${replyStyleCls}${isSchedSeedMsg ? ' ac-bubble-seed-card' : ''}${hasDotReport ? ' has-dot-report' : ''}${useGroupChatBriefCard ? ' ac-gc-brief-card' : ''}${isInspectingBriefCard ? ' is-inspecting' : ''}${isThinkingOnlyBubble ? ' is-thinking-only' : ''}">
             ${inlineRunStripHtml}
             ${syncedSubagentBannerHtml}
             ${quoteHtml}
@@ -20893,7 +21294,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       : ''
                   }</div>`;
                 }
-                const isLong = !isStreamingStatus && !isSynthMessage && (charLen > 850 || lineCount >= 14);
                 const mdRenderOpts = isUser
                   ? {
                       roles,
@@ -20903,6 +21303,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       usedInlineAttIndices,
                     }
                   : { roles, attachedMediaUrls };
+                if (isSchedSeedMsg) {
+                  return `${compactTimelinePrefix}${renderScheduleResultSeedCardHtml(m, {
+                    isExpanded: expandedLongMsgIds.has(m.id),
+                    rawContentOverride: bodyContent,
+                    mdRenderOpts,
+                  })}`;
+                }
+                const isLong =
+                  !isStreamingStatus &&
+                  !isSynthMessage &&
+                  (isUser ? charLen > 1200 || lineCount > 24 : charLen > 850 || lineCount >= 14);
                 if (!isLong) {
                   return `${compactTimelinePrefix}<div class="ac-msg-text ${isStreamingStatus ? 'is-streaming-reveal' : ''}">${
                     isStreamingStatus
@@ -20911,9 +21322,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   }</div>`;
                 }
                 const metaLabel = lineCount >= 14 ? `约 ${lineCount} 行 · ${charLabel}` : charLabel;
-                const isExp = !collapsedLongMsgIds.has(m.id);
+                const isDefaultCollapsed = Boolean(isUser);
+                const isExp = isDefaultCollapsed
+                  ? expandedLongMsgIds.has(m.id)
+                  : !collapsedLongMsgIds.has(m.id);
                 return `
-                  <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}">
+                  <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}"${isDefaultCollapsed ? ' data-default-collapsed="1"' : ''}>
                     <div class="ac-msg-text">${renderMarkdownLite(bodyContent, mdRenderOpts)}</div>
                     <div class="ac-msg-collapse-fade" aria-hidden="true"></div>
                   </div>
@@ -31188,40 +31602,41 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function openScheduleFormModal() {
-    if (schedFormMode !== 'create' && schedFormMode !== 'add' && schedFormMode !== 'edit') {
-      schedFormMode = 'create';
-    }
-    closeScheduleFormModal();
-    const isDshLive = Boolean(connection?.mode === 'live' && connection?.connected);
-
-    const buildFormHtml = () => {
-      const curEng = schedFormDraft.engine === 'dsh' ? 'dsh' : 'local';
-      const curType =
-        curEng === 'dsh'
-          ? ['daily', 'weekdays', 'weekly', 'once'].includes(schedFormDraft.freq)
-            ? schedFormDraft.freq
-            : 'daily'
-          : ['cron', 'interval', 'daily', 'weekdays', 'weekly', 'once'].includes(schedFormDraft.scheduleType)
-            ? schedFormDraft.scheduleType
-            : 'daily';
-      const showTimeField = ['daily', 'weekdays', 'weekly', 'once'].includes(curType);
-      const showWeekdayField = curType === 'weekly';
-      const showDateField = curType === 'once';
-      const showCronField = curEng === 'local' && curType === 'cron';
-      const showIntervalField = curEng === 'local' && curType === 'interval';
-      const schedRoleOptions = Array.isArray(roles) ? roles : [];
-      if (
-        curEng === 'local' &&
-        (schedFormDraft.targetType === 'room_message' || schedFormDraft.targetType === 'dsh_role') &&
-        schedRoleOptions.length > 0 &&
-        !schedRoleOptions.some((r) => r.id === schedFormDraft.roleId)
-      ) {
-        const chiefRole = schedRoleOptions.find((r) => r.id === 'chief');
-        schedFormDraft.roleId = chiefRole ? chiefRole.id : schedRoleOptions[0].id;
+    try {
+      if (schedFormMode !== 'create' && schedFormMode !== 'add' && schedFormMode !== 'edit') {
+        schedFormMode = 'create';
       }
+      closeScheduleFormModal();
+      const isDshLive = Boolean(connection?.mode === 'live' && connection?.connected);
 
-      return `
-        <form id="acSchedForm" class="ac-sched-modal-form" autocomplete="off">
+      const buildFormHtml = () => {
+        const curEng = schedFormDraft.engine === 'dsh' ? 'dsh' : 'local';
+        const curType =
+          curEng === 'dsh'
+            ? ['daily', 'weekdays', 'weekly', 'once'].includes(schedFormDraft.freq)
+              ? schedFormDraft.freq
+              : 'daily'
+            : ['cron', 'interval', 'daily', 'weekdays', 'weekly', 'once'].includes(schedFormDraft.scheduleType)
+              ? schedFormDraft.scheduleType
+              : 'daily';
+        const showTimeField = ['daily', 'weekdays', 'weekly', 'once'].includes(curType);
+        const showWeekdayField = curType === 'weekly';
+        const showDateField = curType === 'once';
+        const showCronField = curEng === 'local' && curType === 'cron';
+        const showIntervalField = curEng === 'local' && curType === 'interval';
+        const schedRoleOptions = Array.isArray(roles) ? roles : [];
+        if (
+          curEng === 'local' &&
+          (schedFormDraft.targetType === 'room_message' || schedFormDraft.targetType === 'dsh_role') &&
+          schedRoleOptions.length > 0 &&
+          !schedRoleOptions.some((r) => r.id === schedFormDraft.roleId)
+        ) {
+          const chiefRole = schedRoleOptions.find((r) => r.id === 'chief');
+          schedFormDraft.roleId = chiefRole ? chiefRole.id : schedRoleOptions[0].id;
+        }
+
+        return `
+        <form id="acSchedForm" class="ac-sched-modal-form" autocomplete="off" novalidate>
           <div class="ac-tpl-bar">
             <span style="font-size:11px;font-weight:650;color:var(--text-muted);">快捷模板：</span>
             ${SCHED_TEMPLATES.map(
@@ -31333,7 +31748,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
 
           ${
-            !isDsh
+            curEng !== 'dsh'
               ? `
           <div class="ac-form-grid-2">
             <div>
@@ -31354,7 +31769,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
           <div>
             <label class="ac-field-label" for="acSchedGoal">任务说明与执行指令 *</label>
-            <textarea class="ac-input" id="acSchedGoal" rows="3" style="height:auto;padding:8px 10px;" required placeholder="描述到期触发时希望角色自动执行的巡检、汇总或任务步骤…">${esc(schedFormDraft.goal)}</textarea>
+            <textarea class="ac-input" id="acSchedGoal" rows="3" style="height:auto;padding:8px 10px;" placeholder="描述到期触发时希望角色自动执行的巡检、汇总或任务步骤…">${esc(schedFormDraft.goal)}</textarea>
           </div>
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;">
@@ -31374,144 +31789,161 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </form>
       `;
-    };
+      };
 
-    const modalTitle = schedFormMode === 'edit' ? '编辑定时任务' : '新建定时任务';
-    const backdrop = document.createElement('div');
-    backdrop.className = 'ac-sched-modal-backdrop';
-    backdrop.id = 'acSchedModalBackdrop';
-    backdrop.innerHTML = `
-      <div class="ac-sched-modal-dialog" role="dialog" aria-modal="true" aria-label="${esc(modalTitle)}" style="width:min(92vw, 780px);max-width:780px;max-height:90vh;display:flex;flex-direction:column;">
+      const modalTitle = schedFormMode === 'edit' ? '编辑定时任务' : '新建定时任务';
+      const backdrop = document.createElement('div');
+      backdrop.className = 'ac-sched-modal-backdrop';
+      backdrop.id = 'acSchedModalBackdrop';
+      backdrop.innerHTML = `
+      <div class="ac-sched-modal-dialog" role="dialog" aria-modal="true" aria-label="${esc(modalTitle)}" style="width:min(780px, 94vw);max-width:780px;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;">
         <div class="ac-sched-modal-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--ac-border, rgba(15, 23, 42, 0.08));flex-shrink:0;">
           <div style="font-size:15px;font-weight:700;color:var(--text-primary);">${esc(modalTitle)}</div>
           <button type="button" class="ac-btn subtle sm" id="acBtnSchedModalClose" aria-label="关闭" style="width:28px;height:28px;padding:0;justify-content:center;">✕</button>
         </div>
-        <div id="acSchedModalInner" style="max-height:78vh;overflow-y:auto;padding-right:2px;">${buildFormHtml()}</div>
+        <div id="acSchedModalInner" class="ac-sched-modal-body" style="flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px;">${buildFormHtml()}</div>
       </div>
     `;
-    document.body.appendChild(backdrop);
+      document.body.appendChild(backdrop);
 
-    const close = () => {
-      resetSchedForm();
-      closeScheduleFormModal();
-    };
+      const close = () => {
+        resetSchedForm();
+        closeScheduleFormModal();
+      };
 
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) close();
-    });
-    backdrop.querySelector('#acBtnSchedModalClose')?.addEventListener('click', close);
+      let backdropMouseDown = false;
+      backdrop.addEventListener('mousedown', (e) => {
+        backdropMouseDown = e.target === backdrop;
+      });
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop && backdropMouseDown) close();
+        backdropMouseDown = false;
+      });
+      backdrop.querySelector('#acBtnSchedModalClose')?.addEventListener('click', close);
 
-    schedModalEscHandler = (e) => {
-      if (e.key === 'Escape') {
-        if (activeModelPickerPop) {
+      schedModalEscHandler = (e) => {
+        if (e.key === 'Escape') {
+          if (
+            document.querySelector(
+              '.unified-select-menu, .us-panel.open, .us-dropdown.open, [data-us-open="true"], .us-root.is-open'
+            )
+          ) {
+            return;
+          }
+          if (activeModelPickerPop || document.querySelector('.ac-mp-pop')) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeModelPickerPopover();
+            return;
+          }
           e.preventDefault();
           e.stopPropagation();
-          closeModelPickerPopover();
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        close();
-      }
-    };
-    window.addEventListener('keydown', schedModalEscHandler, true);
-
-    const bindModalForm = () => {
-      const inner = backdrop.querySelector('#acSchedModalInner');
-      if (!inner) return;
-      destroySchedGoalEditor();
-      const goalEl = inner.querySelector('#acSchedGoal');
-      if (goalEl) {
-        schedGoalEditor = mountFeishuMdEditor(goalEl, {
-          placeholder:
-            goalEl.getAttribute('placeholder') ||
-            '描述到期触发时希望角色自动执行的巡检、汇总或任务步骤…',
-          showToolbar: false,
-          minHeight: '260px',
-          maxHeight: '48vh',
-          onChange: (md) => {
-            schedFormDraft.goal = String(md ?? '');
-          },
-        });
-      }
-      const redraw = () => {
-        destroySchedGoalEditor();
-        inner.innerHTML = buildFormHtml();
-        bindModalForm();
-      };
-      inner.querySelector('#acBtnSchedModalCancel')?.addEventListener('click', close);
-      inner.querySelector('#acBtnSchedModalRunNow')?.addEventListener('click', () => {
-        const runId = schedFormEditingId;
-        const runEng = schedOriginalEngine || schedFormDraft.engine || 'local';
-        if (!runId) return;
-        close();
-        handleRunScheduleNow(runId, runEng);
-      });
-      inner.querySelectorAll('[data-go-studio]').forEach((b) => {
-        b.addEventListener('click', () => {
           close();
-          ctx?.navigate?.('agent-settings', { section: 'dsh' });
+        }
+      };
+      window.addEventListener('keydown', schedModalEscHandler, true);
+
+      const bindModalForm = () => {
+        const inner = backdrop.querySelector('#acSchedModalInner');
+        if (!inner) return;
+        destroySchedGoalEditor();
+        const goalEl = inner.querySelector('#acSchedGoal');
+        if (goalEl) {
+          schedGoalEditor = mountFeishuMdEditor(goalEl, {
+            placeholder:
+              goalEl.getAttribute('placeholder') ||
+              '描述到期触发时希望角色自动执行的巡检、汇总或任务步骤…',
+            showToolbar: false,
+            minHeight: '260px',
+            maxHeight: '48vh',
+            onChange: (md) => {
+              schedFormDraft.goal = String(md ?? '');
+            },
+          });
+        }
+        const redraw = () => {
+          destroySchedGoalEditor();
+          inner.innerHTML = buildFormHtml();
+          bindModalForm();
+        };
+        inner.querySelector('#acBtnSchedModalCancel')?.addEventListener('click', close);
+        inner.querySelector('#acBtnSchedModalRunNow')?.addEventListener('click', () => {
+          const runId = schedFormEditingId;
+          const runEng = schedOriginalEngine || schedFormDraft.engine || 'local';
+          if (!runId) return;
+          close();
+          handleRunScheduleNow(runId, runEng);
         });
-      });
-      inner.querySelectorAll('[data-sched-tpl]').forEach((b) => {
-        b.addEventListener('click', () => {
-          syncSchedDraftFromDom(inner);
-          const tpl = SCHED_TEMPLATES.find((t) => t.id === b.getAttribute('data-sched-tpl'));
-          if (!tpl) return;
-          schedFormDraft = {
-            ...schedFormDraft,
-            engine: tpl.engine,
-            name: tpl.name,
-            goal: tpl.goal,
-            scheduleType: tpl.scheduleType || schedFormDraft.scheduleType || 'daily',
-            freq: tpl.freq || tpl.scheduleType || 'daily',
-            kind: tpl.kind || 'custom',
-            cronExpr: tpl.cronExpr || schedFormDraft.cronExpr || '*/30 * * * *',
-            time: tpl.time || schedFormDraft.time || '09:00',
-            weekday: tpl.weekday !== undefined ? String(tpl.weekday) : schedFormDraft.weekday,
-            targetType: tpl.targetType || schedFormDraft.targetType || 'room_message',
-            roleId: tpl.roleId || schedFormDraft.roleId || 'chief',
-            effort: tpl.effort || 'medium',
-          };
-          redraw();
+        inner.querySelectorAll('[data-go-studio]').forEach((b) => {
+          b.addEventListener('click', () => {
+            close();
+            ctx?.navigate?.('agent-settings', { section: 'dsh' });
+          });
         });
-      });
-      const formEl = inner.querySelector('#acSchedForm');
-      if (formEl) {
-        bindUnifiedModelTrigger(formEl, 'acSchedModel', {
-          title: '指定定时任务模型',
-          specialOptions: SCHED_MODEL_SPECIAL_OPTS,
-          valueMode: 'base',
-          placeholder: '跟随角色默认模型',
-          onSelect: (val) => {
-            schedFormDraft.model = String(val ?? '');
-          },
+        inner.querySelectorAll('[data-sched-tpl]').forEach((b) => {
+          b.addEventListener('click', () => {
+            syncSchedDraftFromDom(inner);
+            const tpl = SCHED_TEMPLATES.find((t) => t.id === b.getAttribute('data-sched-tpl'));
+            if (!tpl) return;
+            schedFormDraft = {
+              ...schedFormDraft,
+              engine: tpl.engine,
+              name: tpl.name,
+              goal: tpl.goal,
+              scheduleType: tpl.scheduleType || schedFormDraft.scheduleType || 'daily',
+              freq: tpl.freq || tpl.scheduleType || 'daily',
+              kind: tpl.kind || 'custom',
+              cronExpr: tpl.cronExpr || schedFormDraft.cronExpr || '*/30 * * * *',
+              time: tpl.time || schedFormDraft.time || '09:00',
+              weekday: tpl.weekday !== undefined ? String(tpl.weekday) : schedFormDraft.weekday,
+              targetType: tpl.targetType || schedFormDraft.targetType || 'room_message',
+              roleId: tpl.roleId || schedFormDraft.roleId || 'chief',
+              effort: tpl.effort || 'medium',
+            };
+            redraw();
+          });
         });
-        formEl.querySelector('#acSchedType')?.addEventListener('change', (e) => {
-          syncSchedDraftFromDom(inner);
-          if (schedFormDraft.engine === 'dsh') schedFormDraft.freq = e.target.value;
-          else schedFormDraft.scheduleType = e.target.value;
-          redraw();
-        });
-        formEl.querySelector('#acSchedKind')?.addEventListener('change', (e) => {
-          syncSchedDraftFromDom(inner);
-          schedFormDraft.kind = e.target.value;
-          redraw();
-        });
-        formEl.querySelector('#acSchedNotifyPolicy')?.addEventListener('change', (e) => {
-          schedFormDraft.notifyPolicy = e.target.value === 'only_on_issue' ? 'only_on_issue' : 'always';
-        });
-        formEl.querySelector('#acSchedAlertEmail')?.addEventListener('input', (e) => {
-          schedFormDraft.alertEmail = e.target.value;
-        });
-        formEl.addEventListener('submit', (e) => {
-          e.preventDefault();
-          syncSchedDraftFromDom(inner);
-          handleSubmitScheduleForm();
-        });
-      }
-    };
-    bindModalForm();
+        const formEl = inner.querySelector('#acSchedForm');
+        if (formEl) {
+          bindUnifiedModelTrigger(formEl, 'acSchedModel', {
+            title: '指定定时任务模型',
+            specialOptions: SCHED_MODEL_SPECIAL_OPTS,
+            valueMode: 'base',
+            placeholder: '跟随角色默认模型',
+            onSelect: (val) => {
+              schedFormDraft.model = String(val ?? '');
+            },
+          });
+          formEl.querySelector('#acSchedType')?.addEventListener('change', (e) => {
+            syncSchedDraftFromDom(inner);
+            if (schedFormDraft.engine === 'dsh') schedFormDraft.freq = e.target.value;
+            else schedFormDraft.scheduleType = e.target.value;
+            redraw();
+          });
+          formEl.querySelector('#acSchedKind')?.addEventListener('change', (e) => {
+            syncSchedDraftFromDom(inner);
+            schedFormDraft.kind = e.target.value;
+            redraw();
+          });
+          formEl.querySelector('#acSchedNotifyPolicy')?.addEventListener('change', (e) => {
+            schedFormDraft.notifyPolicy = e.target.value === 'only_on_issue' ? 'only_on_issue' : 'always';
+          });
+          formEl.querySelector('#acSchedAlertEmail')?.addEventListener('input', (e) => {
+            schedFormDraft.alertEmail = e.target.value;
+          });
+          formEl.addEventListener('submit', (e) => {
+            e.preventDefault();
+            syncSchedDraftFromDom(inner);
+            handleSubmitScheduleForm();
+          });
+        }
+      };
+      bindModalForm();
+    } catch (err) {
+      console.error('[agent-chat] openScheduleFormModal failed:', err);
+      closeScheduleFormModal();
+      toast('打开定时任务表单失败：' + (err?.message || err), 'error');
+    }
   }
 
   function renderScheduleResultsWorkbench(rMap, { pendingCount, handledCount, totalPlans }) {
@@ -33000,25 +33432,72 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (builtinCmd) {
       const curRaw = comp ? serializeRichComposer(comp).text : composerText;
       const isOnlySlashToken = !curRaw || /^\/[^\s/]*$/.test(curRaw.trim());
+      const applyNonDestructivePrefixCommand = (cmdStr) => {
+        if (!comp) return;
+        const hasChips = Boolean(comp.querySelector('.ac-inline-chip, .ac-inline-att-chip'));
+        if (hasChips) {
+          // Strip only the partial /query token from text nodes while preserving inline chips & attachments
+          const walker = document.createTreeWalker(comp, NodeFilter.SHOW_TEXT);
+          const textNodes = [];
+          let n = walker.nextNode();
+          while (n) {
+            textNodes.push(n);
+            n = walker.nextNode();
+          }
+          let replaced = false;
+          for (let ti = textNodes.length - 1; ti >= 0; ti -= 1) {
+            const tn = textNodes[ti];
+            const val = String(tn.nodeValue || '');
+            if (/(^|\s)\/[^\s/]*$/.test(val)) {
+              tn.nodeValue = val.replace(/(^|\s)\/[^\s/]*$/, '$1');
+              replaced = true;
+              break;
+            }
+          }
+          if (!replaced && textNodes.length > 0 && /^\/[^\s/]*/.test(String(textNodes[0].nodeValue || ''))) {
+            textNodes[0].nodeValue = String(textNodes[0].nodeValue || '').replace(/^\/[^\s/]*\s*/, '');
+          }
+          const firstText = comp.firstChild?.nodeType === Node.TEXT_NODE ? String(comp.firstChild.nodeValue || '') : '';
+          if (!firstText.startsWith(`${cmdStr} `)) {
+            comp.insertBefore(document.createTextNode(`${cmdStr} `), comp.firstChild);
+          }
+        } else {
+          const rest = String(curRaw || '')
+            .replace(/(?:^|\s)\/[^\s/]*$/, '')
+            .replace(/^\/[^\s/]*\s*/, '')
+            .trim();
+          comp.textContent = rest ? `${cmdStr} ${rest}` : `${cmdStr} `;
+        }
+        syncRichComposerState(comp);
+        focusRichComposerEnd(comp);
+      };
       if (builtinCmd.command === '/subagent') {
-        if (isOnlySlashToken) {
+        if (isOnlySlashToken && composerAttachments.length === 0) {
           clearComposerInPlace();
           openSubagentDispatchModal();
-        } else if (comp) {
-          comp.textContent = '/subagent ';
-          syncRichComposerState(comp);
-          focusRichComposerEnd(comp);
+        } else if (isOnlySlashToken) {
+          if (comp && !comp.querySelector('.ac-inline-att-chip')) {
+            comp.innerHTML = '';
+            syncRichComposerState(comp);
+          }
+          openSubagentDispatchModal();
+        } else {
+          applyNonDestructivePrefixCommand('/subagent');
         }
         return;
       }
       if (builtinCmd.command === '/btw') {
-        if (isOnlySlashToken) {
+        if (isOnlySlashToken && composerAttachments.length === 0) {
           clearComposerInPlace();
           openBtwWidget();
-        } else if (comp) {
-          comp.textContent = '/btw ';
-          syncRichComposerState(comp);
-          focusRichComposerEnd(comp);
+        } else if (isOnlySlashToken) {
+          if (comp && !comp.querySelector('.ac-inline-att-chip')) {
+            comp.innerHTML = '';
+            syncRichComposerState(comp);
+          }
+          openBtwWidget();
+        } else {
+          applyNonDestructivePrefixCommand('/btw');
         }
         return;
       }
@@ -36265,10 +36744,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     syncRoleMatrixMount();
 
     // Unified Skill Pool Center events
-    hostEl.querySelector('#acSkillSearchInput')?.addEventListener('input', (e) => {
-      skillsSearchQuery = e.target.value;
-      render({ preserveFocus: true });
-    });
+    const skillSearchEl = hostEl.querySelector('#acSkillSearchInput');
+    if (skillSearchEl) {
+      const triggerSkillSearchDebounced = () => {
+        if (skillSearchTimer) clearTimeout(skillSearchTimer);
+        skillSearchTimer = setTimeout(() => {
+          skillSearchTimer = null;
+          if (!destroyed) render({ preserveFocus: true });
+        }, 150);
+      };
+      skillSearchEl.addEventListener('input', (e) => {
+        skillsSearchQuery = e.target.value;
+        if (e.isComposing || isImeComposing) return;
+        triggerSkillSearchDebounced();
+      });
+      skillSearchEl.addEventListener('compositionend', (e) => {
+        skillsSearchQuery = e.target.value;
+        triggerSkillSearchDebounced();
+      });
+    }
 
     hostEl.querySelectorAll('[data-sk-cat-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -36439,9 +36933,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     // Master-Detail Role Management events
     const roleSearchEl = hostEl.querySelector('#acRoleSearchInput');
     if (roleSearchEl) {
+      const triggerRoleSearchDebounced = () => {
+        if (roleSearchTimer) clearTimeout(roleSearchTimer);
+        roleSearchTimer = setTimeout(() => {
+          roleSearchTimer = null;
+          if (!destroyed) render({ preserveFocus: true });
+        }, 150);
+      };
       roleSearchEl.addEventListener('input', (e) => {
         roleSearchQuery = e.target.value;
-        render({ preserveFocus: true });
+        if (e.isComposing || isImeComposing) return;
+        triggerRoleSearchDebounced();
+      });
+      roleSearchEl.addEventListener('compositionend', (e) => {
+        roleSearchQuery = e.target.value;
+        triggerRoleSearchDebounced();
       });
     }
 
@@ -36835,119 +37341,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       openScheduleFormModal();
     });
 
-    hostEl.querySelector('#acBtnSchedCancelTop')?.addEventListener('click', () => {
-      resetSchedForm();
-      render();
-    });
-    hostEl.querySelector('#acBtnSchedCancelBottom')?.addEventListener('click', () => {
-      resetSchedForm();
-      render();
-    });
-
-    hostEl.querySelectorAll('[data-go-studio]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (typeof ctx?.navigate === 'function') {
-          ctx.navigate('agent-settings', { section: 'dsh' });
-        }
-      });
-    });
-
-    hostEl.querySelectorAll('[data-sched-tpl]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncSchedDraftFromDom();
-        const tpl = SCHED_TEMPLATES.find((t) => t.id === btn.getAttribute('data-sched-tpl'));
-        if (!tpl) return;
-        schedFormDraft = {
-          ...schedFormDraft,
-          engine: tpl.engine,
-          name: tpl.name,
-          goal: tpl.goal,
-          scheduleType: tpl.scheduleType || schedFormDraft.scheduleType || 'daily',
-          freq: tpl.freq || tpl.scheduleType || 'daily',
-          kind: tpl.kind || 'custom',
-          cronExpr: tpl.cronExpr || schedFormDraft.cronExpr || '*/30 * * * *',
-          time: tpl.time || schedFormDraft.time || '09:00',
-          weekday: tpl.weekday !== undefined ? String(tpl.weekday) : schedFormDraft.weekday,
-          targetType: tpl.targetType || schedFormDraft.targetType || 'room_message',
-          roleId: tpl.roleId || schedFormDraft.roleId || 'chief',
-          effort: tpl.effort || 'medium',
-        };
-        render();
-      });
-    });
-
-    hostEl.querySelectorAll('[data-sched-engine]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.disabled) return;
-        syncSchedDraftFromDom();
-        const nextEng = btn.getAttribute('data-sched-engine') === 'dsh' ? 'dsh' : 'local';
-        schedFormDraft.engine = nextEng;
-        if (nextEng === 'dsh' && !['daily', 'weekdays', 'weekly', 'once'].includes(schedFormDraft.freq)) {
-          schedFormDraft.freq = ['daily', 'weekdays', 'weekly', 'once'].includes(schedFormDraft.scheduleType)
-            ? schedFormDraft.scheduleType
-            : 'daily';
-        }
-        if (nextEng === 'dsh' && !schedFormDraft.model) {
-          schedFormDraft.model = config?.defaultAcpModel || models[0]?.id || 'antigravity/gemini-4-neon';
-        }
-        render();
-      });
-    });
-
-    const schedFormEl = hostEl.querySelector('#acSchedForm');
-    if (schedFormEl) {
-      const liveTextFields = [
-        ['name', '#acSchedName'],
-        ['goal', '#acSchedGoal'],
-        ['cronExpr', '#acSchedCron'],
-        ['intervalMinutes', '#acSchedInterval'],
-        ['time', '#acSchedTime'],
-        ['date', '#acSchedDate'],
-        ['weekday', '#acSchedWeekday'],
-        ['roomId', '#acSchedRoomId'],
-        ['roleId', '#acSchedRoleId'],
-        ['model', '#acSchedModel'],
-        ['effort', '#acSchedEffort'],
-        ['notifyPolicy', '#acSchedNotifyPolicy'],
-        ['alertEmail', '#acSchedAlertEmail'],
-      ];
-      for (const [k, sel] of liveTextFields) {
-        const el = schedFormEl.querySelector(sel);
-        if (!el) continue;
-        const onUpd = (e) => {
-          schedFormDraft[k] = e.target.value;
-        };
-        el.addEventListener('input', onUpd);
-        el.addEventListener('change', onUpd);
-      }
-      schedFormEl.querySelector('#acSchedEnabled')?.addEventListener('change', (e) => {
-        schedFormDraft.enabled = Boolean(e.target.checked);
-      });
-      schedFormEl.querySelector('#acSchedType')?.addEventListener('change', (e) => {
-        syncSchedDraftFromDom();
-        if (schedFormDraft.engine === 'dsh') {
-          schedFormDraft.freq = e.target.value;
-        } else {
-          schedFormDraft.scheduleType = e.target.value;
-        }
-        render();
-      });
-      schedFormEl.querySelector('#acSchedTargetType')?.addEventListener('change', (e) => {
-        syncSchedDraftFromDom();
-        schedFormDraft.targetType = e.target.value;
-        render();
-      });
-      schedFormEl.querySelector('#acSchedKind')?.addEventListener('change', (e) => {
-        syncSchedDraftFromDom();
-        schedFormDraft.kind = e.target.value;
-        render();
-      });
-      schedFormEl.addEventListener('submit', (e) => {
-        e.preventDefault();
-        handleSubmitScheduleForm();
-      });
-    }
-
     hostEl.querySelectorAll('[data-sched-run]').forEach((btn) => {
       btn.addEventListener('click', () => {
         handleRunScheduleNow(
@@ -36971,7 +37364,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-sched-runs');
         const eng = btn.getAttribute('data-sched-engine') || 'local';
-        const item = (schedulesData?.items || []).find((x) => x.id === id && x.engine === eng);
+        const items = Array.isArray(schedulesData?.items) ? schedulesData.items : [];
+        const item = items.find((x) => x.id === id && x.engine === eng) || items.find((x) => x.id === id);
         if (item) {
           openScheduleRunsModal(item);
         }
@@ -36982,8 +37376,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-sched-edit');
         const eng = btn.getAttribute('data-sched-engine') || 'local';
-        const item = (schedulesData?.items || []).find((x) => x.id === id && x.engine === eng);
-        if (!item) return;
+        const items = Array.isArray(schedulesData?.items) ? schedulesData.items : [];
+        const item = items.find((x) => x.id === id && x.engine === eng) || items.find((x) => x.id === id);
+        if (!item) {
+          toast('未找到对应的定时任务，请刷新列表重试', 'warn');
+          return;
+        }
         schedFormMode = 'edit';
         schedFormEditingId = item.id;
         schedOriginalEngine = item.engine === 'dsh' ? 'dsh' : 'local';
@@ -39162,6 +39560,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   const onMissionModalKeydown = (e) => {
     if (destroyed || pageMode !== 'chat') return;
     if (e.key === 'Escape' && !document.getElementById('activeModalBackdrop')) {
+      if (
+        mentionOpen ||
+        skillMenuOpen ||
+        btwOpen ||
+        sessionPopOpen ||
+        moreMenuOpen ||
+        ctxPopoverOpen ||
+        activeModelPickerPop ||
+        document.querySelector(
+          '.ac-sched-modal-backdrop, .unified-select-menu, .us-panel.open, .us-dropdown.open, [data-us-open="true"], .us-root.is-open, .ac-mp-pop'
+        )
+      ) {
+        return;
+      }
       if (missionDrawerNodeKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -40447,6 +40859,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       await Promise.all(initTasks);
     }
   } else {
+    if (activeRoomId && !composerText && !composerHtml && composerAttachments.length === 0) {
+      restoreRoomComposerDraft(activeRoomId);
+    }
     if (cachedBoot) {
       loading = false;
       render({ preserveFocus: false, scrollBottom: true });
@@ -40457,7 +40872,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   return () => {
+    saveCurrentRoomComposerDraft(activeRoomId);
     destroyed = true;
+    if (skillSearchTimer) {
+      clearTimeout(skillSearchTimer);
+      skillSearchTimer = null;
+    }
+    if (roleSearchTimer) {
+      clearTimeout(roleSearchTimer);
+      roleSearchTimer = null;
+    }
     lastRenderedStageCtxSig = '';
     document.body.classList.remove('ac-pane-resizing-body');
     if (activeRoomId && Array.isArray(messages) && messages.length > 0) {

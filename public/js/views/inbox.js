@@ -9,8 +9,8 @@
 
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '../api.js';
 import { esc, toast, fmtRelative, fmtDate, copyText, openModal, fmtBytes } from '../components.js';
-import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261208v106';
-import { mountFeishuChatComposerOnTextarea } from '../components/feishu-chat-composer.js?v=20261214v163';
+import { createKuroRichEditor } from '../kuro-rich-editor.js';
+import { mountFeishuChatComposerOnTextarea } from '../components/feishu-chat-composer.js';
 
 const COMPOSER_DIRECTIVES = [
   { cmd: '/fast ', label: '/fast', desc: '极速回答（低延迟快响应）' },

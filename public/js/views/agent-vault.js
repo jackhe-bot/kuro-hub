@@ -5,7 +5,7 @@
  * - 密钥访问审计日志：记录角色/系统租约读取、存入、临时查看与删除轨迹（零明文）
  */
 
-import { apiDelete, apiGet, apiPost } from '../api.js?v=20261205v9';
+import { apiDelete, apiGet, apiPost } from '../api.js';
 import {
   closeModal,
   confirmAction,

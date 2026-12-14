@@ -2230,7 +2230,10 @@ export function attachFeishuChatComposer(composerEl, options = {}) {
  */
 export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
   if (!textareaEl || textareaEl.tagName !== 'TEXTAREA') return null;
-  if (textareaEl._feishuComposer) return textareaEl._feishuComposer;
+  if (textareaEl._feishuComposer) {
+    textareaEl._feishuComposer.updateOptions?.(options);
+    return textareaEl._feishuComposer;
+  }
 
   const doc = textareaEl.ownerDocument || document;
   const win = doc.defaultView || window;
@@ -2243,11 +2246,20 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
     minHeight = '',
     maxHeight = '',
     onSend,
+    onSubmit,
     onChange,
     onEscape,
     onCtrlEnter,
     onPasteFiles,
   } = options;
+
+  const callbacks = {
+    onSend: typeof onSend === 'function' ? onSend : typeof onSubmit === 'function' ? onSubmit : null,
+    onChange: typeof onChange === 'function' ? onChange : null,
+    onEscape: typeof onEscape === 'function' ? onEscape : null,
+    onCtrlEnter: typeof onCtrlEnter === 'function' ? onCtrlEnter : null,
+    onPasteFiles: typeof onPasteFiles === 'function' ? onPasteFiles : null,
+  };
 
   const protoDesc = Object.getOwnPropertyDescriptor(
     win.HTMLTextAreaElement?.prototype || HTMLTextAreaElement.prototype,
@@ -2297,6 +2309,13 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
     }
   }
 
+  // Strip native `required` while the source textarea is hidden so HTML5 form
+  // validation never silently blocks form submission with "An invalid form control is not focusable".
+  if (textareaEl.hasAttribute('required')) {
+    textareaEl.dataset.fcWasRequired = '1';
+    textareaEl.removeAttribute('required');
+  }
+
   // Insert wrapper right after textarea and hide original textarea cleanly
   textareaEl.classList.add('fc-source-hidden');
   textareaEl.parentNode?.insertBefore(wrapEl, textareaEl.nextSibling);
@@ -2321,7 +2340,7 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
     }
     if (!silent) {
       textareaEl.dispatchEvent(new Event('input', { bubbles: true }));
-      if (typeof onChange === 'function') onChange(md);
+      if (typeof callbacks.onChange === 'function') callbacks.onChange(md);
     }
     return md;
   }
@@ -2337,7 +2356,7 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
     }
     if (!silent) {
       textareaEl.dispatchEvent(new Event('input', { bubbles: true }));
-      if (typeof onChange === 'function') onChange(str);
+      if (typeof callbacks.onChange === 'function') callbacks.onChange(str);
     }
     controller.syncFormatState();
   }
@@ -2376,32 +2395,34 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
     },
     onSend: () => {
       const md = syncToTextarea({ silent: true });
-      if (typeof onSend === 'function') {
-        onSend(md);
+      if (typeof callbacks.onSend === 'function') {
+        callbacks.onSend(md);
       } else {
         textareaEl.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
         );
       }
     },
-    onEscape,
+    onEscape: (e) => {
+      if (typeof callbacks.onEscape === 'function') callbacks.onEscape(e);
+    },
     onCtrlEnter: (e) => {
       const md = syncToTextarea({ silent: true });
-      if (typeof onCtrlEnter === 'function') {
-        onCtrlEnter(e, md);
-      } else if (typeof onSend === 'function') {
-        onSend(md);
+      if (typeof callbacks.onCtrlEnter === 'function') {
+        callbacks.onCtrlEnter(e, md);
+      } else if (typeof callbacks.onSend === 'function') {
+        callbacks.onSend(md);
       }
     },
-    onPasteFiles:
-      typeof onPasteFiles === 'function'
-        ? onPasteFiles
-        : (files, e) => {
-            // Re-dispatch paste event onto textarea so parent delegated paste handlers still catch images
-            const hasFile = files.length > 0;
-            if (!hasFile) return false;
-            return false;
-          },
+    onPasteFiles: (files, e) => {
+      if (typeof callbacks.onPasteFiles === 'function') {
+        return callbacks.onPasteFiles(files, e);
+      }
+      // Re-dispatch paste event onto textarea so parent delegated paste handlers still catch images
+      const hasFile = files.length > 0;
+      if (!hasFile) return false;
+      return false;
+    },
     onActiveFormatChange: (fmtState) => {
       if (formatBarEl) syncFeishuFormatBarState(formatBarEl, fmtState);
     },
@@ -2450,6 +2471,35 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
     setPlaceholder(nextPlaceholder) {
       editorEl.setAttribute('data-placeholder', String(nextPlaceholder || ''));
     },
+    updateOptions(nextOptions = {}) {
+      if (!nextOptions || typeof nextOptions !== 'object') return;
+      if (typeof nextOptions.onSend === 'function') {
+        callbacks.onSend = nextOptions.onSend;
+      } else if (typeof nextOptions.onSubmit === 'function') {
+        callbacks.onSend = nextOptions.onSubmit;
+      }
+      if (typeof nextOptions.onChange === 'function') {
+        callbacks.onChange = nextOptions.onChange;
+      }
+      if (typeof nextOptions.onEscape === 'function') {
+        callbacks.onEscape = nextOptions.onEscape;
+      }
+      if (typeof nextOptions.onCtrlEnter === 'function') {
+        callbacks.onCtrlEnter = nextOptions.onCtrlEnter;
+      }
+      if (typeof nextOptions.onPasteFiles === 'function') {
+        callbacks.onPasteFiles = nextOptions.onPasteFiles;
+      }
+      if (typeof nextOptions.placeholder === 'string' && nextOptions.placeholder) {
+        editorEl.setAttribute('data-placeholder', nextOptions.placeholder);
+      }
+      if (typeof nextOptions.minHeight === 'string' && nextOptions.minHeight) {
+        editorEl.style.minHeight = nextOptions.minHeight;
+      }
+      if (typeof nextOptions.maxHeight === 'string' && nextOptions.maxHeight) {
+        editorEl.style.maxHeight = nextOptions.maxHeight;
+      }
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;
@@ -2462,6 +2512,10 @@ export function mountFeishuChatComposerOnTextarea(textareaEl, options = {}) {
       setNativeValue(finalMd);
       textareaEl.focus = origFocus;
       textareaEl.classList.remove('fc-source-hidden');
+      if (textareaEl.dataset?.fcWasRequired === '1') {
+        textareaEl.setAttribute('required', '');
+        delete textareaEl.dataset.fcWasRequired;
+      }
       wrapEl.remove();
       delete textareaEl._feishuComposer;
       delete textareaEl._feishuEditor;

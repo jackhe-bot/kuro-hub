@@ -65,6 +65,7 @@ import { createPluginHost } from '../core/server/plugin-host.mjs';
 import { handlePluginRoutes } from '../core/server/plugin-routes.mjs';
 import {
   ASSET_MANIFEST_SCRIPT_PATH,
+  buildHtmlCspWithImportMap,
   createAssetVersionCache,
   renderAssetManifestScript,
   rewriteHtmlAssetVersions,
@@ -887,7 +888,7 @@ export function createApp(configOverrides = {}) {
                     const buf = Buffer.from(rewritten, 'utf8');
                     res.writeHead(200, {
                       ...SECURITY_HEADERS,
-                      'Content-Security-Policy': HTML_CSP,
+                      'Content-Security-Policy': buildHtmlCspWithImportMap(HTML_CSP, manifest),
                       'Content-Type': 'text/html; charset=utf-8',
                       'Content-Length': buf.length,
                       ...NO_CACHE_HTML_HEADERS,
@@ -914,7 +915,7 @@ export function createApp(configOverrides = {}) {
               : origWriteHead(statusCode, merged);
           };
           try {
-            return serveStaticFile(res, config.publicDir, relPath);
+            return serveStaticFile(res, config.publicDir, relPath, req);
           } finally {
             res.writeHead = origWriteHead;
           }

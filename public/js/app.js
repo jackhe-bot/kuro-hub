@@ -5,11 +5,11 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261213v158';
-import { initMotionSystem, prefersReducedMotion } from './motion.js?v=20261214v164';
-import { initGlobalFeishuMdAutoEnhance } from './feishu-md-editor.js?v=20261214v163';
-import { mountFeishuChatComposerOnTextarea } from './components/feishu-chat-composer.js?v=20261214v163';
-import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v9';
+import { installUnifiedSelects } from './unified-select.js';
+import { initMotionSystem, prefersReducedMotion } from './motion.js';
+import { initGlobalFeishuMdAutoEnhance } from './feishu-md-editor.js';
+import { mountFeishuChatComposerOnTextarea } from './components/feishu-chat-composer.js';
+import { apiDelete, apiGet, apiPost } from './api.js';
 import {
   store,
   ASSISTANT_ROOM_ID,
@@ -24,8 +24,8 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261209v107';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v12';
+} from './state.js';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js';
 import {
   esc,
   safeUrl,
@@ -37,7 +37,7 @@ import {
   hideRichTooltip,
   renderViewLoadingStageHtml,
 } from './components.js';
-import { renderAuthView } from './views/auth.js?v=20261205v9';
+import { renderAuthView } from './views/auth.js';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
@@ -51,8 +51,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261215v164';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261212v135';
+} from './views/agent-chat.js';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js';
 
 AI_SPACE_VIEWS.add('agent-vault');
 
@@ -552,23 +552,23 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_MODULE_SPECS = {
-  home: './views/home.js?v=20261214v161',
-  'agent-chat': './views/agent-chat.js?v=20261215v164',
-  'agent-inbox': './views/inbox.js?v=20261214v163',
-  'agent-schedules': './views/agent-schedules.js?v=20261213v159',
-  'agent-artifacts': './views/agent-artifacts.js?v=20261213v159',
-  'agent-vault': './views/agent-vault.js?v=20261212v153',
-  'agent-usage': './views/agent-usage.js?v=20261213v159',
-  'agent-settings': './views/agent-settings.js?v=20261213v159',
-  homepage: './views/homepage.js?v=20261205v9',
-  iconhub: './views/iconhub.js?v=20261205v9',
-  notes: './views/notes.js?v=20261214v165',
-  ledger: './views/ledger.js?v=20261212v153',
-  pve: './views/pve.js?v=20261206v73',
-  'vps-sub': './views/vps-sub.js?v=20261209v107',
-  mesh: './views/mesh.js?v=20261209v107',
-  openlucky: './views/openlucky.js?v=20261212v153',
-  logs: './views/logs.js?v=20261213v156',
+  home: './views/home.js',
+  'agent-chat': './views/agent-chat.js',
+  'agent-inbox': './views/inbox.js',
+  'agent-schedules': './views/agent-schedules.js',
+  'agent-artifacts': './views/agent-artifacts.js',
+  'agent-vault': './views/agent-vault.js',
+  'agent-usage': './views/agent-usage.js',
+  'agent-settings': './views/agent-settings.js',
+  homepage: './views/homepage.js',
+  iconhub: './views/iconhub.js',
+  notes: './views/notes.js',
+  ledger: './views/ledger.js',
+  pve: './views/pve.js',
+  'vps-sub': './views/vps-sub.js',
+  mesh: './views/mesh.js',
+  openlucky: './views/openlucky.js',
+  logs: './views/logs.js',
   plugins: './views/plugins.js',
   settings: './views/settings.js',
 };
@@ -960,7 +960,7 @@ function getViewLoadingMeta(viewKey) {
 const VIEW_LOADERS = Object.fromEntries(
   Object.entries(VIEW_MODULE_SPECS).map(([key, spec]) => [
     key,
-    (bust = false) => import(versionedAssetUrl(spec, { bust })),
+    (bust = false) => import(bust ? versionedAssetUrl(spec, { bust: true }) : spec),
   ])
 );
 
@@ -4444,7 +4444,7 @@ async function openSettings(options = {}) {
     return;
   }
   try {
-    settingsModPromise = settingsModPromise || import(versionedAssetUrl('./views/settings.js'));
+    settingsModPromise = settingsModPromise || import('./views/settings.js');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -6198,7 +6198,7 @@ function mountShell(state) {
 }
 
 async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
-  const { ensureHomeBentoStyles } = await import(versionedAssetUrl('./components/home-bento-widgets.js'));
+  const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
   ensureHomeBentoStyles();
   const rawUrl = viewDef?.iframe?.url || viewDef?.render?.url || '';
   const safeHref = safeUrl(rawUrl, { allowRelative: true });
@@ -6277,9 +6277,7 @@ async function renderDynamicIframePluginView(viewHost, viewDef, ctx) {
 }
 
 async function renderDeclarativePluginView(viewHost, viewDef, ctx) {
-  const { ensureHomeBentoStyles, renderTemplateCardHtml } = await import(
-    versionedAssetUrl('./components/home-bento-widgets.js')
-  );
+  const { ensureHomeBentoStyles, renderTemplateCardHtml } = await import('./components/home-bento-widgets.js');
   ensureHomeBentoStyles();
   let destroyed = false;
   const pluginId = viewDef?.pluginId || '';
@@ -6402,7 +6400,7 @@ async function mountCurrentView(force = false, opts = {}) {
   // 1. Explicitly disabled plugin guard (Zero 404 + clean empty card)
   if (disabledInfo) {
     try {
-      const { ensureHomeBentoStyles } = await import(versionedAssetUrl('./components/home-bento-widgets.js'));
+      const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
       ensureHomeBentoStyles();
     } catch {}
     if (seq !== renderSeq) return;

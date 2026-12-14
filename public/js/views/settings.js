@@ -59,19 +59,10 @@ function isPluginCenterRedirectTab(rawTab) {
   return PLUGIN_TAB_ALIASES.has(key);
 }
 
-function resolveComponentImportUrl(relPath, absPath) {
-  const manifest = typeof window !== 'undefined' ? window.__KURO_ASSET_MANIFEST__ : null;
-  const manifestMap =
-    manifest && typeof manifest === 'object'
-      ? manifest.assets && typeof manifest.assets === 'object'
-        ? manifest.assets
-        : manifest
-      : null;
-  const ver =
-    manifestMap && typeof manifestMap[absPath] === 'string' && manifestMap[absPath].trim()
-      ? manifestMap[absPath].trim()
-      : '20261214v162';
-  return `${relPath}?v=${encodeURIComponent(ver)}`;
+function resolveComponentImportUrl(relPath) {
+  // JS ES modules resolve through `<script type="importmap">` so static & dynamic
+  // imports always share a single module instance without `?v=` multi-instantiation.
+  return String(relPath || '').split('?')[0];
 }
 
 function redirectToPluginsCenter(ctx = {}, pluginId = '') {
@@ -1667,7 +1658,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = ''
     const seq = ++gatewayLoadSeq;
     gatewayMounted = true;
     contentEl.innerHTML = renderLoadingHtml();
-    import(resolveComponentImportUrl('../components/model-gateway-panel.js', '/js/components/model-gateway-panel.js'))
+    import(resolveComponentImportUrl('../components/model-gateway-panel.js'))
       .then((mod) => {
         if (destroyed || activeTab !== 'model-gateway' || seq !== gatewayLoadSeq) return;
         if (typeof mod.ensureModelGatewayStyles === 'function') {

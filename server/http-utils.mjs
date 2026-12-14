@@ -340,7 +340,25 @@ export function sendRedirect(res, location, statusCode = 302) {
   res.end();
 }
 
-export function serveStaticFile(res, publicDir, requestRelPath) {
+function matchesIfNoneMatch(ifNoneMatchHeader, etag) {
+  if (!ifNoneMatchHeader || !etag) return false;
+  const raw = String(ifNoneMatchHeader).trim();
+  if (!raw) return false;
+  if (raw === '*') return true;
+  const targetOpaque = etag.replace(/^W\//i, '');
+  for (const part of raw.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token === '*') return true;
+    // RFC 9110 weak comparison for If-None-Match
+    if (token === etag || token.replace(/^W\//i, '') === targetOpaque) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function serveStaticFile(res, publicDir, requestRelPath, req = res?.req) {
   const raw = String(requestRelPath || '');
   if (raw.includes('\0') || raw.includes('\\')) {
     sendError(res, 403, 'Forbidden path');
@@ -390,24 +408,59 @@ export function serveStaticFile(res, publicDir, requestRelPath) {
 
   const ext = path.extname(realTarget).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const mtimeMs = Math.trunc(stat.mtimeMs);
+  const etag = `W/"${stat.size.toString(16)}-${mtimeMs.toString(16)}"`;
+  const lastModified = stat.mtime.toUTCString();
+  // Entry HTML must never stay stale in browser cache; versioned CSS/JS revalidate immediately.
+  const cacheControl =
+    ext === '.html'
+      ? 'no-store, no-cache, must-revalidate'
+      : ['.js', '.mjs', '.css'].includes(ext)
+        ? 'no-cache'
+        : 'public, max-age=3600';
+
+  const method = String(req?.method || 'GET').toUpperCase();
+  const reqHeaders = req?.headers && typeof req.headers === 'object' ? req.headers : null;
+  if (reqHeaders && (method === 'GET' || method === 'HEAD')) {
+    const ifNoneMatch = reqHeaders['if-none-match'];
+    const ifModifiedSince = reqHeaders['if-modified-since'];
+    let isFresh = false;
+    if (ifNoneMatch) {
+      isFresh = matchesIfNoneMatch(ifNoneMatch, etag);
+    } else if (ifModifiedSince) {
+      const imsMs = Date.parse(String(ifModifiedSince));
+      if (Number.isFinite(imsMs) && Math.floor(mtimeMs / 1000) * 1000 <= imsMs) {
+        isFresh = true;
+      }
+    }
+    if (isFresh) {
+      const notModifiedHeaders = {
+        ...SECURITY_HEADERS,
+        ETag: etag,
+        'Last-Modified': lastModified,
+        'Cache-Control': cacheControl,
+        ...(ext === '.html' ? { Pragma: 'no-cache', 'Content-Security-Policy': HTML_CSP } : {}),
+      };
+      res.writeHead(304, notModifiedHeaders);
+      res.end();
+      return true;
+    }
+  }
+
   const data = fs.readFileSync(realTarget);
   const headers = {
     ...SECURITY_HEADERS,
     'Content-Type': contentType,
     'Content-Length': data.length,
-    // Entry HTML must never stay stale in browser cache; versioned CSS/JS revalidate immediately.
-    'Cache-Control':
-      ext === '.html'
-        ? 'no-store, no-cache, must-revalidate'
-        : ['.js', '.mjs', '.css'].includes(ext)
-          ? 'no-cache'
-          : 'public, max-age=3600',
+    ETag: etag,
+    'Last-Modified': lastModified,
+    'Cache-Control': cacheControl,
     ...(ext === '.html' ? { Pragma: 'no-cache' } : {}),
   };
   if (ext === '.html') {
     headers['Content-Security-Policy'] = HTML_CSP;
   }
   res.writeHead(200, headers);
-  res.end(data);
+  res.end(method === 'HEAD' ? undefined : data);
   return true;
 }

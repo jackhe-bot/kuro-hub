@@ -605,7 +605,7 @@ async function loadPveViewModule(context = {}) {
   if (typeof context.pveModuleLoader === 'function') {
     return await context.pveModuleLoader();
   }
-  return await import('./views/pve.js?v=20261206v73');
+  return await import('./views/pve.js');
 }
 
 async function executeBuiltInViewNavigate(action, context = {}) {

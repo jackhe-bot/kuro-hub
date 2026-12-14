@@ -5,13 +5,13 @@
  * - 分页 2：🗄️ 存储与清理规则（NAS/挂载目录健康度、子目录路径模板与变量芯片、定时自动清理策略+预演/执行、多协议存储目标管理）
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js';
 import { closeModal, esc, openModal, renderViewLoadingStageHtml, toast } from '../components.js';
-import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js?v=20261212v153';
+import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
-} from './agent-chat.js?v=20261213v159';
+} from './agent-chat.js';
 
 const ART_ICONS = Object.freeze({
   package: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`,

@@ -16,7 +16,7 @@ import {
   markdownToComposerHtml,
   serializeComposerDomToMarkdown,
   mountFeishuChatComposerOnTextarea,
-} from './components/feishu-chat-composer.js?v=20261214v163';
+} from './components/feishu-chat-composer.js';
 
 export function markdownToEditorHtml(md) {
   return markdownToComposerHtml(md);
@@ -31,7 +31,10 @@ export function editorDomToMarkdown(rootEl) {
  */
 export function mountFeishuMdEditor(textareaEl, options = {}) {
   if (!textareaEl || textareaEl.tagName !== 'TEXTAREA') return null;
-  if (textareaEl._feishuComposer) return textareaEl._feishuComposer;
+  if (textareaEl._feishuComposer) {
+    textareaEl._feishuComposer.updateOptions?.(options);
+    return textareaEl._feishuComposer;
+  }
 
   const {
     placeholder = textareaEl.getAttribute('placeholder') || '',
@@ -42,6 +45,7 @@ export function mountFeishuMdEditor(textareaEl, options = {}) {
     maxHeight = '',
     onChange,
     onSend,
+    onSubmit,
     onEscape,
     onCtrlEnter,
     onPasteFiles,
@@ -55,7 +59,7 @@ export function mountFeishuMdEditor(textareaEl, options = {}) {
     minHeight,
     maxHeight,
     onChange,
-    onSend,
+    onSend: typeof onSend === 'function' ? onSend : onSubmit,
     onEscape,
     onCtrlEnter,
     onPasteFiles,

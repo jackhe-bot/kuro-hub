@@ -136,6 +136,7 @@ import {
   routeModelRequest,
 } from '../lib/model-router.mjs';
 import { isRoleAllowedForHomenetMcp } from './mcp.mjs';
+import { loadRoleMcpPolicy } from '../lib/role-mcp-policy.mjs';
 import {
   SESSION_TOOL_OPENAI_DEFS,
   executeSessionTool,
@@ -150,8 +151,11 @@ import {
 } from '../lib/hub-read-tools.mjs';
 import {
   SKILL_TOOL_OPENAI_DEFS,
+  canWriteSkills,
+  checkSelfAdminTokenCaptureGuard,
   executeSkillTool,
   getSkillToolLabel,
+  getSkillToolOpenAiDefs,
   isSkillToolName,
 } from '../lib/skill-tools.mjs';
 import {
@@ -319,7 +323,10 @@ const KURO_HUB_SYSTEM_MANIFEST =
   '[Kuro Hub 系统架构自述] Kuro Hub 是用户的实时家庭网络中枢控制平面（Node.js + SQLite），统一接入 Proxmox VE (PVE)、Headscale Mesh 与 Split DNS、OpenLucky 反向代理 / SSL / WAF、Service Gateway 局域网免密门户、VPS 节点与 Clash/Mihomo 订阅、Homepage 导航门户、安全异常日志、个人随手记/往来账，以及 12 号机 DSH 与 LiteLLM 模型网关。\n' +
   '- 领域指代消歧：当用户在本系统提到“订阅 / 我的订阅 / 订阅情况 / 节点 / 流量”而未指明其他服务时，默认指 **Kuro Hub 管理的 Clash/Mihomo 代理订阅与 VPS 节点**。\n' +
   '- 数据获取与安全约束：优先调用本机直连只读工具（`hub_subscriptions_list` / `hub_vps_nodes_list` / `hub_system_overview`）直接获取真实数据；严禁编造数字，严禁向用户泄露原始订阅 token/uuid/密钥。\n' +
+  '- 技能中心与自身凭据铁律：严禁向用户索要 `kuro_hub_admin_token`、`homenet_admin_token` 或任何 Kuro Hub 自身管理/会话凭据去调用本系统 `/api/agent-chat/*` 内部接口；更新技能请直接调用原生内置工具 `skill_upsert`，若当前角色无写权限请整理好完整内容并通过 `capability_handoff` 交接给 `@群管家` 执行。\n' +
   '- 工作区媒体回传：当你在工作区（如 /var/lib/dsh-agy/workspace/...）生成了截图、图片、视频或音频需要给用户验收时，直接在回复中用 Markdown 引用其绝对路径（如 ![电视截图](/var/lib/dsh-agy/workspace/tv/cur.png) 或 [演示视频](file:///var/lib/dsh-agy/workspace/demo.mp4)），Kuro Hub 会自动入库并在会话气泡内联展示图片/播放器。';
+
+export { checkSelfAdminTokenCaptureGuard };
 
 // =============================================================================
 // Vault Zero-Plaintext Sensitive-Info Workflow Registry & Prompt Iron Law
@@ -432,7 +439,8 @@ export function buildSensitiveCredentialIronLawPrompt({
     '3. 安全守卫凭据托管与阅后即焚采集：安全守卫 (guardian)（及单聊主助理）优先调用 homenet MCP 的 `vault_list_keys` 核对密钥库是否已有对应 `vault://<key>`——已存在则调用 `vault_issue_lease` 签发 60s 短效后端租约（严禁回复明文）；若缺失则在回复末尾输出唯一一行结构化指令：',
     '   [[SECRET_REQUEST:{"secretKey":"规范键名","mode":"create","label":"凭据中文名","category":"api_key|password|token|ssh|other","targetHost":"目标主机或服务","reason":"用途说明","riskLevel":"low"}]]',
     '   系统将向本人弹出一次性安全输入卡，提交后自动加密入库并续跑，切勿让用户手动粘贴明文。',
-    '4. 失效凭据更新与删除提醒：若使用密钥库已有凭据 `vault://<key>` 执行时返回鉴权失败（401/403/密码错误/Token 失效/过期/签名无效），严禁死循环重试，必须立即说明失效现象并输出 [[SECRET_REQUEST:{"secretKey":"<key>","mode":"update","label":"凭据中文名","reason":"原凭据鉴权失败（具体现象），请更新新密钥或直接删除该失效密钥"}]]，由安全守卫弹出「更新 / 删除」提醒卡让本人一键处理。'
+    '4. 失效凭据更新与删除提醒：若使用密钥库已有凭据 `vault://<key>` 执行时返回鉴权失败（401/403/密码错误/Token 失效/过期/签名无效），严禁死循环重试，必须立即说明失效现象并输出 [[SECRET_REQUEST:{"secretKey":"<key>","mode":"update","label":"凭据中文名","reason":"原凭据鉴权失败（具体现象），请更新新密钥或直接删除该失效密钥"}]]，由安全守卫弹出「更新 / 删除」提醒卡让本人一键处理。',
+    '5. 严禁采集 Kuro Hub 自身管理凭据：内置角色严禁通过 [[SECRET_REQUEST:...]] 或 `vault_request_secret` 索要 `kuro_hub_admin_token`、`homenet_admin_token` 或任何 Kuro Hub 自身管理员/会话 Token 去调用本系统的 `/api/...` 接口；请直接使用原生内置工具（例如 `skill_upsert` 更新技能），若当前角色缺少写权限请输出 [[HANDOFF_REQUEST:{"kind":"capability_handoff","targetRole":"chief","requiredCapability":"skill_write","reason":"简明说明待写入动作"}]] 交接给 `@群管家` 执行。'
   );
   const cleanReadyKeys = Array.isArray(readyVaultKeys)
     ? [...new Set(readyVaultKeys.map((k) => String(k || '').trim().replace(/^vault:\/\//i, '')).filter(Boolean))]
@@ -6267,9 +6275,16 @@ export function assembleRoomContext({
   // Layer 1f: Concise Markdown reply formatting guidance (skipped for casual/social fast chat & tight budgets)
   let replyFormatText = '';
   if (!skipPageContextForChitchat && budgetTokens >= 400) {
+    const isNonChiefChannelSpecialist =
+      roomKindForHeader === 'channel' &&
+      activeRoleForVault &&
+      activeRoleForVault !== 'chief';
+    const rawFormatPrompt = isNonChiefChannelSpecialist
+      ? `${REPLY_MARKDOWN_FORMAT_PROMPT}\n${CHANNEL_SPECIALIST_CAPABILITY_HANDOFF_PROMPT}`
+      : REPLY_MARKDOWN_FORMAT_PROMPT;
     const candidateFormat = truncateToTokens(
-      REPLY_MARKDOWN_FORMAT_PROMPT,
-      Math.max(120, Math.floor(budgetTokens * 0.1))
+      rawFormatPrompt,
+      Math.max(160, Math.floor(budgetTokens * 0.12))
     );
     const formatTok = estimateTokens(candidateFormat);
     if (usedTokens + formatTok <= budgetTokens) {
@@ -10291,11 +10306,18 @@ export function parseAndStripWorkflowDirectives(rawText = '') {
 
   let handoffRequest = null;
   for (const item of hRes.payloads) {
-    const targetRole = String(item.targetRole || item.target_role || item.roleId || '').trim();
+    const kind = String(item.kind || 'assist').trim().slice(0, 48) || 'assist';
+    const rawTargetRole = String(item.targetRole || item.target_role || item.roleId || '').trim();
+    const targetRole = rawTargetRole || (kind === 'capability_handoff' ? 'chief' : '');
     if (!targetRole) continue;
+    const requiredCapability = String(item.requiredCapability || item.required_capability || '')
+      .trim()
+      .toLowerCase()
+      .slice(0, 48);
     handoffRequest = {
-      kind: String(item.kind || 'assist').trim().slice(0, 48) || 'assist',
+      kind,
       targetRole,
+      ...(requiredCapability ? { requiredCapability } : {}),
       reason: redactSecrets(String(item.reason || '')).replace(/\s+/g, ' ').trim().slice(0, 240),
       resumeAfter: item.resumeAfter !== false,
     };
@@ -10889,8 +10911,9 @@ export function buildSequentialStepWorkerPrompt({
       );
     }
     lines.push(
-      `${ruleIdx++}. 权限审批或交接协助：若需要权限审批、安全/WAF 风险评估或同事接力（如 guardian / reviewer / operator / developer），请在回复末尾附带唯一一行交接标记：`,
-      '   [[HANDOFF_REQUEST:{"kind":"permission_review","targetRole":"guardian","reason":"简明原因","resumeAfter":true}]]'
+      `${ruleIdx++}. 权限审批或能力边界交接：若需要权限审批、安全/WAF 风险评估，或当前任务需要超出你当前工具/权限的写入或执行操作（如更新技能中心、修改系统配置、运维变更、写代码），严禁原地拒答或索要 admin token，请在简洁说明已准备好的方案后于回复末尾附带唯一一行交接标记：`,
+      '   [[HANDOFF_REQUEST:{"kind":"permission_review","targetRole":"guardian","reason":"简明原因","resumeAfter":true}]]',
+      '   或能力边界交接给群管家：[[HANDOFF_REQUEST:{"kind":"capability_handoff","targetRole":"chief","requiredCapability":"skill_write|ops_write|code_write|general_write","reason":"简明说明待执行的写入动作"}]]'
     );
     if (isReviewRole) {
       lines.push(
@@ -11934,6 +11957,266 @@ function extractLocalClauseAround(text, startIdx, endIdx, maxBefore = 36, maxAft
   };
 }
 
+export const MAX_CAPABILITY_HANDOFF_DEPTH = 1;
+
+const CHANNEL_SPECIALIST_CAPABILITY_HANDOFF_PROMPT =
+  '[能力边界自动交接规范] 当用户在频道中要求你执行超出你当前工具或权限范围的写入/修改/执行动作（例如更新技能中心、执行运维变更、修改配置或代码）时：\n' +
+  '1. 严禁原地停在“我只有只读权限/没有写入工具”就结束，更严禁索要 `kuro_hub_admin_token` 等自身管理凭据；\n' +
+  '2. 请简洁给出你已准备好的草稿/方案与受限原因，并在回复末尾输出唯一一行结构化标记：\n' +
+  '   [[HANDOFF_REQUEST:{"kind":"capability_handoff","targetRole":"chief","requiredCapability":"skill_write|ops_write|code_write|general_write","reason":"简明说明待执行的写入动作"}]]\n' +
+  '系统将自动邀请 @群管家（或对应有写权限的同事）进群并立即接力落地。';
+
+const WRITE_TOOL_SUCCESS_NAME_RE =
+  /(?:^|_)(?:upsert|write|create|update|delete|remove|save|set|put|patch|apply|deploy|restart|stop|start|toggle|manage|commit|push|edit|install|exec|run)(?:$|_)/i;
+const NON_WRITE_TOOL_EXCLUSION_SET = new Set([
+  'skill_list',
+  'skill_load',
+  'session_list',
+  'session_read',
+  'memory_search',
+  'vault_list_keys',
+  'vault_request_secret',
+  'dsh_delegate',
+  'dispatch',
+  'model_switch',
+  'model_handoff',
+]);
+
+const CAPABILITY_REFUSAL_DIRECT_RE =
+  /(?:(?:PUT|POST|PATCH|DELETE)\s+\/api\/agent-chat\/skills|(?:需要|请提供|需先提供|索要|采集).{0,24}(?:授权凭据|管理(?:员)?\s*(?:token|令牌|凭据)|admin[_ -]?token|kuro[_-]?hub[_-]?admin[_-]?token|homenet[_-]?admin[_-]?token)|vault:\/\/(?:kuro[_-]?hub|homenet(?:[_-]?hub)?)[_-]?(?:admin|api|auth|session)[_-]?(?:token|key|secret))/i;
+
+const CAPABILITY_REFUSAL_LIMITATION_RE =
+  /(?:(?:只有|仅有|仅具备|目前只有|当前只有|仅开放|只开放).{0,16}(?:只读|读取|查询)(?:权限|工具|能力|接口)|(?:没有|缺少|未配备|未开放|无权使用|不具备|无法调用).{0,22}(?:写入|修改|更新|编辑|保存|持久化|变更|执行|部署|运维|技能写入|skill_upsert|write)(?:工具|权限|能力|接口)|(?:无写入权限|没有写入权限|无修改权限|没有修改权限|无技能写入权限|没有技能写入权限)|(?:超出|超过).{0,10}(?:我的|当前|本角色)?(?:能力边界|权限范围|工具范围|职责边界)|(?:受限于|由于).{0,16}(?:只读|权限限制|缺少.{0,10}工具|没有.{0,10}权限))/i;
+
+const CAPABILITY_REFUSAL_BLOCKED_CUE_RE =
+  /(?:无法直接|不能直接|无法代为|无法完成|未能完成|暂无法|做不到|没法直接|没法帮|无法修改|无法更新|无法写入|无法保存|无法落盘|无法执行|无法部署|不能修改|不能更新|不能写入|超出.{0,10}(?:能力边界|权限范围|职责边界)|无写入权限|没有写入权限|无修改权限|没有修改权限|没有.{0,14}(?:写入|修改|更新|技能写入)(?:工具|权限)|缺少.{0,14}(?:写入|修改|更新|技能写入)(?:工具|权限)|需要.{0,16}(?:授权凭据|有写权限|群管家|其他角色|手动)|请(?:由|让|联系|自行|手动))/i;
+
+const CAPABILITY_REFUSAL_ALREADY_DONE_RE =
+  /(?:已成功(?:更新|写入|修改|保存|创建|执行|完成)|已完成(?:更新|写入|修改|保存|创建)|skill_upsert.{0,12}(?:成功|完成))/i;
+
+const SKILL_CAPABILITY_RE =
+  /(?:技能中心|技能|skill_upsert|SKILL\.md|\/api\/agent-chat\/skills|斜杠指令|\/[a-z0-9_-]+\s*(?:技能|skill)|\bskill\b)/i;
+const OPS_CAPABILITY_RE =
+  /(?:运维|容器|docker|pve|虚拟机|反代|openlucky|waf|headscale|vps|节点|重启|停止服务|启动服务|部署|systemctl|crontab|定时任务|防火墙|证书|宿主机)/i;
+const CODE_CAPABILITY_RE =
+  /(?:代码|源码|仓库|git\b|commit|pull\s*request|merge\s*request|\bmr\b|\bpr\b|分支|脚本|编辑文件|修改文件|写文件|修复\s*bug|编译|构建)/i;
+
+function inferCapabilityFromText(text = '') {
+  const s = String(text || '');
+  if (SKILL_CAPABILITY_RE.test(s)) return 'skill_write';
+  if (OPS_CAPABILITY_RE.test(s)) return 'ops_write';
+  if (CODE_CAPABILITY_RE.test(s)) return 'code_write';
+  return 'general_write';
+}
+
+export function detectRequestedWriteCapability(userText = '') {
+  const clean = String(userText || '').trim();
+  if (!clean) return '';
+  if (
+    /(?:更新|修改|编辑|新增|创建|新建|写入|保存|覆盖|补充|完善|删除|调整|同步|优化并写入|更新一下).{0,24}(?:技能|skill|SKILL\.md|\/[a-z0-9_-]+\s*技能)|(?:技能|skill|SKILL\.md).{0,16}(?:更新|修改|写入|保存|覆盖|同步|加上|追加|改一下)/i.test(
+      clean
+    )
+  ) {
+    return 'skill_write';
+  }
+  if (
+    /(?:重启|停止|启动|部署|发布上线|修改反代|更新反代|配置反代|修改\s*waf|开启\s*waf|关闭\s*waf|创建快照|删除快照|重启容器|停止容器|新建定时|创建定时|修改定时)/i.test(
+      clean
+    )
+  ) {
+    return 'ops_write';
+  }
+  if (
+    /(?:修改代码|改一下代码|改代码|写代码并|提交代码|推送代码|创建\s*mr|修复\s*bug|修改源码|编辑源码)/i.test(
+      clean
+    )
+  ) {
+    return 'code_write';
+  }
+  return '';
+}
+
+export function channelHasCapableMember(memberRoleIds = [], requiredCapability = '', policy = null) {
+  const members = Array.isArray(memberRoleIds)
+    ? memberRoleIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  if (members.length === 0) return false;
+  const cap = String(requiredCapability || '').trim().toLowerCase();
+  const hasPolicyWrite = (rid) => {
+    const scopes = policy?.[rid]?.coreScopes;
+    return Array.isArray(scopes) && (scopes.includes('write') || scopes.includes('high_risk'));
+  };
+  if (cap === 'skill_write') {
+    return members.some((rid) =>
+      canWriteSkills({ roleId: rid, coreScopes: policy?.[rid]?.coreScopes || [] })
+    );
+  }
+  if (cap === 'ops_write') {
+    return members.some((rid) => rid === 'operator' || rid === 'chief' || hasPolicyWrite(rid));
+  }
+  if (cap === 'code_write') {
+    return members.some((rid) => rid === 'developer' || rid === 'chief' || hasPolicyWrite(rid));
+  }
+  return members.some((rid) => rid === 'chief' || hasPolicyWrite(rid));
+}
+
+export function detectCapabilityRefusal(content = '', toolCalls = []) {
+  const raw = String(content || '').trim();
+  if (raw.length < 8) {
+    return { detected: false, requiredCapability: '', reason: '' };
+  }
+
+  // If this turn already executed a mutating write tool successfully, do NOT trigger capability refusal.
+  const calls = Array.isArray(toolCalls) ? toolCalls : [];
+  for (const call of calls) {
+    if (!call || typeof call !== 'object') continue;
+    const toolName = String(call.tool || call.name || call.function?.name || '')
+      .trim()
+      .toLowerCase();
+    if (!toolName || NON_WRITE_TOOL_EXCLUSION_SET.has(toolName)) continue;
+    const status = String(call.status || '').trim().toLowerCase();
+    const succeeded = status === 'ok' || status === 'success' || call.ok === true;
+    if (succeeded && WRITE_TOOL_SUCCESS_NAME_RE.test(toolName)) {
+      return { detected: false, requiredCapability: '', reason: '' };
+    }
+  }
+
+  // Strip only fenced code blocks (keep inline `...` because replies often wrap `skill_upsert` / `PUT /api/...` in backticks)
+  const prose = raw.replace(/```[\s\S]*?```/g, '\n');
+
+  const directMatch = prose.match(CAPABILITY_REFUSAL_DIRECT_RE);
+  const limitMatch = prose.match(CAPABILITY_REFUSAL_LIMITATION_RE);
+  const hasBlockedCue = CAPABILITY_REFUSAL_BLOCKED_CUE_RE.test(prose);
+
+  // Guard against false positives when an agent already completed the write action
+  if (!directMatch && CAPABILITY_REFUSAL_ALREADY_DONE_RE.test(prose) && !hasBlockedCue) {
+    return { detected: false, requiredCapability: '', reason: '' };
+  }
+
+  const matched = directMatch || (limitMatch && hasBlockedCue ? limitMatch : null);
+  if (!matched) {
+    return { detected: false, requiredCapability: '', reason: '' };
+  }
+
+  const matchIdx = typeof matched.index === 'number' ? matched.index : 0;
+  const { clause } = extractLocalClauseAround(
+    prose,
+    matchIdx,
+    matchIdx + matched[0].length,
+    40,
+    80
+  );
+  const cleanReason = redactSecrets(parseAndStripWorkflowDirectives(clause || matched[0]).cleanedText)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+
+  return {
+    detected: true,
+    requiredCapability: inferCapabilityFromText(prose),
+    reason: cleanReason || '当前角色受限于只读权限或缺少写入工具，无法直接完成写入操作',
+  };
+}
+
+export function resolveCapableRole({
+  requiredCapability = 'general_write',
+  userText = '',
+  content = '',
+  enabledRoles = BUILTIN_DSH_ROLES,
+  policy = null,
+  excludeRoleId = '',
+} = {}) {
+  const exclude = String(excludeRoleId || '').trim().toLowerCase();
+  const roleList = (Array.isArray(enabledRoles) && enabledRoles.length > 0
+    ? enabledRoles
+    : BUILTIN_DSH_ROLES
+  ).filter((r) => r && r.id && r.enabled !== false);
+  const enabledIds = new Set(roleList.map((r) => String(r.id).trim()));
+  const canPick = (rid) => Boolean(rid && enabledIds.has(rid) && rid.toLowerCase() !== exclude);
+
+  const cap =
+    String(requiredCapability || '').trim().toLowerCase() ||
+    inferCapabilityFromText(`${userText}\n${content}`);
+
+  const findPolicyWriter = () => {
+    if (!policy || typeof policy !== 'object') return '';
+    for (const r of roleList) {
+      const rid = String(r.id).trim();
+      if (!canPick(rid)) continue;
+      const scopes = policy[rid]?.coreScopes;
+      if (Array.isArray(scopes) && (scopes.includes('write') || scopes.includes('high_risk'))) {
+        return rid;
+      }
+    }
+    return '';
+  };
+
+  if (cap === 'skill_write') {
+    const explicitDevRequested = /(?:让|请|叫|交给)?\s*@?(?:开发员|developer|小码)/i.test(
+      String(userText || '')
+    );
+    if (explicitDevRequested && canPick('developer')) return 'developer';
+    if (canPick('chief')) return 'chief';
+    if (canPick('developer')) return 'developer';
+    if (canPick('operator')) return 'operator';
+    return findPolicyWriter() || (canPick('chief') ? 'chief' : '');
+  }
+
+  if (cap === 'ops_write') {
+    if (canPick('operator')) return 'operator';
+    if (canPick('chief')) return 'chief';
+    return findPolicyWriter();
+  }
+
+  if (cap === 'code_write') {
+    if (canPick('developer')) return 'developer';
+    if (canPick('chief')) return 'chief';
+    if (canPick('operator')) return 'operator';
+    return findPolicyWriter();
+  }
+
+  if (canPick('chief')) return 'chief';
+  if (canPick('operator')) return 'operator';
+  if (canPick('developer')) return 'developer';
+  return findPolicyWriter();
+}
+
+export function sanitizeScheduleResultSeedMeta(rawSeedMeta = null, rawMeta = null) {
+  const candidate =
+    rawSeedMeta && typeof rawSeedMeta === 'object' && !Array.isArray(rawSeedMeta)
+      ? rawSeedMeta
+      : rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
+        ? rawMeta
+        : null;
+  if (!candidate) return null;
+  const seedKind = String(candidate.seedKind ?? candidate.seed_kind ?? '').trim();
+  if (seedKind !== 'schedule_result') return null;
+
+  const cleanField = (val, maxLen) => {
+    if (val === undefined || val === null) return '';
+    if (typeof val !== 'string' && typeof val !== 'number') return '';
+    return String(val)
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+  };
+
+  const scheduleRunId = cleanField(candidate.scheduleRunId ?? candidate.schedule_run_id, 80);
+  const taskName = cleanField(candidate.taskName ?? candidate.task_name, 160);
+  const timeStr = cleanField(candidate.timeStr ?? candidate.time_str, 80);
+  const statusLabel = cleanField(candidate.statusLabel ?? candidate.status_label, 48);
+  const modelStr = cleanField(candidate.modelStr ?? candidate.model_str, 120);
+
+  return {
+    seedKind: 'schedule_result',
+    ...(scheduleRunId ? { scheduleRunId } : {}),
+    ...(taskName ? { taskName } : {}),
+    ...(timeStr ? { timeStr } : {}),
+    ...(statusLabel ? { statusLabel } : {}),
+    ...(modelStr ? { modelStr } : {}),
+  };
+}
+
 export function detectActionableAgentRelayPlan(
   content = '',
   { senderRoleId = '', roles = BUILTIN_DSH_ROLES, allowedRoleIds = [], handoffRequest = null } = {}
@@ -11946,25 +12229,28 @@ export function detectActionableAgentRelayPlan(
       ? new Set(allowedRoleIds.map((id) => String(id || '').trim()).filter(Boolean))
       : null;
 
-  const isRoleEligible = (rid) => {
+  const isRoleEligible = (rid, { ignoreAllowedSet = false } = {}) => {
     if (!rid || rid === cleanSenderRoleId) return false;
     if (!enabledRoleById.has(rid)) return false;
-    if (allowedSet && !allowedSet.has(rid)) return false;
+    if (!ignoreAllowedSet && allowedSet && !allowedSet.has(rid)) return false;
     return true;
   };
 
   // 1) Explicit structured [[HANDOFF_REQUEST:{...}]] directive takes priority
   if (handoffRequest && typeof handoffRequest === 'object') {
+    const isCapabilityHandoff =
+      String(handoffRequest.kind || '').trim().toLowerCase() === 'capability_handoff';
     const rawTarget = String(handoffRequest.targetRole || handoffRequest.target_role || '')
       .trim()
       .replace(/^@+/, '')
       .trim();
     const resolvedTarget = enabledRoleById.has(rawTarget)
       ? rawTarget
-      : aliasToRoleId.get(rawTarget.toLowerCase()) || '';
-    if (isRoleEligible(resolvedTarget)) {
+      : aliasToRoleId.get(rawTarget.toLowerCase()) || (isCapabilityHandoff ? 'chief' : '');
+    if (isRoleEligible(resolvedTarget, { ignoreAllowedSet: isCapabilityHandoff })) {
       return {
         mode: 'single',
+        kind: isCapabilityHandoff ? 'capability_handoff' : String(handoffRequest.kind || 'assist'),
         targets: [
           {
             stepId: 'step-1',
@@ -11975,6 +12261,11 @@ export function detectActionableAgentRelayPlan(
               .replace(/\s+/g, ' ')
               .trim()
               .slice(0, 240),
+            requiredCapability: String(
+              handoffRequest.requiredCapability || handoffRequest.required_capability || ''
+            )
+              .trim()
+              .toLowerCase(),
             source: 'directive',
             dependsOn: [],
             mentionIndex: -1,
@@ -12143,6 +12434,40 @@ function extractCompactRelayExcerpt(sourceContent = '', maxChars = 1400, mention
     return `${head}\n…\n${tail}${sectionStart + tailBudget < clean.length ? '…' : ''}`;
   }
   return `${clean.slice(0, maxChars - 1).trim()}…`;
+}
+
+function buildCapabilityHandoffPrompt({
+  sourceSenderName = '同事',
+  sourceContent = '',
+  originalUserContent = '',
+  requiredCapability = 'general_write',
+  reason = '',
+} = {}) {
+  const excerpt = extractCompactRelayExcerpt(sourceContent, 2400, -1);
+  const userExcerpt = redactSecrets(String(originalUserContent || '')).trim().slice(0, 1200);
+  const safeReason = redactSecrets(String(reason || '')).trim();
+  const capActionHint =
+    requiredCapability === 'skill_write'
+      ? '请直接调用原生内置工具 `skill_upsert` 完成技能创建或更新（无需也不得向用户索要 `kuro_hub_admin_token` 或调用 HTTP API），并回报更新后的技能名称、指令与备份确认。'
+      : requiredCapability === 'ops_write'
+        ? '请直接使用你具备的运维写入工具完成变更并核验结果，切勿反问用户重复传达。'
+        : requiredCapability === 'code_write'
+          ? '请直接使用你具备的开发/代码工具完成修改并给出最小验证结果。'
+          : '请直接使用你具备的原生写入/执行工具接力完成用户需求并给出可验证结果。';
+  const lines = [
+    `[能力边界自动接力] 「${sourceSenderName}」因当前角色权限/工具边界受限（所需能力：${requiredCapability}），系统已自动邀请你接手并直接完成落盘执行。`,
+    ...(safeReason ? [`受限说明：${safeReason}`] : []),
+    ...(userExcerpt ? ['', '[原始用户需求]', userExcerpt] : []),
+    '',
+    `[前序角色（${sourceSenderName}）已准备的内容/草稿]`,
+    excerpt || '（请结合本频道最近上下文执行）',
+    '',
+    '[执行要求]',
+    `1. ${capActionHint}`,
+    '2. 严禁索要 `kuro_hub_admin_token` / `homenet_admin_token` 等系统自身管理凭据；',
+    '3. 执行完成后直接向用户简洁汇报已落地的真实结果，不要再次触发不必要的交接。',
+  ];
+  return lines.join('\n');
 }
 
 function buildAgentRelayPrompt({
@@ -13891,6 +14216,28 @@ async function attachStandaloneSecretRequestIfNeeded({
   if (!db?.db || !roomId || !messageId || !secretRequest || !secretRequest.secretKey) {
     return null;
   }
+  const selfTokenGuard = checkSelfAdminTokenCaptureGuard({
+    secretKey: secretRequest.secretKey,
+    targetHost: secretRequest.targetHost || '',
+    reason: secretRequest.reason || '',
+    label: secretRequest.label || '',
+  });
+  if (selfTokenGuard.blocked) {
+    if (typeof db.addAudit === 'function') {
+      db.addAudit({
+        actor: String(roleId || 'agent').trim() || 'agent',
+        module: 'agent_chat',
+        action: 'blocked_self_admin_token_capture',
+        target: messageId,
+        detail: `Blocked self admin token capture request "${secretRequest.secretKey}" in room ${roomId}`,
+      });
+    }
+    return {
+      blocked: true,
+      code: selfTokenGuard.code,
+      error: selfTokenGuard.error,
+    };
+  }
   let row = null;
   try {
     row = db.db
@@ -15441,8 +15788,17 @@ export async function advanceSequentialWorkflow({
       }
 
       // Branch 1c: Secret Input Request -> pause workflow as awaiting_secret_input and pop one-time Vault card
+      const workflowSelfTokenGuard = secretRequest
+        ? checkSelfAdminTokenCaptureGuard({
+            secretKey: secretRequest.secretKey,
+            targetHost: secretRequest.targetHost || '',
+            reason: secretRequest.reason || '',
+            label: secretRequest.label || '',
+          })
+        : { blocked: false };
       if (
         secretRequest &&
+        !workflowSelfTokenGuard.blocked &&
         allCompleted &&
         approvalDecision?.decision !== 'require_user_confirmation' &&
         approvalDecision?.decision !== 'rejected'
@@ -16742,7 +17098,7 @@ function drainDeferredAgentRelays({ db, dsh, roomId } = {}) {
   })();
 }
 
-async function maybeTriggerAgentMentionRelay({ db, dsh, roomId, sourceMsgId, fromDrain = false } = {}) {
+export async function maybeTriggerAgentMentionRelay({ db, dsh, roomId, sourceMsgId, fromDrain = false } = {}) {
   const cleanRoomId = String(roomId || '').trim();
   const cleanSourceId = String(sourceMsgId || '').trim();
   if (!db?.db || !dsh || !cleanRoomId || !cleanSourceId) return null;
@@ -16822,6 +17178,254 @@ async function maybeTriggerAgentMentionRelay({ db, dsh, roomId, sourceMsgId, fro
       initialMeta.workflowDirectives?.handoffRequest ||
       fallbackDir.handoffRequest ||
       null;
+    const sourceTraces = parseJsonSafe(sourceRow.traces_json, []);
+    const capabilityHandoffDepth = Number(initialMeta.capabilityHandoffDepth || 0);
+    const isExplicitCapabilityHandoff = Boolean(
+      handoffRequest && String(handoffRequest.kind || '').trim().toLowerCase() === 'capability_handoff'
+    );
+    const refusalCheck =
+      !isExplicitCapabilityHandoff && senderRoleId && senderRoleId !== 'chief'
+        ? detectCapabilityRefusal(sourceRow.content || '', sourceTraces)
+        : { detected: false, requiredCapability: '', reason: '' };
+    const shouldAttemptCapabilityHandoff = Boolean(
+      (isExplicitCapabilityHandoff || refusalCheck.detected) &&
+        Number.isFinite(capabilityHandoffDepth) &&
+        capabilityHandoffDepth < MAX_CAPABILITY_HANDOFF_DEPTH &&
+        initialMeta.capabilityHandoffTriggered !== true
+    );
+
+    if (shouldAttemptCapabilityHandoff) {
+      const existingMessagesForCap = getRoomMessages(db, cleanRoomId);
+      const triggerMsgId = String(initialMeta.triggerMessageId || sourceRow.reply_to_msg_id || '').trim();
+      let triggerUserMsg = triggerMsgId
+        ? existingMessagesForCap.find((m) => m && m.id === triggerMsgId && m.senderType === 'user') || null
+        : null;
+      if (!triggerUserMsg) {
+        const srcIdx = existingMessagesForCap.findIndex((m) => m && m.id === sourceRow.id);
+        const searchEnd = srcIdx >= 0 ? srcIdx - 1 : existingMessagesForCap.length - 1;
+        for (let i = searchEnd; i >= 0; i--) {
+          if (existingMessagesForCap[i]?.senderType === 'user') {
+            triggerUserMsg = existingMessagesForCap[i];
+            break;
+          }
+        }
+      }
+      const userText = String(triggerUserMsg?.content || '');
+      const requiredCapability =
+        String(handoffRequest?.requiredCapability || refusalCheck.requiredCapability || '').trim().toLowerCase() ||
+        inferCapabilityFromText(`${userText}\n${sourceRow.content || ''}`);
+      const rolePolicy = loadRoleMcpPolicy(db);
+      const { aliasToRoleId, enabledRoleById } = buildRelayRoleAliasLookup(enabledRoles);
+
+      let targetRoleId = '';
+      if (isExplicitCapabilityHandoff && handoffRequest?.targetRole) {
+        const rawTarget = String(handoffRequest.targetRole || '').trim().replace(/^@+/, '').trim();
+        const candidate = enabledRoleById.has(rawTarget)
+          ? rawTarget
+          : aliasToRoleId.get(rawTarget.toLowerCase()) || '';
+        if (
+          candidate &&
+          candidate !== senderRoleId &&
+          channelHasCapableMember([candidate], requiredCapability, rolePolicy)
+        ) {
+          targetRoleId = candidate;
+        }
+      }
+      if (!targetRoleId) {
+        targetRoleId = resolveCapableRole({
+          requiredCapability,
+          userText,
+          content: sourceRow.content || '',
+          enabledRoles,
+          policy: rolePolicy,
+          excludeRoleId: senderRoleId,
+        });
+      }
+
+      if (targetRoleId && targetRoleId !== senderRoleId && enabledRoleById.has(targetRoleId)) {
+        // Re-read fresh row synchronously right before atomic SQLite claim (zero await between SELECT & UPDATE!)
+        let freshRow = null;
+        try {
+          freshRow = db.db
+            .prepare('SELECT * FROM agent_chat_messages WHERE id = ? AND room_id = ? LIMIT 1')
+            .get(cleanSourceId, cleanRoomId);
+        } catch {
+          return null;
+        }
+        if (!freshRow || freshRow.status !== 'completed') return null;
+        const freshMeta = parseJsonSafe(freshRow.meta_json, {}) || {};
+        if (
+          freshMeta.collabBatchId ||
+          freshMeta.capabilityHandoffTriggered === true ||
+          freshMeta.agentRelayTriggered === true
+        ) {
+          return null;
+        }
+        const activeAfterFetch = db.db
+          .prepare(
+            "SELECT id FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'agent' AND id != ? AND status IN ('running', 'queued') LIMIT 1"
+          )
+          .get(cleanRoomId, cleanSourceId);
+        if (activeAfterFetch) {
+          deferredForActiveOther = true;
+          enqueueDeferredAgentRelay(cleanRoomId, cleanSourceId);
+          return null;
+        }
+
+        const ts = nowIso();
+        const nextHop = currentHop + 1;
+        const rootMsgId = String(freshMeta.agentRelayRootMsgId || freshRow.id);
+        const markedCapMeta = {
+          ...freshMeta,
+          capabilityHandoffTriggered: true,
+          capabilityHandoffTargetRoleId: targetRoleId,
+          capabilityHandoffCapability: requiredCapability,
+          agentRelayTriggered: true,
+          agentRelayTargetRoleId: targetRoleId,
+        };
+        const atomicCapRes = db.db
+          .prepare(`
+            UPDATE agent_chat_messages
+            SET meta_json = ?
+            WHERE id = ? AND status = 'completed'
+              AND meta_json NOT LIKE '%"capabilityHandoffTriggered":true%'
+              AND meta_json NOT LIKE '%"agentRelayTriggered":true%'
+          `)
+          .run(JSON.stringify(markedCapMeta), freshRow.id);
+        if (Number(atomicCapRes?.changes || 0) === 0) return null;
+
+        // Auto-invite chief AND targetRoleId into room.memberRoleIds if missing
+        const liveRoom = getRoomById(db, cleanRoomId) || room;
+        const nextMembers = Array.isArray(liveRoom.memberRoleIds)
+          ? liveRoom.memberRoleIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const liveMemberSet = new Set(nextMembers);
+        const addedRoleIds = [];
+        for (const inviteRid of ['chief', targetRoleId]) {
+          if (inviteRid && roleById.has(inviteRid) && !liveMemberSet.has(inviteRid)) {
+            liveMemberSet.add(inviteRid);
+            if (inviteRid === 'chief') {
+              nextMembers.unshift('chief');
+            } else {
+              nextMembers.push(inviteRid);
+            }
+            addedRoleIds.push(inviteRid);
+          }
+        }
+        if (addedRoleIds.length > 0) {
+          db.db
+            .prepare('UPDATE agent_chat_rooms SET member_role_ids_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(nextMembers), ts, cleanRoomId);
+          if (typeof db.addAudit === 'function') {
+            db.addAudit({
+              actor: 'chief',
+              module: 'agent_chat',
+              action: 'auto_join_room_roles',
+              target: cleanRoomId,
+              detail: `Capability handoff auto-joined [${addedRoleIds.join(',')}] into channel "${liveRoom.name}" (from=${senderRoleId}, cap=${requiredCapability})`,
+            });
+          }
+          emitAgentChatEvent('rooms_changed', {
+            roomId: cleanRoomId,
+            action: 'auto_join_roles',
+            addedRoleIds,
+            autoJoinedRoleIds: addedRoleIds,
+            at: ts,
+          });
+        }
+
+        const updatedRoomForCap = getRoomById(db, cleanRoomId) || {
+          ...liveRoom,
+          memberRoleIds: nextMembers,
+        };
+        const targetRoleObj =
+          roleById.get(targetRoleId) ||
+          BUILTIN_DSH_ROLES.find((r) => r.id === targetRoleId) || { id: targetRoleId, name: targetRoleId };
+        const targetDisplayName = resolveDisplaySenderName(targetRoleObj, updatedRoomForCap);
+        const sourceSenderName =
+          String(freshRow.sender_name || '').trim() || resolveRoleDisplayName(db, senderRoleId);
+        const handoffReason =
+          String(handoffRequest?.reason || refusalCheck.reason || '').trim() ||
+          `前序角色受限，自动交接给 ${targetDisplayName} 执行 ${requiredCapability}`;
+        const capPrompt = buildCapabilityHandoffPrompt({
+          sourceSenderName,
+          sourceContent: freshRow.content || '',
+          originalUserContent: userText,
+          requiredCapability,
+          reason: handoffReason,
+        });
+        const configuredExecMode = getEffectiveExecutionMode(db, dsh);
+        const relayReplyQuote = buildMessageReplyQuote(freshRow, {
+          senderName: sourceSenderName,
+        });
+        const capRouting = {
+          targetRoleIds: [targetRoleId],
+          primaryRoleId: targetRoleId,
+          reason: 'capability_handoff',
+          routeMode: 'capability_handoff',
+          routeReason: `能力边界自动接力：${sourceSenderName} 交接给 ${targetDisplayName}（${requiredCapability}）`,
+          replyQuote: relayReplyQuote,
+          useTeam: false,
+          reviewMode: '',
+          isCollabInternal: true,
+        };
+        const capSemanticDecision = {
+          source: 'capability_handoff',
+          executionTarget:
+            requiredCapability === 'skill_write'
+              ? 'direct_chat'
+              : dsh?.isLiveReady?.()
+                ? 'dsh_agent'
+                : 'direct_chat',
+          taskKind: requiredCapability === 'skill_write' ? 'hub_query' : 'debug_ops',
+          dispatchMode: 'single',
+          primaryRoleId: targetRoleId,
+          supportRoleIds: [],
+          needsPostReview: false,
+          modelTier: 'L3',
+          minTier: 'L2',
+          intent: requiredCapability,
+          reason: '能力边界自动交接给可执行角色',
+        };
+        const capExtraAgentMeta = {
+          agentRelayHop: nextHop,
+          agentRelayFromMsgId: freshRow.id,
+          agentRelayFromRoleId: senderRoleId,
+          agentRelayRootMsgId: rootMsgId,
+          capabilityHandoffDepth: capabilityHandoffDepth + 1,
+          capabilityHandoffFrom: senderRoleId,
+          requiredCapability,
+          ...(triggerUserMsg?.id ? { triggerMessageId: triggerUserMsg.id } : {}),
+        };
+
+        const dispatchRes = await dispatchRoleMessagesInRoom({
+          db,
+          dsh,
+          roomId: cleanRoomId,
+          updatedRoom: updatedRoomForCap,
+          roles: allRoles,
+          roleById,
+          existingMessages: existingMessagesForCap,
+          userMsgId: freshRow.id,
+          content: capPrompt,
+          routing: capRouting,
+          rawInFlightPolicy: 'parallel',
+          forceNewSubagent: false,
+          replyToMsgId: '',
+          currentDividerId: updatedRoomForCap?.dividerMsgId || '',
+          configuredExecMode,
+          demoMode: Boolean(dsh?.config?.demoMode),
+          semanticDecision: capSemanticDecision,
+          extraAgentMeta: capExtraAgentMeta,
+        });
+
+        const dispatchedMsg = dispatchRes?.agentMessages?.[0] || null;
+        if (dispatchedMsg?.id) {
+          dispatchedRelay = true;
+        }
+        return dispatchedMsg?.id || null;
+      }
+    }
 
     const relayPlan = detectActionableAgentRelayPlan(sourceRow.content || '', {
       senderRoleId,
@@ -26353,7 +26957,7 @@ export async function syncLiveRoomTasks(
             !curLiveMeta?.collabBatchId
           ) {
             if (wfDirectiveParsed.secretRequest) {
-              await attachStandaloneSecretRequestIfNeeded({
+              const secRes = await attachStandaloneSecretRequestIfNeeded({
                 db,
                 roomId,
                 messageId: msg.id,
@@ -26361,6 +26965,14 @@ export async function syncLiveRoomTasks(
                 secretRequest: wfDirectiveParsed.secretRequest,
                 ts,
               });
+              if (secRes?.blocked) {
+                void maybeTriggerAgentMentionRelay({
+                  db,
+                  dsh,
+                  roomId,
+                  sourceMsgId: msg.id,
+                });
+              }
             } else {
               void maybeTriggerAgentMentionRelay({
                 db,
@@ -27247,7 +27859,7 @@ function scheduleDemoExecution(
           completedMsgId: messageId,
         });
       } else if (!nextMeta?.collabBatchId && demoWfDir.secretRequest) {
-        await attachStandaloneSecretRequestIfNeeded({
+        const secRes = await attachStandaloneSecretRequestIfNeeded({
           db,
           roomId,
           messageId,
@@ -27255,6 +27867,14 @@ function scheduleDemoExecution(
           secretRequest: demoWfDir.secretRequest,
           ts,
         });
+        if (secRes?.blocked && dsh) {
+          void maybeTriggerAgentMentionRelay({
+            db,
+            dsh,
+            roomId,
+            sourceMsgId: messageId,
+          });
+        }
       } else if (!nextMeta?.collabBatchId && dsh) {
         void maybeTriggerAgentMentionRelay({
           db,
@@ -27902,6 +28522,23 @@ function scheduleModelGatewayExecution(
   const allowHubData = Boolean(db && isRoleAllowedForHubData(db, role?.id || 'chief'));
   const hubReadToolsEnabled = Boolean(!isSocialFastChat && allowHubData);
   const skillToolsEnabled = Boolean(!isSocialFastChat && db?.db);
+  const callerRoleKey = String(role?.id || '').trim().toLowerCase();
+  const callerRolePolicy = db ? loadRoleMcpPolicy(db)?.[callerRoleKey] || null : null;
+  const callerCoreScopes = Array.isArray(callerRolePolicy?.coreScopes)
+    ? callerRolePolicy.coreScopes
+    : [];
+  const skillWriteToolsEnabled = Boolean(
+    skillToolsEnabled &&
+      roomPermissionMode !== 'sandbox' &&
+      canWriteSkills({
+        roleId: role?.id || '',
+        coreScopes: callerCoreScopes,
+        roomPermissionMode,
+      })
+  );
+  const effectiveSkillToolDefs = skillToolsEnabled
+    ? getSkillToolOpenAiDefs({ allowWrite: skillWriteToolsEnabled })
+    : [];
   const isHubQueryTurn =
     String(semanticDecision?.taskKind || '').trim().toLowerCase() === 'hub_query';
   const sessionToolsEnabled = Boolean(
@@ -27930,7 +28567,7 @@ function scheduleModelGatewayExecution(
   const gatewayTools = [
     ...(sessionToolsEnabled ? effectiveSessionToolDefs : []),
     ...(hubReadToolsEnabled ? HUB_READ_TOOL_OPENAI_DEFS : []),
-    ...(skillToolsEnabled ? SKILL_TOOL_OPENAI_DEFS : []),
+    ...(skillToolsEnabled ? effectiveSkillToolDefs : []),
     ...(memoryToolsEnabled ? effectiveMemoryToolDefs : []),
   ];
   const controller = new AbortController();
@@ -28055,6 +28692,11 @@ function scheduleModelGatewayExecution(
       if (allowHubData && !isSocialFastChat) {
         staticSysLines.push(buildHubReadToolManifestPrompt());
       }
+      if (skillWriteToolsEnabled) {
+        staticSysLines.push(
+          '[技能写入工具能力] 你已配备原生工具 `skill_upsert`，可直接创建或更新 Kuro Hub 技能中心中的技能（支持按 id / command / name 定位、支持 instruction 或完整 SKILL.md markdown，并在更新前自动写入审计备份）。严禁通过外部 HTTP API 或索要 `kuro_hub_admin_token` 修改技能。'
+        );
+      }
       if (sessionToolsEnabled) {
         if (roomPermissionMode === 'sandbox') {
           staticSysLines.push(
@@ -28113,6 +28755,9 @@ function scheduleModelGatewayExecution(
               '[群聊回复结构规范] 严禁把过程旁白或占位语（如“我先查一下…”、“正在检查…”、“Waiting for…”）写进最终回复正文；遇到多点运维、排查或操作汇报时，优先用简短小节组织（`### 结论`、`### 已执行` / `### 关键发现`、`### 需要注意`、`### 待确认` / `### 下一步`），每条精简扼要，便于群内快速扫读。'
             );
           }
+        }
+        if (!isGroupSocialRoute && !isSocialFastChat && role?.id && role.id !== 'chief') {
+          staticSysLines.push(CHANNEL_SPECIALIST_CAPABILITY_HANDOFF_PROMPT);
         }
       }
       const genUiMode = isSocialFastChat
@@ -28888,6 +29533,9 @@ function scheduleModelGatewayExecution(
                     ? executeSkillTool(fnName, parsedArgs, {
                         db,
                         roleId: role?.id || '',
+                        coreScopes: callerCoreScopes,
+                        roomPermissionMode,
+                        actor: role?.id || 'agent',
                       })
                     : {
                         ok: false,
@@ -29959,7 +30607,7 @@ function scheduleModelGatewayExecution(
         });
       } else if (!nextMeta?.collabBatchId) {
         if (gwWfDir.secretRequest) {
-          await attachStandaloneSecretRequestIfNeeded({
+          const secRes = await attachStandaloneSecretRequestIfNeeded({
             db,
             vault: resolvedVault,
             roomId,
@@ -29968,6 +30616,14 @@ function scheduleModelGatewayExecution(
             secretRequest: gwWfDir.secretRequest,
             ts,
           });
+          if (secRes?.blocked) {
+            void maybeTriggerAgentMentionRelay({
+              db,
+              dsh,
+              roomId,
+              sourceMsgId: messageId,
+            });
+          }
         } else {
           void maybeTriggerAgentMentionRelay({
             db,
@@ -30435,7 +31091,7 @@ function scheduleLocalAcpExecution(
         });
       } else if (!nextMeta?.collabBatchId) {
         if (acpWfDir.secretRequest) {
-          await attachStandaloneSecretRequestIfNeeded({
+          const secRes = await attachStandaloneSecretRequestIfNeeded({
             db,
             roomId,
             messageId,
@@ -30443,6 +31099,14 @@ function scheduleLocalAcpExecution(
             secretRequest: acpWfDir.secretRequest,
             ts,
           });
+          if (secRes?.blocked) {
+            void maybeTriggerAgentMentionRelay({
+              db,
+              dsh,
+              roomId,
+              sourceMsgId: messageId,
+            });
+          }
         } else {
           void maybeTriggerAgentMentionRelay({
             db,
@@ -30785,7 +31449,7 @@ function scheduleLocalAcpExecution(
             completedMsgId: messageId,
           });
         } else if (!currentMeta?.collabBatchId && fallbackWfDir.secretRequest) {
-          await attachStandaloneSecretRequestIfNeeded({
+          const secRes = await attachStandaloneSecretRequestIfNeeded({
             db,
             roomId,
             messageId,
@@ -30793,6 +31457,14 @@ function scheduleLocalAcpExecution(
             secretRequest: fallbackWfDir.secretRequest,
             ts,
           });
+          if (secRes?.blocked) {
+            void maybeTriggerAgentMentionRelay({
+              db,
+              dsh,
+              roomId,
+              sourceMsgId: messageId,
+            });
+          }
         } else if (
           currentMeta?.collabStage === 'synthesis' &&
           currentMeta?.collabBatchId &&
@@ -35933,6 +36605,7 @@ export async function handleAgentChatRoutes(ctx) {
       } catch (err) {
         return sendError(res, err?.statusCode || 400, err?.message || 'pageContext 格式无效');
       }
+      const scheduleResultSeedMeta = sanitizeScheduleResultSeedMeta(body.seedMeta, body.meta);
       const nowMs =
         Number.isFinite(Number(body.nowMs)) && Number(body.nowMs) > 0
           ? Number(body.nowMs)
@@ -36947,6 +37620,7 @@ export async function handleAgentChatRoutes(ctx) {
       const userTs = nowIso(nowMs);
       const baseUserMeta = {
         routeCode: routing.reason || routing.routeMode,
+        ...(scheduleResultSeedMeta ? scheduleResultSeedMeta : {}),
         ...(replyToMessageIds.length > 0
           ? { replyToMessageIds, replyToSnapshots, replyToSnapshot }
           : {}),
@@ -37010,6 +37684,15 @@ export async function handleAgentChatRoutes(ctx) {
       let routingUpdatedByJudge = false;
       const routingUsedSemantic =
         routing?.reason === 'semantic_dispatch' || routing?.reason === 'semantic_collab';
+      const requestedWriteCap =
+        room.kind === 'channel' && routing?.reason !== 'explicit_mention'
+          ? detectRequestedWriteCapability(content)
+          : '';
+      const rolePolicyForChannel = requestedWriteCap ? loadRoleMcpPolicy(db) : null;
+      const channelLacksWriteCapability = Boolean(
+        requestedWriteCap &&
+          !channelHasCapableMember(room.memberRoleIds || [], requestedWriteCap, rolePolicyForChannel)
+      );
       if (routing?.needsLlmJudge && room.kind === 'channel' && !routingUsedSemantic) {
         const rawMembersForJudge = room.memberRoleIds ?? room.member_role_ids;
         const judgeMemberSet = new Set(
@@ -37022,11 +37705,13 @@ export async function handleAgentChatRoutes(ctx) {
         const hasChannelSpecialists = [...judgeMemberSet].some(
           (id) => id && id !== 'chief' && roleById.has(id) && !roleById.get(id)?.isReviewer
         );
-        // When a channel currently only has chief (steward), expose all enabled non-reviewer roles
-        // to the speaker judge so Step 2c can auto-join the matching domain specialist(s).
-        const availableRolesForJudge = hasChannelSpecialists
-          ? roles.filter((r) => r.enabled !== false && judgeMemberSet.has(r.id))
-          : roles.filter((r) => r.enabled !== false && !r.isReviewer);
+        // When a channel currently only has chief (steward) OR lacks any member possessing the
+        // requested write/execution capability, expose all enabled non-reviewer roles to the speaker
+        // judge so Step 2c can auto-join the matching capable specialist / steward.
+        const availableRolesForJudge =
+          hasChannelSpecialists && !channelLacksWriteCapability
+            ? roles.filter((r) => r.enabled !== false && judgeMemberSet.has(r.id))
+            : roles.filter((r) => r.enabled !== false && !r.isReviewer);
         const judgedRouting = await judgeGroupChatSpeakers({
           dsh,
           db,
@@ -37038,6 +37723,35 @@ export async function handleAgentChatRoutes(ctx) {
         });
         if (judgedRouting && judgedRouting !== routing) {
           routing = judgedRouting;
+          routingUpdatedByJudge = true;
+        }
+      }
+
+      // Broaden capability dispatch: if the user requested a write/execution capability that none
+      // of the routed targets possess (e.g., a channel with only a read-only researcher), route
+      // directly to a capable role so Step 2c auto-joins it (and chief) into the channel.
+      if (
+        channelLacksWriteCapability &&
+        room.kind === 'channel' &&
+        routing?.reason !== 'explicit_mention' &&
+        !channelHasCapableMember(routing?.targetRoleIds || [], requestedWriteCap, rolePolicyForChannel)
+      ) {
+        const capableRoleId = resolveCapableRole({
+          requiredCapability: requestedWriteCap,
+          userText: content,
+          enabledRoles: roles.filter((r) => r && r.enabled !== false),
+          policy: rolePolicyForChannel,
+        });
+        if (capableRoleId && roleById.has(capableRoleId)) {
+          const capableRoleName = roleById.get(capableRoleId)?.name || capableRoleId;
+          routing = {
+            ...routing,
+            targetRoleIds: [capableRoleId],
+            primaryRoleId: capableRoleId,
+            routeMode: 'capability_dispatch',
+            reason: 'capability_auto_join',
+            routeReason: `当前频道成员缺少 ${requestedWriteCap} 能力，自动邀请 ${capableRoleName} 接手执行`,
+          };
           routingUpdatedByJudge = true;
         }
       }
