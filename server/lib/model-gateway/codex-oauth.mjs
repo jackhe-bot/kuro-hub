@@ -766,8 +766,8 @@ async function createOutboundRequest(
     rejectUnauthorized: !tlsInsecure,
   });
 
-  // Use http.request on the already-TLS-upgraded socket so Node 24 honors createConnection
-  // instead of https.request re-opening a direct connection to targetUrl.hostname.
+  // Use http.request with createConnection (and NO agent:false!) so Node 24 directly uses our
+  // already-TLS-upgraded CONNECT tunnel socket instead of spawning an Agent that bypasses it.
   const req = http.request(
     {
       hostname: targetUrl.hostname,
@@ -778,7 +778,6 @@ async function createOutboundRequest(
         ...headers,
         host: targetUrl.host,
       },
-      agent: false,
       createConnection: () => tlsSocket,
     },
     onResponse
