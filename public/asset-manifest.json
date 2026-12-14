@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T08:49:34.065Z",
+  "generatedAt": "2026-12-14T08:57:10.522Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -7,7 +7,7 @@
     "/js/api.js": "fd434020",
     "/js/app.js": "48b10577",
     "/js/artifact-preview-modal.js": "f36c9bba",
-    "/js/audit-format.js": "4825b417",
+    "/js/audit-format.js": "9d60a236",
     "/js/client-action-bridge.js": "56246708",
     "/js/components.js": "a8636ff0",
     "/js/components/home-bento-widgets.js": "697b98a5",
@@ -77,7 +77,7 @@
     "/portal-icons/icon-27.svg": "27c3aeec",
     "/portal-icons/icon-30.svg": "6032cd09",
     "/styles/agent-chat.css": "cd156ce3",
-    "/styles/app.css": "9892a122",
+    "/styles/app.css": "12c037b3",
     "/styles/artifact-preview-modal.css": "a1afa2b9",
     "/styles/feishu-md-editor.css": "253e4e34",
     "/styles/gen-ui.css": "806bb759",

@@ -7634,6 +7634,8 @@ textarea:focus-visible {
 .data-table .table-actions { align-items:center; flex-wrap:nowrap; white-space:nowrap; }
 .audit-table { table-layout:fixed; min-width:960px; }
 .audit-table tbody tr { height:64px; }
+.audit-table td { overflow:hidden; }
+.audit-table td .badge { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; }
 .audit-cell-text { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .audit-summary-cell { display:flex; align-items:center; gap:8px; min-width:0; }
 .audit-summary-cell > .audit-cell-text { flex:1; }
