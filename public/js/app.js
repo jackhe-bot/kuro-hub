@@ -51,7 +51,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261214v163';
+} from './views/agent-chat.js?v=20261215v164';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261212v135';
 
 AI_SPACE_VIEWS.add('agent-vault');
@@ -553,7 +553,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_MODULE_SPECS = {
   home: './views/home.js?v=20261214v161',
-  'agent-chat': './views/agent-chat.js?v=20261214v163',
+  'agent-chat': './views/agent-chat.js?v=20261215v164',
   'agent-inbox': './views/inbox.js?v=20261214v163',
   'agent-schedules': './views/agent-schedules.js?v=20261213v159',
   'agent-artifacts': './views/agent-artifacts.js?v=20261213v159',

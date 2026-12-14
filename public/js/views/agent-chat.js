@@ -4971,175 +4971,178 @@ export function renderInlineMarkdown(
       }
     );
 
-  const inlineParts = normalizedSrc.split(/(`[^`\n]+`)/g);
-  const joined = inlineParts
-    .map((part) => {
-      if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-        return `<code class="ac-inline-code">${esc(part.slice(1, -1))}</code>`;
-      }
-      const sessionPills = [];
-      const mediaTokens = [];
-      const linkTokens = [];
-      const attChipTokens = [];
-      let preProcessed = part.includes('kuro-session://')
-        ? part.replace(
-            /\[([^\]\n]{1,120})\]\(kuro-session:\/\/([A-Za-z0-9._:-]+)\)/g,
-            (full, rawLabel, rawRoomId) => {
-              const label = String(rawLabel || '').trim() || rawRoomId;
-              const roomId = String(rawRoomId || '').trim();
-              if (!roomId) return full;
-              const tokenIdx = sessionPills.length;
-              sessionPills.push(
-                `<button type="button" class="ac-session-jump-pill" data-jump-session-room="${esc(roomId)}" title="点击切换到会话「${esc(label)}」"><span class="ac-sjp-ico" aria-hidden="true">↗</span><span class="ac-sjp-lbl">${esc(label)}</span></button>`
-              );
-              return `\x02KUROSESS${tokenIdx}\x03`;
-            }
-          )
-        : part;
-      if (Array.isArray(inlineAttachments) && preProcessed.includes('[')) {
-        preProcessed = preProcessed.replace(
-          INLINE_ATT_TOKEN_RE,
-          (full, rawKind, rawName, rawSize) => {
-            const kind = String(rawKind || 'file').toLowerCase();
-            const cleanName = String(rawName || '').trim();
-            if (!cleanName) return full;
-            const matched = matchInlineAttachmentForToken(
-              inlineAttachments,
-              kind,
-              cleanName,
-              usedInlineAttIndices
-            );
-            const aid = matched ? String(matched.id || matched.artifactId || '').trim() : '';
-            if (aid && matchedInlineAttIds) matchedInlineAttIds.add(aid);
-            const resolvedKind = matched ? classifyAttachmentMediaKind(matched) : kind;
-            const previewUrl = matched
-              ? matched.localPreviewUrl ||
-                matched.previewUrl ||
-                (aid ? `/api/agent-chat/artifacts/${encodeURIComponent(aid)}/content` : '')
-              : '';
-            const sizeLabel =
-              String(rawSize || '').trim() ||
-              (matched ? fmtInlineAttSize(matched.sizeBytes || matched.size) : '');
-            const tokenIdx = attChipTokens.length;
-            attChipTokens.push(
-              buildInlineAttChipHtml({
-                artifactId: aid,
-                kind: resolvedKind,
-                name: cleanName,
-                sizeLabel,
-                previewUrl,
-                inBubble: true,
-              })
-            );
-            return `\x02ATTCHIP${tokenIdx}\x03`;
-          }
-        );
-      }
-      if (preProcessed.includes('![')) {
-        preProcessed = preProcessed.replace(
-          /!\[([^\]\n]{0,160})\]\(([^\s)<>"']+)\)/g,
-          (full, rawAlt, rawUrl) => {
-            const tokenIdx = mediaTokens.length;
-            const renderedMedia = renderInlineMediaTokenHtml(rawAlt, rawUrl, {
-              block: false,
-              attachedMediaUrls,
-            });
-            // For unsafe URLs (javascript:, data:, file:, etc.), keep escaped plain text so no <img>/<video>/<a> is ever emitted
-            mediaTokens.push(renderedMedia !== null ? renderedMedia : esc(full));
-            return `\x02MDMEDIA${tokenIdx}\x03`;
-          }
-        );
-      }
-      if (preProcessed.includes('](')) {
-        preProcessed = preProcessed
-          .replace(
-            /\[([^\]\n]{1,512})\]\((https?:\/\/[^\s)<>"]+|\/[^\s)<>"]*)\)/g,
-            (full, rawLabel, rawHref) => {
-              const safeHref = safeUrl(rawHref, { allowRelative: true });
-              if (!safeHref) return full;
-              const labelHtml = esc(rawLabel)
-                .replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
-                .replace(/~~([^\n~]+?)~~/g, '<del>$1</del>');
-              const tokenIdx = linkTokens.length;
-              linkTokens.push(
-                `<a class="ac-md-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`
-              );
-              return `\x02MDLINK${tokenIdx}\x03`;
-            }
-          )
-          .replace(
-            /\[([^\]\n]{1,120})\]\(file:\/\/([^\s)<>"]+)\)/g,
-            (_, rawLabel, rawPath) => {
-              const tokenIdx = linkTokens.length;
-              linkTokens.push(
-                `<code class="ac-inline-code" title="${esc(rawPath)}">${esc(rawLabel)}</code>`
-              );
-              return `\x02MDLINK${tokenIdx}\x03`;
-            }
+  // Protect inline backtick code spans via placeholders (instead of splitting) so bold/italic/strike
+  // markers like **Title (`/cmd`)** or **`/waf`** parse cleanly across embedded code spans.
+  const inlineCodeTokens = [];
+  const codeProtectedSrc = normalizedSrc.replace(/`([^`\n]+)`/g, (_, rawCode) => {
+    const idx = inlineCodeTokens.length;
+    inlineCodeTokens.push(`<code class="ac-inline-code">${esc(rawCode)}</code>`);
+    return `\x02INLINECODE${idx}\x03`;
+  });
+
+  const sessionPills = [];
+  const mediaTokens = [];
+  const linkTokens = [];
+  const attChipTokens = [];
+  let preProcessed = codeProtectedSrc.includes('kuro-session://')
+    ? codeProtectedSrc.replace(
+        /\[([^\]\n]{1,120})\]\(kuro-session:\/\/([A-Za-z0-9._:-]+)\)/g,
+        (full, rawLabel, rawRoomId) => {
+          const label = String(rawLabel || '').trim() || rawRoomId;
+          const roomId = String(rawRoomId || '').trim();
+          if (!roomId) return full;
+          const tokenIdx = sessionPills.length;
+          sessionPills.push(
+            `<button type="button" class="ac-session-jump-pill" data-jump-session-room="${esc(roomId)}" title="点击切换到会话「${esc(label)}」"><span class="ac-sjp-ico" aria-hidden="true">↗</span><span class="ac-sjp-lbl">${esc(label)}</span></button>`
           );
-      }
-      if (/https?:\/\//i.test(preProcessed)) {
-        preProcessed = preProcessed.replace(
-          /https?:\/\/[^\s<>"'`\u0000-\u001F\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF\u2018-\u201F]+/gi,
-          (match, offset, fullStr) => {
-            const before = fullStr.slice(Math.max(0, offset - 24), offset);
-            if (/(?:javascript|data|file|vbscript|blob)\s*:\s*$/i.test(before)) return match;
-            if (/[A-Za-z0-9_/.]$/.test(before)) return match;
-            const { url, trailing } = stripTrailingUrlPunct(match);
-            const safeHref = safeUrl(url);
-            if (!safeHref) return match;
-            const displayLabel = formatBareUrlDisplayLabel(url, 96);
-            const tokenIdx = linkTokens.length;
-            linkTokens.push(
-              `<a class="ac-md-link" href="${esc(safeHref)}" title="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${esc(displayLabel)}</a>`
-            );
-            return `\x02MDLINK${tokenIdx}\x03${trailing}`;
-          }
+          return `\x02KUROSESS${tokenIdx}\x03`;
+        }
+      )
+    : codeProtectedSrc;
+  if (Array.isArray(inlineAttachments) && preProcessed.includes('[')) {
+    preProcessed = preProcessed.replace(
+      INLINE_ATT_TOKEN_RE,
+      (full, rawKind, rawName, rawSize) => {
+        const kind = String(rawKind || 'file').toLowerCase();
+        const cleanName = String(rawName || '').trim();
+        if (!cleanName) return full;
+        const matched = matchInlineAttachmentForToken(
+          inlineAttachments,
+          kind,
+          cleanName,
+          usedInlineAttIndices
         );
+        const aid = matched ? String(matched.id || matched.artifactId || '').trim() : '';
+        if (aid && matchedInlineAttIds) matchedInlineAttIds.add(aid);
+        const resolvedKind = matched ? classifyAttachmentMediaKind(matched) : kind;
+        const previewUrl = matched
+          ? matched.localPreviewUrl ||
+            matched.previewUrl ||
+            (aid ? `/api/agent-chat/artifacts/${encodeURIComponent(aid)}/content` : '')
+          : '';
+        const sizeLabel =
+          String(rawSize || '').trim() ||
+          (matched ? fmtInlineAttSize(matched.sizeBytes || matched.size) : '');
+        const tokenIdx = attChipTokens.length;
+        attChipTokens.push(
+          buildInlineAttChipHtml({
+            artifactId: aid,
+            kind: resolvedKind,
+            name: cleanName,
+            sizeLabel,
+            previewUrl,
+            inBubble: true,
+          })
+        );
+        return `\x02ATTCHIP${tokenIdx}\x03`;
       }
-      let rendered = esc(preProcessed)
-        .replace(
-          /(^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g,
-          (full, lead, handle) => {
-            const matchedRole = findMentionRole(handle);
-            if (matchedRole) {
-              return `${lead}<span class="ac-inline-label is-mention has-av"><span class="ac-mention-av">${renderRoleAvatar(matchedRole, 'xs')}</span><span>@${handle}</span></span>`;
-            }
-            return `${lead}<span class="ac-inline-label is-mention">@${handle}</span>`;
-          }
-        )
-        .replace(
-          /(^|[\s(（「『“‘])(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?=$|[\s)）」』”’，。！？,;:：])/g,
-          '$1<span class="ac-inline-label is-skill">$2</span>'
-        )
-        .replace(
-          /(^|[\s(（【\[,，。！？:：;；])#([\u4e00-\u9fa5A-Za-z0-9_-]{1,28})(?=$|[\s)）】\]，。！？,;:：])/g,
-          (full, lead, tag) => {
-            if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(tag)) return full;
-            return `${lead}<span class="ac-hash-label is-inline"><span class="ac-hash-sym">#</span><span class="ac-hash-txt">${tag}</span></span>`;
-          }
-        )
-        .replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/~~([^\n~]+?)~~/g, '<del>$1</del>')
-        .replace(/(^|[\s(（【\[「『，。；：])\*([^\s*\n][^*\n]*?[^\s*\n]|[^\s*\n])\*(?=$|[\s)）】\]」』，。！？；：.,;:])/g, '$1<em>$2</em>');
-      if (linkTokens.length) {
-        rendered = rendered.replace(/\x02MDLINK(\d+)\x03/g, (_, idxStr) => linkTokens[Number(idxStr)] || '');
+    );
+  }
+  if (preProcessed.includes('![')) {
+    preProcessed = preProcessed.replace(
+      /!\[([^\]\n]{0,160})\]\(([^\s)<>"']+)\)/g,
+      (full, rawAlt, rawUrl) => {
+        const tokenIdx = mediaTokens.length;
+        const renderedMedia = renderInlineMediaTokenHtml(rawAlt, rawUrl, {
+          block: false,
+          attachedMediaUrls,
+        });
+        // For unsafe URLs (javascript:, data:, file:, etc.), keep escaped plain text so no <img>/<video>/<a> is ever emitted
+        mediaTokens.push(renderedMedia !== null ? renderedMedia : esc(full));
+        return `\x02MDMEDIA${tokenIdx}\x03`;
       }
-      if (mediaTokens.length) {
-        rendered = rendered.replace(/\x02MDMEDIA(\d+)\x03/g, (_, idxStr) => mediaTokens[Number(idxStr)] || '');
+    );
+  }
+  if (preProcessed.includes('](')) {
+    preProcessed = preProcessed
+      .replace(
+        /\[([^\]\n]{1,512})\]\((https?:\/\/[^\s)<>"]+|\/[^\s)<>"]*)\)/g,
+        (full, rawLabel, rawHref) => {
+          const safeHref = safeUrl(rawHref, { allowRelative: true });
+          if (!safeHref) return full;
+          const labelHtml = esc(rawLabel)
+            .replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/~~([^\n~]+?)~~/g, '<del>$1</del>');
+          const tokenIdx = linkTokens.length;
+          linkTokens.push(
+            `<a class="ac-md-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`
+          );
+          return `\x02MDLINK${tokenIdx}\x03`;
+        }
+      )
+      .replace(
+        /\[([^\]\n]{1,120})\]\(file:\/\/([^\s)<>"]+)\)/g,
+        (_, rawLabel, rawPath) => {
+          const tokenIdx = linkTokens.length;
+          linkTokens.push(
+            `<code class="ac-inline-code" title="${esc(rawPath)}">${esc(rawLabel)}</code>`
+          );
+          return `\x02MDLINK${tokenIdx}\x03`;
+        }
+      );
+  }
+  if (/https?:\/\//i.test(preProcessed)) {
+    preProcessed = preProcessed.replace(
+      /https?:\/\/[^\s<>"'`\u0000-\u001F\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF\u2018-\u201F]+/gi,
+      (match, offset, fullStr) => {
+        const before = fullStr.slice(Math.max(0, offset - 24), offset);
+        if (/(?:javascript|data|file|vbscript|blob)\s*:\s*$/i.test(before)) return match;
+        if (/[A-Za-z0-9_/.]$/.test(before)) return match;
+        const { url, trailing } = stripTrailingUrlPunct(match);
+        const safeHref = safeUrl(url);
+        if (!safeHref) return match;
+        const displayLabel = formatBareUrlDisplayLabel(url, 96);
+        const tokenIdx = linkTokens.length;
+        linkTokens.push(
+          `<a class="ac-md-link" href="${esc(safeHref)}" title="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${esc(displayLabel)}</a>`
+        );
+        return `\x02MDLINK${tokenIdx}\x03${trailing}`;
       }
-      if (sessionPills.length) {
-        rendered = rendered.replace(/\x02KUROSESS(\d+)\x03/g, (_, idxStr) => sessionPills[Number(idxStr)] || '');
+    );
+  }
+  let rendered = esc(preProcessed)
+    .replace(
+      /(^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g,
+      (full, lead, handle) => {
+        const matchedRole = findMentionRole(handle);
+        if (matchedRole) {
+          return `${lead}<span class="ac-inline-label is-mention has-av"><span class="ac-mention-av">${renderRoleAvatar(matchedRole, 'xs')}</span><span>@${handle}</span></span>`;
+        }
+        return `${lead}<span class="ac-inline-label is-mention">@${handle}</span>`;
       }
-      if (attChipTokens.length) {
-        rendered = rendered.replace(/\x02ATTCHIP(\d+)\x03/g, (_, idxStr) => attChipTokens[Number(idxStr)] || '');
+    )
+    .replace(
+      /(^|[\s(（「『“‘])(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?=$|[\s)）」』”’，。！？,;:：])/g,
+      '$1<span class="ac-inline-label is-skill">$2</span>'
+    )
+    .replace(
+      /(^|[\s(（【\[,，。！？:：;；])#([\u4e00-\u9fa5A-Za-z0-9_-]{1,28})(?=$|[\s)）】\]，。！？,;:：])/g,
+      (full, lead, tag) => {
+        if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(tag)) return full;
+        return `${lead}<span class="ac-hash-label is-inline"><span class="ac-hash-sym">#</span><span class="ac-hash-txt">${tag}</span></span>`;
       }
-      return rendered;
-    })
-    .join('');
+    )
+    .replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/~~([^\n~]+?)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s(（【\[「『，。；：])\*([^\s*\n][^*\n]*?[^\s*\n]|[^\s*\n])\*(?=$|[\s)）】\]」』，。！？；：.,;:])/g, '$1<em>$2</em>');
+  if (linkTokens.length) {
+    rendered = rendered.replace(/\x02MDLINK(\d+)\x03/g, (_, idxStr) => linkTokens[Number(idxStr)] || '');
+  }
+  if (mediaTokens.length) {
+    rendered = rendered.replace(/\x02MDMEDIA(\d+)\x03/g, (_, idxStr) => mediaTokens[Number(idxStr)] || '');
+  }
+  if (sessionPills.length) {
+    rendered = rendered.replace(/\x02KUROSESS(\d+)\x03/g, (_, idxStr) => sessionPills[Number(idxStr)] || '');
+  }
+  if (attChipTokens.length) {
+    rendered = rendered.replace(/\x02ATTCHIP(\d+)\x03/g, (_, idxStr) => attChipTokens[Number(idxStr)] || '');
+  }
+  if (inlineCodeTokens.length) {
+    rendered = rendered.replace(/\x02INLINECODE(\d+)\x03/g, (_, idxStr) => inlineCodeTokens[Number(idxStr)] || '');
+  }
   return backtickLinkTokens.length
-    ? joined.replace(/\x02BTLINK(\d+)\x03/g, (_, idxStr) => backtickLinkTokens[Number(idxStr)] || '')
-    : joined;
+    ? rendered.replace(/\x02BTLINK(\d+)\x03/g, (_, idxStr) => backtickLinkTokens[Number(idxStr)] || '')
+    : rendered;
 }
 
 export function renderMarkdownLite(
