@@ -15,6 +15,10 @@ import {
   ensureAgentChatSchema,
 } from '../server/routes/agent-chat.mjs';
 import {
+  resolveDshSchedulableModelAndEffort,
+  decoratePlanModels,
+} from '../server/adapters/dsh.mjs';
+import {
   inferDefaultNotifyPolicy,
   detectInspectionOutcome,
   isNoIssueInspectionResult,
@@ -25,6 +29,8 @@ import {
   countUnreadScheduleResults,
   listScheduleResults,
   setInspectionEmailSender,
+  sendInspectionAlertEmail,
+  extractEmailAddressFromHeader,
 } from '../server/agent-schedules.mjs';
 import { loadConfig } from '../server/config.mjs';
 import { HubDatabase } from '../server/db.mjs';
@@ -364,4 +370,124 @@ test('Global Assistant Drawer #adInput opts out of Feishu MD auto-enhance and ha
   const appJs = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
   assert.match(appJs, /id="adInput"[^>]*data-no-feishu-md|data-no-feishu-md[^>]*id="adInput"/);
   assert.match(appJs, /e\.key === 'Enter' \|\| e\.code === 'NumpadEnter'/);
+});
+
+// ============================================================================
+// 4. DSH Schedule Model Resolution, Weekly Report Policy & Auto Gmail Recipient
+// ============================================================================
+
+test('resolveDshSchedulableModelAndEffort remaps bare antigravity/gemini-4-neon with raw fetchModels and empty catalog', () => {
+  // Raw dsh.fetchModels() output lacks isDshSchedulable property
+  const rawDshModels = [
+    { id: 'antigravity/gemini-4-neon-low', available: true, efforts: [] },
+    { id: 'antigravity/gemini-4-neon-medium', available: true, efforts: [] },
+    { id: 'antigravity/gemini-4-neon-high', available: true, efforts: [] },
+    { id: 'gateway-only/gemini-4-neon', available: true, isDshSchedulable: false, efforts: [] },
+  ];
+
+  const fromRaw = resolveDshSchedulableModelAndEffort({
+    modelId: 'antigravity/gemini-4-neon',
+    effort: 'medium',
+    models: rawDshModels,
+  });
+  assert.equal(fromRaw.model, 'antigravity/gemini-4-neon-medium');
+  assert.equal(fromRaw.effort, null);
+  assert.equal(fromRaw.remapped, true);
+
+  // Decorated catalog also resolves identically and excludes gateway-only models
+  const fromDecorated = resolveDshSchedulableModelAndEffort({
+    modelId: 'gateway-only/gemini-4-neon',
+    effort: 'high',
+    models: decoratePlanModels(rawDshModels),
+  });
+  assert.notEqual(fromDecorated.model, 'gateway-only/gemini-4-neon');
+  assert.equal(fromDecorated.effort, null);
+
+  // Cold cache / empty catalog fallback bakes effort suffix onto bare antigravity/(gemini|claude)-*
+  const fromEmpty = resolveDshSchedulableModelAndEffort({
+    modelId: 'antigravity/gemini-4-neon',
+    effort: 'medium',
+    models: [],
+  });
+  assert.equal(fromEmpty.model, 'antigravity/gemini-4-neon-medium');
+  assert.equal(fromEmpty.effort, null);
+  assert.equal(fromEmpty.remapped, true);
+});
+
+test('inferDefaultNotifyPolicy preserves always for weekly/daily reports even with sched_migrated_ ID', () => {
+  assert.equal(
+    inferDefaultNotifyPolicy({
+      id: 'sched_migrated_acnc_a9d3a4ed5819',
+      name: '开源标杆周报：前沿特性与同源缺陷对照借鉴',
+      goal: '每周调用最强模型输出技术周报与缺陷对照分析',
+    }),
+    'always'
+  );
+  assert.equal(
+    inferDefaultNotifyPolicy({
+      id: 'sched_migrated_acnc_011111111111',
+      name: '家庭基础设施、反代与网关安全异常',
+      goal: '巡检主机、反代与证书',
+    }),
+    'only_on_issue'
+  );
+});
+
+test('sendInspectionAlertEmail auto-discovers Gmail recipient via verified gmail_search when alert_email is blank', async () => {
+  const db = createTestDb();
+  const prevAlertEnv = process.env.ALERT_EMAIL_TO;
+  delete process.env.ALERT_EMAIL_TO;
+  try {
+    assert.equal(extractEmailAddressFromHeader('Kuro Admin <owner@example.org>'), 'owner@example.org');
+
+    const gmailCalls = [];
+    const mockGmailCaller = async (_db, req) => {
+      gmailCalls.push(req);
+      if (req.tool === 'gmail_search') {
+        return {
+          ok: true,
+          data: {
+            messages: [
+              { id: 'm1', from: 'Owner <owner@example.org>', to: 'friend@example.net' },
+            ],
+          },
+        };
+      }
+      if (req.tool === 'gmail_send_email') {
+        return { ok: true, data: { id: 'sent-1' } };
+      }
+      return { ok: false, error: 'unexpected tool' };
+    };
+
+    const res1 = await sendInspectionAlertEmail(db, {
+      schedule: { id: 'sched_1', name: '家庭基础设施巡检' },
+      run: { id: 'run_1', status: 'failed' },
+      error: 'schedule model unavailable',
+      gmailCaller: mockGmailCaller,
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.status, 'sent');
+    assert.equal(res1.transport, 'gmail');
+    assert.equal(res1.to, 'owner@example.org');
+    assert.equal(gmailCalls.length, 2);
+    assert.equal(gmailCalls[0].tool, 'gmail_search');
+    assert.equal(gmailCalls[0].arguments.query, 'in:sent');
+    assert.equal(gmailCalls[1].tool, 'gmail_send_email');
+    assert.equal(gmailCalls[1].arguments.to, 'owner@example.org');
+
+    // Second call uses DB-cached schedule_alert_email_auto without re-querying gmail_search
+    const res2 = await sendInspectionAlertEmail(db, {
+      schedule: { id: 'sched_1', name: '家庭基础设施巡检' },
+      run: { id: 'run_2', status: 'failed' },
+      error: 'test second alert',
+      gmailCaller: mockGmailCaller,
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.to, 'owner@example.org');
+    assert.equal(gmailCalls.length, 3);
+    assert.equal(gmailCalls[2].tool, 'gmail_send_email');
+  } finally {
+    if (prevAlertEnv !== undefined) process.env.ALERT_EMAIL_TO = prevAlertEnv;
+    db.close();
+  }
 });

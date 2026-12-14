@@ -30230,11 +30230,15 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
           };
         } else if (targetType === 'dsh_acp') {
           const rawAcpModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
-          const schedModels = await dsh.fetchModels({ forceRefresh: false }).catch(() => []);
+          let rawSchedModels = await dsh.fetchModels({ forceRefresh: false }).catch(() => []);
+          if (!Array.isArray(rawSchedModels) || rawSchedModels.length === 0) {
+            rawSchedModels = await dsh.fetchModels({ forceRefresh: true }).catch(() => []);
+          }
           const dshResolved = resolveDshSchedulableModelAndEffort({
             modelId: rawAcpModel,
             effort: schedule.effort || 'medium',
-            models: schedModels,
+            models: decoratePlanModels(rawSchedModels),
+            disabledModelIds: getDisabledModelIds(db),
           });
           const acpModel = dshResolved.model || rawAcpModel;
           usedModel = acpModel;
@@ -30421,11 +30425,15 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
       let effModel = rawEffModel;
       let effDshEffort = effort;
       if (isAcpModelId(rawEffModel)) {
-        const schedModels = await dsh.fetchModels({ forceRefresh: false }).catch(() => []);
+        let rawSchedModels = await dsh.fetchModels({ forceRefresh: false }).catch(() => []);
+        if (!Array.isArray(rawSchedModels) || rawSchedModels.length === 0) {
+          rawSchedModels = await dsh.fetchModels({ forceRefresh: true }).catch(() => []);
+        }
         const dshResolved = resolveDshSchedulableModelAndEffort({
           modelId: rawEffModel,
           effort,
-          models: schedModels,
+          models: decoratePlanModels(rawSchedModels),
+          disabledModelIds: getDisabledModelIds(db),
         });
         if (dshResolved.model) {
           effModel = dshResolved.model;

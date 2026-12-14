@@ -5,8 +5,10 @@ import { generateId } from './db.mjs';
 import {
   DEFAULT_ACP_MODEL,
   buildAcpTaskSpec,
+  decoratePlanModels,
   isAcpModelId,
   makeIdempotencyKey,
+  resolveDshSchedulableModelAndEffort,
 } from './adapters/dsh.mjs';
 import { ASSISTANT_ROOM_ID, DEFAULT_ROOM_ID, ensureAgentChatSchema } from './routes/agent-chat.mjs';
 import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
@@ -42,6 +44,8 @@ const VALID_NOTIFY_POLICIES = new Set(['always', 'only_on_issue']);
 const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 const PATROL_NOTIFY_POLICY_RE =
   /巡检|异常|告警|感知|监控|健康检查|安全检查|待办.*线索/i;
+const REPORT_NOTIFY_POLICY_RE =
+  /周报|日报|月报|季报|年报|简报|摘要|汇总|复盘报告|digest|weekly\s*report|daily\s*report/i;
 
 const ACTIVE_MSG_STATUSES = new Set(['queued', 'running', 'streaming']);
 const INTERACTIVE_BLOCKED_MSG_STATUSES = new Set([
@@ -85,11 +89,15 @@ export const SILENT_PATROL_PROTOCOL_DIRECTIVE = [
 ].join('\n');
 
 export function inferDefaultNotifyPolicy({ id = '', name = '', goal = '' } = {}) {
+  const cleanName = String(name || '').trim();
+  if (cleanName && REPORT_NOTIFY_POLICY_RE.test(cleanName)) {
+    return 'always';
+  }
   const cleanId = String(id || '').trim();
   if (cleanId.startsWith('sched_concern_') || cleanId.startsWith('sched_migrated_')) {
     return 'only_on_issue';
   }
-  const combined = `${String(name || '')}\n${String(goal || '')}`;
+  const combined = `${cleanName}\n${String(goal || '')}`;
   if (PATROL_NOTIFY_POLICY_RE.test(combined)) {
     return 'only_on_issue';
   }
@@ -581,6 +589,101 @@ function postJsonAlertWebhook(urlStr, payload, { timeoutMs = 15000, headers = {}
   });
 }
 
+function writeDbSettingString(db, key, value) {
+  if (!db?.db || !key || !value) return;
+  try {
+    db.db
+      .prepare('INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)')
+      .run(String(key), JSON.stringify(String(value)));
+  } catch {
+    // ignore if settings table unavailable in isolated unit tests
+  }
+}
+
+export function extractEmailAddressFromHeader(rawValue) {
+  const raw = String(rawValue ?? '').trim();
+  if (!raw) return '';
+  const angleMatch = raw.match(/<([^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+)>/);
+  if (angleMatch && EMAIL_RE.test(angleMatch[1])) {
+    return angleMatch[1].trim().toLowerCase();
+  }
+  const bareMatch = raw.match(/([^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+)/);
+  if (bareMatch && EMAIL_RE.test(bareMatch[1])) {
+    return bareMatch[1].trim().toLowerCase();
+  }
+  return '';
+}
+
+function extractGmailItemsForAddressDiscovery(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data.messages)) return data.messages;
+  if (Array.isArray(data.items)) return data.items;
+  if (Array.isArray(data.emails)) return data.emails;
+  if (data.data && data.data !== data) {
+    const inner = extractGmailItemsForAddressDiscovery(data.data);
+    if (inner.length > 0) return inner;
+  }
+  if (data.result) {
+    const inner = extractGmailItemsForAddressDiscovery(data.result);
+    if (inner.length > 0) return inner;
+  }
+  if (Array.isArray(data.content)) {
+    for (const part of data.content) {
+      if (part?.type === 'text' && typeof part.text === 'string') {
+        try {
+          const parsed = JSON.parse(part.text);
+          const inner = extractGmailItemsForAddressDiscovery(parsed);
+          if (inner.length > 0) return inner;
+        } catch {
+          // ignore non-json text part
+        }
+      }
+    }
+  }
+  return [];
+}
+
+export async function resolveAutoAlertEmailRecipient(
+  db,
+  { gmailUrl = '', gmailCaller = null } = {}
+) {
+  const cached = extractEmailAddressFromHeader(readDbSettingString(db, 'schedule_alert_email_auto'));
+  if (cached) return cached;
+
+  const callGmail = typeof gmailCaller === 'function' ? gmailCaller : callHost12GmailControlPlane;
+  const probes = [
+    { query: 'in:sent', fields: ['from', 'sender'] },
+    { query: 'in:inbox', fields: ['to', 'deliveredTo', 'delivered_to', 'recipient'] },
+  ];
+
+  for (const probe of probes) {
+    try {
+      const res = await callGmail(db, {
+        tool: 'gmail_search',
+        arguments: { query: probe.query, limit: 3 },
+        timeoutMs: 10000,
+        ...(gmailUrl ? { endpointUrl: gmailUrl } : {}),
+      });
+      if (!res?.ok) continue;
+      const items = extractGmailItemsForAddressDiscovery(res.data);
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        for (const field of probe.fields) {
+          const email = extractEmailAddressFromHeader(item[field]);
+          if (email && !/no-?reply|mailer-daemon|postmaster@/i.test(email)) {
+            writeDbSettingString(db, 'schedule_alert_email_auto', email);
+            return email;
+          }
+        }
+      }
+    } catch {
+      // ignore discovery errors and continue fallback chain
+    }
+  }
+  return '';
+}
+
 function persistAlertEmailStatus(db, runId, statusValue) {
   if (!db?.db || !runId) return;
   try {
@@ -594,7 +697,7 @@ function persistAlertEmailStatus(db, runId, statusValue) {
 
 export async function sendInspectionAlertEmail(
   db,
-  { schedule = {}, run = {}, summary = '', error = '', sender = null } = {}
+  { schedule = {}, run = {}, summary = '', error = '', sender = null, gmailCaller = null } = {}
 ) {
   const scheduleId = String(schedule?.id || run?.scheduleId || run?.schedule_id || '').trim();
   const scheduleName =
@@ -604,7 +707,7 @@ export async function sendInspectionAlertEmail(
   const runId = String(run?.id || '').trim();
   const runStatus = String(run?.status || (error ? 'failed' : 'completed')).trim() || 'completed';
 
-  const to = String(
+  let to = String(
     schedule?.alertEmail ||
       schedule?.alert_email ||
       readDbSettingString(db, 'schedule_alert_email') ||
@@ -675,10 +778,15 @@ export async function sendInspectionAlertEmail(
 
     const gmailUrl = String(process.env.GMAIL_CONTROL_PLANE_URL || '').trim();
     const dshUrl = readConfiguredDshUrl(db);
-    const hasGmailTransport = Boolean(gmailUrl || dshUrl);
+    const hasGmailTransport = Boolean(gmailUrl || dshUrl || typeof gmailCaller === 'function');
+    const callGmail = typeof gmailCaller === 'function' ? gmailCaller : callHost12GmailControlPlane;
+
+    if (hasGmailTransport && !to) {
+      to = await resolveAutoAlertEmailRecipient(db, { gmailUrl, gmailCaller: callGmail });
+    }
 
     if (hasGmailTransport && to) {
-      const gmailRes = await callHost12GmailControlPlane(db, {
+      const gmailRes = await callGmail(db, {
         tool: 'gmail_send_email',
         arguments: {
           to,
@@ -2692,7 +2800,26 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
       let agentContent = '';
 
       if (liveReady) {
-        const effModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+        const rawEffModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+        let effModel = rawEffModel;
+        let effDshEffort = row.effort || 'medium';
+        if (isAcpModelId(rawEffModel)) {
+          let rawSchedModels = typeof dsh.fetchModels === 'function'
+            ? await dsh.fetchModels({ forceRefresh: false }).catch(() => [])
+            : [];
+          if ((!Array.isArray(rawSchedModels) || rawSchedModels.length === 0) && typeof dsh.fetchModels === 'function') {
+            rawSchedModels = await dsh.fetchModels({ forceRefresh: true }).catch(() => []);
+          }
+          const dshResolved = resolveDshSchedulableModelAndEffort({
+            modelId: rawEffModel,
+            effort: row.effort || 'medium',
+            models: decoratePlanModels(rawSchedModels),
+          });
+          if (dshResolved.model) {
+            effModel = dshResolved.model;
+            effDshEffort = dshResolved.effort ?? null;
+          }
+        }
         usedModel = effModel;
         const spec = isAcpModelId(effModel)
           ? buildAcpTaskSpec({
@@ -2701,7 +2828,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
               userContent: row.goal,
               acpModelId: effModel,
               ttl: 900,
-              effort: row.effort || 'medium',
+              effort: effDshEffort,
             })
           : {
               role: roleId,
@@ -2796,14 +2923,26 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
             prompt: unattendedPrompt.slice(0, 14000),
           };
         } else if (row.target_type === 'dsh_acp') {
-          const acpModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+          const rawAcpModel = usedModel || dsh.getEffectiveConfig()?.defaultAcpModel || DEFAULT_ACP_MODEL;
+          let rawSchedModels = typeof dsh.fetchModels === 'function'
+            ? await dsh.fetchModels({ forceRefresh: false }).catch(() => [])
+            : [];
+          if ((!Array.isArray(rawSchedModels) || rawSchedModels.length === 0) && typeof dsh.fetchModels === 'function') {
+            rawSchedModels = await dsh.fetchModels({ forceRefresh: true }).catch(() => []);
+          }
+          const dshResolved = resolveDshSchedulableModelAndEffort({
+            modelId: rawAcpModel,
+            effort: row.effort || 'medium',
+            models: decoratePlanModels(rawSchedModels),
+          });
+          const acpModel = dshResolved.model || rawAcpModel;
           usedModel = acpModel;
           spec = buildAcpTaskSpec({
             promptContext: `[定时任务: ${row.name}]\n\n${effectiveDirective}`,
             userContent: row.goal,
             acpModelId: acpModel,
             ttl: 900,
-            effort: row.effort || 'medium',
+            effort: dshResolved.effort ?? null,
           });
         } else {
           spec = {

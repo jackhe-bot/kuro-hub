@@ -1059,7 +1059,7 @@ export function resolveDshSchedulableModelAndEffort({
         : new Set();
 
   const schedulable = list.filter(
-    (m) => m.available !== false && !m.blocked && m.isDshSchedulable === true && !disabledSet.has(m.id)
+    (m) => m.available !== false && !m.blocked && m.isDshSchedulable !== false && !disabledSet.has(m.id)
   );
 
   const EFFORT_SUFFIX_RE = /-(none|minimal|low|medium|high|xhigh)$/i;
@@ -1081,8 +1081,23 @@ export function resolveDshSchedulableModelAndEffort({
   };
 
   if (schedulable.length === 0) {
-    // No DSH plan-models catalog available (e.g., offline / minimal mock): preserve caller model, strip effort if baked-in suffix
+    // No DSH plan-models catalog available (e.g., offline / cold cache / minimal mock):
+    // bare antigravity/(gemini|claude)-* IDs require an effort suffix in DSH with effort: null.
     const baked = EFFORT_SUFFIX_RE.test(cleanId);
+    if (!baked && /^antigravity\/(?:gemini|claude)-/i.test(cleanId)) {
+      const normEff =
+        rawEff === 'none' || rawEff === 'minimal'
+          ? 'low'
+          : rawEff === 'low' || rawEff === 'medium' || rawEff === 'high' || rawEff === 'xhigh'
+            ? rawEff
+            : 'medium';
+      return {
+        model: `${cleanId}-${normEff}`,
+        effort: null,
+        matched: null,
+        remapped: true,
+      };
+    }
     return {
       model: cleanId,
       effort: baked ? null : rawEff || null,

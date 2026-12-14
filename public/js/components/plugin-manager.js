@@ -47,16 +47,77 @@ export function ensurePluginManagerStyles() {
   document.head.appendChild(link);
 }
 
-const CATEGORIES = [
-  { id: 'all', label: '全部', tone: 'blue' },
-  { id: 'workspace', label: '导航与门户', tone: 'teal' },
-  { id: 'personal', label: '个人空间', tone: 'indigo' },
-  { id: 'infra', label: '网络与计算', tone: 'purple' },
-  { id: 'gateway-sec', label: '网关与安全', tone: 'green' },
-  { id: 'ai-core', label: 'AI 与安全核心', tone: 'blue' },
-  { id: 'ops', label: '运维与观测', tone: 'amber' },
-  { id: 'custom', label: '自定义与扩展', tone: 'neutral' },
+const UI_CATEGORY_FILTERS = [
+  {
+    id: 'all',
+    label: '全部',
+    desc: '查看所有内置、扩展目录部署与自定义插件',
+  },
+  {
+    id: 'panel',
+    label: '🖥️ 可见面板插件',
+    desc: '会显示在左侧 Panel 侧边栏或首页卡片中的可视化插件',
+  },
+  {
+    id: 'background',
+    label: '⚙️ 后台能力插件',
+    desc: '看不见独立 Panel 页面，但在后台提供模型、密钥、安全、网关、备份或 AI/MCP 能力的插件',
+  },
 ];
+
+const STANDALONE_GROUP_ID = '__standalone__';
+
+const DEFAULT_PANEL_GROUPS = Object.freeze([
+  { id: 'portal-assets', label: '导航与图标', tone: 'teal', order: 10 },
+  { id: 'personal', label: '个人空间', tone: 'indigo', order: 20 },
+  { id: 'net-compute', label: '网络与计算', tone: 'purple', order: 30 },
+  { id: 'gateway-sec', label: '网关与安全', tone: 'green', order: 40 },
+]);
+
+const BUILTIN_PLUGIN_PRIMARY_VIEW = Object.freeze({
+  portal: 'homepage',
+  iconhub: 'iconhub',
+  'personal-notes': 'notes',
+  'personal-ledger': 'ledger',
+  pve: 'pve',
+  'vps-sub': 'vps-sub',
+  mesh: 'mesh',
+  openlucky: 'openlucky',
+  logs: 'logs',
+});
+
+const BUILTIN_DEFAULT_PLACEMENTS = Object.freeze({
+  homepage: { groupId: 'portal-assets', order: 10, hidden: false, standalone: false },
+  iconhub: { groupId: 'portal-assets', order: 20, hidden: false, standalone: false },
+  notes: { groupId: 'personal', order: 10, hidden: false, standalone: false },
+  ledger: { groupId: 'personal', order: 20, hidden: false, standalone: false },
+  pve: { groupId: 'net-compute', order: 10, hidden: false, standalone: false },
+  'vps-sub': { groupId: 'net-compute', order: 20, hidden: false, standalone: false },
+  mesh: { groupId: 'net-compute', order: 30, hidden: false, standalone: false },
+  openlucky: { groupId: 'gateway-sec', order: 10, hidden: false, standalone: false },
+  logs: { groupId: STANDALONE_GROUP_ID, order: 10, hidden: false, standalone: true },
+});
+
+const LEGACY_GROUP_ALIASES = Object.freeze({
+  workspace: 'portal-assets',
+  'portal-assets': 'portal-assets',
+  personal: 'personal',
+  'personal-space': 'personal',
+  infra: 'net-compute',
+  'net-compute': 'net-compute',
+  'gateway-sec': 'gateway-sec',
+});
+
+const GROUP_TONE_CHOICES = Object.freeze([
+  { id: 'teal', label: '青绿' },
+  { id: 'indigo', label: '靛蓝' },
+  { id: 'purple', label: '紫色' },
+  { id: 'green', label: '翠绿' },
+  { id: 'blue', label: '海蓝' },
+  { id: 'amber', label: '琥珀' },
+  { id: 'danger', label: '珊瑚红' },
+  { id: 'neutral', label: '石墨灰' },
+]);
 
 const PLUGIN_BUILTIN_SVGS = Object.freeze({
   portal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="13" y1="9" x2="17" y2="9"/><line x1="13" y1="13" x2="17" y2="13"/></svg>`,
@@ -76,24 +137,16 @@ const PLUGIN_BUILTIN_SVGS = Object.freeze({
   backup: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
 });
 
-const PANEL_GROUPS = [
-  { id: 'workspace', label: '工作台', aliases: ['portal-assets', 'workspace'] },
-  { id: 'infra', label: '基础设施', aliases: ['net-compute', 'gateway-sec', 'infra'] },
-  { id: 'personal', label: '个人空间', aliases: ['personal-space', 'personal'] },
-  { id: 'tools', label: '效率工具', aliases: ['tools', 'ops', 'observability'] },
-  { id: 'custom', label: '自定义分组', aliases: ['custom', 'default'] },
-];
-
 const NAV_ZONES = [
-  { id: 'panel-top', label: 'Panel 顶部独立项 (panel-top)' },
   { id: 'panel-group', label: 'Panel 左侧分组 (panel-group)' },
-  { id: 'panel-bottom', label: 'Panel 底部独立项 (panel-bottom)' },
+  { id: 'panel-bottom', label: 'Panel 顶级独立入口 (panel-bottom)' },
+  { id: 'panel-top', label: 'Panel 顶部独立项 (panel-top)' },
   { id: 'chat-sidebar', label: 'Chat 侧边栏 (chat-sidebar)' },
   { id: 'settings-tab', label: '设置页签 (settings-tab)' },
   { id: 'hidden', label: '隐藏导航 (hidden)' },
 ];
 
-const TONE_OPTIONS = ['blue', 'teal', 'indigo', 'purple', 'green', 'amber', 'danger', 'neutral'];
+const TONE_OPTIONS = ['teal', 'indigo', 'purple', 'green', 'blue', 'amber', 'danger', 'neutral'];
 
 const DEFAULT_ROLES = [
   { id: 'chief', name: '主助理 · 小黑 (chief)' },
@@ -106,8 +159,8 @@ const DEFAULT_ROLES = [
 
 const SOURCE_LABELS = {
   builtin: { label: '内置', cls: 'is-source-builtin' },
-  extension: { label: '外部扩展', cls: 'is-source-extension' },
-  custom: { label: '自定义', cls: 'is-source-custom' },
+  extension: { label: '扩展目录部署', cls: 'is-source-extension' },
+  custom: { label: '自定义配置', cls: 'is-source-custom' },
 };
 
 const CUSTOM_PRESETS = [
@@ -124,7 +177,7 @@ const CUSTOM_PRESETS = [
       tone: 'teal',
       description: '轮询外部邮件/工单 API，由 Agent 自动分诊摘要并生成回复草稿。',
       navZone: 'hidden',
-      navGroup: 'tools',
+      navGroup: 'portal-assets',
       baseUrl: 'http://127.0.0.1:8787',
       authType: 'bearer',
       proactiveEnabled: true,
@@ -151,7 +204,7 @@ const CUSTOM_PRESETS = [
       tone: 'amber',
       description: '接收 Alertmanager / Uptime Kuma / GitLab / CI Webhook 推送并交由小黑分诊。',
       navZone: 'hidden',
-      navGroup: 'tools',
+      navGroup: 'portal-assets',
       baseUrl: '',
       authType: 'bearer',
       proactiveEnabled: true,
@@ -178,7 +231,7 @@ const CUSTOM_PRESETS = [
       tone: 'indigo',
       description: '通过 Streamable HTTP / SSE 连接外部 MCP Server，让多角色按权限调用其工具。',
       navZone: 'hidden',
-      navGroup: 'custom',
+      navGroup: 'portal-assets',
       mcpUrl: 'http://127.0.0.1:3001/mcp',
       mcpTransport: 'streamable-http',
       authType: 'bearer',
@@ -200,7 +253,7 @@ const CUSTOM_PRESETS = [
       tone: 'blue',
       description: '以沙盒化全高视图直接嵌入左侧导航，支持暗色主题联动与一键新窗口打开。',
       navZone: 'panel-group',
-      navGroup: 'custom',
+      navGroup: 'portal-assets',
       iframeUrl: 'http://127.0.0.1:3000',
       proactiveEnabled: false,
     }),
@@ -218,7 +271,7 @@ const CUSTOM_PRESETS = [
       tone: 'green',
       description: '零代码配置 HTTP JSON 数据源与字段映射，直接作为首页 Bento 卡片展示。',
       navZone: 'panel-group',
-      navGroup: 'custom',
+      navGroup: 'portal-assets',
       widgetTemplate: 'stat-kpi',
       widgetSlot: 'hero-kpi',
       widgetSize: 'sm',
@@ -239,40 +292,134 @@ const CUSTOM_PRESETS = [
   },
 ];
 
-function classifyPluginCategory(plugin) {
-  const id = String(plugin?.id || '').toLowerCase();
-  const src = String(plugin?.source || '').toLowerCase();
-  const cat = String(plugin?.category || '').toLowerCase();
-  if (src === 'custom' || src === 'extension' || cat.includes('custom') || cat.includes('自定义')) {
-    return 'custom';
-  }
-  if (['portal', 'iconhub'].includes(id) || cat === 'workspace') {
-    return 'workspace';
-  }
-  if (['personal-notes', 'personal-ledger'].includes(id) || cat === 'personal') {
-    return 'personal';
-  }
-  if (['openlucky', 'gateway', 'waf'].includes(id) || cat.includes('gateway') || cat.includes('waf')) {
-    return 'gateway-sec';
-  }
-  if (['pve', 'vps-sub', 'mesh'].includes(id) || cat.includes('infra') || cat.includes('基础') || cat.includes('net')) {
-    return 'infra';
-  }
-  if (['agent-chat', 'model-gateway', 'vault'].includes(id) || cat.includes('ai') || cat.includes('security') || cat.includes('安全')) {
-    return 'ai-core';
-  }
-  if (['logs', 'backup'].includes(id) || cat.includes('obs') || cat.includes('ops') || cat.includes('log') || cat.includes('运维') || cat.includes('观测')) {
-    return 'ops';
-  }
-  return 'workspace';
+function getPluginPrimaryViewKey(plugin) {
+  const first = Array.isArray(plugin?.nav?.items) ? plugin.nav.items[0] : null;
+  const raw = first?.view || first?.viewId || first?.id || BUILTIN_PLUGIN_PRIMARY_VIEW[plugin?.id] || plugin?.id || '';
+  return String(raw).trim().toLowerCase();
 }
 
-function normalizePanelGroupId(rawGroupId) {
-  const g = String(rawGroupId || '').trim().toLowerCase();
-  for (const grp of PANEL_GROUPS) {
-    if (grp.id === g || grp.aliases.includes(g)) return grp.id;
+function resolvePluginUiCategory(plugin) {
+  const explicit = String(plugin?.uiCategory || '').trim().toLowerCase();
+  if (explicit === 'panel' || explicit === 'background') {
+    return explicit;
   }
-  return 'custom';
+  const zone = String(
+    plugin?.uiOverride?.customZone || plugin?.nav?.zone || plugin?.manifest?.nav?.zone || ''
+  )
+    .trim()
+    .toLowerCase();
+  const protocol = String(plugin?.protocol || plugin?.manifest?.protocol || '').trim().toLowerCase();
+  const hasNavItems = Array.isArray(plugin?.nav?.items) && plugin.nav.items.length > 0;
+  const hasHomeWidgets = Array.isArray(plugin?.homeWidgets) && plugin.homeWidgets.length > 0;
+
+  if (zone.startsWith('panel-') && hasNavItems) return 'panel';
+  if (protocol === 'iframe-embed' || protocol === 'declarative-card') return 'panel';
+  if (hasHomeWidgets && zone !== 'chat-sidebar' && zone !== 'settings-tab' && zone !== 'hidden') return 'panel';
+  return 'background';
+}
+
+function resolvePluginUiCategoryLabel(plugin) {
+  if (plugin?.uiCategoryLabel) return String(plugin.uiCategoryLabel);
+  return resolvePluginUiCategory(plugin) === 'panel' ? '可见面板插件' : '后台能力插件';
+}
+
+function normalizeInspectorTabKey(rawTab) {
+  const key = String(rawTab || '').trim().toLowerCase();
+  if (key === 'nav') return 'appearance';
+  return key;
+}
+
+function resolvePluginSettingsUI(plugin) {
+  const uiCat = resolvePluginUiCategory(plugin);
+  const raw = plugin?.settingsUI && typeof plugin.settingsUI === 'object' ? plugin.settingsUI : null;
+  const rawSec = raw?.sections && typeof raw.sections === 'object' ? raw.sections : null;
+
+  const schemaList = Array.isArray(plugin?.manifest?.configSchema)
+    ? plugin.manifest.configSchema
+    : Array.isArray(plugin?.configSchema)
+      ? plugin.configSchema
+      : [];
+  const hasConfigFields =
+    rawSec?.hasConfigFields !== undefined ? Boolean(rawSec.hasConfigFields) : schemaList.length > 0;
+  const hasIsolatedStorage =
+    rawSec?.hasIsolatedStorage !== undefined
+      ? Boolean(rawSec.hasIsolatedStorage)
+      : Boolean(
+          plugin?.storage?.storageMode === 'isolated' ||
+            plugin?.storage?.dbPath ||
+            plugin?.dbStats?.dbPath ||
+            plugin?.manifest?.storage?.mode === 'isolated' ||
+            plugin?.manifest?.storage?.sqlite
+        );
+  const hasAppearance = rawSec?.hasAppearance !== undefined ? Boolean(rawSec.hasAppearance) : uiCat === 'panel';
+  const mcpMode = String(plugin?.mcpSummary?.mode || plugin?.manifest?.mcp?.mode || 'none').toLowerCase();
+  const toolCount = Number(
+    plugin?.mcpSummary?.toolCount ||
+      plugin?.mcpSummary?.tools?.length ||
+      plugin?.manifest?.mcp?.tools?.length ||
+      0
+  );
+  const hasMcp =
+    rawSec?.hasMcp !== undefined
+      ? Boolean(rawSec.hasMcp)
+      : mcpMode !== 'none' || toolCount > 0 || Boolean(plugin?.manifest?.mcp?.enabled);
+  const hasAgent =
+    rawSec?.hasAgent !== undefined
+      ? Boolean(rawSec.hasAgent)
+      : Boolean(
+          plugin?.agentSummary?.proactiveSource ||
+            plugin?.manifest?.agent?.proactiveSource ||
+            (Array.isArray(plugin?.agentSummary?.inboxActions) && plugin.agentSummary.inboxActions.length > 0) ||
+            (Array.isArray(plugin?.manifest?.agent?.inboxActions) && plugin.manifest.agent.inboxActions.length > 0)
+        );
+
+  const customPanels = Array.isArray(raw?.customPanels)
+    ? raw.customPanels.filter((cp) => cp && cp.id)
+    : Array.isArray(plugin?.manifest?.settingsUI?.customPanels)
+      ? plugin.manifest.settingsUI.customPanels.filter((cp) => cp && cp.id)
+      : [];
+
+  let tabs = [];
+  if (Array.isArray(raw?.tabs) && raw.tabs.length > 0) {
+    const seen = new Set();
+    for (const t of raw.tabs) {
+      const nk = normalizeInspectorTabKey(t);
+      if (!nk || seen.has(nk)) continue;
+      if (nk === 'appearance' && !hasAppearance) continue;
+      if (nk === 'mcp' && !hasMcp) continue;
+      if (nk === 'agent' && !hasAgent) continue;
+      if (nk === 'config' && !hasConfigFields && !hasIsolatedStorage) continue;
+      seen.add(nk);
+      tabs.push(nk);
+    }
+    if (!seen.has('overview')) tabs.push('overview');
+  } else {
+    if (hasConfigFields || hasIsolatedStorage) tabs.push('config');
+    if (hasAppearance) tabs.push('appearance');
+    if (hasMcp) tabs.push('mcp');
+    if (hasAgent) tabs.push('agent');
+    tabs.push('overview');
+  }
+
+  return {
+    tabs,
+    sections: {
+      hasConfigFields,
+      hasIsolatedStorage,
+      hasAppearance,
+      hasMcp,
+      hasAgent,
+    },
+    customPanels,
+  };
+}
+
+function getPluginReadmeSourcePath(plugin) {
+  const id = String(plugin?.id || 'plugin');
+  const src = String(plugin?.source || 'builtin').toLowerCase();
+  if (src === 'extension') return `extensions/${id}/README.md`;
+  if (src === 'custom') return `custom/${id}/README.md`;
+  return `plugins/${id}/README.md`;
 }
 
 function renderPluginIconHtml(plugin) {
@@ -300,16 +447,26 @@ function renderPluginIconHtml(plugin) {
 
 /**
  * Clean, XSS-safe Markdown renderer for plugin README.md files.
+ * Supports H1-H4 with deterministic heading IDs for TOC, tables, blockquotes,
+ * horizontal rules, lists, inline code/bold/italic, safe links, and
+ * language-labeled fenced code blocks with one-click copy buttons.
  */
-function renderSafeReadmeMarkdown(md) {
+function renderRichReadmeMarkdown(md, { withCodeCopy = true } = {}) {
   const raw = String(md || '').trim();
   if (!raw) {
-    return `<div class="muted" style="font-size:12.5px;padding:12px 0;">该插件暂未提供 README.md 说明书。</div>`;
+    return {
+      html: `<div class="muted" style="font-size:12.5px;padding:12px 0;">该插件暂未提供 README.md 说明书。</div>`,
+      headings: [],
+      codeBlocks: [],
+    };
   }
 
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
   const out = [];
+  const headings = [];
+  const codeBlocks = [];
   let inCode = false;
+  let codeLang = '';
   let codeLines = [];
   let listType = ''; // 'ul' | 'ol'
   let inTable = false;
@@ -322,40 +479,59 @@ function renderSafeReadmeMarkdown(md) {
   };
   const closeTable = () => {
     if (inTable) {
-      out.push('</tbody></table>');
+      out.push('</tbody></table></div>');
       inTable = false;
     }
   };
 
   const formatInline = (text) => {
     let s = esc(text);
-    // Inline code first
-    s = s.replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`);
-    // Bold
+    const inlineCodeSlots = [];
+    s = s.replace(/`([^`]+)`/g, (_, code) => {
+      const idx = inlineCodeSlots.push(`<code>${code}</code>`) - 1;
+      return `\u0000IC${idx}\u0000`;
+    });
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    // Italic
     s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    // Links [text](url)
     s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
       const cleanHref = safeUrl(href.replace(/&amp;/g, '&'), { allowRelative: true });
       if (!cleanHref) return label;
       return `<a href="${esc(cleanHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     });
+    s = s.replace(/\u0000IC(\d+)\u0000/g, (_, idx) => inlineCodeSlots[Number(idx)] || '');
     return s;
+  };
+
+  const emitCodeBlock = () => {
+    const codeText = codeLines.join('\n');
+    const codeIdx = codeBlocks.push(codeText) - 1;
+    const langTag = codeLang
+      ? `<span class="pm-code-lang mono">${esc(codeLang)}</span>`
+      : '<span class="pm-code-lang mono">code</span>';
+    if (withCodeCopy) {
+      out.push(
+        `<div class="pm-code-block"><div class="pm-code-head">${langTag}<button type="button" class="pm-code-copy-btn" data-readme-copy-code="${codeIdx}">复制</button></div><pre><code>${esc(codeText)}</code></pre></div>`
+      );
+    } else {
+      out.push(`<pre><code>${esc(codeText)}</code></pre>`);
+    }
+    codeLines = [];
+    codeLang = '';
   };
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    const fenceMatch = line.trim().match(/^```([a-zA-Z0-9_+-]*)/);
 
-    if (line.trim().startsWith('```')) {
+    if (fenceMatch) {
       closeList();
       closeTable();
       if (inCode) {
-        out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
-        codeLines = [];
+        emitCodeBlock();
         inCode = false;
       } else {
         inCode = true;
+        codeLang = fenceMatch[1] || '';
       }
       continue;
     }
@@ -371,7 +547,13 @@ function renderSafeReadmeMarkdown(md) {
       continue;
     }
 
-    // Markdown table detection
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      closeList();
+      closeTable();
+      out.push('<hr class="pm-readme-hr" />');
+      continue;
+    }
+
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       closeList();
       const cells = trimmed
@@ -380,9 +562,9 @@ function renderSafeReadmeMarkdown(md) {
         .map((c) => c.trim());
       const nextTrimmed = (lines[i + 1] || '').trim();
       if (!inTable && /^\|[\s:-]+(?:\|[\s:-]+)*\|$/.test(nextTrimmed)) {
-        out.push(`<table><thead><tr>${cells.map((c) => `<th>${formatInline(c)}</th>`).join('')}</tr></thead><tbody>`);
+        out.push(`<div class="pm-table-wrap"><table><thead><tr>${cells.map((c) => `<th>${formatInline(c)}</th>`).join('')}</tr></thead><tbody>`);
         inTable = true;
-        i += 1; // skip separator row
+        i += 1;
         continue;
       }
       if (inTable) {
@@ -397,7 +579,10 @@ function renderSafeReadmeMarkdown(md) {
     if (heading) {
       closeList();
       const lvl = heading[1].length;
-      out.push(`<h${lvl}>${formatInline(heading[2])}</h${lvl}>`);
+      const rawText = heading[2].trim();
+      const hid = `pm-doc-h-${headings.length}`;
+      headings.push({ level: lvl, text: rawText.replace(/[`*_]/g, ''), id: hid });
+      out.push(`<h${lvl} id="${hid}">${formatInline(rawText)}</h${lvl}>`);
       continue;
     }
 
@@ -434,12 +619,20 @@ function renderSafeReadmeMarkdown(md) {
   }
 
   if (inCode) {
-    out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+    emitCodeBlock();
   }
   closeList();
   closeTable();
 
-  return out.join('\n');
+  return {
+    html: out.join('\n'),
+    headings,
+    codeBlocks,
+  };
+}
+
+function renderSafeReadmeMarkdown(md) {
+  return renderRichReadmeMarkdown(md, { withCodeCopy: false }).html;
 }
 
 function getAvailableRoles(ctx) {
@@ -476,10 +669,9 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   let pendingInitialTab = String(options?.initialTab || 'config').trim().toLowerCase() || 'config';
 
   // Inline Master-Detail Inspector state
-  const VALID_DETAIL_TABS = new Set(['config', 'overview', 'nav', 'mcp', 'agent']);
   let selectedPluginId = '';
   let mobileInspectorOpen = false;
-  let detailTab = VALID_DETAIL_TABS.has(pendingInitialTab) ? pendingInitialTab : 'config';
+  let detailTab = normalizeInspectorTabKey(pendingInitialTab) || 'config';
   let detail = null;
   let readme = null;
   let loadingDetail = false;
@@ -487,6 +679,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   let detailRequestSeq = 0;
   let saving = false;
   let syncingMcp = false;
+  let rescanning = false;
   let openTesterTool = '';
   let toolArgsMap = {};
   let toolResultMap = {};
@@ -496,16 +689,483 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   let agentDraft = null;
   let configDraft = {};
   let secretDraft = '';
+  let customPanelCleanup = null;
+  let customPanelMountSeq = 0;
   const dirtyTabs = new Set();
+
+  // 1:1 Panel Layout state (synced with `/api/panel-layout` & `pluginsBootstrap.panelLayout`)
+  let panelLayout = null;
+  let panelLayoutSaving = false;
+  let createGroupOpen = false;
+  let createGroupName = '';
+  let createGroupTone = 'blue';
+  let renamingGroupId = '';
+  let renamingGroupDraft = '';
+  let renamingGroupTone = 'blue';
+  let dragState = null;
 
   // Quick add link/embed form state inside Panel Layout tab
   let quickLinkOpen = false;
   let quickLinkSaving = false;
 
+  // Floating README preview modal state & cleanup
+  let activeReadmeModalCleanup = null;
+
+  function teardownCustomPanel() {
+    if (typeof customPanelCleanup === 'function') {
+      try {
+        customPanelCleanup();
+      } catch {
+        // ignore plugin cleanup error
+      }
+    }
+    customPanelCleanup = null;
+  }
+
+  function closeReadmeFloatModal() {
+    if (typeof activeReadmeModalCleanup === 'function') {
+      const fn = activeReadmeModalCleanup;
+      activeReadmeModalCleanup = null;
+      fn();
+    }
+  }
+
+  async function openReadmeFloatModal(pluginOrId) {
+    if (destroyed || typeof document === 'undefined') return;
+    closeReadmeFloatModal();
+
+    const pid = typeof pluginOrId === 'string' ? pluginOrId : String(pluginOrId?.id || '');
+    if (!pid) return;
+    const summary =
+      (typeof pluginOrId === 'object' && pluginOrId) ||
+      plugins.find((x) => x.id === pid) ||
+      (detail && detail.id === pid ? detail : { id: pid, name: pid, version: '1.0.0', source: 'builtin' });
+
+    const displayName = summary.uiOverride?.customName || summary.name || pid;
+    const sourcePath = getPluginReadmeSourcePath(summary);
+    let isWide = false;
+    let rawMarkdown = '';
+    let closed = false;
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'pmReadmeFloatBackdrop';
+    backdrop.className = 'pm-readme-float-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-label', `${displayName} 插件文档预览`);
+
+    backdrop.innerHTML = `
+      <div class="pm-readme-float-dialog" id="pmReadmeFloatDialog">
+        <div class="pm-readme-float-head">
+          <div class="pm-readme-float-ident">
+            ${renderPluginIconHtml(summary)}
+            <div class="pm-readme-float-title-col">
+              <div class="pm-readme-float-title-row">
+                <h3 class="pm-readme-float-title">${esc(displayName)}</h3>
+                <span class="pm-pill mono">v${esc(summary.version || '1.0.0')}</span>
+                <span class="pm-pill is-doc-path mono" title="文档来源路径">${esc(sourcePath)}</span>
+              </div>
+              <div class="pm-readme-float-sub">${esc(summary.description || '插件说明与使用文档')}</div>
+            </div>
+          </div>
+          <div class="pm-readme-float-actions">
+            <button type="button" class="btn btn-tonal btn-sm" id="btnPmReadmeCopyRaw" disabled>📋 复制原文</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnPmReadmeWide" title="切换宽屏 / 标准宽度">⤢ 宽屏</button>
+            <button type="button" class="pm-readme-float-close" id="btnPmReadmeClose" aria-label="关闭文档浮窗" title="关闭 (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="pm-readme-float-main" id="pmReadmeFloatMain">
+          <div class="pm-readme-float-body">
+            <div class="skeleton-row" style="width:45%;height:20px;border-radius:8px;margin-bottom:12px;"></div>
+            <div class="skeleton-row" style="width:100%;height:14px;border-radius:6px;margin-bottom:8px;"></div>
+            <div class="skeleton-row" style="width:92%;height:14px;border-radius:6px;margin-bottom:8px;"></div>
+            <div class="skeleton-row" style="width:100%;height:120px;border-radius:12px;margin-top:14px;"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+    requestAnimationFrame(() => {
+      if (!closed) backdrop.classList.add('is-open');
+    });
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeReadmeFloatModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+
+    activeReadmeModalCleanup = () => {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener('keydown', onKeyDown, true);
+      backdrop.remove();
+    };
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeReadmeFloatModal();
+    });
+    backdrop.querySelector('#btnPmReadmeClose')?.addEventListener('click', () => closeReadmeFloatModal());
+    backdrop.querySelector('#btnPmReadmeWide')?.addEventListener('click', (e) => {
+      isWide = !isWide;
+      const dlg = backdrop.querySelector('#pmReadmeFloatDialog');
+      if (dlg) dlg.classList.toggle('is-wide', isWide);
+      e.currentTarget.textContent = isWide ? '⤡ 标准' : '⤢ 宽屏';
+    });
+    backdrop.querySelector('#btnPmReadmeCopyRaw')?.addEventListener('click', () => {
+      if (rawMarkdown) {
+        copyText(rawMarkdown, '已复制 README Markdown 原文');
+      }
+    });
+
+    try {
+      const rRes = await apiGet(`/api/plugins/${encodeURIComponent(pid)}/readme`);
+      if (closed || destroyed) return;
+      rawMarkdown = String(rRes?.content || '').trim();
+      const copyBtn = backdrop.querySelector('#btnPmReadmeCopyRaw');
+      if (copyBtn) copyBtn.disabled = !rawMarkdown;
+
+      const mainHost = backdrop.querySelector('#pmReadmeFloatMain');
+      if (!mainHost) return;
+
+      if (!rawMarkdown) {
+        mainHost.innerHTML = `
+          <div class="pm-readme-float-body">
+            ${emptyStateHtml({
+              title: '暂无独立 README 文档',
+              desc: `未在 ${sourcePath} 找到文档正文。简介：${summary.description || '无'}`,
+            })}
+          </div>
+        `;
+        return;
+      }
+
+      const rendered = renderRichReadmeMarkdown(rawMarkdown, { withCodeCopy: true });
+      const tocHeadings = rendered.headings.filter((h) => h.level === 2 || h.level === 3);
+      const showToc = tocHeadings.length >= 3;
+
+      mainHost.innerHTML = `
+        <div class="pm-readme-float-body pm-readme-md is-float-mode" id="pmReadmeFloatBody">
+          ${rendered.html}
+        </div>
+        ${
+          showToc
+            ? `
+          <aside class="pm-readme-float-toc" aria-label="文档目录大纲">
+            <div class="pm-readme-toc-title">文档目录</div>
+            <nav class="pm-readme-toc-list">
+              ${tocHeadings
+                .map(
+                  (h) => `
+                <button
+                  type="button"
+                  class="pm-readme-toc-item ${h.level === 3 ? 'is-sub' : ''}"
+                  data-pm-toc-id="${esc(h.id)}"
+                  title="${esc(h.text)}"
+                >${esc(h.text)}</button>
+              `
+                )
+                .join('')}
+            </nav>
+          </aside>
+        `
+            : ''
+        }
+      `;
+
+      mainHost.querySelectorAll('[data-readme-copy-code]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.getAttribute('data-readme-copy-code'));
+          const code = rendered.codeBlocks[idx];
+          if (code !== undefined) {
+            copyText(code, '已复制代码块');
+            const prev = btn.textContent;
+            btn.textContent = '已复制 ✓';
+            setTimeout(() => {
+              if (!closed) btn.textContent = prev;
+            }, 1400);
+          }
+        });
+      });
+
+      const bodyEl = mainHost.querySelector('#pmReadmeFloatBody');
+      mainHost.querySelectorAll('[data-pm-toc-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tid = btn.getAttribute('data-pm-toc-id');
+          if (!tid || !bodyEl) return;
+          const target = bodyEl.querySelector(`#${CSS.escape(tid)}`);
+          if (target) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            mainHost.querySelectorAll('[data-pm-toc-id]').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+          }
+        });
+      });
+    } catch (err) {
+      if (closed || destroyed) return;
+      const mainHost = backdrop.querySelector('#pmReadmeFloatMain');
+      if (mainHost) {
+        mainHost.innerHTML = `
+          <div class="pm-readme-float-body">
+            ${emptyStateHtml({
+              title: '加载文档失败',
+              desc: err?.message || '无法读取该插件的 README.md',
+            })}
+          </div>
+        `;
+      }
+    }
+  }
+
+  /* ==========================================================================
+   * 1:1 Panel Layout Data Model & API Synchronization (`/api/panel-layout`)
+   * ========================================================================== */
+  function getDefaultPanelLayout() {
+    return {
+      version: 1,
+      groups: DEFAULT_PANEL_GROUPS.map((g) => ({ ...g })),
+      placements: Object.fromEntries(
+        Object.entries(BUILTIN_DEFAULT_PLACEMENTS).map(([k, v]) => [k, { ...v }])
+      ),
+    };
+  }
+
+  function getCurrentLayoutGroups() {
+    const srcGroups = Array.isArray(panelLayout?.groups)
+      ? panelLayout.groups
+      : Array.isArray(ctx?.getPluginsBootstrap?.()?.panelLayout?.groups)
+        ? ctx.getPluginsBootstrap().panelLayout.groups
+        : DEFAULT_PANEL_GROUPS;
+    return [...srcGroups]
+      .filter((g) => g && g.id)
+      .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
+      .map((g, idx) => ({
+        id: String(g.id).trim(),
+        label: String(g.label || g.title || g.id).trim(),
+        tone: String(g.tone || 'blue').trim(),
+        order: Number.isFinite(Number(g.order)) ? Number(g.order) : (idx + 1) * 10,
+      }));
+  }
+
+  function getEnabledPanelItems() {
+    const seenViews = new Set();
+    const out = [];
+    for (const p of plugins) {
+      if (!p.enabled) continue;
+      if (resolvePluginUiCategory(p) !== 'panel') continue;
+      const vk = getPluginPrimaryViewKey(p);
+      if (!vk || seenViews.has(vk)) continue;
+      seenViews.add(vk);
+      const navItem = Array.isArray(p.nav?.items) ? p.nav.items[0] : null;
+      const displayName = p.uiOverride?.customName || navItem?.label || navItem?.name || p.name;
+      const routeLink =
+        p.protocol === 'iframe-embed'
+          ? p.manifest?.iframe?.url || `#/${vk}`
+          : `#/${vk}`;
+      out.push({
+        viewKey: vk,
+        pluginId: p.id,
+        plugin: p,
+        displayName,
+        routeLink,
+      });
+    }
+    return out;
+  }
+
+  function ensureWorkingPanelLayout() {
+    const base =
+      panelLayout && Array.isArray(panelLayout.groups)
+        ? panelLayout
+        : ctx?.getPluginsBootstrap?.()?.panelLayout && Array.isArray(ctx.getPluginsBootstrap().panelLayout.groups)
+          ? ctx.getPluginsBootstrap().panelLayout
+          : getDefaultPanelLayout();
+
+    const groups = [...(base.groups || [])]
+      .filter((g) => g && g.id)
+      .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
+      .map((g, idx) => ({
+        id: String(g.id).trim(),
+        label: String(g.label || g.title || g.id).trim(),
+        tone: String(g.tone || 'blue').trim(),
+        order: Number.isFinite(Number(g.order)) ? Number(g.order) : (idx + 1) * 10,
+      }));
+    const groupIdSet = new Set(groups.map((g) => g.id));
+
+    const placements = {};
+    if (base.placements && typeof base.placements === 'object') {
+      for (const [k, v] of Object.entries(base.placements)) {
+        if (!k || !v || typeof v !== 'object') continue;
+        const isStandalone = Boolean(v.standalone) || v.groupId === STANDALONE_GROUP_ID;
+        let gid = isStandalone ? STANDALONE_GROUP_ID : String(v.groupId || '').trim();
+        if (!isStandalone && !groupIdSet.has(gid)) {
+          const aliased = LEGACY_GROUP_ALIASES[gid.toLowerCase()];
+          if (aliased && groupIdSet.has(aliased)) {
+            gid = aliased;
+          } else {
+            gid = STANDALONE_GROUP_ID;
+          }
+        }
+        placements[k] = {
+          groupId: gid,
+          order: Number.isFinite(Number(v.order)) ? Number(v.order) : 100,
+          hidden: Boolean(v.hidden),
+          standalone: gid === STANDALONE_GROUP_ID || isStandalone,
+        };
+      }
+    }
+
+    // Ensure every enabled Panel view has a concrete placement
+    const items = getEnabledPanelItems();
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const it = items[idx];
+      if (placements[it.viewKey]) continue;
+      const def = BUILTIN_DEFAULT_PLACEMENTS[it.viewKey];
+      const zone = String(it.plugin.uiOverride?.customZone || it.plugin.nav?.zone || 'panel-group').toLowerCase();
+      const rawGroup = String(
+        it.plugin.uiOverride?.customGroupId ||
+          it.plugin.nav?.group?.id ||
+          (typeof it.plugin.nav?.group === 'string' ? it.plugin.nav.group : '') ||
+          def?.groupId ||
+          ''
+      ).trim();
+      const mappedGid = groupIdSet.has(rawGroup)
+        ? rawGroup
+        : LEGACY_GROUP_ALIASES[rawGroup.toLowerCase()] && groupIdSet.has(LEGACY_GROUP_ALIASES[rawGroup.toLowerCase()])
+          ? LEGACY_GROUP_ALIASES[rawGroup.toLowerCase()]
+          : groups[0]?.id || STANDALONE_GROUP_ID;
+      const isStandalone = Boolean(def?.standalone) || zone === 'panel-bottom' || mappedGid === STANDALONE_GROUP_ID;
+      placements[it.viewKey] = {
+        groupId: isStandalone ? STANDALONE_GROUP_ID : mappedGid,
+        order: Number.isFinite(Number(it.plugin.uiOverride?.customOrder))
+          ? Number(it.plugin.uiOverride.customOrder)
+          : def?.order ?? (idx + 1) * 10,
+        hidden: Boolean(it.plugin.uiOverride?.hiddenInNav),
+        standalone: isStandalone,
+      };
+    }
+
+    return { version: 1, groups, placements };
+  }
+
+  function normalizeLayoutOrders(layout) {
+    const groups = [...(layout.groups || [])].map((g, idx) => ({
+      id: String(g.id).trim(),
+      label: String(g.label || g.id).trim(),
+      tone: String(g.tone || 'blue').trim(),
+      order: (idx + 1) * 10,
+    }));
+    const validGroupIds = new Set(groups.map((g) => g.id));
+    const placements = {};
+
+    const buckets = new Map();
+    for (const g of groups) buckets.set(g.id, []);
+    buckets.set(STANDALONE_GROUP_ID, []);
+
+    for (const [vk, pl] of Object.entries(layout.placements || {})) {
+      if (!vk || !pl) continue;
+      const isStandalone = Boolean(pl.standalone) || pl.groupId === STANDALONE_GROUP_ID || !validGroupIds.has(pl.groupId);
+      const gid = isStandalone ? STANDALONE_GROUP_ID : pl.groupId;
+      buckets.get(gid).push({
+        viewKey: vk,
+        order: Number.isFinite(Number(pl.order)) ? Number(pl.order) : 100,
+        hidden: Boolean(pl.hidden),
+        standalone: isStandalone,
+        groupId: gid,
+      });
+    }
+
+    for (const [gid, list] of buckets.entries()) {
+      list.sort((a, b) => a.order - b.order || a.viewKey.localeCompare(b.viewKey));
+      list.forEach((entry, idx) => {
+        placements[entry.viewKey] = {
+          groupId: gid,
+          order: (idx + 1) * 10,
+          hidden: entry.hidden,
+          standalone: gid === STANDALONE_GROUP_ID,
+        };
+      });
+    }
+
+    return { version: 1, groups, placements };
+  }
+
+  async function loadPanelLayout() {
+    try {
+      const res = await apiGet('/api/panel-layout');
+      if (destroyed) return;
+      if (res?.layout && Array.isArray(res.layout.groups)) {
+        panelLayout = res.layout;
+      }
+    } catch {
+      const bootLayout = ctx?.getPluginsBootstrap?.()?.panelLayout;
+      if (bootLayout && Array.isArray(bootLayout.groups)) {
+        panelLayout = bootLayout;
+      }
+    }
+  }
+
+  async function persistPanelLayout(nextLayout, successMsg = '') {
+    const normalized = normalizeLayoutOrders(nextLayout);
+    panelLayout = normalized;
+    panelLayoutSaving = true;
+    if (!destroyed && activeSubtab === 'panel-layout') render();
+    try {
+      const res = await apiPut('/api/panel-layout', {
+        groups: normalized.groups,
+        placements: normalized.placements,
+      });
+      if (destroyed) return;
+      if (res?.layout && Array.isArray(res.layout.groups)) {
+        panelLayout = res.layout;
+      }
+      await notifyBootstrapRefresh(res?.bootstrap || null);
+      if (successMsg) toast(successMsg, 'ok');
+    } catch (err) {
+      if (destroyed) return;
+      toast(err?.message || '保存 Panel 导航编排失败', 'danger');
+      await loadPanelLayout();
+    } finally {
+      panelLayoutSaving = false;
+      if (!destroyed && activeSubtab === 'panel-layout') render();
+    }
+  }
+
+  async function handleRescanExtensions() {
+    if (rescanning) return;
+    rescanning = true;
+    render();
+    try {
+      const res = await apiPost('/api/plugins/rescan', {});
+      if (destroyed) return;
+      const added = Number(res?.addedCount ?? res?.added?.length ?? res?.discoveredCount ?? res?.discovered?.length ?? 0);
+      const mounted = Number(res?.mountedCount ?? res?.mounted?.length ?? res?.extensionCount ?? res?.totalExtensions ?? 0);
+      await Promise.all([loadPlugins({ silent: true, refreshSelectedDetail: true }), loadPanelLayout()]);
+      await notifyBootstrapRefresh(res?.bootstrap || null);
+      if (added > 0) {
+        toast(`扩展扫描完成：发现并挂载 ${added} 个新扩展插件（共 ${mounted || added} 个扩展）`, 'ok');
+      } else if (mounted > 0) {
+        toast(`扩展扫描完成：当前共已挂载 ${mounted} 个扩展目录插件，暂无新增`, 'ok');
+      } else {
+        toast(res?.message || '扩展目录扫描完成，未发现新的 drop-in 扩展插件', 'ok');
+      }
+    } catch (err) {
+      if (destroyed) return;
+      toast(err?.message || '扫描扩展目录失败', 'danger');
+    } finally {
+      rescanning = false;
+      if (!destroyed) render();
+    }
+  }
+
   function getFilteredPlugins() {
     const q = searchQuery.trim().toLowerCase();
     return plugins.filter((p) => {
-      if (activeCategory !== 'all' && classifyPluginCategory(p) !== activeCategory) return false;
+      if (activeCategory !== 'all' && resolvePluginUiCategory(p) !== activeCategory) return false;
       if (statusFilter === 'enabled' && !p.enabled) return false;
       if (statusFilter === 'disabled' && p.enabled) return false;
       if (!q) return true;
@@ -514,16 +1174,19 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         String(p.uiOverride?.customName || '').toLowerCase().includes(q) ||
         String(p.id || '').toLowerCase().includes(q) ||
         String(p.description || '').toLowerCase().includes(q) ||
-        String(p.protocol || '').toLowerCase().includes(q) ||
+        String(resolvePluginUiCategoryLabel(p)).toLowerCase().includes(q) ||
         (p.provides || []).some((cap) => String(cap).toLowerCase().includes(q))
       );
     });
   }
 
-  async function notifyBootstrapRefresh() {
+  async function notifyBootstrapRefresh(preloadedBootstrap = null) {
     if (typeof ctx?.refreshPluginsBootstrap === 'function') {
       try {
-        await ctx.refreshPluginsBootstrap();
+        const boot = await ctx.refreshPluginsBootstrap(preloadedBootstrap);
+        if (boot?.panelLayout && Array.isArray(boot.panelLayout.groups)) {
+          panelLayout = boot.panelLayout;
+        }
       } catch {
         // non-blocking bootstrap refresh
       }
@@ -534,7 +1197,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     if (destroyed) return;
     if (pendingInitialPluginId) {
       const targetId = pendingInitialPluginId;
-      const targetTab = pendingInitialTab || 'config';
+      const targetTab = normalizeInspectorTabKey(pendingInitialTab || 'config');
       const match = plugins.find((p) => String(p.id || '').toLowerCase() === targetId);
       pendingInitialPluginId = '';
       if (match) {
@@ -547,7 +1210,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     if (!stillExists) {
       const first = getFilteredPlugins()[0] || plugins[0];
       if (first) {
-        selectPlugin(first.id, 'config', { openMobile: false, forceReload: true, skipDirtyConfirm: true });
+        selectPlugin(first.id, '', { openMobile: false, forceReload: true, skipDirtyConfirm: true });
       }
     } else if (!detail || detail.id !== selectedPluginId) {
       fetchSelectedDetail();
@@ -558,16 +1221,19 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     const totalCount = plugins.length;
     const enabledCount = plugins.filter((p) => p.enabled).length;
     const disabledCount = totalCount - enabledCount;
+    const panelCount = plugins.filter((p) => resolvePluginUiCategory(p) === 'panel').length;
+    const bgCount = totalCount - panelCount;
     const customCount = plugins.filter((p) => p.source === 'custom' || p.source === 'extension').length;
     const mcpToolsTotal = plugins.reduce((acc, p) => acc + (p.enabled && p.mcpEnabled ? Number(p.mcpSummary?.toolCount || 0) : 0), 0);
 
     const subtabBtn = hostEl.querySelector('[data-pm-subtab="plugins"]');
-    if (subtabBtn) subtabBtn.textContent = `按类型配置 (${totalCount})`;
+    if (subtabBtn) subtabBtn.textContent = `🧩 全部插件 (${totalCount})`;
 
     const statsHost = hostEl.querySelector('.pm-header-stats');
     if (statsHost) {
       statsHost.innerHTML = `
         <span class="pm-stat-chip">已启用 <strong>${enabledCount}/${totalCount}</strong></span>
+        <span class="pm-stat-chip">可见面板 <strong>${panelCount}</strong> · 后台能力 <strong>${bgCount}</strong></span>
         <span class="pm-stat-chip">生效 MCP 工具 <strong>${mcpToolsTotal}</strong></span>
         <span class="pm-stat-chip">扩展与自定义 <strong>${customCount}</strong></span>
       `;
@@ -580,14 +1246,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     if (stOn) stOn.textContent = `已启用 (${enabledCount})`;
     if (stOff) stOff.textContent = `已停用 (${disabledCount})`;
 
-    const catCounts = { all: totalCount };
-    for (const c of CATEGORIES) {
-      if (c.id !== 'all') catCounts[c.id] = 0;
-    }
-    for (const p of plugins) {
-      const cid = classifyPluginCategory(p);
-      catCounts[cid] = (catCounts[cid] || 0) + 1;
-    }
+    const catCounts = { all: totalCount, panel: panelCount, background: bgCount };
     hostEl.querySelectorAll('[data-pm-cat]').forEach((btn) => {
       const cid = btn.getAttribute('data-pm-cat');
       const cntEl = btn.querySelector('.pm-cat-count');
@@ -602,7 +1261,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       render();
     }
     try {
-      const res = await apiGet('/api/plugins');
+      const [res] = await Promise.all([apiGet('/api/plugins'), loadPanelLayout()]);
       if (destroyed) return;
       plugins = Array.isArray(res?.plugins) ? res.plugins : [];
       capabilities = Array.isArray(res?.capabilities) ? res.capabilities : [];
@@ -928,12 +1587,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     const switchedSubtab = activeSubtab !== 'plugins';
     if (switchedSubtab) activeSubtab = 'plugins';
     const isNewPlugin = selectedPluginId !== pluginId;
+    if (isNewPlugin) teardownCustomPanel();
     selectedPluginId = pluginId;
     if (openMobile) mobileInspectorOpen = true;
-    if (tab && VALID_DETAIL_TABS.has(tab)) {
-      detailTab = tab;
-    } else if (isNewPlugin && !VALID_DETAIL_TABS.has(detailTab)) {
-      detailTab = 'config';
+    const normalizedTab = normalizeInspectorTabKey(tab);
+    if (normalizedTab) {
+      detailTab = normalizedTab;
+    } else if (isNewPlugin) {
+      detailTab = '';
     }
     if (isNewPlugin) {
       openTesterTool = '';
@@ -966,7 +1627,112 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     selectPlugin(pluginId, initialTab, { openMobile: true, forceReload: true });
   }
 
-  function renderConfigTab() {
+  function renderSchemaFieldsHtml(schemaList, { scopeAttr = 'cfg' } = {}) {
+    const p = detail;
+    return `
+      <div class="pm-form-grid">
+        ${schemaList
+          .map((field) => {
+            const fKey = field.key || '';
+            if (!fKey) return '';
+            const envHint = field.env ? ` <span class="muted mono" style="font-size:10.5px;">(${esc(field.env)})</span>` : '';
+            if (field.secret) {
+              return `
+                <div class="pm-field is-full">
+                  <label>${esc(field.label || fKey)}${envHint} <span class="muted">(AES-256-GCM Vault 加密保存)</span></label>
+                  <input type="password" class="pm-input" data-${scopeAttr}-secret="1" placeholder="${p.secretConfigured ? '已配置，留空保持不变，输入新值将覆盖' : '输入密钥/Token'}" value="${esc(secretDraft)}" />
+                  ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                </div>
+              `;
+            }
+            if (field.type === 'boolean') {
+              const checked =
+                configDraft[fKey] !== undefined ? Boolean(configDraft[fKey]) : Boolean(field.default);
+              return `
+                <div class="pm-field">
+                  <label class="pm-check-row">
+                    <input type="checkbox" data-${scopeAttr}-bool="${esc(fKey)}" ${checked ? 'checked' : ''} />
+                    <span>${esc(field.label || fKey)}${envHint}</span>
+                  </label>
+                  ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                </div>
+              `;
+            }
+            if (field.type === 'number') {
+              const numVal = configDraft[fKey] ?? field.default ?? '';
+              return `
+                <div class="pm-field">
+                  <label>${esc(field.label || fKey)}${envHint}</label>
+                  <input type="number" class="pm-input mono" data-${scopeAttr}-num="${esc(fKey)}" value="${esc(numVal)}" ${field.min !== undefined ? `min="${esc(field.min)}"` : ''} ${field.max !== undefined ? `max="${esc(field.max)}"` : ''} placeholder="${esc(field.description || '')}" />
+                  ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                </div>
+              `;
+            }
+            if (field.type === 'select' && Array.isArray(field.options) && field.options.length) {
+              const curVal = String(configDraft[fKey] ?? field.default ?? '');
+              return `
+                <div class="pm-field">
+                  <label>${esc(field.label || fKey)}${envHint}</label>
+                  <select class="pm-select" data-${scopeAttr}-select="${esc(fKey)}">
+                    ${field.options
+                      .map((opt) => {
+                        const optVal = typeof opt === 'object' ? String(opt.value ?? '') : String(opt);
+                        const optLbl = typeof opt === 'object' ? String(opt.label ?? optVal) : String(opt);
+                        return `<option value="${esc(optVal)}" ${curVal === optVal ? 'selected' : ''}>${esc(optLbl)}</option>`;
+                      })
+                      .join('')}
+                  </select>
+                  ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                </div>
+              `;
+            }
+            if (field.type === 'textarea') {
+              const rawVal = configDraft[fKey] ?? field.default ?? '';
+              const textVal = Array.isArray(rawVal) ? rawVal.join('\n') : String(rawVal);
+              const previewUrls = field.previewImages
+                ? textVal
+                    .split(/\r?\n/)
+                    .map((s) => s.trim())
+                    .filter((s) => /^(\/|https?:\/\/)/i.test(s))
+                    .slice(0, 12)
+                : [];
+              return `
+                <div class="pm-field is-full">
+                  <label>${esc(field.label || fKey)}${envHint}</label>
+                  <textarea class="pm-textarea mono" rows="4" data-${scopeAttr}-key="${esc(fKey)}" placeholder="${esc(field.description || '')}">${esc(textVal)}</textarea>
+                  ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+                  ${
+                    previewUrls.length
+                      ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
+                          ${previewUrls
+                            .map(
+                              (u, idx) =>
+                                `<div style="position:relative;width:64px;height:64px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:rgba(0,0,0,0.18);" title="${esc(u)}">
+                                  <img src="${esc(u)}" alt="插图 ${idx + 1}" style="width:100%;height:100%;object-fit:cover;display:block;" loading="lazy" />
+                                  <span style="position:absolute;right:3px;bottom:2px;font-size:10px;padding:0 4px;border-radius:6px;background:rgba(0,0,0,0.62);color:#fff;">${idx + 1}</span>
+                                </div>`
+                            )
+                            .join('')}
+                        </div>`
+                      : ''
+                  }
+                </div>
+              `;
+            }
+            return `
+              <div class="pm-field">
+                <label>${esc(field.label || fKey)}${envHint}</label>
+                <input type="text" class="pm-input" data-${scopeAttr}-key="${esc(fKey)}" value="${esc(configDraft[fKey] ?? field.default ?? '')}" placeholder="${esc(field.description || '')}" />
+                ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderConfigTab(sections = { hasConfigFields: true, hasIsolatedStorage: true }) {
     const p = detail;
     const storage = p.storage || p.dbStats || null;
     const dbPath = storage?.dbPath || `<DATA_DIR>/plugins/${p.id}/${p.id}.sqlite`;
@@ -974,117 +1740,19 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     const sizeStr = storage?.exists ? fmtBytes(storage.sizeBytes || 0) : storage ? '尚未初始化 (0 B)' : '独立 WAL 隔离模式';
     const schemaList = Array.isArray(p.manifest?.configSchema) ? p.manifest.configSchema : [];
 
-    return `
-      <div class="pm-section">
-        <div class="pm-section-head">
-          <div>
-            <h4 class="pm-section-title">基础配置与 Vault 凭据</h4>
-            <p class="pm-section-sub">所有连接地址、运行参数与密钥均归属本插件独立管理</p>
+    const parts = [];
+
+    if (sections.hasConfigFields && schemaList.length > 0) {
+      parts.push(`
+        <div class="pm-section">
+          <div class="pm-section-head">
+            <div>
+              <h4 class="pm-section-title">基础配置与 Vault 凭据</h4>
+              <p class="pm-section-sub">所有连接地址、运行参数与密钥均归属本插件独立管理</p>
+            </div>
+            <span class="pm-pill">${p.secretConfigured ? '🔒 已托管密钥' : '未配置密钥'}</span>
           </div>
-          <span class="pm-pill">${p.secretConfigured ? '🔒 已托管密钥' : '未配置密钥'}</span>
-        </div>
-        ${
-          schemaList.length
-            ? `
-          <div class="pm-form-grid">
-            ${schemaList
-              .map((field) => {
-                const fKey = field.key || '';
-                if (!fKey) return '';
-                const envHint = field.env ? ` <span class="muted mono" style="font-size:10.5px;">(${esc(field.env)})</span>` : '';
-                if (field.secret) {
-                  return `
-                    <div class="pm-field is-full">
-                      <label>${esc(field.label || fKey)}${envHint} <span class="muted">(AES-256-GCM Vault 加密保存)</span></label>
-                      <input type="password" class="pm-input" data-cfg-secret="1" placeholder="${p.secretConfigured ? '已配置，留空保持不变，输入新值将覆盖' : '输入密钥/Token'}" value="${esc(secretDraft)}" />
-                      ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
-                    </div>
-                  `;
-                }
-                if (field.type === 'boolean') {
-                  const checked =
-                    configDraft[fKey] !== undefined ? Boolean(configDraft[fKey]) : Boolean(field.default);
-                  return `
-                    <div class="pm-field">
-                      <label class="pm-check-row">
-                        <input type="checkbox" data-cfg-bool="${esc(fKey)}" ${checked ? 'checked' : ''} />
-                        <span>${esc(field.label || fKey)}${envHint}</span>
-                      </label>
-                      ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
-                    </div>
-                  `;
-                }
-                if (field.type === 'number') {
-                  const numVal = configDraft[fKey] ?? field.default ?? '';
-                  return `
-                    <div class="pm-field">
-                      <label>${esc(field.label || fKey)}${envHint}</label>
-                      <input type="number" class="pm-input mono" data-cfg-num="${esc(fKey)}" value="${esc(numVal)}" ${field.min !== undefined ? `min="${esc(field.min)}"` : ''} ${field.max !== undefined ? `max="${esc(field.max)}"` : ''} placeholder="${esc(field.description || '')}" />
-                      ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
-                    </div>
-                  `;
-                }
-                if (field.type === 'select' && Array.isArray(field.options) && field.options.length) {
-                  const curVal = String(configDraft[fKey] ?? field.default ?? '');
-                  return `
-                    <div class="pm-field">
-                      <label>${esc(field.label || fKey)}${envHint}</label>
-                      <select class="pm-select" data-cfg-select="${esc(fKey)}">
-                        ${field.options
-                          .map((opt) => {
-                            const optVal = typeof opt === 'object' ? String(opt.value ?? '') : String(opt);
-                            const optLbl = typeof opt === 'object' ? String(opt.label ?? optVal) : String(opt);
-                            return `<option value="${esc(optVal)}" ${curVal === optVal ? 'selected' : ''}>${esc(optLbl)}</option>`;
-                          })
-                          .join('')}
-                      </select>
-                      ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
-                    </div>
-                  `;
-                }
-                if (field.type === 'textarea') {
-                  const rawVal = configDraft[fKey] ?? field.default ?? '';
-                  const textVal = Array.isArray(rawVal) ? rawVal.join('\n') : String(rawVal);
-                  const previewUrls = field.previewImages
-                    ? textVal
-                        .split(/\r?\n/)
-                        .map((s) => s.trim())
-                        .filter((s) => /^(\/|https?:\/\/)/i.test(s))
-                        .slice(0, 12)
-                    : [];
-                  return `
-                    <div class="pm-field is-full">
-                      <label>${esc(field.label || fKey)}${envHint}</label>
-                      <textarea class="pm-textarea mono" rows="4" data-cfg-key="${esc(fKey)}" placeholder="${esc(field.description || '')}">${esc(textVal)}</textarea>
-                      ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
-                      ${
-                        previewUrls.length
-                          ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
-                              ${previewUrls
-                                .map(
-                                  (u, idx) =>
-                                    `<div style="position:relative;width:64px;height:64px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:rgba(0,0,0,0.18);" title="${esc(u)}">
-                                      <img src="${esc(u)}" alt="插图 ${idx + 1}" style="width:100%;height:100%;object-fit:cover;display:block;" loading="lazy" />
-                                      <span style="position:absolute;right:3px;bottom:2px;font-size:10px;padding:0 4px;border-radius:6px;background:rgba(0,0,0,0.62);color:#fff;">${idx + 1}</span>
-                                    </div>`
-                                )
-                                .join('')}
-                            </div>`
-                          : ''
-                      }
-                    </div>
-                  `;
-                }
-                return `
-                  <div class="pm-field">
-                    <label>${esc(field.label || fKey)}${envHint}</label>
-                    <input type="text" class="pm-input" data-cfg-key="${esc(fKey)}" value="${esc(configDraft[fKey] ?? field.default ?? '')}" placeholder="${esc(field.description || '')}" />
-                    ${field.description ? `<span class="muted" style="font-size:11px;">${esc(field.description)}</span>` : ''}
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
+          ${renderSchemaFieldsHtml(schemaList, { scopeAttr: 'cfg' })}
           <div class="pm-form-footer" style="margin-top:4px;padding-top:10px;">
             <span class="muted" style="font-size:11.5px;">密钥仅以 vault:// 引用存储，永不回显明文</span>
             <div class="pm-form-footer-right" style="display:flex;align-items:center;gap:8px;">
@@ -1092,67 +1760,69 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               <button type="button" class="btn btn-primary btn-sm" id="btnSavePluginBasicConfig" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存配置'}</button>
             </div>
           </div>
-        `
-            : `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--bg-tonal);border:1px solid var(--border);">
-            <div class="muted" style="font-size:12.5px;line-height:1.5;">
-              该插件无需额外静态参数，可直接按上方页签调整侧边栏位置、AI / MCP 工具授权或查看使用说明。
-            </div>
-            <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;">
-              <button type="button" class="btn btn-tonal btn-sm" data-pm-jump-dtab="nav">导航与外观</button>
-              <button type="button" class="btn btn-tonal btn-sm" data-pm-jump-dtab="mcp">AI 与 MCP</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-pm-jump-dtab="overview">说明书</button>
-            </div>
-          </div>
-        `
-        }
-      </div>
+        </div>
+      `);
+    }
 
-      <div class="pm-section">
-        <div class="pm-section-head">
-          <h4 class="pm-section-title">物理隔离 SQLite 存储</h4>
-          <span class="pm-pill is-db mono">${esc(storageMode)}</span>
-        </div>
-        <div class="pm-kv-grid">
-          <div class="pm-kv-box" style="grid-column:1 / -1;">
-            <span class="pm-kv-k">隔离库路径</span>
-            <span class="pm-kv-v mono" title="${esc(dbPath)}">${esc(dbPath)}</span>
+    if (sections.hasIsolatedStorage) {
+      parts.push(`
+        <div class="pm-section">
+          <div class="pm-section-head">
+            <h4 class="pm-section-title">物理隔离 SQLite 存储</h4>
+            <span class="pm-pill is-db mono">${esc(storageMode)}</span>
           </div>
-          <div class="pm-kv-box">
-            <span class="pm-kv-k">存储模式</span>
-            <span class="pm-kv-v mono">${esc(storageMode)}</span>
-          </div>
-          <div class="pm-kv-box">
-            <span class="pm-kv-k">磁盘占用</span>
-            <span class="pm-kv-v mono">${esc(sizeStr)}</span>
-          </div>
-        </div>
-        ${
-          !p.enabled
-            ? `
-          <div class="pm-danger-zone">
-            <div style="min-width:0;">
-              <div style="font-size:12.5px;font-weight:700;color:var(--danger-text);">清空插件隔离数据</div>
-              <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">仅当插件停用时允许清空其独立 SQLite 数据库与附件目录，不影响核心库。</div>
+          <div class="pm-kv-grid">
+            <div class="pm-kv-box" style="grid-column:1 / -1;">
+              <span class="pm-kv-k">隔离库路径</span>
+              <span class="pm-kv-v mono" title="${esc(dbPath)}">${esc(dbPath)}</span>
             </div>
-            <button type="button" class="btn btn-danger btn-sm" id="btnPurgePluginStorage" ${saving ? 'disabled' : ''}>清空插件隔离数据</button>
+            <div class="pm-kv-box">
+              <span class="pm-kv-k">存储模式</span>
+              <span class="pm-kv-v mono">${esc(storageMode)}</span>
+            </div>
+            <div class="pm-kv-box">
+              <span class="pm-kv-k">磁盘占用</span>
+              <span class="pm-kv-v mono">${esc(sizeStr)}</span>
+            </div>
           </div>
-        `
-            : `<div class="muted" style="font-size:11.5px;">提示：如需清空该插件的物理隔离 SQLite 数据，请先在右上方关闭该插件开关。</div>`
-        }
-      </div>
-    `;
+          ${
+            !p.enabled
+              ? `
+            <div class="pm-danger-zone">
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-weight:700;color:var(--danger-text);">清空插件隔离数据</div>
+                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">仅当插件停用时允许清空其独立 SQLite 数据库与附件目录，不影响核心库。</div>
+              </div>
+              <button type="button" class="btn btn-danger btn-sm" id="btnPurgePluginStorage" ${saving ? 'disabled' : ''}>清空插件隔离数据</button>
+            </div>
+          `
+              : `<div class="muted" style="font-size:11.5px;">提示：如需清空该插件的物理隔离 SQLite 数据，请先在右上方关闭该插件开关。</div>`
+          }
+        </div>
+      `);
+    }
+
+    if (!parts.length) {
+      parts.push(`
+        <div class="pm-section">
+          <div class="muted" style="font-size:12.5px;line-height:1.6;">该插件当前未声明静态参数或独立存储配置。</div>
+        </div>
+      `);
+    }
+
+    return parts.join('');
   }
 
   function renderOverviewTab() {
     const p = detail;
+    const uiCat = resolvePluginUiCategory(p);
 
     return `
       <div class="pm-section">
         <div class="pm-section-head">
           <h4 class="pm-section-title">运行概览与依赖关系</h4>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="pm-pill is-protocol mono">${esc(p.protocol)}</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="pm-pill ${uiCat === 'panel' ? 'is-cat-panel' : 'is-cat-bg'}">${uiCat === 'panel' ? '🖥️ 可见面板插件' : '⚙️ 后台能力插件'}</span>
             <span class="pm-pill ${esc(SOURCE_LABELS[p.source]?.cls || '')}">${esc(SOURCE_LABELS[p.source]?.label || p.source)}</span>
           </div>
         </div>
@@ -1178,8 +1848,11 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
       <div class="pm-section">
         <div class="pm-section-head">
-          <h4 class="pm-section-title">说明书 (README.md)</h4>
-          <span class="muted" style="font-size:11px;">${readme?.exists ? '已加载文档' : '无独立文档'}</span>
+          <div>
+            <h4 class="pm-section-title">说明书 (README.md)</h4>
+            <span class="muted mono" style="font-size:11px;">${esc(getPluginReadmeSourcePath(p))} · ${readme?.exists ? '已加载文档' : '无独立文档'}</span>
+          </div>
+          <button type="button" class="btn btn-tonal btn-sm" id="btnOverviewFloatReadme">📖 浮窗预览文档</button>
         </div>
         <div class="pm-readme-md">${renderSafeReadmeMarkdown(readme?.content || p.description || '')}</div>
       </div>
@@ -1188,12 +1861,17 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
   function renderNavTab() {
     const p = detail;
+    const layoutGroups = getCurrentLayoutGroups();
+    const curGroupVal = navDraft.customGroupId || '';
+    const hasCurGroupOption =
+      !curGroupVal || curGroupVal === STANDALONE_GROUP_ID || layoutGroups.some((g) => g.id === curGroupVal);
+
     return `
       <form id="pmNavOverrideForm" class="pm-section">
         <div class="pm-section-head">
           <div>
-            <h4 class="pm-section-title">导航位置与外观覆盖</h4>
-            <p class="pm-section-sub">保存后左侧导航栏立即热更新，无需刷新页面</p>
+            <h4 class="pm-section-title">外观与导航位置覆盖</h4>
+            <p class="pm-section-sub">保存后左侧 Panel 导航栏立即热更新，无需刷新页面；也可在「Panel 导航编排」直接拖拽分组</p>
           </div>
         </div>
         <div class="pm-form-grid">
@@ -1212,20 +1890,26 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
             </select>
           </div>
           <div class="pm-field">
-            <label for="pmNavGroup">分组 ID (group)</label>
+            <label for="pmNavGroup">所属分组</label>
             <select id="pmNavGroup" class="pm-select">
               <option value="">跟随默认分组</option>
-              ${PANEL_GROUPS.map((g) => `<option value="${esc(g.id)}" ${navDraft.customGroupId === g.id ? 'selected' : ''}>${esc(g.label)} (${esc(g.id)})</option>`).join('')}
+              ${layoutGroups
+                .map(
+                  (g) =>
+                    `<option value="${esc(g.id)}" ${curGroupVal === g.id ? 'selected' : ''}>${esc(g.label)}</option>`
+                )
+                .join('')}
+              <option value="${STANDALONE_GROUP_ID}" ${curGroupVal === STANDALONE_GROUP_ID ? 'selected' : ''}>📌 顶级独立入口（不归属分组）</option>
               ${
-                navDraft.customGroupId && !PANEL_GROUPS.some((g) => g.id === navDraft.customGroupId)
-                  ? `<option value="${esc(navDraft.customGroupId)}" selected>${esc(navDraft.customGroupId)}</option>`
+                !hasCurGroupOption
+                  ? `<option value="${esc(curGroupVal)}" selected>${esc(curGroupVal)}</option>`
                   : ''
               }
             </select>
           </div>
           <div class="pm-field">
             <label for="pmNavOrder">排序权重 (order，越小越靠前)</label>
-            <input id="pmNavOrder" class="pm-input mono" type="number" placeholder="如 10 / 50 / 100" value="${esc(navDraft.customOrder)}" />
+            <input id="pmNavOrder" class="pm-input mono" type="number" placeholder="如 10 / 20 / 30" value="${esc(navDraft.customOrder)}" />
           </div>
           <div class="pm-field">
             <label for="pmNavIconTone">图标色调 (tone)</label>
@@ -1256,12 +1940,104 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         <div class="pm-form-footer">
           <button type="button" class="btn btn-ghost btn-sm" id="btnResetUiOverride" ${saving ? 'disabled' : ''}>恢复默认</button>
           <div class="pm-form-footer-right" style="display:flex;align-items:center;gap:8px;">
-            <span class="pm-dirty-pill" data-pm-dirty-badge="nav" style="display:${dirtyTabs.has('nav') ? 'inline-flex' : 'none'};">有未保存修改</span>
-            <button type="submit" class="btn btn-primary btn-sm" id="btnSaveUiOverride" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存导航与外观'}</button>
+            <span class="pm-dirty-pill" data-pm-dirty-badge="appearance" style="display:${dirtyTabs.has('appearance') ? 'inline-flex' : 'none'};">有未保存修改</span>
+            <button type="submit" class="btn btn-primary btn-sm" id="btnSaveUiOverride" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存外观与导航'}</button>
           </div>
         </div>
       </form>
     `;
+  }
+
+  function renderCustomPanelShell(panel) {
+    if (panel.entry) {
+      return `
+        <div class="pm-section pm-custom-panel-section">
+          <div class="pm-section-head">
+            <div>
+              <h4 class="pm-section-title">${panel.icon ? `${esc(panel.icon)} ` : ''}${esc(panel.label || panel.id)}</h4>
+              ${panel.description ? `<p class="pm-section-sub">${esc(panel.description)}</p>` : ''}
+            </div>
+            <span class="pm-pill is-source-extension mono">插件自定义面板</span>
+          </div>
+          <div id="pmCustomPanelHost" class="pm-custom-panel-host">
+            <div class="skeleton-row" style="width:50%;height:16px;border-radius:8px;margin-bottom:10px;"></div>
+            <div class="skeleton-row" style="width:100%;height:110px;border-radius:12px;"></div>
+          </div>
+        </div>
+      `;
+    }
+    if (Array.isArray(panel.fields) && panel.fields.length > 0) {
+      return `
+        <div class="pm-section">
+          <div class="pm-section-head">
+            <div>
+              <h4 class="pm-section-title">${panel.icon ? `${esc(panel.icon)} ` : ''}${esc(panel.label || panel.id)}</h4>
+              ${panel.description ? `<p class="pm-section-sub">${esc(panel.description)}</p>` : ''}
+            </div>
+            <span class="pm-pill is-source-extension">声明式面板</span>
+          </div>
+          ${renderSchemaFieldsHtml(panel.fields, { scopeAttr: 'cfg' })}
+          <div class="pm-form-footer" style="margin-top:4px;padding-top:10px;">
+            <span class="muted" style="font-size:11.5px;">保存后写入插件独立配置并实时生效</span>
+            <div class="pm-form-footer-right" style="display:flex;align-items:center;gap:8px;">
+              <span class="pm-dirty-pill" data-pm-dirty-badge="${esc(panel.id)}" style="display:${dirtyTabs.has(panel.id) ? 'inline-flex' : 'none'};">有未保存修改</span>
+              <button type="button" class="btn btn-primary btn-sm" id="btnSavePluginBasicConfig" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存面板配置'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="pm-section">
+        <h4 class="pm-section-title">${panel.icon ? `${esc(panel.icon)} ` : ''}${esc(panel.label || panel.id)}</h4>
+        <p class="pm-section-sub">${esc(panel.description || '该插件自定义配置面板未声明模块入口或表单字段。')}</p>
+      </div>
+    `;
+  }
+
+  async function mountCustomPanelIfNeeded(container, panel, plugin) {
+    if (!panel || !panel.entry) return;
+    const host = container.querySelector('#pmCustomPanelHost');
+    if (!host) return;
+    const entry = String(panel.entry || '').trim();
+    const isSafeEntry =
+      (entry.startsWith('/plugin-assets/') || entry.startsWith('/js/')) &&
+      !entry.includes('..') &&
+      !entry.includes('//');
+    if (!isSafeEntry) {
+      host.innerHTML = `<div class="hbw-error-box">已阻止加载不安全的自定义面板入口：<code>${esc(entry)}</code>（仅允许 <code>/plugin-assets/</code> 或 <code>/js/</code> 路径）</div>`;
+      return;
+    }
+    const seq = ++customPanelMountSeq;
+    try {
+      const mod = await import(entry);
+      if (destroyed || seq !== customPanelMountSeq || !host.isConnected) return;
+      if (typeof mod?.renderSettingsPanel !== 'function') {
+        host.innerHTML = `<div class="hbw-error-box">自定义面板模块未导出 <code>renderSettingsPanel(hostEl, props)</code></div>`;
+        return;
+      }
+      host.innerHTML = '';
+      const cleanup = await mod.renderSettingsPanel(host, {
+        plugin,
+        ctx,
+        apiGet,
+        apiPut,
+        apiPost,
+        apiDelete,
+        toast,
+        confirmAction,
+      });
+      if (destroyed || seq !== customPanelMountSeq) {
+        if (typeof cleanup === 'function') cleanup();
+        return;
+      }
+      if (typeof cleanup === 'function') {
+        customPanelCleanup = cleanup;
+      }
+    } catch (err) {
+      if (destroyed || seq !== customPanelMountSeq || !host.isConnected) return;
+      host.innerHTML = `<div class="hbw-error-box">加载自定义配置面板失败：${esc(err?.message || String(err))}</div>`;
+    }
   }
 
   function renderMcpTab() {
@@ -1595,14 +2371,100 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       return;
     }
 
+    teardownCustomPanel();
+
     const p = detail;
     const pluginId = p.id;
     const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, cls: '' };
+    const uiCat = resolvePluginUiCategory(p);
     const displayName = p.uiOverride?.customName || p.name;
     const isToggling = togglingIds.has(pluginId);
     const schemaCount = Array.isArray(p.manifest?.configSchema) ? p.manifest.configSchema.length : 0;
     const toolCount = Number(p.mcpSummary?.toolCount || p.mcpSummary?.tools?.length || 0);
     const proactiveOn = Boolean(p.agentSummary?.proactiveSource?.enabled);
+
+    const settingsUI = resolvePluginSettingsUI(p);
+    const customPanelMap = new Map(settingsUI.customPanels.map((cp) => [String(cp.id), cp]));
+    const allowedTabOrder = [...settingsUI.tabs, ...settingsUI.customPanels.map((cp) => String(cp.id))];
+    const normalizedCurrent = normalizeInspectorTabKey(detailTab);
+    if (!normalizedCurrent || !allowedTabOrder.includes(normalizedCurrent)) {
+      detailTab = allowedTabOrder[0] || 'overview';
+    } else {
+      detailTab = normalizedCurrent;
+    }
+
+    const activeCustomPanel = customPanelMap.get(detailTab) || null;
+
+    const renderTabButtonHtml = (tabKey) => {
+      if (tabKey === 'config') {
+        const label =
+          settingsUI.sections.hasConfigFields && settingsUI.sections.hasIsolatedStorage
+            ? '参数与存储'
+            : settingsUI.sections.hasConfigFields
+              ? '参数配置'
+              : '独立存储';
+        return `
+          <button type="button" class="pm-detail-tab ${detailTab === 'config' ? 'active' : ''}" data-pm-dtab="config">
+            <span>${label}</span>
+            ${schemaCount > 0 ? `<span class="pm-tab-badge">${schemaCount}</span>` : ''}
+            ${dirtyTabs.has('config') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
+          </button>
+        `;
+      }
+      if (tabKey === 'appearance') {
+        return `
+          <button type="button" class="pm-detail-tab ${detailTab === 'appearance' ? 'active' : ''}" data-pm-dtab="appearance">
+            <span>外观与导航</span>
+            ${dirtyTabs.has('appearance') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
+          </button>
+        `;
+      }
+      if (tabKey === 'mcp') {
+        return `
+          <button type="button" class="pm-detail-tab ${detailTab === 'mcp' ? 'active' : ''}" data-pm-dtab="mcp">
+            <span>AI / MCP</span>
+            ${toolCount > 0 ? `<span class="pm-tab-badge ${p.enabled && p.mcpEnabled ? 'is-on' : ''}">${p.mcpEnabled ? toolCount : '关'}</span>` : ''}
+            ${dirtyTabs.has('mcp') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
+          </button>
+        `;
+      }
+      if (tabKey === 'agent') {
+        return `
+          <button type="button" class="pm-detail-tab ${detailTab === 'agent' ? 'active' : ''}" data-pm-dtab="agent">
+            <span>Agent 接入</span>
+            ${proactiveOn ? `<span class="pm-tab-badge is-on">开</span>` : ''}
+            ${dirtyTabs.has('agent') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
+          </button>
+        `;
+      }
+      if (tabKey === 'overview') {
+        return `
+          <button type="button" class="pm-detail-tab ${detailTab === 'overview' ? 'active' : ''}" data-pm-dtab="overview">
+            <span>概览与说明</span>
+          </button>
+        `;
+      }
+      const cp = customPanelMap.get(tabKey);
+      if (!cp) return '';
+      return `
+        <button type="button" class="pm-detail-tab ${detailTab === cp.id ? 'active' : ''}" data-pm-dtab="${esc(cp.id)}">
+          <span>${cp.icon ? `${esc(cp.icon)} ` : ''}${esc(cp.label || cp.id)}</span>
+          ${dirtyTabs.has(cp.id) ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
+        </button>
+      `;
+    };
+
+    const bodyHtml = activeCustomPanel
+      ? renderCustomPanelShell(activeCustomPanel)
+      : detailTab === 'config'
+        ? renderConfigTab(settingsUI.sections)
+        : detailTab === 'appearance'
+          ? renderNavTab()
+          : detailTab === 'mcp'
+            ? renderMcpTab()
+            : detailTab === 'agent'
+              ? renderAgentTab()
+              : renderOverviewTab();
 
     container.innerHTML = `
       ${mobileBackBar}
@@ -1613,12 +2475,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
             <div class="pm-inspector-title-row">
               <h3 class="pm-inspector-name">${esc(displayName)}</h3>
               <span class="pm-pill mono">${esc(p.id)} · v${esc(p.version)}</span>
+              <span class="pm-pill ${uiCat === 'panel' ? 'is-cat-panel' : 'is-cat-bg'}">${uiCat === 'panel' ? '🖥️ 可见面板' : '⚙️ 后台能力'}</span>
               <span class="pm-pill ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
             </div>
             <p class="pm-inspector-desc">${esc(p.description || '暂无插件简介')}</p>
           </div>
         </div>
         <div class="pm-inspector-head-actions">
+          <button type="button" class="btn btn-tonal btn-sm" id="btnInspectorFloatReadme" title="在浮窗中预览 README 文档">📖 浮窗预览文档</button>
           ${
             p.source === 'custom'
               ? `<button type="button" class="btn btn-ghost btn-sm" id="btnInspectorEditCustom">编辑定义</button>
@@ -1636,42 +2500,11 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       </div>
 
       <div class="pm-inspector-tabs-bar" role="tablist">
-        <button type="button" class="pm-detail-tab ${detailTab === 'config' ? 'active' : ''}" data-pm-dtab="config">
-          <span>参数与存储</span>
-          ${schemaCount > 0 ? `<span class="pm-tab-badge">${schemaCount}</span>` : ''}
-          ${dirtyTabs.has('config') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
-        </button>
-        <button type="button" class="pm-detail-tab ${detailTab === 'nav' ? 'active' : ''}" data-pm-dtab="nav">
-          <span>导航与外观</span>
-          ${dirtyTabs.has('nav') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
-        </button>
-        <button type="button" class="pm-detail-tab ${detailTab === 'mcp' ? 'active' : ''}" data-pm-dtab="mcp">
-          <span>AI 与 MCP</span>
-          ${toolCount > 0 ? `<span class="pm-tab-badge ${p.enabled && p.mcpEnabled ? 'is-on' : ''}">${p.mcpEnabled ? toolCount : '关'}</span>` : ''}
-          ${dirtyTabs.has('mcp') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
-        </button>
-        <button type="button" class="pm-detail-tab ${detailTab === 'agent' ? 'active' : ''}" data-pm-dtab="agent">
-          <span>主动接入</span>
-          ${proactiveOn ? `<span class="pm-tab-badge is-on">开</span>` : ''}
-          ${dirtyTabs.has('agent') ? `<span class="pm-tab-dirty-dot" title="有未保存修改"></span>` : ''}
-        </button>
-        <button type="button" class="pm-detail-tab ${detailTab === 'overview' ? 'active' : ''}" data-pm-dtab="overview">
-          <span>概览与文档</span>
-        </button>
+        ${allowedTabOrder.map((tk) => renderTabButtonHtml(tk)).join('')}
       </div>
 
       <div class="pm-inspector-body">
-        ${
-          detailTab === 'config'
-            ? renderConfigTab()
-            : detailTab === 'overview'
-              ? renderOverviewTab()
-              : detailTab === 'nav'
-                ? renderNavTab()
-                : detailTab === 'mcp'
-                  ? renderMcpTab()
-                  : renderAgentTab()
-        }
+        ${bodyHtml}
       </div>
     `;
 
@@ -1679,6 +2512,12 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     container.querySelector('#btnPmMobileBack')?.addEventListener('click', () => {
       mobileInspectorOpen = false;
       hostEl.querySelector('.pm-workbench')?.classList.remove('is-mobile-detail');
+    });
+    container.querySelector('#btnInspectorFloatReadme')?.addEventListener('click', () => {
+      openReadmeFloatModal(p);
+    });
+    container.querySelector('#btnOverviewFloatReadme')?.addEventListener('click', () => {
+      openReadmeFloatModal(p);
     });
     container.querySelector('#pmInspectorToggle')?.addEventListener('change', (e) => {
       handleTogglePlugin(pluginId, Boolean(e.target.checked));
@@ -1693,28 +2532,34 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     // Tab switching
     container.querySelectorAll('[data-pm-dtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        detailTab = btn.getAttribute('data-pm-dtab') || 'config';
+        detailTab = btn.getAttribute('data-pm-dtab') || allowedTabOrder[0] || 'overview';
         renderInspectorPane();
       });
     });
     container.querySelectorAll('[data-pm-jump-dtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        detailTab = btn.getAttribute('data-pm-jump-dtab') || 'nav';
+        detailTab = normalizeInspectorTabKey(btn.getAttribute('data-pm-jump-dtab') || '') || allowedTabOrder[0] || 'overview';
         renderInspectorPane();
       });
     });
 
-    // Config tab bindings
+    if (activeCustomPanel && activeCustomPanel.entry) {
+      mountCustomPanelIfNeeded(container, activeCustomPanel, p);
+    }
+
+    const activeCfgDirtyKey = activeCustomPanel ? activeCustomPanel.id : 'config';
+
+    // Config & declarative custom panel bindings
     container.querySelectorAll('[data-cfg-key]').forEach((el) => {
       el.addEventListener('input', () => {
         configDraft[el.getAttribute('data-cfg-key')] = el.value;
-        markInspectorDirty('config');
+        markInspectorDirty(activeCfgDirtyKey);
       });
     });
     container.querySelectorAll('[data-cfg-select]').forEach((el) => {
       el.addEventListener('change', () => {
         configDraft[el.getAttribute('data-cfg-select')] = el.value;
-        markInspectorDirty('config');
+        markInspectorDirty(activeCfgDirtyKey);
       });
     });
     container.querySelectorAll('[data-cfg-num]').forEach((el) => {
@@ -1727,18 +2572,18 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
           const n = Number(raw);
           configDraft[key] = Number.isFinite(n) ? n : raw;
         }
-        markInspectorDirty('config');
+        markInspectorDirty(activeCfgDirtyKey);
       });
     });
     container.querySelectorAll('[data-cfg-bool]').forEach((el) => {
       el.addEventListener('change', () => {
         configDraft[el.getAttribute('data-cfg-bool')] = Boolean(el.checked);
-        markInspectorDirty('config');
+        markInspectorDirty(activeCfgDirtyKey);
       });
     });
     container.querySelector('[data-cfg-secret]')?.addEventListener('input', (e) => {
       secretDraft = e.target.value;
-      markInspectorDirty('config');
+      markInspectorDirty(activeCfgDirtyKey);
     });
     container.querySelector('#btnSavePluginBasicConfig')?.addEventListener('click', async () => {
       if (saving) return;
@@ -1750,9 +2595,10 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         const res = await apiPut(`/api/plugins/${encodeURIComponent(pluginId)}/config`, payload);
         detail = res?.plugin || detail;
         initInspectorDrafts(detail, { tabs: ['config'] });
+        dirtyTabs.delete(activeCfgDirtyKey);
         toast('插件配置已安全保存', 'ok');
         await loadPlugins({ silent: true });
-        await ctx.refreshPluginsBootstrap?.().catch?.(() => {});
+        await notifyBootstrapRefresh();
         window.dispatchEvent(new CustomEvent('kuro:plugins-updated', { detail: { pluginId } }));
       } catch (err) {
         toast(err?.message || '保存插件配置失败', 'danger');
@@ -1783,16 +2629,16 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       }
     });
 
-    // Nav tab bindings
-    container.querySelector('#pmNavName')?.addEventListener('input', (e) => { navDraft.customName = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavShort')?.addEventListener('input', (e) => { navDraft.customShortName = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavZone')?.addEventListener('change', (e) => { navDraft.customZone = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavGroup')?.addEventListener('change', (e) => { navDraft.customGroupId = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavOrder')?.addEventListener('input', (e) => { navDraft.customOrder = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavIconType')?.addEventListener('change', (e) => { navDraft.iconType = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavIconValue')?.addEventListener('input', (e) => { navDraft.iconValue = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavIconTone')?.addEventListener('change', (e) => { navDraft.iconTone = e.target.value; markInspectorDirty('nav'); });
-    container.querySelector('#pmNavHidden')?.addEventListener('change', (e) => { navDraft.hiddenInNav = Boolean(e.target.checked); markInspectorDirty('nav'); });
+    // Appearance & Nav tab bindings
+    container.querySelector('#pmNavName')?.addEventListener('input', (e) => { navDraft.customName = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavShort')?.addEventListener('input', (e) => { navDraft.customShortName = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavZone')?.addEventListener('change', (e) => { navDraft.customZone = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavGroup')?.addEventListener('change', (e) => { navDraft.customGroupId = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavOrder')?.addEventListener('input', (e) => { navDraft.customOrder = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavIconType')?.addEventListener('change', (e) => { navDraft.iconType = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavIconValue')?.addEventListener('input', (e) => { navDraft.iconValue = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavIconTone')?.addEventListener('change', (e) => { navDraft.iconTone = e.target.value; markInspectorDirty('appearance'); });
+    container.querySelector('#pmNavHidden')?.addEventListener('change', (e) => { navDraft.hiddenInNav = Boolean(e.target.checked); markInspectorDirty('appearance'); });
 
     container.querySelector('#btnResetUiOverride')?.addEventListener('click', async () => {
       if (saving) return;
@@ -1800,7 +2646,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       renderInspectorPane();
       try {
         await apiDelete(`/api/plugins/${encodeURIComponent(pluginId)}/ui-override`);
-        toast('已恢复默认导航与外观', 'ok');
+        toast('已恢复默认外观与导航', 'ok');
+        dirtyTabs.delete('appearance');
         dirtyTabs.delete('nav');
         await loadPlugins({ silent: true, refreshSelectedDetail: true });
         await notifyBootstrapRefresh();
@@ -1818,11 +2665,13 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       saving = true;
       renderInspectorPane();
       try {
+        const chosenGroup = navDraft.customGroupId.trim();
+        const isStandaloneTarget = chosenGroup === STANDALONE_GROUP_ID || navDraft.customZone === 'panel-bottom';
         const payload = {
           customName: navDraft.customName.trim(),
           customShortName: navDraft.customShortName.trim(),
-          customZone: navDraft.customZone,
-          customGroupId: navDraft.customGroupId.trim(),
+          customZone: isStandaloneTarget ? 'panel-bottom' : navDraft.customZone,
+          customGroupId: isStandaloneTarget ? '' : chosenGroup,
           customOrder: navDraft.customOrder !== '' ? Number(navDraft.customOrder) : null,
           customIcon: navDraft.iconValue.trim()
             ? { type: navDraft.iconType, value: navDraft.iconValue.trim(), tone: navDraft.iconTone }
@@ -1830,7 +2679,42 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
           hiddenInNav: Boolean(navDraft.hiddenInNav),
         };
         await apiPut(`/api/plugins/${encodeURIComponent(pluginId)}/ui-override`, payload);
-        toast('导航与外观已更新并即时生效', 'ok');
+
+        // Sync placement with authoritative `/api/panel-layout` if this is a Panel plugin
+        if (resolvePluginUiCategory(p) === 'panel') {
+          const vk = getPluginPrimaryViewKey(p);
+          if (vk) {
+            const working = ensureWorkingPanelLayout();
+            const prevPl = working.placements[vk] || {
+              groupId: working.groups[0]?.id || STANDALONE_GROUP_ID,
+              order: 100,
+              hidden: false,
+              standalone: false,
+            };
+            const nextGroupId = isStandaloneTarget
+              ? STANDALONE_GROUP_ID
+              : chosenGroup || (prevPl.standalone ? working.groups[0]?.id || STANDALONE_GROUP_ID : prevPl.groupId);
+            working.placements[vk] = {
+              groupId: nextGroupId,
+              order: navDraft.customOrder !== '' && Number.isFinite(Number(navDraft.customOrder)) ? Number(navDraft.customOrder) : prevPl.order,
+              hidden: Boolean(navDraft.hiddenInNav),
+              standalone: nextGroupId === STANDALONE_GROUP_ID,
+            };
+            const normalized = normalizeLayoutOrders(working);
+            try {
+              const lRes = await apiPut('/api/panel-layout', {
+                groups: normalized.groups,
+                placements: normalized.placements,
+              });
+              if (lRes?.layout) panelLayout = lRes.layout;
+            } catch {
+              // ignore if panel-layout sync failed
+            }
+          }
+        }
+
+        toast('外观与导航已更新并即时生效', 'ok');
+        dirtyTabs.delete('appearance');
         dirtyTabs.delete('nav');
         await loadPlugins({ silent: true, refreshSelectedDetail: true });
         await notifyBootstrapRefresh();
@@ -2071,6 +2955,11 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         const container = bodyEl.querySelector('#pmCustomModalBody');
         if (!container) return;
 
+        const dynamicGroups = getCurrentLayoutGroups();
+        if (!form.navGroup || !dynamicGroups.some((g) => g.id === form.navGroup)) {
+          form.navGroup = dynamicGroups[0]?.id || 'portal-assets';
+        }
+
         function buildManifestFromForm() {
           const cleanId = String(form.id || '').trim().toLowerCase();
           const viewId = cleanId;
@@ -2088,6 +2977,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
                 ]
               : [];
 
+          const curGroups = getCurrentLayoutGroups();
+          const matchedGrp = curGroups.find((g) => g.id === form.navGroup);
           const manifest = {
             id: cleanId,
             name: form.name.trim() || cleanId,
@@ -2100,13 +2991,14 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
             defaultEnabled: true,
             nav: {
               zone: form.navZone || 'hidden',
-              group: form.navGroup
-                ? {
-                    id: form.navGroup,
-                    label: PANEL_GROUPS.find((g) => g.id === form.navGroup)?.label || form.navGroup,
-                    order: 60,
-                  }
-                : null,
+              group:
+                form.navGroup && form.navGroup !== STANDALONE_GROUP_ID
+                  ? {
+                      id: form.navGroup,
+                      label: matchedGrp?.label || form.navGroup,
+                      order: matchedGrp?.order || 60,
+                    }
+                  : null,
               items: navItems,
             },
           };
@@ -2285,7 +3177,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
                   <div class="pm-field">
                     <label>所属 Panel 分组</label>
                     <select class="pm-select" data-cf="navGroup">
-                      ${PANEL_GROUPS.map((g) => `<option value="${esc(g.id)}" ${form.navGroup === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+                      ${getCurrentLayoutGroups().map((g) => `<option value="${esc(g.id)}" ${form.navGroup === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+                      <option value="${STANDALONE_GROUP_ID}" ${form.navGroup === STANDALONE_GROUP_ID ? 'selected' : ''}>📌 顶级独立入口</option>
                     </select>
                   </div>
                   <div class="pm-field is-full">
@@ -2550,68 +3443,149 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
   }
 
   /* ==========================================================================
-   * Subtab 2: Panel Layout Organizer (`Panel 布局编排`)
+   * Subtab 2: Interactive 1:1 Drag-and-Drop Panel Layout Organizer (`Panel 导航编排`)
    * ========================================================================== */
-  async function saveQuickUiOverride(plugin, patch) {
-    const ov = plugin.uiOverride || {};
-    const payload = {
-      customName: patch.customName !== undefined ? patch.customName : ov.customName || '',
-      customShortName: patch.customShortName !== undefined ? patch.customShortName : ov.customShortName || '',
-      customZone: patch.customZone !== undefined ? patch.customZone : ov.customZone || plugin.nav?.zone || 'panel-group',
-      customGroupId: patch.customGroupId !== undefined ? patch.customGroupId : ov.customGroupId || plugin.nav?.group?.id || '',
-      customOrder: patch.customOrder !== undefined ? patch.customOrder : ov.customOrder ?? plugin.nav?.items?.[0]?.order ?? 50,
-      customIcon: ov.customIcon || null,
-      hiddenInNav: patch.hiddenInNav !== undefined ? Boolean(patch.hiddenInNav) : Boolean(ov.hiddenInNav),
-    };
-    try {
-      await apiPut(`/api/plugins/${encodeURIComponent(plugin.id)}/ui-override`, payload);
-      await loadPlugins({ silent: true });
-      await notifyBootstrapRefresh();
-    } catch (err) {
-      toast(err?.message || '更新 Panel 布局失败', 'danger');
-    }
+  function renderLayoutItemRowHtml(item, containerGroupId, idx, totalInContainer, groups, placement) {
+    const p = item.plugin;
+    const hidden = Boolean(placement?.hidden);
+    const selectVal = placement?.standalone || containerGroupId === STANDALONE_GROUP_ID ? STANDALONE_GROUP_ID : containerGroupId;
+    return `
+      <div
+        class="pm-layout-row ${hidden ? 'is-hidden-nav' : ''}"
+        draggable="true"
+        data-drag-item-view="${esc(item.viewKey)}"
+        data-drag-item-group="${esc(containerGroupId)}"
+      >
+        <div class="pm-layout-row-left">
+          <span class="pm-drag-handle is-item-handle" title="拖拽调整顺序或移入其他分组" aria-hidden="true">⋮⋮</span>
+          ${renderPluginIconHtml(p)}
+          <div style="min-width:0;flex:1;">
+            <div class="pm-layout-row-name-line">
+              <span class="pm-layout-row-name">${esc(item.displayName)}</span>
+              ${hidden ? `<span class="pm-row-mini-tag">已隐藏</span>` : ''}
+            </div>
+            <div class="pm-layout-row-link" title="${esc(item.routeLink)}">${esc(item.routeLink)}</div>
+          </div>
+        </div>
+        <div class="pm-layout-row-ctrls">
+          <select class="hle-slot-select" data-layout-group-view="${esc(item.viewKey)}" aria-label="切换所属分组">
+            ${groups
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.id)}" ${selectVal === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`
+              )
+              .join('')}
+            <option value="${STANDALONE_GROUP_ID}" ${selectVal === STANDALONE_GROUP_ID ? 'selected' : ''}>📌 顶级独立入口</option>
+          </select>
+          <button
+            type="button"
+            class="hle-move-btn"
+            data-layout-item-up="${esc(item.viewKey)}"
+            data-layout-container="${esc(containerGroupId)}"
+            ${idx === 0 || panelLayoutSaving ? 'disabled' : ''}
+            title="上移"
+          >↑</button>
+          <button
+            type="button"
+            class="hle-move-btn"
+            data-layout-item-down="${esc(item.viewKey)}"
+            data-layout-container="${esc(containerGroupId)}"
+            ${idx === totalInContainer - 1 || panelLayoutSaving ? 'disabled' : ''}
+            title="下移"
+          >↓</button>
+          <label class="pm-switch" title="${hidden ? '点击在侧边栏显示' : '点击在侧边栏隐藏'}">
+            <input type="checkbox" data-layout-visible-view="${esc(item.viewKey)}" ${!hidden ? 'checked' : ''} ${panelLayoutSaving ? 'disabled' : ''} />
+            <span class="pm-switch-track"></span>
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" data-pm-open-config="${esc(p.id)}" title="打开参数配置">⚙️ 配置</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-pm-open-nav="${esc(p.id)}" title="编辑图标与显示名称">外观</button>
+        </div>
+      </div>
+    `;
   }
 
   function renderPanelLayoutSubtab() {
-    const panelPlugins = plugins.filter((p) => {
-      if (!p.enabled) return false;
-      const zone = p.uiOverride?.customZone || p.nav?.zone || 'hidden';
-      const hasItems = Array.isArray(p.nav?.items) && p.nav.items.length > 0;
-      return hasItems && (zone.startsWith('panel-') || zone === 'hidden' && p.source === 'custom');
-    });
+    const working = ensureWorkingPanelLayout();
+    const groups = working.groups;
+    const placements = working.placements;
+    const enabledItems = getEnabledPanelItems();
 
-    const grouped = new Map();
-    for (const g of PANEL_GROUPS) {
-      grouped.set(g.id, { ...g, items: [] });
+    const itemsByContainer = new Map();
+    for (const g of groups) itemsByContainer.set(g.id, []);
+    itemsByContainer.set(STANDALONE_GROUP_ID, []);
+
+    for (const it of enabledItems) {
+      const pl = placements[it.viewKey];
+      const isStandalone = !pl || pl.standalone || pl.groupId === STANDALONE_GROUP_ID || !itemsByContainer.has(pl.groupId);
+      const cid = isStandalone ? STANDALONE_GROUP_ID : pl.groupId;
+      itemsByContainer.get(cid).push({ item: it, placement: pl || { groupId: cid, order: 100, hidden: false, standalone: isStandalone } });
     }
-    for (const p of panelPlugins) {
-      const rawGroup = p.uiOverride?.customGroupId || p.nav?.group?.id || p.category || 'custom';
-      const gid = normalizePanelGroupId(rawGroup);
-      const order = p.uiOverride?.customOrder ?? p.nav?.items?.[0]?.order ?? 100;
-      grouped.get(gid).items.push({ plugin: p, order });
+    for (const list of itemsByContainer.values()) {
+      list.sort((a, b) => (a.placement.order ?? 100) - (b.placement.order ?? 100) || a.item.displayName.localeCompare(b.item.displayName));
     }
-    for (const grp of grouped.values()) {
-      grp.items.sort((a, b) => a.order - b.order || a.plugin.name.localeCompare(b.plugin.name));
-    }
+
+    const standaloneEntries = itemsByContainer.get(STANDALONE_GROUP_ID) || [];
 
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div class="muted" style="font-size:12.5px;">
-          通过基础配置与链接实时编排左侧 Panel 导航分组、顺序与显隐，所有变更即时同步到主框架。
+      <div class="pm-layout-toolbar">
+        <div class="pm-layout-toolbar-desc">
+          与左侧 Panel 侧边栏 <strong>1:1 实时同步</strong> · 可拖拽分组和插件排序、跨组移动，或拖入「顶级独立入口」
+          ${panelLayoutSaving ? `<span class="pm-pill is-saving">同步中…</span>` : ''}
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-tonal btn-sm" id="btnToggleQuickLinkForm">${quickLinkOpen ? '收起快捷添加' : '+ 添加链接 / 嵌入面板'}</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btnOpenHomeLayoutFromLayout">编辑首页卡片布局</button>
+        <div class="pm-layout-toolbar-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnPmCreateGroup">${createGroupOpen ? '收起新建分组' : '+ 新建分组'}</button>
+          <button type="button" class="btn btn-tonal btn-sm" id="btnToggleQuickLinkForm">${quickLinkOpen ? '收起快捷添加' : '+ 添加外部链接 / 嵌入面板'}</button>
+          <button type="button" class="btn btn-tonal btn-sm" id="btnOpenHomeLayoutFromLayout">编辑首页卡片布局</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnPmResetPanelLayout" ${panelLayoutSaving ? 'disabled' : ''}>恢复默认分组</button>
         </div>
       </div>
+
+      ${
+        createGroupOpen
+          ? `
+        <form id="pmCreateGroupForm" class="pm-quick-link-box pm-create-group-box">
+          <div class="pm-section-head">
+            <h4 class="pm-section-title">新建 Panel 导航分组</h4>
+            <span class="muted" style="font-size:11.5px;">创建后可立即拖入任意插件；空分组在左侧侧边栏自动隐藏</span>
+          </div>
+          <div class="pm-create-group-row">
+            <div class="pm-field" style="flex:1;min-width:200px;">
+              <label for="pmNewGroupName">分组名称</label>
+              <input class="pm-input" id="pmNewGroupName" required maxlength="32" value="${esc(createGroupName)}" placeholder="如 媒体中心 / 智能家居 / 开发工具" />
+            </div>
+            <div class="pm-field">
+              <label>分组色标</label>
+              <div class="pm-tone-picker" role="radiogroup" aria-label="选择分组色标">
+                ${GROUP_TONE_CHOICES.map(
+                  (t) => `
+                  <button
+                    type="button"
+                    class="pm-tone-swatch tone-${esc(t.id)} ${createGroupTone === t.id ? 'active' : ''}"
+                    data-new-group-tone="${esc(t.id)}"
+                    title="${esc(t.label)}"
+                    aria-label="${esc(t.label)}"
+                  ></button>
+                `
+                ).join('')}
+              </div>
+            </div>
+            <div class="pm-create-group-btns">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnCancelCreateGroup">取消</button>
+              <button type="submit" class="btn btn-primary btn-sm" ${panelLayoutSaving ? 'disabled' : ''}>创建分组</button>
+            </div>
+          </div>
+        </form>
+      `
+          : ''
+      }
 
       ${
         quickLinkOpen
           ? `
         <form id="pmQuickLinkForm" class="pm-quick-link-box">
           <div class="pm-section-head">
-            <h4 class="pm-section-title">快速新增链接 / 嵌入面板到 Panel</h4>
-            <span class="muted" style="font-size:11.5px;">无需改一行代码，自动保存为自定义插件并出现在左侧导航</span>
+            <h4 class="pm-section-title">快速新增外部链接 / 嵌入面板到 Panel</h4>
+            <span class="muted" style="font-size:11.5px;">无需改一行代码，自动保存为自定义插件并立即出现在左侧导航</span>
           </div>
           <div class="pm-form-grid">
             <div class="pm-field">
@@ -2620,24 +3594,17 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
             </div>
             <div class="pm-field">
               <label>图标 Emoji 或简称</label>
-              <input class="pm-input" id="qlIcon" placeholder="如 📊 / 🐳（留空使用名称首字）" />
+              <input class="pm-input" id="qlIcon" placeholder="如 📊 / 🐳（留空使用默认图标）" />
             </div>
             <div class="pm-field is-full">
               <label>目标链接 / 嵌入地址</label>
               <input class="pm-input mono" id="qlUrl" required placeholder="http://192.168.1.10:3000 或 https://..." />
             </div>
-            <div class="pm-field">
-              <label>所属分组</label>
+            <div class="pm-field is-full">
+              <label>放入目标分组</label>
               <select class="pm-select" id="qlGroup">
-                ${PANEL_GROUPS.map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="pm-field">
-              <label>导航区域</label>
-              <select class="pm-select" id="qlZone">
-                <option value="panel-group" selected>左侧分组 (panel-group)</option>
-                <option value="panel-top">顶部独立项 (panel-top)</option>
-                <option value="panel-bottom">底部独立项 (panel-bottom)</option>
+                ${groups.map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join('')}
+                <option value="${STANDALONE_GROUP_ID}">📌 顶级独立入口（不归属分组）</option>
               </select>
             </div>
           </div>
@@ -2653,117 +3620,194 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
           : ''
       }
 
-      <div class="pm-layout-groups">
-        ${[...grouped.values()]
-          .map((grp) => {
+      <div class="pm-layout-groups" id="pmLayoutGroupsHost">
+        ${groups
+          .map((grp, gIdx) => {
+            const entries = itemsByContainer.get(grp.id) || [];
+            const isRenaming = renamingGroupId === grp.id;
             return `
-              <div class="pm-layout-group-card">
+              <div
+                class="pm-layout-group-card"
+                draggable="${isRenaming ? 'false' : 'true'}"
+                data-group-card-id="${esc(grp.id)}"
+                data-drop-group="${esc(grp.id)}"
+              >
                 <div class="pm-layout-group-head">
-                  <span class="pm-layout-group-title">
-                    <span>${esc(grp.label)}</span>
-                    <span class="pm-pill mono">${grp.items.length}</span>
-                  </span>
-                  <span class="muted mono" style="font-size:11px;">group: ${esc(grp.id)}</span>
+                  <div class="pm-layout-group-title">
+                    <span class="pm-drag-handle is-group-handle" title="拖拽调整分组顺序" aria-hidden="true">⋮⋮</span>
+                    <span class="pm-tone-dot tone-${esc(isRenaming ? renamingGroupTone : grp.tone || 'blue')}" aria-hidden="true"></span>
+                    ${
+                      isRenaming
+                        ? `
+                      <div class="pm-group-rename-wrap">
+                        <input
+                          type="text"
+                          class="pm-group-rename-input"
+                          id="pmGroupRenameInput"
+                          maxlength="32"
+                          value="${esc(renamingGroupDraft)}"
+                          aria-label="输入新的分组名称"
+                        />
+                        <div class="pm-tone-picker is-compact">
+                          ${GROUP_TONE_CHOICES.map(
+                            (t) => `
+                            <button
+                              type="button"
+                              class="pm-tone-swatch tone-${esc(t.id)} ${renamingGroupTone === t.id ? 'active' : ''}"
+                              data-rename-group-tone="${esc(t.id)}"
+                              title="${esc(t.label)}"
+                            ></button>
+                          `
+                          ).join('')}
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" id="btnConfirmGroupRename">保存</button>
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnCancelGroupRename">取消</button>
+                      </div>
+                    `
+                        : `
+                      <span class="pm-group-name-text">${esc(grp.label)}</span>
+                      <span class="pm-pill mono">${entries.length}</span>
+                      ${entries.length === 0 ? `<span class="pm-pill is-empty-hint">空分组（侧边栏自动隐藏）</span>` : ''}
+                    `
+                    }
+                  </div>
+                  <div class="pm-layout-group-actions">
+                    ${
+                      !isRenaming
+                        ? `<button type="button" class="btn btn-ghost btn-sm" data-group-rename="${esc(grp.id)}" title="重命名分组">✎ 重命名</button>`
+                        : ''
+                    }
+                    <button
+                      type="button"
+                      class="hle-move-btn"
+                      data-group-move-up="${esc(grp.id)}"
+                      ${gIdx === 0 || panelLayoutSaving ? 'disabled' : ''}
+                      title="分组上移"
+                    >↑</button>
+                    <button
+                      type="button"
+                      class="hle-move-btn"
+                      data-group-move-down="${esc(grp.id)}"
+                      ${gIdx === groups.length - 1 || panelLayoutSaving ? 'disabled' : ''}
+                      title="分组下移"
+                    >↓</button>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm pm-group-del-btn"
+                      data-group-delete="${esc(grp.id)}"
+                      ${panelLayoutSaving ? 'disabled' : ''}
+                      title="删除分组（组内插件自动移至顶级独立入口）"
+                    >🗑 删除</button>
+                  </div>
                 </div>
-                ${
-                  grp.items.length
-                    ? grp.items
-                        .map(({ plugin: p }, idx) => {
-                          const displayName = p.uiOverride?.customName || p.nav?.items?.[0]?.label || p.name;
-                          const hidden = Boolean(p.uiOverride?.hiddenInNav);
-                          const routeLink =
-                            p.protocol === 'iframe-embed'
-                              ? p.manifest?.iframe?.url || `#/${p.nav?.items?.[0]?.view || p.id}`
-                              : `#/${p.nav?.items?.[0]?.view || p.id}`;
-                          return `
-                            <div class="pm-layout-row ${hidden ? 'is-hidden-nav' : ''}">
-                              <div class="pm-layout-row-left">
-                                ${renderPluginIconHtml(p)}
-                                <div style="min-width:0;flex:1;">
-                                  <div style="font-size:13px;font-weight:650;color:var(--text-primary);">${esc(displayName)}</div>
-                                  <div class="pm-layout-row-link" title="${esc(routeLink)}">${esc(routeLink)}</div>
-                                </div>
-                              </div>
-                              <div class="pm-layout-row-ctrls">
-                                <select class="hle-slot-select" data-layout-group-pid="${esc(p.id)}" aria-label="切换分组">
-                                  ${PANEL_GROUPS.map(
-                                    (opt) => `<option value="${esc(opt.id)}" ${opt.id === grp.id ? 'selected' : ''}>${esc(opt.label)}</option>`
-                                  ).join('')}
-                                </select>
-                                <button
-                                  type="button"
-                                  class="hle-move-btn"
-                                  data-layout-move-up="${esc(p.id)}"
-                                  data-layout-gid="${esc(grp.id)}"
-                                  ${idx === 0 ? 'disabled' : ''}
-                                  title="上移"
-                                >↑</button>
-                                <button
-                                  type="button"
-                                  class="hle-move-btn"
-                                  data-layout-move-down="${esc(p.id)}"
-                                  data-layout-gid="${esc(grp.id)}"
-                                  ${idx === grp.items.length - 1 ? 'disabled' : ''}
-                                  title="下移"
-                                >↓</button>
-                                <label class="pm-switch" title="${hidden ? '点击在侧边栏显示' : '点击在侧边栏隐藏'}">
-                                  <input type="checkbox" data-layout-visible-pid="${esc(p.id)}" ${!hidden ? 'checked' : ''} />
-                                  <span class="pm-switch-track"></span>
-                                </label>
-                                <button type="button" class="btn btn-ghost btn-sm" data-pm-open-nav="${esc(p.id)}">外观</button>
-                              </div>
-                            </div>
-                          `;
-                        })
-                        .join('')
-                    : `<div class="hle-slot-empty">该分组暂无已启用的 Panel 导航项</div>`
-                }
+                <div class="pm-layout-group-body" data-drop-group="${esc(grp.id)}">
+                  ${
+                    entries.length
+                      ? entries
+                          .map((entry, idx) =>
+                            renderLayoutItemRowHtml(entry.item, grp.id, idx, entries.length, groups, entry.placement)
+                          )
+                          .join('')
+                      : `<div class="pm-empty-dropzone" data-drop-group="${esc(grp.id)}">将任意插件拖拽到此分组，或从右侧下拉菜单移入</div>`
+                  }
+                </div>
               </div>
             `;
           })
           .join('')}
+
+        <div class="pm-layout-group-card is-standalone-zone" data-drop-group="${STANDALONE_GROUP_ID}">
+          <div class="pm-layout-group-head">
+            <div class="pm-layout-group-title">
+              <span class="pm-standalone-badge" aria-hidden="true">📌</span>
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="pm-group-name-text">顶级独立入口（不归属分组）</span>
+                  <span class="pm-pill mono">${standaloneEntries.length}</span>
+                </div>
+                <div class="muted" style="font-size:11.5px;font-weight:400;margin-top:2px;">
+                  直接显示在左侧 Panel 侧边栏分组下方（如「日志中心」）；拖拽任意插件到此处即可提升为顶级入口，也可拖回任意分组
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="pm-layout-group-body" data-drop-group="${STANDALONE_GROUP_ID}">
+            ${
+              standaloneEntries.length
+                ? standaloneEntries
+                    .map((entry, idx) =>
+                      renderLayoutItemRowHtml(
+                        entry.item,
+                        STANDALONE_GROUP_ID,
+                        idx,
+                        standaloneEntries.length,
+                        groups,
+                        entry.placement
+                      )
+                    )
+                    .join('')
+                : `<div class="pm-empty-dropzone" data-drop-group="${STANDALONE_GROUP_ID}">将任意插件拖拽到此区域，即可作为顶级独立入口显示在左侧侧边栏</div>`
+            }
+          </div>
+        </div>
       </div>
     `;
   }
 
   /* ==========================================================================
-   * Main Render
+   * Main Render — Crystal-Clear Two-Category Plugin Catalog
    * ========================================================================== */
+  function renderPluginCapTagsHtml(p) {
+    const { sections, customPanels } = resolvePluginSettingsUI(p);
+    const toolCount = Number(p.mcpSummary?.toolCount || p.mcpSummary?.tools?.length || 0);
+    const tags = [];
+    if (sections.hasConfigFields) tags.push(`<span class="pm-row-mini-tag">参数</span>`);
+    if (sections.hasIsolatedStorage) tags.push(`<span class="pm-row-mini-tag">独立库</span>`);
+    if (sections.hasAppearance) tags.push(`<span class="pm-row-mini-tag">外观</span>`);
+    if (sections.hasMcp) {
+      if (p.enabled && p.mcpEnabled) {
+        tags.push(`<span class="pm-row-mini-tag is-mcp-on mono">MCP${toolCount > 0 ? ` ${toolCount}` : ''}</span>`);
+      } else {
+        tags.push(`<span class="pm-row-mini-tag is-mcp-off">MCP 关</span>`);
+      }
+    }
+    if (sections.hasAgent) tags.push(`<span class="pm-row-mini-tag is-agent-tag">主动源</span>`);
+    if (customPanels.length > 0) tags.push(`<span class="pm-row-mini-tag is-custom-panel">自定义面板</span>`);
+    if (p.secretConfigured) tags.push(`<span class="pm-row-mini-tag is-key" title="已托管 Vault 凭据">🔑</span>`);
+    return tags.join('');
+  }
+
   function renderSinglePluginRowHtml(p) {
     const isSelected = p.id === selectedPluginId;
     const isToggling = togglingIds.has(p.id);
     const displayName = p.uiOverride?.customName || p.name;
-    const toolCount = Number(p.mcpSummary?.toolCount || 0);
     const srcMeta = SOURCE_LABELS[p.source] || { label: p.source, cls: '' };
-    const isHiddenNav = Boolean(p.uiOverride?.hiddenInNav);
     return `
       <div class="pm-list-row ${isSelected ? 'is-selected' : ''} ${p.enabled ? '' : 'is-disabled'}" data-pm-select="${esc(p.id)}" role="button" tabindex="0">
-        <div class="pm-list-row-main">
-          ${renderPluginIconHtml(p)}
-          <div class="pm-list-row-text">
-            <div class="pm-list-row-title">
-              <span class="pm-list-row-name" title="${esc(displayName)}">${esc(displayName)}</span>
-              ${p.source !== 'builtin' ? `<span class="pm-row-mini-tag">${esc(srcMeta.label)}</span>` : ''}
-            </div>
-            <div class="pm-list-row-meta">
-              <span class="pm-row-dot ${p.enabled ? 'is-on' : ''}">${p.enabled ? '已启用' : '已停用'}</span>
-              ${
-                toolCount > 0 && p.enabled
-                  ? p.mcpEnabled
-                    ? `<span class="pm-row-mini-tag is-mcp-on mono">MCP ${toolCount}</span>`
-                    : `<span class="pm-row-mini-tag is-mcp-off">MCP 关</span>`
-                  : ''
-              }
-              ${p.secretConfigured ? `<span class="pm-row-mini-tag is-key" title="已托管 Vault 凭据">🔑</span>` : ''}
-              ${isHiddenNav ? `<span class="pm-row-mini-tag">隐藏导航</span>` : ''}
+        <div class="pm-list-row-top">
+          <div class="pm-list-row-main">
+            ${renderPluginIconHtml(p)}
+            <div class="pm-list-row-text">
+              <div class="pm-list-row-title">
+                <span class="pm-list-row-name" title="${esc(displayName)}">${esc(displayName)}</span>
+                <span class="pm-row-src-tag ${esc(srcMeta.cls)}">${esc(srcMeta.label)}</span>
+              </div>
+              <div class="pm-list-row-meta">
+                <span class="pm-row-dot ${p.enabled ? 'is-on' : ''}">${p.enabled ? '已启用' : '已停用'}</span>
+                ${renderPluginCapTagsHtml(p)}
+              </div>
             </div>
           </div>
+          <div class="pm-list-row-switch" data-pm-switch-stop="1">
+            <label class="pm-switch" title="${p.enabled ? '点击停用插件' : '点击启用插件'}">
+              <input type="checkbox" data-pm-toggle="${esc(p.id)}" ${p.enabled ? 'checked' : ''} ${isToggling ? 'disabled' : ''} />
+              <span class="pm-switch-track"></span>
+            </label>
+          </div>
         </div>
-        <div class="pm-list-row-switch" data-pm-switch-stop="1">
-          <label class="pm-switch" title="${p.enabled ? '点击停用插件' : '点击启用插件'}">
-            <input type="checkbox" data-pm-toggle="${esc(p.id)}" ${p.enabled ? 'checked' : ''} ${isToggling ? 'disabled' : ''} />
-            <span class="pm-switch-track"></span>
-          </label>
+        <div class="pm-list-row-actions" data-pm-switch-stop="1">
+          <button type="button" class="pm-row-action-btn" data-pm-row-config="${esc(p.id)}" title="查看和修改插件配置">⚙️ 配置</button>
+          <button type="button" class="pm-row-action-btn is-doc" data-pm-row-readme="${esc(p.id)}" title="在浮窗中预览 README 文档">📖 文档</button>
         </div>
       </div>
     `;
@@ -2782,30 +3826,36 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
       `;
     }
 
-    const useCategoryGrouping = activeCategory === 'all' && !searchQuery.trim();
-    if (!useCategoryGrouping) {
+    if (activeCategory !== 'all') {
       return filtered.map((p) => renderSinglePluginRowHtml(p)).join('');
     }
 
-    const groupOrder = ['workspace', 'personal', 'infra', 'gateway-sec', 'ai-core', 'ops', 'custom'];
-    const catLabelMap = new Map(CATEGORIES.map((c) => [c.id, c.label]));
-    const buckets = new Map();
-    for (const p of filtered) {
-      const cid = classifyPluginCategory(p);
-      if (!buckets.has(cid)) buckets.set(cid, []);
-      buckets.get(cid).push(p);
-    }
+    const panelList = filtered.filter((p) => resolvePluginUiCategory(p) === 'panel');
+    const bgList = filtered.filter((p) => resolvePluginUiCategory(p) !== 'panel');
 
     const sections = [];
-    for (const cid of groupOrder) {
-      const items = buckets.get(cid);
-      if (!items || !items.length) continue;
+    if (panelList.length > 0) {
       sections.push(`
-        <div class="pm-list-group-head">
-          <span>${esc(catLabelMap.get(cid) || cid)}</span>
-          <span class="mono">${items.length}</span>
+        <div class="pm-catalog-section-head is-panel">
+          <div class="pm-catalog-section-title-row">
+            <span class="pm-catalog-section-title">🖥️ 可见面板插件</span>
+            <span class="pm-pill mono">${panelList.length}</span>
+          </div>
+          <div class="pm-catalog-section-sub">映射到左侧 Panel 侧边栏与首页卡片，可在「Panel 导航编排」自由拖拽分组</div>
         </div>
-        ${items.map((p) => renderSinglePluginRowHtml(p)).join('')}
+        ${panelList.map((p) => renderSinglePluginRowHtml(p)).join('')}
+      `);
+    }
+    if (bgList.length > 0) {
+      sections.push(`
+        <div class="pm-catalog-section-head is-background">
+          <div class="pm-catalog-section-title-row">
+            <span class="pm-catalog-section-title">⚙️ 后台能力插件</span>
+            <span class="pm-pill mono">${bgList.length}</span>
+          </div>
+          <div class="pm-catalog-section-sub">后台运行，为系统提供模型、密钥、安全、网关、备份及 AI / MCP 核心能力</div>
+        </div>
+        ${bgList.map((p) => renderSinglePluginRowHtml(p)).join('')}
       `);
     }
     return sections.join('');
@@ -2821,6 +3871,20 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         e.stopPropagation();
         const id = chk.getAttribute('data-pm-toggle');
         if (id) handleTogglePlugin(id, Boolean(chk.checked));
+      });
+    });
+    scopeEl.querySelectorAll('[data-pm-row-config]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-pm-row-config');
+        if (id) selectPlugin(id, '', { openMobile: true });
+      });
+    });
+    scopeEl.querySelectorAll('[data-pm-row-readme]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-pm-row-readme');
+        if (id) openReadmeFloatModal(id);
       });
     });
     scopeEl.querySelectorAll('[data-pm-select]').forEach((row) => {
@@ -2848,21 +3912,17 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
   function render() {
     if (destroyed) return;
+    if (activeSubtab !== 'plugins') teardownCustomPanel();
 
     const totalCount = plugins.length;
     const enabledCount = plugins.filter((p) => p.enabled).length;
     const disabledCount = totalCount - enabledCount;
+    const panelCount = plugins.filter((p) => resolvePluginUiCategory(p) === 'panel').length;
+    const bgCount = totalCount - panelCount;
     const customCount = plugins.filter((p) => p.source === 'custom' || p.source === 'extension').length;
     const mcpToolsTotal = plugins.reduce((acc, p) => acc + (p.enabled && p.mcpEnabled ? Number(p.mcpSummary?.toolCount || 0) : 0), 0);
 
-    const catCounts = { all: plugins.length };
-    for (const c of CATEGORIES) {
-      if (c.id !== 'all') catCounts[c.id] = 0;
-    }
-    for (const p of plugins) {
-      const cid = classifyPluginCategory(p);
-      catCounts[cid] = (catCounts[cid] || 0) + 1;
-    }
+    const catCounts = { all: totalCount, panel: panelCount, background: bgCount };
 
     hostEl.innerHTML = `
       <div class="pm-root">
@@ -2872,17 +3932,19 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
               <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
                 <h1 class="pm-page-title">插件配置中心</h1>
                 <div class="pm-subtabs" role="tablist">
-                  <button type="button" class="pm-subtab ${activeSubtab === 'plugins' ? 'active' : ''}" data-pm-subtab="plugins">按类型配置 (${totalCount})</button>
-                  <button type="button" class="pm-subtab ${activeSubtab === 'panel-layout' ? 'active' : ''}" data-pm-subtab="panel-layout">Panel 布局编排</button>
+                  <button type="button" class="pm-subtab ${activeSubtab === 'plugins' ? 'active' : ''}" data-pm-subtab="plugins">🧩 全部插件 (${totalCount})</button>
+                  <button type="button" class="pm-subtab ${activeSubtab === 'panel-layout' ? 'active' : ''}" data-pm-subtab="panel-layout">🗂️ Panel 导航编排</button>
                 </div>
               </div>
               <div class="pm-header-stats">
                 <span class="pm-stat-chip">已启用 <strong>${enabledCount}/${totalCount}</strong></span>
+                <span class="pm-stat-chip">可见面板 <strong>${panelCount}</strong> · 后台能力 <strong>${bgCount}</strong></span>
                 <span class="pm-stat-chip">生效 MCP 工具 <strong>${mcpToolsTotal}</strong></span>
                 <span class="pm-stat-chip">扩展与自定义 <strong>${customCount}</strong></span>
               </div>
             </div>
             <div class="pm-header-actions">
+              <button type="button" class="btn btn-tonal btn-sm" id="btnPmRescan" ${rescanning || loading ? 'disabled' : ''} title="热扫描 extensions/ 目录，自动发现并挂载新放入的扩展插件">${rescanning ? '扫描中…' : '🔄 扫描扩展目录'}</button>
               <button type="button" class="btn btn-tonal btn-sm" id="btnPmHomeLayout">首页卡片布局</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btnPluginsGoSystemSettings">系统设置</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btnPmRefresh" ${loading ? 'disabled' : ''}>刷新</button>
@@ -2920,10 +3982,15 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
                         <button type="button" class="pm-status-btn ${statusFilter === 'enabled' ? 'active' : ''}" data-pm-status="enabled">已启用 (${enabledCount})</button>
                         <button type="button" class="pm-status-btn ${statusFilter === 'disabled' ? 'active' : ''}" data-pm-status="disabled">已停用 (${disabledCount})</button>
                       </div>
-                      <div class="pm-list-cat-strip" role="tablist" aria-label="插件分类筛选">
-                        ${CATEGORIES.map(
+                      <div class="pm-list-cat-strip pm-ui-cat-strip" role="tablist" aria-label="插件可见性分类">
+                        ${UI_CATEGORY_FILTERS.map(
                           (c) => `
-                          <button type="button" class="pm-cat-pill ${activeCategory === c.id ? 'active' : ''}" data-pm-cat="${esc(c.id)}">
+                          <button
+                            type="button"
+                            class="pm-cat-pill ${activeCategory === c.id ? 'active' : ''}"
+                            data-pm-cat="${esc(c.id)}"
+                            title="${esc(c.desc)}"
+                          >
                             <span>${esc(c.label)}</span>
                             <span class="pm-cat-count">${catCounts[c.id] || 0}</span>
                           </button>
@@ -2947,6 +4014,579 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
     if (!loading && !loadError && activeSubtab === 'plugins') {
       renderInspectorPane();
     }
+    if (!loading && !loadError && activeSubtab === 'panel-layout' && renamingGroupId) {
+      const inp = hostEl.querySelector('#pmGroupRenameInput');
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    }
+    if (!loading && !loadError && activeSubtab === 'panel-layout' && createGroupOpen) {
+      hostEl.querySelector('#pmNewGroupName')?.focus();
+    }
+  }
+
+  function bindPanelLayoutEvents() {
+    const clearDragVisuals = () => {
+      hostEl
+        .querySelectorAll('.is-dragging, .is-drag-over, .is-drop-before, .is-drop-after')
+        .forEach((el) => el.classList.remove('is-dragging', 'is-drag-over', 'is-drop-before', 'is-drop-after'));
+    };
+
+    const getOrderedViewsInContainer = (layout, containerId) => {
+      const enabledKeys = new Set(getEnabledPanelItems().map((x) => x.viewKey));
+      const entries = [];
+      for (const vk of enabledKeys) {
+        const pl = layout.placements[vk];
+        if (!pl) continue;
+        const cid = pl.standalone || pl.groupId === STANDALONE_GROUP_ID ? STANDALONE_GROUP_ID : pl.groupId;
+        if (cid === containerId) {
+          entries.push({ viewKey: vk, order: pl.order ?? 100 });
+        }
+      }
+      entries.sort((a, b) => a.order - b.order || a.viewKey.localeCompare(b.viewKey));
+      return entries.map((e) => e.viewKey);
+    };
+
+    const moveItemToPosition = (viewKey, targetContainerId, anchorViewKey = '', position = 'after') => {
+      const working = ensureWorkingPanelLayout();
+      const targetOrder = getOrderedViewsInContainer(working, targetContainerId).filter((k) => k !== viewKey);
+
+      if (anchorViewKey && anchorViewKey !== viewKey) {
+        const anchorIdx = targetOrder.indexOf(anchorViewKey);
+        if (anchorIdx >= 0) {
+          const insertIdx = position === 'before' ? anchorIdx : anchorIdx + 1;
+          targetOrder.splice(insertIdx, 0, viewKey);
+        } else {
+          targetOrder.push(viewKey);
+        }
+      } else {
+        targetOrder.push(viewKey);
+      }
+
+      const prevPl = working.placements[viewKey] || { hidden: false };
+      targetOrder.forEach((vk, idx) => {
+        const existing = working.placements[vk] || (vk === viewKey ? prevPl : { hidden: false });
+        working.placements[vk] = {
+          groupId: targetContainerId,
+          order: (idx + 1) * 10,
+          hidden: Boolean(existing.hidden),
+          standalone: targetContainerId === STANDALONE_GROUP_ID,
+        };
+      });
+
+      const targetLabel =
+        targetContainerId === STANDALONE_GROUP_ID
+          ? '顶级独立入口'
+          : working.groups.find((g) => g.id === targetContainerId)?.label || targetContainerId;
+      persistPanelLayout(working, `已更新至「${targetLabel}」并同步侧边栏`);
+    };
+
+    const moveGroupToPosition = (sourceGroupId, targetGroupId, position = 'before') => {
+      if (!sourceGroupId || !targetGroupId || sourceGroupId === targetGroupId) return;
+      const working = ensureWorkingPanelLayout();
+      const srcIdx = working.groups.findIndex((g) => g.id === sourceGroupId);
+      if (srcIdx < 0) return;
+      const [moved] = working.groups.splice(srcIdx, 1);
+      const tgtIdx = working.groups.findIndex((g) => g.id === targetGroupId);
+      if (tgtIdx < 0) {
+        working.groups.push(moved);
+      } else {
+        const insertIdx = position === 'before' ? tgtIdx : tgtIdx + 1;
+        working.groups.splice(insertIdx, 0, moved);
+      }
+      persistPanelLayout(working, '分组顺序已更新并同步侧边栏');
+    };
+
+    // Create group form
+    hostEl.querySelector('#btnPmCreateGroup')?.addEventListener('click', () => {
+      createGroupOpen = !createGroupOpen;
+      if (createGroupOpen) quickLinkOpen = false;
+      render();
+    });
+    hostEl.querySelector('#btnCancelCreateGroup')?.addEventListener('click', () => {
+      createGroupOpen = false;
+      createGroupName = '';
+      render();
+    });
+    hostEl.querySelector('#pmNewGroupName')?.addEventListener('input', (e) => {
+      createGroupName = e.target.value;
+    });
+    hostEl.querySelectorAll('[data-new-group-tone]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        createGroupTone = btn.getAttribute('data-new-group-tone') || 'blue';
+        hostEl.querySelectorAll('[data-new-group-tone]').forEach((b) =>
+          b.classList.toggle('active', b.getAttribute('data-new-group-tone') === createGroupTone)
+        );
+      });
+    });
+    hostEl.querySelector('#pmCreateGroupForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const label = String(createGroupName || hostEl.querySelector('#pmNewGroupName')?.value || '').trim();
+      if (!label) {
+        toast('请输入分组名称', 'warn');
+        return;
+      }
+      const working = ensureWorkingPanelLayout();
+      const slug = label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 20);
+      let gid = `grp-${slug || 'custom'}-${Date.now().toString(36).slice(-4)}`;
+      while (working.groups.some((g) => g.id === gid)) {
+        gid = `${gid}x`;
+      }
+      working.groups.push({
+        id: gid,
+        label,
+        tone: createGroupTone || 'blue',
+        order: (working.groups.length + 1) * 10,
+      });
+      createGroupOpen = false;
+      createGroupName = '';
+      await persistPanelLayout(working, `已新建分组「${label}」，可拖拽插件移入`);
+    });
+
+    // Reset default groups
+    hostEl.querySelector('#btnPmResetPanelLayout')?.addEventListener('click', async () => {
+      const ok = await confirmAction({
+        title: '恢复默认 Panel 导航分组？',
+        message: '将恢复为「导航与图标 / 个人空间 / 网络与计算 / 网关与安全」和「日志中心」独立入口的默认排布，不影响已安装插件及其参数配置。',
+        confirmLabel: '确认恢复',
+        danger: true,
+      });
+      if (!ok || destroyed) return;
+      panelLayoutSaving = true;
+      render();
+      try {
+        const res = await apiDelete('/api/panel-layout');
+        if (destroyed) return;
+        panelLayout = res?.layout || getDefaultPanelLayout();
+        renamingGroupId = '';
+        await notifyBootstrapRefresh(res?.bootstrap || null);
+        toast('已恢复默认 Panel 导航分组并同步左侧栏', 'ok');
+      } catch (err) {
+        toast(err?.message || '恢复默认分组失败', 'danger');
+      } finally {
+        panelLayoutSaving = false;
+        if (!destroyed) render();
+      }
+    });
+
+    // Quick add external link / embed panel
+    hostEl.querySelector('#btnToggleQuickLinkForm')?.addEventListener('click', () => {
+      quickLinkOpen = !quickLinkOpen;
+      if (quickLinkOpen) createGroupOpen = false;
+      render();
+    });
+    hostEl.querySelector('#btnCancelQuickLink')?.addEventListener('click', () => {
+      quickLinkOpen = false;
+      render();
+    });
+    hostEl.querySelector('#pmQuickLinkForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (quickLinkSaving) return;
+      const name = String(hostEl.querySelector('#qlName')?.value || '').trim();
+      const iconVal = String(hostEl.querySelector('#qlIcon')?.value || '').trim();
+      const targetUrl = String(hostEl.querySelector('#qlUrl')?.value || '').trim();
+      const targetGroupId = String(hostEl.querySelector('#qlGroup')?.value || '').trim() || STANDALONE_GROUP_ID;
+      if (!name || !targetUrl) {
+        toast('请填写面板名称和目标链接', 'warn');
+        return;
+      }
+      const isStandalone = targetGroupId === STANDALONE_GROUP_ID;
+      const matchedGrp = getCurrentLayoutGroups().find((g) => g.id === targetGroupId);
+      const slug = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+      const id = `panel-${slug || 'link'}-${Date.now().toString(36).slice(-4)}`;
+      quickLinkSaving = true;
+      render();
+      try {
+        await apiPost('/api/plugins/custom', {
+          manifest: {
+            id,
+            name,
+            shortName: name.slice(0, 12),
+            version: '1.0.0',
+            protocol: 'iframe-embed',
+            category: isStandalone ? 'custom' : targetGroupId,
+            tone: matchedGrp?.tone || 'blue',
+            description: `嵌入外部链接：${targetUrl}`,
+            iframe: {
+              url: targetUrl,
+              sandbox: 'allow-same-origin allow-scripts allow-forms allow-popups',
+              height: '100%',
+            },
+            nav: {
+              zone: isStandalone ? 'panel-bottom' : 'panel-group',
+              group: isStandalone
+                ? null
+                : { id: targetGroupId, label: matchedGrp?.label || targetGroupId, order: matchedGrp?.order || 60 },
+              items: [
+                {
+                  id,
+                  view: id,
+                  label: name,
+                  shortLabel: name.slice(0, 12),
+                  order: 85,
+                  icon: iconVal
+                    ? { type: 'emoji', value: iconVal, tone: matchedGrp?.tone || 'blue' }
+                    : { type: 'builtin', value: 'link', tone: matchedGrp?.tone || 'blue' },
+                },
+              ],
+            },
+          },
+        });
+        quickLinkOpen = false;
+        const working = ensureWorkingPanelLayout();
+        working.placements[id] = {
+          groupId: targetGroupId,
+          order: 999,
+          hidden: false,
+          standalone: isStandalone,
+        };
+        await loadPlugins({ silent: true });
+        await persistPanelLayout(working, `已将「${name}」添加到 Panel 导航`);
+      } catch (err) {
+        toast(err?.message || '添加 Panel 链接失败', 'danger');
+      } finally {
+        quickLinkSaving = false;
+        if (!destroyed) render();
+      }
+    });
+
+    // Inline group rename
+    const commitGroupRename = async () => {
+      if (!renamingGroupId) return;
+      const gid = renamingGroupId;
+      const nextLabel = String(renamingGroupDraft || '').trim();
+      const nextTone = renamingGroupTone || 'blue';
+      renamingGroupId = '';
+      if (!nextLabel) {
+        render();
+        return;
+      }
+      const working = ensureWorkingPanelLayout();
+      const grp = working.groups.find((g) => g.id === gid);
+      if (!grp) {
+        render();
+        return;
+      }
+      if (grp.label === nextLabel && grp.tone === nextTone) {
+        render();
+        return;
+      }
+      grp.label = nextLabel;
+      grp.tone = nextTone;
+      await persistPanelLayout(working, `分组已重命名为「${nextLabel}」`);
+    };
+
+    hostEl.querySelectorAll('[data-group-rename]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const gid = btn.getAttribute('data-group-rename');
+        const grp = getCurrentLayoutGroups().find((g) => g.id === gid);
+        if (!grp) return;
+        renamingGroupId = grp.id;
+        renamingGroupDraft = grp.label;
+        renamingGroupTone = grp.tone || 'blue';
+        render();
+      });
+    });
+
+    const renameInput = hostEl.querySelector('#pmGroupRenameInput');
+    if (renameInput) {
+      let renameCanceled = false;
+      renameInput.addEventListener('input', (e) => {
+        renamingGroupDraft = e.target.value;
+      });
+      renameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitGroupRename();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          renameCanceled = true;
+          renamingGroupId = '';
+          render();
+        }
+      });
+      renameInput.addEventListener('blur', () => {
+        if (!renameCanceled && renamingGroupId) {
+          commitGroupRename();
+        }
+      });
+      hostEl.querySelectorAll('[data-rename-group-tone]').forEach((sw) => {
+        sw.addEventListener('mousedown', (e) => e.preventDefault());
+        sw.addEventListener('click', () => {
+          renamingGroupTone = sw.getAttribute('data-rename-group-tone') || 'blue';
+          hostEl.querySelectorAll('[data-rename-group-tone]').forEach((b) =>
+            b.classList.toggle('active', b.getAttribute('data-rename-group-tone') === renamingGroupTone)
+          );
+          const card = sw.closest('.pm-layout-group-card');
+          const dot = card?.querySelector('.pm-tone-dot');
+          if (dot) dot.className = `pm-tone-dot tone-${renamingGroupTone}`;
+        });
+      });
+      hostEl.querySelector('#btnConfirmGroupRename')?.addEventListener('mousedown', (e) => e.preventDefault());
+      hostEl.querySelector('#btnConfirmGroupRename')?.addEventListener('click', () => commitGroupRename());
+      hostEl.querySelector('#btnCancelGroupRename')?.addEventListener('mousedown', (e) => e.preventDefault());
+      hostEl.querySelector('#btnCancelGroupRename')?.addEventListener('click', () => {
+        renameCanceled = true;
+        renamingGroupId = '';
+        render();
+      });
+    }
+
+    // Group move up / down buttons
+    const moveGroupStep = (gid, delta) => {
+      const working = ensureWorkingPanelLayout();
+      const idx = working.groups.findIndex((g) => g.id === gid);
+      const swapIdx = idx + delta;
+      if (idx < 0 || swapIdx < 0 || swapIdx >= working.groups.length) return;
+      [working.groups[idx], working.groups[swapIdx]] = [working.groups[swapIdx], working.groups[idx]];
+      persistPanelLayout(working, '分组顺序已更新');
+    };
+    hostEl.querySelectorAll('[data-group-move-up]').forEach((btn) => {
+      btn.addEventListener('click', () => moveGroupStep(btn.getAttribute('data-group-move-up'), -1));
+    });
+    hostEl.querySelectorAll('[data-group-move-down]').forEach((btn) => {
+      btn.addEventListener('click', () => moveGroupStep(btn.getAttribute('data-group-move-down'), 1));
+    });
+
+    // Group delete button (moves contained items cleanly to Standalone)
+    hostEl.querySelectorAll('[data-group-delete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const gid = btn.getAttribute('data-group-delete');
+        const working = ensureWorkingPanelLayout();
+        const grp = working.groups.find((g) => g.id === gid);
+        if (!grp) return;
+        const memberViews = getOrderedViewsInContainer(working, gid);
+        if (memberViews.length > 0) {
+          const ok = await confirmAction({
+            title: `删除分组「${grp.label}」？`,
+            message: `该分组内的 ${memberViews.length} 个插件将自动移至「顶级独立入口」，不会停用或丢失任何插件。`,
+            confirmLabel: '删除分组',
+            danger: true,
+          });
+          if (!ok || destroyed) return;
+        }
+        working.groups = working.groups.filter((g) => g.id !== gid);
+        for (const [vk, pl] of Object.entries(working.placements)) {
+          if (pl && pl.groupId === gid) {
+            working.placements[vk] = {
+              ...pl,
+              groupId: STANDALONE_GROUP_ID,
+              standalone: true,
+              order: 500 + (Number(pl.order) || 0),
+            };
+          }
+        }
+        if (renamingGroupId === gid) renamingGroupId = '';
+        await persistPanelLayout(
+          working,
+          memberViews.length > 0
+            ? `已删除分组「${grp.label}」，${memberViews.length} 个插件已移至顶级独立入口`
+            : `已删除空分组「${grp.label}」`
+        );
+      });
+    });
+
+    // Item controls: dropdown group select, up/down, visibility toggle, config, appearance
+    hostEl.querySelectorAll('[data-layout-group-view]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const vk = sel.getAttribute('data-layout-group-view');
+        const targetContainer = sel.value || STANDALONE_GROUP_ID;
+        if (vk) moveItemToPosition(vk, targetContainer);
+      });
+    });
+
+    const moveItemStep = (viewKey, containerId, delta) => {
+      const working = ensureWorkingPanelLayout();
+      const ordered = getOrderedViewsInContainer(working, containerId);
+      const idx = ordered.indexOf(viewKey);
+      const swapIdx = idx + delta;
+      if (idx < 0 || swapIdx < 0 || swapIdx >= ordered.length) return;
+      [ordered[idx], ordered[swapIdx]] = [ordered[swapIdx], ordered[idx]];
+      ordered.forEach((vk, i) => {
+        working.placements[vk] = {
+          ...(working.placements[vk] || {}),
+          groupId: containerId,
+          standalone: containerId === STANDALONE_GROUP_ID,
+          order: (i + 1) * 10,
+        };
+      });
+      persistPanelLayout(working);
+    };
+
+    hostEl.querySelectorAll('[data-layout-item-up]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        moveItemStep(btn.getAttribute('data-layout-item-up'), btn.getAttribute('data-layout-container'), -1);
+      });
+    });
+    hostEl.querySelectorAll('[data-layout-item-down]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        moveItemStep(btn.getAttribute('data-layout-item-down'), btn.getAttribute('data-layout-container'), 1);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-layout-visible-view]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const vk = chk.getAttribute('data-layout-visible-view');
+        if (!vk) return;
+        const working = ensureWorkingPanelLayout();
+        if (working.placements[vk]) {
+          working.placements[vk].hidden = !chk.checked;
+          persistPanelLayout(working, chk.checked ? '已在左侧导航栏显示' : '已在左侧导航栏隐藏');
+        }
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-open-config]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-pm-open-config');
+        if (pid) openPluginDetailDrawer(pid, 'config');
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pm-open-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-pm-open-nav');
+        if (pid) openPluginDetailDrawer(pid, 'appearance');
+      });
+    });
+
+    // HTML5 Drag & Drop — Plugin Item Rows (reorder within group, move across groups, move to/from standalone)
+    hostEl.querySelectorAll('[data-drag-item-view]').forEach((row) => {
+      row.addEventListener('dragstart', (e) => {
+        if (e.target && e.target.closest('button, select, input, label, a')) {
+          e.preventDefault();
+          return;
+        }
+        e.stopPropagation();
+        const viewKey = row.getAttribute('data-drag-item-view');
+        const fromGroupId = row.getAttribute('data-drag-item-group') || STANDALONE_GROUP_ID;
+        dragState = { kind: 'item', viewKey, fromGroupId };
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', `item:${viewKey}`);
+        }
+        requestAnimationFrame(() => row.classList.add('is-dragging'));
+      });
+
+      row.addEventListener('dragover', (e) => {
+        if (!dragState || dragState.kind !== 'item') return;
+        const targetView = row.getAttribute('data-drag-item-view');
+        if (!targetView || targetView === dragState.viewKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const rect = row.getBoundingClientRect();
+        const pos = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+        clearDragVisuals();
+        const draggingEl = hostEl.querySelector(`[data-drag-item-view="${CSS.escape(dragState.viewKey)}"]`);
+        if (draggingEl) draggingEl.classList.add('is-dragging');
+        row.classList.add(pos === 'before' ? 'is-drop-before' : 'is-drop-after');
+        row.closest('.pm-layout-group-card')?.classList.add('is-drag-over');
+      });
+
+      row.addEventListener('drop', (e) => {
+        if (!dragState || dragState.kind !== 'item') return;
+        const targetView = row.getAttribute('data-drag-item-view');
+        const targetGroup = row.getAttribute('data-drag-item-group') || STANDALONE_GROUP_ID;
+        if (!targetView || targetView === dragState.viewKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = row.getBoundingClientRect();
+        const pos = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+        const draggedKey = dragState.viewKey;
+        dragState = null;
+        clearDragVisuals();
+        moveItemToPosition(draggedKey, targetGroup, targetView, pos);
+      });
+
+      row.addEventListener('dragend', () => {
+        dragState = null;
+        clearDragVisuals();
+      });
+    });
+
+    // HTML5 Drag & Drop — Group Cards (reorder groups AND accept dropped items into empty/any group or standalone)
+    hostEl.querySelectorAll('.pm-layout-group-card[data-drop-group]').forEach((card) => {
+      const cardGroupId = card.getAttribute('data-group-card-id') || '';
+      const dropGroupId = card.getAttribute('data-drop-group') || STANDALONE_GROUP_ID;
+
+      if (cardGroupId) {
+        card.addEventListener('dragstart', (e) => {
+          if (e.target && e.target.closest('[data-drag-item-view], button, input, select, label, a')) {
+            return;
+          }
+          dragState = { kind: 'group', groupId: cardGroupId };
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', `group:${cardGroupId}`);
+          }
+          requestAnimationFrame(() => card.classList.add('is-dragging'));
+        });
+
+        card.addEventListener('dragend', () => {
+          dragState = null;
+          clearDragVisuals();
+        });
+      }
+
+      card.addEventListener('dragover', (e) => {
+        if (!dragState) return;
+        if (dragState.kind === 'group') {
+          if (!cardGroupId || cardGroupId === dragState.groupId) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          const rect = card.getBoundingClientRect();
+          const pos = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+          clearDragVisuals();
+          const draggingCard = hostEl.querySelector(`[data-group-card-id="${CSS.escape(dragState.groupId)}"]`);
+          if (draggingCard) draggingCard.classList.add('is-dragging');
+          card.classList.add(pos === 'before' ? 'is-drop-before' : 'is-drop-after');
+          return;
+        }
+        if (dragState.kind === 'item') {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          if (!e.target?.closest?.('[data-drag-item-view]')) {
+            clearDragVisuals();
+            const draggingEl = hostEl.querySelector(`[data-drag-item-view="${CSS.escape(dragState.viewKey)}"]`);
+            if (draggingEl) draggingEl.classList.add('is-dragging');
+            card.classList.add('is-drag-over');
+          }
+        }
+      });
+
+      card.addEventListener('drop', (e) => {
+        if (!dragState) return;
+        if (dragState.kind === 'group') {
+          if (!cardGroupId || cardGroupId === dragState.groupId) return;
+          e.preventDefault();
+          const rect = card.getBoundingClientRect();
+          const pos = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+          const srcGid = dragState.groupId;
+          dragState = null;
+          clearDragVisuals();
+          moveGroupToPosition(srcGid, cardGroupId, pos);
+          return;
+        }
+        if (dragState.kind === 'item') {
+          e.preventDefault();
+          const draggedKey = dragState.viewKey;
+          dragState = null;
+          clearDragVisuals();
+          moveItemToPosition(draggedKey, dropGroupId);
+        }
+      });
+    });
   }
 
   function bindMainEvents() {
@@ -2955,12 +4595,20 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         const next = btn.getAttribute('data-pm-subtab');
         if (next && next !== activeSubtab) {
           activeSubtab = next;
+          renamingGroupId = '';
           render();
-          if (activeSubtab === 'plugins') tryOpenPendingInitialPlugin();
+          if (activeSubtab === 'plugins') {
+            tryOpenPendingInitialPlugin();
+          } else if (activeSubtab === 'panel-layout') {
+            loadPanelLayout().then(() => {
+              if (!destroyed && activeSubtab === 'panel-layout') render();
+            });
+          }
         }
       });
     });
 
+    hostEl.querySelector('#btnPmRescan')?.addEventListener('click', () => handleRescanExtensions());
     hostEl.querySelector('#btnPmRefresh')?.addEventListener('click', () => loadPlugins({ refreshSelectedDetail: true }));
     hostEl.querySelector('#btnPmRetry')?.addEventListener('click', () => loadPlugins());
     hostEl.querySelector('#btnPmAddCustom')?.addEventListener('click', () => openCustomPluginModal(null));
@@ -3004,157 +4652,15 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
     bindListRowEvents(hostEl.querySelector('#pmListRowsHost'));
 
-    // Panel Layout Organizer bindings
-    hostEl.querySelector('#btnToggleQuickLinkForm')?.addEventListener('click', () => {
-      quickLinkOpen = !quickLinkOpen;
-      render();
-    });
-    hostEl.querySelector('#btnCancelQuickLink')?.addEventListener('click', () => {
-      quickLinkOpen = false;
-      render();
-    });
-    hostEl.querySelector('#pmQuickLinkForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (quickLinkSaving) return;
-      const name = String(hostEl.querySelector('#qlName')?.value || '').trim();
-      const iconVal = String(hostEl.querySelector('#qlIcon')?.value || '').trim();
-      const targetUrl = String(hostEl.querySelector('#qlUrl')?.value || '').trim();
-      const groupId = String(hostEl.querySelector('#qlGroup')?.value || 'custom').trim();
-      const zone = String(hostEl.querySelector('#qlZone')?.value || 'panel-group').trim();
-      if (!name || !targetUrl) {
-        toast('请填写面板名称和目标链接', 'warn');
-        return;
-      }
-      const slug = name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 32);
-      const id = `panel-${slug || 'link'}-${Date.now().toString(36).slice(-4)}`;
-      quickLinkSaving = true;
-      render();
-      try {
-        await apiPost('/api/plugins/custom', {
-          manifest: {
-            id,
-            name,
-            shortName: name.slice(0, 12),
-            version: '1.0.0',
-            protocol: 'iframe-embed',
-            category: groupId,
-            tone: 'blue',
-            description: `嵌入外部链接：${targetUrl}`,
-            iframe: {
-              url: targetUrl,
-              sandbox: 'allow-same-origin allow-scripts allow-forms allow-popups',
-              height: '100%',
-            },
-            nav: {
-              zone,
-              group: { id: groupId, label: PANEL_GROUPS.find((g) => g.id === groupId)?.label || groupId, order: 60 },
-              items: [
-                {
-                  id,
-                  view: id,
-                  label: name,
-                  shortLabel: name.slice(0, 12),
-                  order: 85,
-                  icon: iconVal
-                    ? { type: 'emoji', value: iconVal, tone: 'blue' }
-                    : { type: 'builtin', value: 'link', tone: 'blue' },
-                },
-              ],
-            },
-          },
-        });
-        quickLinkOpen = false;
-        toast(`已将「${name}」添加到 Panel 导航`, 'ok');
-        await loadPlugins({ silent: true });
-        await notifyBootstrapRefresh();
-      } catch (err) {
-        toast(err?.message || '添加 Panel 链接失败', 'danger');
-      } finally {
-        quickLinkSaving = false;
-        if (!destroyed) render();
-      }
-    });
-
-    hostEl.querySelectorAll('[data-layout-group-pid]').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        const pid = sel.getAttribute('data-layout-group-pid');
-        const p = plugins.find((x) => x.id === pid);
-        if (p) saveQuickUiOverride(p, { customGroupId: sel.value, customZone: 'panel-group' });
-      });
-    });
-
-    hostEl.querySelectorAll('[data-layout-visible-pid]').forEach((chk) => {
-      chk.addEventListener('change', () => {
-        const pid = chk.getAttribute('data-layout-visible-pid');
-        const p = plugins.find((x) => x.id === pid);
-        if (p) saveQuickUiOverride(p, { hiddenInNav: !chk.checked });
-      });
-    });
-
-    hostEl.querySelectorAll('[data-pm-open-nav]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const pid = btn.getAttribute('data-pm-open-nav');
-        if (pid) openPluginDetailDrawer(pid, 'nav');
-      });
-    });
-
-    const handleReorder = async (pid, gid, dir) => {
-      const grpItems = plugins
-        .filter((p) => {
-          if (!p.enabled) return false;
-          const rawGroup = p.uiOverride?.customGroupId || p.nav?.group?.id || p.category || 'custom';
-          return normalizePanelGroupId(rawGroup) === gid && Array.isArray(p.nav?.items) && p.nav.items.length > 0;
-        })
-        .sort((a, b) => {
-          const oa = a.uiOverride?.customOrder ?? a.nav?.items?.[0]?.order ?? 100;
-          const ob = b.uiOverride?.customOrder ?? b.nav?.items?.[0]?.order ?? 100;
-          return oa - ob || a.name.localeCompare(b.name);
-        });
-      const idx = grpItems.findIndex((p) => p.id === pid);
-      const swapIdx = idx + dir;
-      if (idx < 0 || swapIdx < 0 || swapIdx >= grpItems.length) return;
-      [grpItems[idx], grpItems[swapIdx]] = [grpItems[swapIdx], grpItems[idx]];
-      try {
-        await Promise.all(
-          grpItems.map((p, i) =>
-            apiPut(`/api/plugins/${encodeURIComponent(p.id)}/ui-override`, {
-              customName: p.uiOverride?.customName || '',
-              customShortName: p.uiOverride?.customShortName || '',
-              customZone: p.uiOverride?.customZone || p.nav?.zone || 'panel-group',
-              customGroupId: p.uiOverride?.customGroupId || gid,
-              customOrder: (i + 1) * 10,
-              customIcon: p.uiOverride?.customIcon || null,
-              hiddenInNav: Boolean(p.uiOverride?.hiddenInNav),
-            })
-          )
-        );
-        await loadPlugins({ silent: true });
-        await notifyBootstrapRefresh();
-      } catch (err) {
-        toast(err?.message || '调整排序失败', 'danger');
-      }
-    };
-
-    hostEl.querySelectorAll('[data-layout-move-up]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        handleReorder(btn.getAttribute('data-layout-move-up'), btn.getAttribute('data-layout-gid'), -1);
-      });
-    });
-    hostEl.querySelectorAll('[data-layout-move-down]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        handleReorder(btn.getAttribute('data-layout-move-down'), btn.getAttribute('data-layout-gid'), 1);
-      });
-    });
+    if (activeSubtab === 'panel-layout') {
+      bindPanelLayoutEvents();
+    }
   }
 
   const onExternalOpenPlugin = (e) => {
     if (destroyed) return;
     const pid = String(e?.detail?.pluginId || e?.detail?.plugin || '').trim().toLowerCase();
-    const tab = String(e?.detail?.tab || 'config').trim().toLowerCase() || 'config';
+    const tab = normalizeInspectorTabKey(e?.detail?.tab || 'config') || 'config';
     if (!pid) return;
     const match = plugins.find((p) => String(p.id || '').toLowerCase() === pid);
     if (match) {
@@ -3173,6 +4679,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
   return () => {
     destroyed = true;
+    teardownCustomPanel();
+    closeReadmeFloatModal();
     if (typeof window !== 'undefined') {
       window.removeEventListener('kuro:open-plugin-config', onExternalOpenPlugin);
     }

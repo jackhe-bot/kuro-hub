@@ -587,3 +587,231 @@ test('All original built-in plugins are enabled by default in bootstrap and pres
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
   }
 });
+
+test('Panel Layout SSOT (GET/PUT/DELETE /api/panel-layout), 2-tier uiCategory, manifest settingsUI & live POST /api/plugins/rescan', async () => {
+  const tmpDataDir = makeTmpDir('kuro-p2-panel-layout-');
+  const tmpExtRoot = makeTmpDir('kuro-p2-panel-ext-');
+  const token = 'phase2-panel-layout-token';
+  const app = createApp({
+    skipDotEnv: true,
+    DATA_DIR: tmpDataDir,
+    EXTENSIONS_DIR: tmpExtRoot,
+    DEMO_MODE: 'false',
+    ENABLE_SCHEDULER: 'false',
+    ADMIN_TOKEN: token,
+    DSH_URL: '',
+    MODEL_GATEWAY_URL: '',
+  });
+  await app.pluginHostReady;
+  const baseUrl = await startServer(app.server);
+
+  try {
+    // 1. Verify two-tier uiCategory & settingsUI auto-inference across built-in plugins
+    const listRes = await reqJson(baseUrl, '/api/plugins', { token });
+    assert.equal(listRes.status, 200);
+    const byId = new Map((listRes.json.plugins || []).map((p) => [p.id, p]));
+
+    for (const panelId of ['pve', 'portal', 'iconhub', 'openlucky', 'mesh', 'vps-sub', 'personal-notes', 'personal-ledger', 'logs']) {
+      const p = byId.get(panelId);
+      assert.ok(p, `expected panel plugin ${panelId}`);
+      assert.equal(p.uiCategory, 'panel', `${panelId} must be classified as panel`);
+      assert.equal(p.uiCategoryLabel, '可见面板插件');
+      assert.ok(Array.isArray(p.settingsUI?.tabs), `${panelId} must expose settingsUI.tabs`);
+      assert.ok(p.settingsUI.tabs.includes('appearance'), `${panelId} panel plugin must include appearance tab`);
+      assert.equal(p.settingsUI.sections?.hasAppearance, true);
+    }
+
+    for (const bgId of ['model-gateway', 'vault', 'waf', 'gateway', 'backup', 'agent-chat']) {
+      const p = byId.get(bgId);
+      assert.ok(p, `expected background plugin ${bgId}`);
+      assert.equal(p.uiCategory, 'background', `${bgId} must be classified as background`);
+      assert.equal(p.uiCategoryLabel, '后台能力插件');
+      assert.ok(Array.isArray(p.settingsUI?.tabs), `${bgId} must expose settingsUI.tabs`);
+      assert.equal(p.settingsUI.tabs.includes('appearance'), false, `${bgId} background plugin must NOT include appearance tab`);
+      assert.equal(p.settingsUI.sections?.hasAppearance, false);
+      assert.ok(p.settingsUI.tabs.includes('overview'), `${bgId} must include overview tab`);
+    }
+
+    // Verify detail endpoint also exposes uiCategory & settingsUI
+    const pveDetail = await reqJson(baseUrl, '/api/plugins/pve', { token });
+    assert.equal(pveDetail.status, 200);
+    assert.equal(pveDetail.json.plugin?.uiCategory, 'panel');
+    assert.equal(pveDetail.json.plugin?.uiCategoryLabel, '可见面板插件');
+    assert.ok(pveDetail.json.plugin?.settingsUI?.tabs?.includes('appearance'));
+
+    // 2. Default GET /api/panel-layout matches exact left sidebar groups & placements
+    const getInit = await reqJson(baseUrl, '/api/panel-layout', { token });
+    assert.equal(getInit.status, 200);
+    assert.equal(getInit.json.ok, true);
+    assert.deepEqual(
+      getInit.json.layout.groups.map((g) => g.id),
+      ['portal-assets', 'personal', 'net-compute', 'gateway-sec']
+    );
+    assert.equal(getInit.json.layout.placements.homepage.groupId, 'portal-assets');
+    assert.equal(getInit.json.layout.placements.pve.groupId, 'net-compute');
+    assert.equal(getInit.json.layout.placements.logs.groupId, '__standalone__');
+    assert.equal(getInit.json.layout.placements.logs.standalone, true);
+
+    // 3. Create custom group, rename group, reorder groups, move plugin across groups & to standalone
+    const put1 = await reqJson(baseUrl, '/api/panel-layout', {
+      method: 'PUT',
+      token,
+      body: {
+        groups: [
+          { id: 'Custom Lab!', label: '实验室分组', tone: 'blue', order: 5 },
+          { id: 'portal-assets', label: '门户与素材（改名）', tone: 'teal', order: 20 },
+          { id: 'personal', label: '个人空间', tone: 'indigo', order: 30 },
+          { id: 'net-compute', label: '网络与计算', tone: 'purple', order: 40 },
+          { id: 'gateway-sec', label: '网关与安全', tone: 'green', order: 50 },
+        ],
+        placements: {
+          ...getInit.json.layout.placements,
+          pve: { groupId: 'custom-lab', order: 10, hidden: false, standalone: false },
+          openlucky: { groupId: '__standalone__', order: 5, hidden: false, standalone: true },
+        },
+      },
+    });
+    assert.equal(put1.status, 200, `PUT /api/panel-layout failed: ${put1.text}`);
+    assert.deepEqual(
+      put1.json.layout.groups.map((g) => ({ id: g.id, order: g.order })),
+      [
+        { id: 'custom-lab', order: 10 },
+        { id: 'portal-assets', order: 20 },
+        { id: 'personal', order: 30 },
+        { id: 'net-compute', order: 40 },
+        { id: 'gateway-sec', order: 50 },
+      ]
+    );
+    assert.equal(put1.json.layout.groups[1].label, '门户与素材（改名）');
+    assert.equal(put1.json.layout.placements.pve.groupId, 'custom-lab');
+    assert.equal(put1.json.layout.placements.pve.standalone, false);
+    assert.equal(put1.json.layout.placements.openlucky.groupId, '__standalone__');
+    assert.equal(put1.json.layout.placements.openlucky.standalone, true);
+    assert.equal(put1.json.bootstrap?.panelLayout?.placements?.pve?.groupId, 'custom-lab');
+
+    // Verify GET /api/plugins/bootstrap also reflects panelLayout
+    const boot1 = await reqJson(baseUrl, '/api/plugins/bootstrap', { token });
+    assert.equal(boot1.status, 200);
+    assert.equal(boot1.json.panelLayout.groups[0].id, 'custom-lab');
+    assert.equal(boot1.json.panelLayout.placements.pve.groupId, 'custom-lab');
+    assert.equal(boot1.json.panelLayout.placements.openlucky.standalone, true);
+
+    // 4. Delete group 'custom-lab' -> pve safely migrated to __standalone__ without data loss
+    const remainingGroups = put1.json.layout.groups.filter((g) => g.id !== 'custom-lab');
+    const putDelGroup = await reqJson(baseUrl, '/api/panel-layout', {
+      method: 'PUT',
+      token,
+      body: {
+        groups: remainingGroups,
+        placements: put1.json.layout.placements,
+      },
+    });
+    assert.equal(putDelGroup.status, 200);
+    assert.equal(putDelGroup.json.layout.groups.some((g) => g.id === 'custom-lab'), false);
+    assert.equal(putDelGroup.json.layout.placements.pve.groupId, '__standalone__');
+    assert.equal(putDelGroup.json.layout.placements.pve.standalone, true);
+    assert.equal(putDelGroup.json.layout.placements.pve.order, 10);
+
+    // Deleting ALL groups -> groups: [] allowed, all plugins migrate to standalone
+    const putEmptyGroups = await reqJson(baseUrl, '/api/panel-layout', {
+      method: 'PUT',
+      token,
+      body: {
+        groups: [],
+        placements: putDelGroup.json.layout.placements,
+      },
+    });
+    assert.equal(putEmptyGroups.status, 200);
+    assert.deepEqual(putEmptyGroups.json.layout.groups, []);
+    assert.equal(putEmptyGroups.json.layout.placements.homepage.groupId, '__standalone__');
+    assert.equal(putEmptyGroups.json.layout.placements.homepage.standalone, true);
+
+    // 5. DELETE /api/panel-layout resets back to defaults
+    const delReset = await reqJson(baseUrl, '/api/panel-layout', { method: 'DELETE', token });
+    assert.equal(delReset.status, 200);
+    assert.deepEqual(
+      delReset.json.layout.groups.map((g) => g.id),
+      ['portal-assets', 'personal', 'net-compute', 'gateway-sec']
+    );
+    assert.equal(delReset.json.layout.placements.pve.groupId, 'net-compute');
+    assert.equal(delReset.json.layout.placements.pve.standalone, false);
+    assert.equal(delReset.json.bootstrap?.panelLayout?.placements?.pve?.groupId, 'net-compute');
+
+    // 6. Live drop-in plugin in extensions/ with custom settingsUI & hot-discovery via POST /api/plugins/rescan
+    const dropDir = path.join(tmpExtRoot, 'hot-drop-settings');
+    fs.mkdirSync(path.join(dropDir, 'public'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dropDir, 'public', 'custom-settings.js'),
+      'export function renderCustomPanel(el) { el.textContent = "Custom Settings OK"; }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dropDir, 'manifest.mjs'),
+      `
+export default {
+  id: 'hot-drop-settings',
+  version: '1.0.0',
+  protocol: 'native-fullstack',
+  name: '热加载专属配置插件',
+  description: '验证 POST /api/plugins/rescan 与 manifest.settingsUI 声明',
+  category: 'extension',
+  defaultEnabled: true,
+  storage: { mode: 'plugin-dir' },
+  configSchema: [{ key: 'apiHost', label: 'API 地址', type: 'string', default: 'http://127.0.0.1:9000' }],
+  nav: {
+    zone: 'panel-group',
+    group: { id: 'portal-assets', title: '导航与图标', tone: 'teal', order: 10 },
+    items: [
+      {
+        viewId: 'hot-drop-settings',
+        name: '热加载插件',
+        shortName: '热加载',
+        order: 90,
+        icon: { type: 'emoji', value: '⚡', tone: 'amber' },
+      },
+    ],
+  },
+  settingsUI: {
+    tabs: ['config', 'overview'],
+    customPanels: [
+      {
+        id: 'custom-tab',
+        label: '专属配置',
+        icon: 'sliders',
+        order: 15,
+        entry: '/plugin-assets/hot-drop-settings/custom-settings.js',
+        description: '插件自带的自定义设置面板',
+      },
+    ],
+  },
+};
+`,
+      'utf8'
+    );
+
+    const rescanRes = await reqJson(baseUrl, '/api/plugins/rescan', { method: 'POST', token });
+    assert.equal(rescanRes.status, 200, `POST /api/plugins/rescan failed: ${rescanRes.text}`);
+    assert.deepEqual(rescanRes.json.added, ['hot-drop-settings']);
+    assert.ok(rescanRes.json.total >= 16);
+
+    const hotMeta = (rescanRes.json.plugins || []).find((p) => p.id === 'hot-drop-settings');
+    assert.ok(hotMeta, 'hot-dropped plugin must appear in rescan plugins list');
+    assert.equal(hotMeta.uiCategory, 'panel');
+    assert.deepEqual(hotMeta.settingsUI.tabs, ['config', 'overview']);
+    assert.equal(hotMeta.settingsUI.customPanels.length, 1);
+    assert.equal(hotMeta.settingsUI.customPanels[0].id, 'custom-tab');
+    assert.equal(hotMeta.settingsUI.customPanels[0].label, '专属配置');
+    assert.equal(hotMeta.settingsUI.customPanels[0].entry, '/plugin-assets/hot-drop-settings/custom-settings.js');
+    assert.ok((rescanRes.json.bootstrap?.enabledPluginIds || []).includes('hot-drop-settings'));
+    assert.equal(rescanRes.json.bootstrap?.panelLayout?.placements?.['hot-drop-settings']?.groupId, 'portal-assets');
+
+    // Second rescan should be idempotent (added: [])
+    const rescan2 = await reqJson(baseUrl, '/api/plugins/rescan', { method: 'POST', token });
+    assert.equal(rescan2.status, 200);
+    assert.deepEqual(rescan2.json.added, []);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpExtRoot, { recursive: true, force: true });
+  }
+});

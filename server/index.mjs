@@ -721,7 +721,8 @@ export function createApp(configOverrides = {}) {
         if (
           pathname === '/api/plugins' ||
           pathname.startsWith('/api/plugins/') ||
-          pathname === '/api/home-layout'
+          pathname === '/api/home-layout' ||
+          pathname === '/api/panel-layout'
         ) {
           const handled = await handlePluginRoutes(ctx);
           if (handled !== false) return;

@@ -1,7 +1,7 @@
 /**
- * Kuro Hub Microkernel — Plugin Management & Home Layout HTTP Routes
+ * Kuro Hub Microkernel — Plugin Management, Panel Layout & Home Layout HTTP Routes
  *
- * Handles `/api/plugins/*` and `/api/home-layout`.
+ * Handles `/api/plugins/*`, `/api/panel-layout`, and `/api/home-layout`.
  */
 
 import fs from 'node:fs';
@@ -206,8 +206,9 @@ export async function handlePluginRoutes(ctx) {
 
   const isPluginPath = pathname === '/api/plugins' || pathname.startsWith('/api/plugins/');
   const isHomeLayoutPath = pathname === '/api/home-layout';
+  const isPanelLayoutPath = pathname === '/api/panel-layout';
   const isPluginAssetPath = pathname.startsWith('/plugin-assets/');
-  if (!isPluginPath && !isHomeLayoutPath && !isPluginAssetPath) {
+  if (!isPluginPath && !isHomeLayoutPath && !isPanelLayoutPath && !isPluginAssetPath) {
     return false;
   }
 
@@ -263,6 +264,18 @@ export async function handlePluginRoutes(ctx) {
     sendError(res, 401, 'Authentication required');
     return true;
   }
+
+  // Panel Layout read is available to any authenticated user
+  if (isPanelLayoutPath && method === 'GET') {
+    try {
+      sendJson(res, 200, { ok: true, layout: pluginHost.getPanelLayout() });
+      return true;
+    } catch (err) {
+      sendRouteError(res, err);
+      return true;
+    }
+  }
+
   if (user.role && user.role !== 'admin') {
     sendError(res, 403, 'Admin privileges required');
     return true;
@@ -271,6 +284,27 @@ export async function handlePluginRoutes(ctx) {
   const actor = user.username || 'admin';
 
   try {
+    // -------------------------------------------------------------------------
+    // Panel Navigation Layout endpoints: /api/panel-layout (PUT / DELETE admin-only)
+    // -------------------------------------------------------------------------
+    if (isPanelLayoutPath) {
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const layout = pluginHost.updatePanelLayout(body.layout ?? body);
+        recordAudit(db, actor, 'update_panel_layout', 'default', `groups=${layout.groups.length}`);
+        sendJson(res, 200, { ok: true, layout, bootstrap: pluginHost.getBootstrapPayload() });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const layout = pluginHost.resetPanelLayout();
+        recordAudit(db, actor, 'reset_panel_layout', 'default');
+        sendJson(res, 200, { ok: true, layout, bootstrap: pluginHost.getBootstrapPayload() });
+        return true;
+      }
+      sendError(res, 405, 'Method not allowed');
+      return true;
+    }
+
     // -------------------------------------------------------------------------
     // Home Layout endpoints: /api/home-layout
     // -------------------------------------------------------------------------
@@ -308,6 +342,24 @@ export async function handlePluginRoutes(ctx) {
     if (method === 'GET' && pathname === '/api/plugins/health') {
       const health = await pluginHost.collectPluginHealth();
       sendJson(res, 200, { ok: true, ...health });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/plugins/rescan') {
+      const result = await pluginHost.rescanExtensions();
+      recordAudit(
+        db,
+        actor,
+        'rescan_plugins',
+        'extensions',
+        `added=${result.added.join(',') || 'none'}, total=${result.total}`
+      );
+      sendJson(res, 200, {
+        ok: true,
+        ...result,
+        plugins: pluginHost.listPlugins(),
+        bootstrap: pluginHost.getBootstrapPayload(),
+      });
       return true;
     }
 

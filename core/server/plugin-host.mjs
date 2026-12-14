@@ -47,6 +47,41 @@ export const VALID_NAV_ZONES = Object.freeze([
   'hidden',
 ]);
 const NAV_ZONE_SET = new Set(VALID_NAV_ZONES);
+const PANEL_NAV_ZONES = new Set(['panel-group', 'panel-top', 'panel-bottom']);
+
+export const PANEL_LAYOUT_STANDALONE_GROUP_ID = '__standalone__';
+export const VALID_PANEL_GROUP_TONES = Object.freeze(['blue', 'teal', 'indigo', 'purple', 'green', 'amber']);
+const PANEL_GROUP_TONE_SET = new Set(VALID_PANEL_GROUP_TONES);
+const PANEL_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const PANEL_LAYOUT_CONFIG_ID = 'kuro_panel_nav_layout';
+
+export const DEFAULT_PANEL_GROUPS = Object.freeze([
+  { id: 'portal-assets', label: '导航与图标', tone: 'teal', order: 10 },
+  { id: 'personal', label: '个人空间', tone: 'indigo', order: 20 },
+  { id: 'net-compute', label: '网络与计算', tone: 'purple', order: 30 },
+  { id: 'gateway-sec', label: '网关与安全', tone: 'green', order: 40 },
+]);
+
+export const BUILTIN_VIEW_DEFAULT_GROUP = Object.freeze({
+  homepage: Object.freeze({ groupId: 'portal-assets', order: 10, standalone: false }),
+  iconhub: Object.freeze({ groupId: 'portal-assets', order: 20, standalone: false }),
+  notes: Object.freeze({ groupId: 'personal', order: 10, standalone: false }),
+  ledger: Object.freeze({ groupId: 'personal', order: 20, standalone: false }),
+  pve: Object.freeze({ groupId: 'net-compute', order: 10, standalone: false }),
+  'vps-sub': Object.freeze({ groupId: 'net-compute', order: 20, standalone: false }),
+  mesh: Object.freeze({ groupId: 'net-compute', order: 30, standalone: false }),
+  openlucky: Object.freeze({ groupId: 'gateway-sec', order: 10, standalone: false }),
+  logs: Object.freeze({ groupId: '__standalone__', order: 10, standalone: true }),
+});
+
+export const VALID_SETTINGS_UI_TABS = Object.freeze([
+  'config',
+  'appearance',
+  'mcp',
+  'agent',
+  'overview',
+]);
+const SETTINGS_UI_TAB_SET = new Set(VALID_SETTINGS_UI_TABS);
 
 export const VALID_ICON_TYPES = Object.freeze(['builtin', 'iconhub', 'url', 'emoji']);
 const ICON_TYPE_SET = new Set(VALID_ICON_TYPES);
@@ -523,10 +558,12 @@ export function normalizePluginManifest(rawManifest, { source = 'builtin', plugi
   const explicitStorageMode =
     rawStorageMode === 'plugin-dir' || rawStorageMode === 'data-root' ? rawStorageMode : '';
   const storage = {
-    mode: explicitStorageMode || 'data-root',
+    mode: rawStorageMode === 'none' ? 'none' : explicitStorageMode || 'data-root',
     explicitMode: explicitStorageMode,
     sharedCoreDb: Boolean(rawStorage.sharedCoreDb),
   };
+
+  const settingsUI = normalizeSettingsUI(rawManifest.settingsUI);
 
   const jobs = Array.isArray(rawManifest.jobs)
     ? rawManifest.jobs
@@ -570,6 +607,7 @@ export function normalizePluginManifest(rawManifest, { source = 'builtin', plugi
     http: httpSpec,
     iframe,
     nav,
+    settingsUI,
     homeWidgets,
     mcp,
     agent,
@@ -624,6 +662,7 @@ function sanitizeManifestForApi(manifest) {
       : {},
     iframe: manifest.iframe,
     nav: manifest.nav,
+    settingsUI: manifest.settingsUI,
     homeWidgets: manifest.homeWidgets.map(({ fetchData: _fn, ...rest }) => rest),
     mcp: {
       enabled: manifest.mcp.enabled,
@@ -803,6 +842,242 @@ function normalizeHomeLayoutPayload(raw = {}) {
     widgetSpans: input.widgetSpans && typeof input.widgetSpans === 'object' ? { ...input.widgetSpans } : {},
     widgetProps: input.widgetProps && typeof input.widgetProps === 'object' ? { ...input.widgetProps } : {},
     cards: input.cards && typeof input.cards === 'object' ? { ...input.cards } : {},
+  };
+}
+
+/**
+ * Deterministic two-tier UI classification for every plugin:
+ *   - 'panel'      ('可见面板插件'): contributes visible Panel views or iframe/declarative cards
+ *   - 'background' ('后台能力插件'): headless capabilities, settings tabs, chat sidebar, MCP-only, etc.
+ */
+export function resolvePluginUiCategory(manifest) {
+  if (!manifest || typeof manifest !== 'object') return 'background';
+  const navZone = String(manifest.nav?.zone || '').trim().toLowerCase();
+  if (PANEL_NAV_ZONES.has(navZone)) return 'panel';
+  const protocol = String(manifest.protocol || '').trim().toLowerCase();
+  if (protocol === 'iframe-embed' || protocol === 'declarative-card') return 'panel';
+  if (Array.isArray(manifest.nav?.items)) {
+    for (const item of manifest.nav.items) {
+      const itemZone = String(item?.zone || '').trim().toLowerCase();
+      if (PANEL_NAV_ZONES.has(itemZone)) return 'panel';
+    }
+  }
+  return 'background';
+}
+
+function getUiCategoryLabel(uiCategory) {
+  return uiCategory === 'panel' ? '可见面板插件' : '后台能力插件';
+}
+
+function normalizeSettingsUI(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { tabs: null, customPanels: [] };
+  }
+
+  let tabs = null;
+  if (Array.isArray(raw.tabs)) {
+    const cleaned = [];
+    const seen = new Set();
+    for (const item of raw.tabs) {
+      const t = String(item ?? '').trim().toLowerCase();
+      if (!t || !SETTINGS_UI_TAB_SET.has(t) || seen.has(t)) continue;
+      seen.add(t);
+      cleaned.push(t);
+    }
+    if (cleaned.length > 0) {
+      tabs = cleaned;
+    }
+  }
+
+  const customPanels = [];
+  if (Array.isArray(raw.customPanels)) {
+    const seenPanelIds = new Set();
+    for (let i = 0; i < raw.customPanels.length; i += 1) {
+      if (customPanels.length >= 16) break;
+      const p = raw.customPanels[i];
+      if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+      const id = String(p.id || `custom-panel-${i + 1}`)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^[-_]+|[-_]+$/g, '')
+        .slice(0, 48);
+      if (!id || DANGEROUS_KEYS.has(id) || seenPanelIds.has(id)) continue;
+      const label = String(p.label ?? p.title ?? p.name ?? '').trim().slice(0, 48);
+      if (!label) continue;
+      seenPanelIds.add(id);
+      customPanels.push({
+        id,
+        label,
+        icon: String(p.icon || '').trim().slice(0, 32),
+        order: Number.isFinite(Number(p.order)) ? Math.floor(Number(p.order)) : (i + 1) * 10,
+        entry: String(p.entry || '').trim().slice(0, 256),
+        description: String(p.description || '').trim().slice(0, 300),
+        fields: Array.isArray(p.fields) ? p.fields.filter((f) => f && typeof f === 'object') : [],
+      });
+    }
+    customPanels.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  }
+
+  return { tabs, customPanels };
+}
+
+export function resolvePluginSettingsUI(manifest, uiCategory = resolvePluginUiCategory(manifest), mcpPolicy = null) {
+  const safeCategory = uiCategory === 'panel' ? 'panel' : 'background';
+  const hasConfigFields = Array.isArray(manifest?.configSchema) && manifest.configSchema.length > 0;
+  const storageMode = String(manifest?.storage?.mode || 'data-root').trim().toLowerCase();
+  const hasIsolatedStorage = storageMode !== 'none' && !Boolean(manifest?.storage?.sharedCoreDb);
+  const hasAppearance = safeCategory === 'panel';
+  const mcpMode = String(manifest?.mcp?.mode || 'none').trim().toLowerCase();
+  const hasMcp =
+    (Boolean(mcpMode) && mcpMode !== 'none') ||
+    manifest?.protocol === 'mcp-only' ||
+    manifest?.protocol === 'http-service' ||
+    Boolean(mcpPolicy && mcpPolicy.mode && mcpPolicy.mode !== 'none');
+  const hasAgent =
+    Boolean(manifest?.agent?.proactiveSource) ||
+    (Array.isArray(manifest?.agent?.inboxActions) && manifest.agent.inboxActions.length > 0);
+
+  const normalizedDeclared = normalizeSettingsUI(manifest?.settingsUI);
+  let tabs;
+  if (Array.isArray(normalizedDeclared.tabs) && normalizedDeclared.tabs.length > 0) {
+    tabs = [...normalizedDeclared.tabs];
+  } else {
+    tabs = [];
+    if (hasConfigFields || manifest?.protocol === 'http-service' || storageMode !== 'none') {
+      tabs.push('config');
+    }
+    if (hasAppearance) {
+      tabs.push('appearance');
+    }
+    if (hasMcp) {
+      tabs.push('mcp');
+    }
+    if (hasAgent) {
+      tabs.push('agent');
+    }
+    tabs.push('overview');
+  }
+
+  return {
+    tabs,
+    customPanels: normalizedDeclared.customPanels,
+    sections: {
+      hasConfigFields,
+      hasIsolatedStorage,
+      hasAppearance,
+      hasMcp,
+      hasAgent,
+    },
+  };
+}
+
+function sanitizePanelGroupId(rawId, fallbackSeed = 1) {
+  const raw = String(rawId ?? '').trim().toLowerCase();
+  let slug = raw
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 48);
+  if (slug && !PANEL_GROUP_ID_RE.test(slug)) {
+    slug = `g-${slug}`.slice(0, 48);
+  }
+  if (!slug || slug === PANEL_LAYOUT_STANDALONE_GROUP_ID || DANGEROUS_KEYS.has(slug) || !PANEL_GROUP_ID_RE.test(slug)) {
+    return `group-${fallbackSeed}`;
+  }
+  return slug;
+}
+
+export function normalizePanelLayoutPayload(raw) {
+  const isUninitialized = raw === null || raw === undefined;
+  if (!isUninitialized && (typeof raw !== 'object' || Array.isArray(raw))) {
+    throw makeHttpError(400, 'Panel layout payload must be a JSON object', 'INVALID_PANEL_LAYOUT');
+  }
+
+  const input = isUninitialized ? {} : raw;
+  if (input.groups !== undefined && !Array.isArray(input.groups)) {
+    throw makeHttpError(400, 'panelLayout.groups must be an array', 'INVALID_PANEL_LAYOUT');
+  }
+  if (
+    input.placements !== undefined &&
+    (input.placements === null || typeof input.placements !== 'object' || Array.isArray(input.placements))
+  ) {
+    throw makeHttpError(400, 'panelLayout.placements must be a JSON object', 'INVALID_PANEL_LAYOUT');
+  }
+
+  const rawGroups = Array.isArray(input.groups)
+    ? input.groups
+    : DEFAULT_PANEL_GROUPS.map((g) => ({ ...g }));
+
+  const seenIds = new Set();
+  const stagedGroups = [];
+  let autoCounter = 1;
+
+  for (let i = 0; i < rawGroups.length; i += 1) {
+    if (stagedGroups.length >= 32) break;
+    const item = rawGroups[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+
+    const label = String(item.label ?? item.title ?? item.name ?? '').trim().slice(0, 32);
+    if (!label) continue;
+
+    const hasExplicitId = String(item.id ?? '').trim().length > 0;
+    let id = sanitizePanelGroupId(item.id, autoCounter);
+    if (!hasExplicitId) {
+      while (seenIds.has(id)) {
+        autoCounter += 1;
+        id = `group-${autoCounter}`;
+      }
+      autoCounter += 1;
+    } else if (seenIds.has(id)) {
+      continue;
+    }
+
+    seenIds.add(id);
+    const rawTone = String(item.tone || '').trim().toLowerCase();
+    const tone = PANEL_GROUP_TONE_SET.has(rawTone) ? rawTone : 'teal';
+    const sortOrder = Number.isFinite(Number(item.order)) ? Number(item.order) : (i + 1) * 10;
+
+    stagedGroups.push({ id, label, tone, sortOrder, origIdx: i });
+  }
+
+  stagedGroups.sort((a, b) => a.sortOrder - b.sortOrder || a.origIdx - b.origIdx);
+  const groups = stagedGroups.map((g, idx) => ({
+    id: g.id,
+    label: g.label,
+    tone: g.tone,
+    order: (idx + 1) * 10,
+  }));
+
+  const validGroupIds = new Set(groups.map((g) => g.id));
+  const rawPlacements = input.placements && typeof input.placements === 'object' ? input.placements : {};
+  const placements = {};
+
+  for (const [rawViewKey, rawPlacement] of Object.entries(rawPlacements)) {
+    const viewKey = String(rawViewKey ?? '').trim().slice(0, 64);
+    if (!viewKey || DANGEROUS_KEYS.has(viewKey)) continue;
+    if (!rawPlacement || typeof rawPlacement !== 'object' || Array.isArray(rawPlacement)) continue;
+
+    const rawGroupId = String(rawPlacement.groupId ?? '').trim().toLowerCase();
+    const wantsStandalone = Boolean(rawPlacement.standalone) || rawGroupId === PANEL_LAYOUT_STANDALONE_GROUP_ID;
+    const hasValidGroup = !wantsStandalone && Boolean(rawGroupId) && validGroupIds.has(rawGroupId);
+
+    const groupId = hasValidGroup ? rawGroupId : PANEL_LAYOUT_STANDALONE_GROUP_ID;
+    const standalone = !hasValidGroup;
+    const order = Number.isFinite(Number(rawPlacement.order)) ? Math.floor(Number(rawPlacement.order)) : 100;
+    const hidden = Boolean(rawPlacement.hidden);
+
+    placements[viewKey] = {
+      groupId,
+      order,
+      hidden,
+      standalone,
+    };
+  }
+
+  return {
+    version: 1,
+    groups,
+    placements,
   };
 }
 
@@ -1574,7 +1849,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     return record;
   }
 
-  async function scanDirectoryForManifests(baseDir, source) {
+  async function scanDirectoryForManifests(baseDir, source, { skipDirs = null } = {}) {
     const loaded = [];
     if (!baseDir || !fs.existsSync(baseDir)) return loaded;
 
@@ -1594,6 +1869,9 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       }
 
       const dirPath = path.join(baseDir, dirent.name);
+      if (skipDirs && skipDirs.has(path.resolve(dirPath))) {
+        continue;
+      }
       const mjsPath = path.join(dirPath, 'manifest.mjs');
       const jsonPath = path.join(dirPath, 'manifest.json');
 
@@ -1669,6 +1947,50 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     }
 
     return results;
+  }
+
+  /**
+   * Hot-rescan `plugins/` and `extensions/` for newly dropped plugin directories
+   * that are not yet loaded, validating and mounting them dynamically.
+   */
+  async function rescanExtensions() {
+    const loadedDirs = new Set();
+    for (const rec of plugins.values()) {
+      const dir = rec.pluginDir || rec.manifest?.pluginDir || '';
+      if (dir) loadedDirs.add(path.resolve(dir));
+    }
+
+    const builtinCandidates = await scanDirectoryForManifests(pluginsDir, 'builtin', { skipDirs: loadedDirs });
+    const extensionCandidates = await scanDirectoryForManifests(extensionsDir, 'extension', { skipDirs: loadedDirs });
+
+    const added = [];
+    const errors = [];
+
+    for (const item of [...builtinCandidates, ...extensionCandidates]) {
+      const candidateId = normalizePluginId(item.rawManifest?.id);
+      if (candidateId && plugins.has(candidateId)) {
+        continue;
+      }
+      try {
+        const rec = await mountPluginRecord(item.rawManifest, {
+          source: item.source,
+          pluginDir: item.pluginDir,
+        });
+        added.push(rec.manifest.id);
+      } catch (err) {
+        errors.push({
+          pluginDir: item.pluginDir,
+          source: item.source,
+          error: err?.message || String(err),
+        });
+      }
+    }
+
+    return {
+      added,
+      total: plugins.size,
+      ...(errors.length > 0 ? { errors } : {}),
+    };
   }
 
   function findDependents(pluginId, { enabledOnly = false } = {}) {
@@ -1747,6 +2069,10 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       storageMode: storageOpts.storageMode,
     });
 
+    const uiCategory = resolvePluginUiCategory(manifest);
+    const uiCategoryLabel = getUiCategoryLabel(uiCategory);
+    const settingsUI = resolvePluginSettingsUI(manifest, uiCategory, mcpSummary);
+
     const base = {
       id: manifest.id,
       name: manifest.name,
@@ -1754,6 +2080,9 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       version: manifest.version,
       description: manifest.description,
       category: manifest.category,
+      uiCategory,
+      uiCategoryLabel,
+      settingsUI,
       tone: manifest.tone,
       author: manifest.author,
       source: manifest.source,
@@ -2324,6 +2653,191 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     return getHomeLayout();
   }
 
+  function readSavedPanelLayoutRow() {
+    return sqlite
+      .prepare('SELECT id, layout_json, updated_at FROM home_layout_config WHERE id = ? LIMIT 1')
+      .get(PANEL_LAYOUT_CONFIG_ID);
+  }
+
+  function collectVisiblePanelViews() {
+    const out = [];
+    for (const rec of plugins.values()) {
+      if (!rec.state.enabled) continue;
+      const { manifest, uiOverride } = rec;
+      const items = Array.isArray(manifest.nav?.items) ? manifest.nav.items : [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const isPrimary = i === 0;
+        const effectiveZone =
+          isPrimary || !item.zone
+            ? uiOverride?.customZone || item.zone || manifest.nav.zone || 'hidden'
+            : item.zone;
+        if (!PANEL_NAV_ZONES.has(effectiveZone)) continue;
+        const viewKey = String(item.view || item.id || manifest.id).trim();
+        if (!viewKey || DANGEROUS_KEYS.has(viewKey)) continue;
+        out.push({
+          viewKey,
+          pluginId: manifest.id,
+          isPrimary,
+          effectiveZone,
+          item,
+          manifest,
+          uiOverride,
+        });
+      }
+    }
+    return out;
+  }
+
+  function getPanelLayout() {
+    const row = readSavedPanelLayoutRow();
+    const rawSaved = row ? safeJsonParse(row.layout_json, null) : null;
+    const normalized = normalizePanelLayoutPayload(rawSaved);
+    const validGroupIds = new Set(normalized.groups.map((g) => g.id));
+    const mergedPlacements = { ...normalized.placements };
+
+    for (const entry of collectVisiblePanelViews()) {
+      const { viewKey, isPrimary, effectiveZone, item, manifest, uiOverride } = entry;
+      if (Object.prototype.hasOwnProperty.call(mergedPlacements, viewKey)) continue;
+
+      const builtinDefault = BUILTIN_VIEW_DEFAULT_GROUP[viewKey] || null;
+      const defaultOrder =
+        isPrimary && uiOverride?.customOrder !== null && uiOverride?.customOrder !== undefined
+          ? uiOverride.customOrder
+          : builtinDefault
+            ? builtinDefault.order
+            : Number.isFinite(Number(item.order))
+              ? Math.floor(Number(item.order))
+              : 100;
+      const defaultHidden = Boolean(uiOverride?.hiddenInNav);
+
+      let candidateGroupId = '';
+      let wantsStandalone = false;
+
+      if (isPrimary && uiOverride?.customGroupId) {
+        candidateGroupId = String(uiOverride.customGroupId).trim().toLowerCase();
+        wantsStandalone = candidateGroupId === PANEL_LAYOUT_STANDALONE_GROUP_ID;
+      } else if (builtinDefault) {
+        candidateGroupId = builtinDefault.groupId;
+        wantsStandalone = Boolean(builtinDefault.standalone);
+      } else if (effectiveZone === 'panel-top' || effectiveZone === 'panel-bottom') {
+        candidateGroupId = PANEL_LAYOUT_STANDALONE_GROUP_ID;
+        wantsStandalone = true;
+      } else {
+        candidateGroupId = String(manifest.nav?.group?.id || '').trim().toLowerCase();
+        wantsStandalone = !candidateGroupId || candidateGroupId === PANEL_LAYOUT_STANDALONE_GROUP_ID;
+      }
+
+      const hasValidGroup = !wantsStandalone && Boolean(candidateGroupId) && validGroupIds.has(candidateGroupId);
+      mergedPlacements[viewKey] = {
+        groupId: hasValidGroup ? candidateGroupId : PANEL_LAYOUT_STANDALONE_GROUP_ID,
+        order: defaultOrder,
+        hidden: defaultHidden,
+        standalone: !hasValidGroup,
+      };
+    }
+
+    return {
+      version: 1,
+      groups: normalized.groups,
+      placements: mergedPlacements,
+      updatedAt: row?.updated_at || '',
+    };
+  }
+
+  function reconcileUiOverridesFromPanelLayout(placements) {
+    if (!placements || typeof placements !== 'object') return;
+    const viewToRecord = new Map();
+    for (const rec of plugins.values()) {
+      const items = Array.isArray(rec.manifest.nav?.items) ? rec.manifest.nav.items : [];
+      if (items.length === 0) continue;
+      const primaryItem = items[0];
+      const viewKey = String(primaryItem.view || primaryItem.id || rec.manifest.id).trim();
+      if (viewKey && resolvePluginUiCategory(rec.manifest) === 'panel') {
+        viewToRecord.set(viewKey, rec);
+      }
+    }
+
+    for (const [viewKey, placement] of Object.entries(placements)) {
+      const rec = viewToRecord.get(viewKey);
+      if (!rec) continue;
+      const existing = rec.uiOverride;
+      const nextGroupId = placement.standalone ? '' : placement.groupId;
+      const nextOrder = Number.isFinite(Number(placement.order)) ? Math.floor(Number(placement.order)) : null;
+      const nextHidden = Boolean(placement.hidden);
+
+      const hasChanges =
+        !existing ||
+        existing.customGroupId !== nextGroupId ||
+        existing.customOrder !== nextOrder ||
+        Boolean(existing.hiddenInNav) !== nextHidden;
+
+      if (!hasChanges) continue;
+
+      updatePluginUiOverride(rec.manifest.id, {
+        customName: existing?.customName || '',
+        customShortName: existing?.customShortName || '',
+        customZone: existing?.customZone || '',
+        customGroupId: nextGroupId,
+        customOrder: nextOrder,
+        customIcon: existing?.customIcon || null,
+        hiddenInNav: nextHidden,
+      });
+    }
+  }
+
+  function updatePanelLayout(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw makeHttpError(400, 'Panel layout payload must be a JSON object', 'INVALID_PANEL_LAYOUT');
+    }
+    const existingRow = readSavedPanelLayoutRow();
+    const existingRaw = existingRow ? safeJsonParse(existingRow.layout_json, null) : null;
+    const mergedInput = {
+      groups: payload.groups !== undefined ? payload.groups : existingRaw?.groups,
+      placements: payload.placements !== undefined ? payload.placements : existingRaw?.placements,
+    };
+    const normalized = normalizePanelLayoutPayload(mergedInput);
+    const ts = nowIso();
+    sqlite
+      .prepare(
+        `INSERT INTO home_layout_config (id, layout_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           layout_json = excluded.layout_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(PANEL_LAYOUT_CONFIG_ID, JSON.stringify(normalized), ts);
+
+    reconcileUiOverridesFromPanelLayout(normalized.placements);
+    return getPanelLayout();
+  }
+
+  function resetPanelLayout() {
+    sqlite.prepare('DELETE FROM home_layout_config WHERE id = ?').run(PANEL_LAYOUT_CONFIG_ID);
+    for (const rec of plugins.values()) {
+      if (resolvePluginUiCategory(rec.manifest) !== 'panel') continue;
+      const existing = rec.uiOverride;
+      if (!existing) continue;
+      const hasPreservedOverride = Boolean(
+        existing.customName || existing.customShortName || existing.customIcon || existing.customZone
+      );
+      if (!hasPreservedOverride) {
+        resetPluginUiOverride(rec.manifest.id);
+      } else {
+        updatePluginUiOverride(rec.manifest.id, {
+          customName: existing.customName,
+          customShortName: existing.customShortName,
+          customZone: existing.customZone,
+          customGroupId: '',
+          customOrder: null,
+          customIcon: existing.customIcon,
+          hiddenInNav: false,
+        });
+      }
+    }
+    return getPanelLayout();
+  }
+
   function listProactiveSources() {
     const sources = [];
     for (const rec of plugins.values()) {
@@ -2357,6 +2871,8 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     const inboxActionsMap = {};
 
     const homeLayout = getHomeLayout();
+    const panelLayout = getPanelLayout();
+    const panelGroupById = new Map((panelLayout.groups || []).map((g) => [g.id, g]));
     const hiddenWidgetSet = new Set(homeLayout.hiddenWidgets || []);
 
     for (const rec of plugins.values()) {
@@ -2380,11 +2896,19 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
           isPrimary || !item.zone
             ? uiOverride?.customZone || item.zone || manifest.nav.zone || 'hidden'
             : item.zone;
-        const hiddenInNav = Boolean(uiOverride?.hiddenInNav) || effectiveZone === 'hidden';
-        const itemGroupId =
-          effectiveZone === pluginEffectiveZone
+        const isPanelItem = PANEL_NAV_ZONES.has(effectiveZone);
+        const panelPlacement = isPanelItem ? panelLayout.placements?.[item.view] || null : null;
+        const hiddenInNav = panelPlacement
+          ? Boolean(panelPlacement.hidden) || effectiveZone === 'hidden'
+          : Boolean(uiOverride?.hiddenInNav) || effectiveZone === 'hidden';
+        const itemGroupId = panelPlacement
+          ? panelPlacement.standalone
+            ? PANEL_LAYOUT_STANDALONE_GROUP_ID
+            : panelPlacement.groupId
+          : effectiveZone === pluginEffectiveZone
             ? baseGroupId
             : uiOverride?.customGroupId || effectiveZone;
+        const panelGroupMeta = panelPlacement && !panelPlacement.standalone ? panelGroupById.get(itemGroupId) || null : null;
         const zoneFallbackLabel =
           effectiveZone === 'chat-sidebar'
             ? 'Chat 侧边栏'
@@ -2394,8 +2918,9 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
         const label = isPrimary && uiOverride?.customName ? uiOverride.customName : item.label;
         const shortLabel = isPrimary && uiOverride?.customShortName ? uiOverride.customShortName : item.shortLabel;
         const icon = isPrimary && uiOverride?.customIcon ? uiOverride.customIcon : item.icon;
-        const order =
-          isPrimary && uiOverride?.customOrder !== null && uiOverride?.customOrder !== undefined
+        const order = panelPlacement
+          ? panelPlacement.order
+          : isPrimary && uiOverride?.customOrder !== null && uiOverride?.customOrder !== undefined
             ? uiOverride.customOrder
             : item.order;
 
@@ -2430,8 +2955,12 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
             navGroupsMap.set(groupKey, {
               id: itemGroupId,
               zone: effectiveZone,
-              label: effectiveZone === pluginEffectiveZone ? baseGroupLabel : zoneFallbackLabel,
-              order: baseGroupOrder,
+              label: panelGroupMeta
+                ? panelGroupMeta.label
+                : effectiveZone === pluginEffectiveZone
+                  ? baseGroupLabel
+                  : zoneFallbackLabel,
+              order: panelGroupMeta ? panelGroupMeta.order : baseGroupOrder,
               items: [],
             });
           }
@@ -2493,6 +3022,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       viewAliases,
       homeWidgets,
       homeLayout,
+      panelLayout,
       quickAskChips,
       spotlightActions,
       proactiveSources: listProactiveSources(),
@@ -2857,6 +3387,13 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
   async function dispatchPluginRoute(ctx) {
     const pathname = String(ctx?.pathname || '');
     if (!pathname) return false;
+    if (pathname === '/api/panel-layout') {
+      const { handlePluginRoutes } = await import('./plugin-routes.mjs');
+      const handled = await handlePluginRoutes(ctx);
+      if (handled !== false && handled !== undefined) {
+        return true;
+      }
+    }
     for (const rec of plugins.values()) {
       if (!rec.state.enabled || typeof rec.manifest.handleRoute !== 'function') continue;
       if (!matchesRoutePrefixes(pathname, rec.manifest.routePrefixes)) continue;
@@ -2971,8 +3508,10 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
 
     // Discovery & lifecycle
     loadAllPlugins,
+    rescanExtensions,
     listPlugins,
     getPlugin,
+    getPluginDetail: getPlugin,
     getPluginReadme,
     isPluginEnabled,
     setPluginEnabled,
@@ -2991,12 +3530,15 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     collectPluginHealth,
     resolveLegacyToolPluginId,
 
-    // UI overrides & Home layout
+    // UI overrides, Home layout & Panel navigation layout
     updatePluginUiOverride,
     resetPluginUiOverride,
     getHomeLayout,
     updateHomeLayout,
     resetHomeLayout,
+    getPanelLayout,
+    updatePanelLayout,
+    resetPanelLayout,
     getBootstrapPayload,
 
     // Custom plugins CRUD

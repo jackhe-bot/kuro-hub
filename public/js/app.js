@@ -68,6 +68,7 @@ const BUILTIN_VIEW_PLUGIN_MAP = Object.freeze({
   'vps-sub': 'vps-sub',
   mesh: 'mesh',
   openlucky: 'openlucky',
+  logs: 'logs',
   'agent-vault': 'vault',
 });
 
@@ -472,6 +473,14 @@ const NAV_GROUPS = [
   },
 ];
 
+const BUILTIN_GROUP_ICON_MAP = Object.freeze({
+  'portal-assets': NAV_GROUPS[0].icon,
+  personal: NAV_GROUPS[1].icon,
+  'personal-space': NAV_GROUPS[1].icon,
+  'net-compute': NAV_GROUPS[2].icon,
+  'gateway-sec': NAV_GROUPS[3].icon,
+});
+
 /* Chat Space Views Metadata (for Breadcrumbs & Spotlight) */
 const AI_NAV_ITEMS = [
   {
@@ -599,6 +608,7 @@ function getEffectiveWorkNav(state = store.get()) {
       topItems: [],
       groups: NAV_GROUPS,
       bottomItems: [],
+      logsManaged: false,
     };
   }
 
@@ -612,7 +622,180 @@ function getEffectiveWorkNav(state = store.get()) {
     if (vk) bootViewByKey.set(vk, bv);
   }
 
-  // Clone base static groups cleanly
+  // Authoritative 1:1 mirror backed by `pluginsBootstrap.panelLayout`
+  const panelLayout = pluginsBootstrap.panelLayout;
+  if (panelLayout && typeof panelLayout === 'object' && Array.isArray(panelLayout.groups)) {
+    const layoutGroups = [...panelLayout.groups]
+      .filter((g) => g && g.id)
+      .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+    const placements =
+      panelLayout.placements && typeof panelLayout.placements === 'object' ? panelLayout.placements : {};
+
+    const groupMap = new Map();
+    const groupOrder = [];
+    for (const lg of layoutGroups) {
+      const gid = String(lg.id).trim();
+      if (!gid || groupMap.has(gid)) continue;
+      groupMap.set(gid, {
+        id: gid,
+        title: String(lg.label || lg.title || gid),
+        tone: String(lg.tone || 'blue'),
+        icon: BUILTIN_GROUP_ICON_MAP[gid] || GENERIC_PLUGIN_ICON_SVG,
+        order: Number.isFinite(Number(lg.order)) ? Number(lg.order) : (groupOrder.length + 1) * 10,
+        items: [],
+      });
+      groupOrder.push(gid);
+    }
+
+    const resolveTargetGroup = (rawGid, fallbackGid = '') => {
+      const candidates = [rawGid, fallbackGid].filter(Boolean).map((s) => String(s).trim());
+      for (const c of candidates) {
+        if (groupMap.has(c)) return groupMap.get(c);
+        if (c === 'personal-space' && groupMap.has('personal')) return groupMap.get('personal');
+        if (c === 'personal' && groupMap.has('personal-space')) return groupMap.get('personal-space');
+        const mapped = DYNAMIC_GROUP_META[c.toLowerCase()];
+        if (mapped) {
+          if (groupMap.has(mapped.id)) return groupMap.get(mapped.id);
+          if (mapped.id === 'personal-space' && groupMap.has('personal')) return groupMap.get('personal');
+        }
+      }
+      return groupOrder.length > 0 ? groupMap.get(groupOrder[0]) : null;
+    };
+
+    const topItems = [];
+    const bottomItems = [];
+    const placedViewKeys = new Set();
+
+    const placeViewItem = (viewKey, item, bv, fallbackGroupId = '', defaultStandalone = false, defaultOrder = 100) => {
+      placedViewKeys.add(viewKey);
+      const pl = placements[viewKey] && typeof placements[viewKey] === 'object' ? placements[viewKey] : null;
+      const isHidden = pl ? Boolean(pl.hidden) : Boolean(bv?.hiddenInNav);
+      if (isHidden) return;
+
+      const isStandalone = pl
+        ? Boolean(pl.standalone) || pl.groupId === '__standalone__'
+        : defaultStandalone || bv?.zone === 'panel-bottom';
+      const order =
+        pl && Number.isFinite(Number(pl.order))
+          ? Number(pl.order)
+          : Number.isFinite(Number(bv?.order))
+            ? Number(bv.order)
+            : defaultOrder;
+
+      const label = bv?.label || item.label || bv?.shortLabel || viewKey;
+      const iconHtml =
+        bv?.icon && (bv.icon.type === 'emoji' || bv.icon.type === 'url' || bv.icon.type === 'iconhub')
+          ? renderDynamicPluginIconHtml(bv.icon, item.icon || GENERIC_PLUGIN_ICON_SVG)
+          : item.icon || GENERIC_PLUGIN_ICON_SVG;
+
+      if (isStandalone) {
+        bottomItems.push({
+          ...item,
+          id: viewKey,
+          label,
+          icon: iconHtml,
+          tone: bv?.icon?.tone || item.tone || (viewKey === 'logs' ? 'amber' : 'teal'),
+          order,
+        });
+        return;
+      }
+
+      if (!pl && bv?.zone === 'panel-top') {
+        topItems.push({
+          ...item,
+          id: viewKey,
+          label,
+          icon: iconHtml,
+          tone: bv?.icon?.tone || item.tone || 'blue',
+          order,
+        });
+        return;
+      }
+
+      const targetGrp = resolveTargetGroup(pl?.groupId || bv?.groupId || '', fallbackGroupId);
+      if (!targetGrp) {
+        bottomItems.push({
+          ...item,
+          id: viewKey,
+          label,
+          icon: iconHtml,
+          tone: bv?.icon?.tone || item.tone || 'teal',
+          order,
+        });
+        return;
+      }
+
+      targetGrp.items.push({
+        ...item,
+        id: viewKey,
+        label,
+        icon: iconHtml,
+        tone: bv?.icon?.tone || item.tone || targetGrp.tone || 'blue',
+        order,
+      });
+    };
+
+    // 1a. Place enabled built-in Panel views
+    for (const baseGroup of NAV_GROUPS) {
+      const normalizedFallbackGid = baseGroup.id === 'personal-space' ? 'personal' : baseGroup.id;
+      for (let idx = 0; idx < baseGroup.items.length; idx += 1) {
+        const item = baseGroup.items[idx];
+        const pid = BUILTIN_VIEW_PLUGIN_MAP[item.id];
+        if (pid && !enabledSet.has(pid)) continue;
+        const bv = bootViewByKey.get(item.id);
+        placeViewItem(
+          item.id,
+          { ...item, tone: item.tone || baseGroup.tone, pluginId: pid || bv?.pluginId || '' },
+          bv,
+          normalizedFallbackGid,
+          false,
+          (idx + 1) * 10
+        );
+      }
+    }
+
+    // 1b. Place enabled `logs` view according to panelLayout (defaults to standalone)
+    if (!placedViewKeys.has('logs') && enabledSet.has('logs')) {
+      const bv = bootViewByKey.get('logs');
+      placeViewItem('logs', { ...LOGS_NAV_ITEM, tone: 'amber', pluginId: 'logs' }, bv, '', true, 10);
+    }
+
+    // 2. Place any additional enabled custom / drop-in Panel plugin views
+    for (const bv of bootstrapViews) {
+      const vk = getBootstrapViewKey(bv);
+      if (!vk || placedViewKeys.has(vk) || ALWAYS_SAFE_CORE_VIEWS.has(vk)) continue;
+      if (bv.zone === 'chat-sidebar' || bv.zone === 'settings-tab') continue;
+      const hasExplicitPlacement = Boolean(placements[vk]);
+      if (bv.zone === 'hidden' && !hasExplicitPlacement) continue;
+
+      const dynItem = {
+        id: vk,
+        label: bv.label || bv.shortLabel || vk,
+        desc: bv.description || `${bv.protocol || 'plugin'} · ${bv.pluginId || ''}`,
+        icon: renderDynamicPluginIconHtml(bv.icon, GENERIC_PLUGIN_ICON_SVG),
+        tone: bv.icon?.tone || 'blue',
+        pluginId: bv.pluginId || '',
+        isDynamicPlugin: true,
+      };
+      placeViewItem(vk, dynItem, bv, bv.groupId || '', bv.zone === 'panel-bottom', 100);
+    }
+
+    topItems.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+    bottomItems.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+
+    // Only hide empty groups in the left sidebar (empty groups remain visible in Panel Layout editor)
+    const groups = groupOrder
+      .map((id) => groupMap.get(id))
+      .filter((g) => g && g.items.length > 0)
+      .map((g) => ({
+        ...g,
+        items: [...g.items].sort((a, b) => (a.order ?? 100) - (b.order ?? 100)),
+      }));
+
+    return { topItems, groups, bottomItems, logsManaged: true };
+  }
+
+  // Fallback when server does not yet provide panelLayout
   const groupMap = new Map();
   const groupOrder = [];
   NAV_GROUPS.forEach((g, idx) => {
@@ -649,7 +832,6 @@ function getEffectiveWorkNav(state = store.get()) {
     return groupMap.get(targetId);
   };
 
-  // 1. Place enabled built-in Work items with any UI overrides applied
   for (const baseGroup of NAV_GROUPS) {
     for (let idx = 0; idx < baseGroup.items.length; idx += 1) {
       const item = baseGroup.items[idx];
@@ -684,7 +866,6 @@ function getEffectiveWorkNav(state = store.get()) {
       } else if (effectiveZone === 'panel-bottom') {
         bottomItems.push(mergedItem);
       } else if (effectiveZone === 'panel-group') {
-        // Respect custom group override only if it maps cleanly, otherwise keep original static group
         const overrideGroupRaw = bv?.groupId || '';
         const targetGrp =
           overrideGroupRaw &&
@@ -701,7 +882,6 @@ function getEffectiveWorkNav(state = store.get()) {
     }
   }
 
-  // 2. Append any additional enabled plugin views from bootstrap (custom, extension, native-esm, iframe-embed, declarative-card, http-service)
   for (const bv of bootstrapViews) {
     const vk = getBootstrapViewKey(bv);
     if (!vk || placedViewKeys.has(vk) || ALWAYS_SAFE_CORE_VIEWS.has(vk)) continue;
@@ -742,7 +922,7 @@ function getEffectiveWorkNav(state = store.get()) {
       items: [...g.items].sort((a, b) => (a.order ?? 100) - (b.order ?? 100)),
     }));
 
-  return { topItems, groups, bottomItems };
+  return { topItems, groups, bottomItems, logsManaged: false };
 }
 
 function getEffectiveAllNavItems() {
@@ -756,7 +936,8 @@ function getEffectiveAllNavItems() {
     const pid = BUILTIN_VIEW_PLUGIN_MAP[it.id];
     return !pid || isBootstrapPluginEnabled(pid);
   });
-  return [HOME_NAV_ITEM, ...dynamicFlat, LOGS_NAV_ITEM, PLUGINS_NAV_ITEM, ...aiItems];
+  const hasLogs = dynamicFlat.some((it) => it.id === 'logs');
+  return [HOME_NAV_ITEM, ...dynamicFlat, ...(hasLogs ? [] : [LOGS_NAV_ITEM]), PLUGINS_NAV_ITEM, ...aiItems];
 }
 
 function getViewLoadingMeta(viewKey) {
@@ -916,8 +1097,13 @@ function getPluginsBootstrap() {
   return pluginsBootstrap;
 }
 
-async function refreshPluginsBootstrap() {
-  await loadPluginsBootstrap();
+async function refreshPluginsBootstrap(preloaded = null) {
+  if (preloaded && typeof preloaded === 'object' && Array.isArray(preloaded.enabledPluginIds)) {
+    pluginsBootstrap = preloaded;
+    store.set({ pluginsBootstrap: preloaded });
+  } else {
+    await loadPluginsBootstrap();
+  }
   if (shellMounted) {
     refreshWorkSidebarNav();
     updateShellChrome(store.get());
@@ -4659,7 +4845,7 @@ function resolveTopbarMeta(state) {
 }
 
 function renderWorkSidebarPaneHtml(state) {
-  const { topItems, groups, bottomItems } = getEffectiveWorkNav(state);
+  const { topItems, groups, bottomItems, logsManaged } = getEffectiveWorkNav(state);
   return `
     <button
       type="button"
@@ -4728,11 +4914,11 @@ function renderWorkSidebarPaneHtml(state) {
         (item) => `
       <button
         type="button"
-        class="nav-home-solo ${item.id === state.currentView ? 'active' : ''}"
+        class="nav-home-solo ${item.id === 'logs' ? 'nav-logs-solo' : ''} ${item.id === state.currentView ? 'active' : ''}"
         data-nav-view="${esc(item.id)}"
-        title="${esc(item.label)}"
+        title="${esc(item.id === 'logs' ? '统一日志管理中心' : item.label)}"
       >
-        <span class="nav-group-icon-box tone-${esc(item.tone || 'teal')}">${item.icon}</span>
+        <span class="nav-group-icon-box tone-${esc(item.tone || (item.id === 'logs' ? 'amber' : 'teal'))}">${item.icon}</span>
         <span class="nav-label">${esc(item.label)}</span>
         <span class="nav-badge" data-nav-badge="${esc(item.id)}" style="display:none;"></span>
       </button>
@@ -4740,6 +4926,9 @@ function renderWorkSidebarPaneHtml(state) {
       )
       .join('')}
 
+    ${
+      !logsManaged
+        ? `
     <button
       type="button"
       class="nav-home-solo nav-logs-solo ${state.currentView === 'logs' ? 'active' : ''}"
@@ -4750,6 +4939,9 @@ function renderWorkSidebarPaneHtml(state) {
       <span class="nav-label">${esc(LOGS_NAV_ITEM.label)}</span>
       <span class="nav-badge" data-nav-badge="logs" style="display:none;"></span>
     </button>
+    `
+        : ''
+    }
 
     <button
       type="button"
@@ -4770,7 +4962,7 @@ function bindWorkSidebarPaneEvents(paneEl) {
   paneEl.querySelectorAll('[data-toggle-group]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const gid = btn.getAttribute('data-toggle-group');
-      const groupEl = paneEl.querySelector(`[data-nav-group="${gid}"]`);
+      const groupEl = gid ? paneEl.querySelector(`[data-nav-group="${CSS.escape(gid)}"]`) : null;
       if (!groupEl) return;
       const nextCollapsed = !groupEl.classList.contains('collapsed');
       groupEl.classList.toggle('collapsed', nextCollapsed);
