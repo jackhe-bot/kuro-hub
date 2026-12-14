@@ -328,6 +328,12 @@
   color: var(--teal-text);
 }
 
+.mg-proto-tag.proto-openai-codex-oauth {
+  background: linear-gradient(135deg, var(--ok-dim), var(--teal-dim));
+  color: var(--teal-text);
+  border: 1px solid var(--teal-border);
+}
+
 .mg-proto-tag.proto-anthropic-messages {
   background: var(--warn-dim);
   color: var(--warn-text);
@@ -1871,6 +1877,363 @@
 }
 
 /* ============================================================================
+ * OpenAI Codex (ChatGPT OAuth) Credential Setup, Status Card & Quota Pills
+ * ============================================================================ */
+.mg-proxy-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mg-oauth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--bg-tonal);
+  border: 1px solid var(--border);
+}
+
+.mg-oauth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mg-oauth-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.mg-oauth-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t-fast, 150ms) ease, color var(--t-fast, 150ms) ease, box-shadow var(--t-fast, 150ms) ease;
+}
+
+.mg-oauth-subtab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.mg-oauth-subtab.active {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.mg-oauth-ready-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ok-dim);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mg-oauth-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.mg-oauth-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.mg-oauth-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-dim);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.mg-oauth-step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mg-oauth-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mg-oauth-link-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px dashed var(--border-strong);
+}
+
+.mg-oauth-link-hint {
+  font-size: 11.2px;
+  color: var(--text-muted);
+}
+
+.mg-oauth-link-row,
+.mg-oauth-callback-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mg-oauth-link-row .mg-input,
+.mg-oauth-callback-row .mg-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.mg-oauth-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mg-oauth-verified {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--ok-dim);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.mg-oauth-verified.is-warn {
+  background: var(--warn-dim);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+/* Provider Detail: Codex OAuth Status Card */
+.mg-oauth-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--bg-tonal);
+  border: 1px solid var(--border);
+}
+
+.mg-oauth-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mg-oauth-status-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.8px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.mg-oauth-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mg-oauth-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle, var(--border));
+  min-width: 0;
+}
+
+.mg-oauth-meta-label {
+  font-size: 10.8px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mg-oauth-meta-val {
+  font-size: 12.2px;
+  font-weight: 650;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mg-oauth-meta-val.is-ok {
+  color: var(--ok-text);
+}
+
+.mg-oauth-meta-val.is-danger {
+  color: var(--danger-text);
+}
+
+.mg-oauth-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mg-oauth-actions .btn.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.mg-oauth-inline-wrap {
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.mg-oauth-inline-wrap .mg-oauth-box {
+  background: var(--bg-card);
+}
+
+/* Codex WHAM Quota Plan Pill & Multi-Window Badges */
+.mg-plan-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--indigo-dim);
+  border: 1px solid var(--indigo-border);
+  color: var(--indigo-text);
+}
+
+.mg-plan-pill.is-unlimited {
+  background: var(--ok-dim);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
+.mg-window-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mg-window-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--bg-tonal);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.mg-window-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+
+.mg-window-pill.tone-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-dim);
+  color: var(--warn-text);
+}
+
+.mg-window-pill.tone-warn .mg-window-dot {
+  background: var(--warn);
+}
+
+.mg-window-pill.tone-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-dim);
+  color: var(--danger-text);
+}
+
+.mg-window-pill.tone-danger .mg-window-dot {
+  background: var(--danger);
+}
+
+.mg-window-lbl {
+  font-weight: 600;
+}
+
+.mg-window-val {
+  font-weight: 750;
+  color: var(--text-primary);
+}
+
+.mg-window-pill.tone-warn .mg-window-val {
+  color: var(--warn-text);
+}
+
+.mg-window-pill.tone-danger .mg-window-val {
+  color: var(--danger-text);
+}
+
+.mg-window-rst {
+  font-size: 10.2px;
+  opacity: 0.8;
+}
+
+/* ============================================================================
  * Responsive Breakpoints (Desktop & iPad / Narrow Viewports)
  * ============================================================================ */
 @media (max-width: 980px) {
@@ -1911,5 +2274,15 @@
     width: calc(100vw - 16px);
     max-height: 92vh;
     border-radius: 18px;
+  }
+
+  .mg-oauth-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mg-oauth-link-row,
+  .mg-oauth-callback-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 }

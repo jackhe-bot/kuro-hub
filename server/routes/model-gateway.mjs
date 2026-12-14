@@ -12,6 +12,14 @@ import {
   sendError,
   sendJson,
 } from '../http-utils.mjs';
+import {
+  consumeCodexOAuthPkceSession,
+  createCodexOAuthPkceSession,
+  exchangeCodexOAuthCode,
+  extractAuthCodeAndState,
+  parseCodexAuthBundle,
+  summarizeCodexAuthMeta,
+} from '../lib/model-gateway/codex-oauth.mjs';
 
 function logAudit(db, entry) {
   if (!db) return;
@@ -132,6 +140,158 @@ export async function handleModelGatewayRoutes(reqOrCtx, resArg, pathnameArg, ur
       }
 
       sendError(res, 405, 'Method not allowed');
+      return true;
+    }
+
+    // POST /api/model-gateway/codex-oauth/start
+    if (pathname === '/api/model-gateway/codex-oauth/start') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const session = createCodexOAuthPkceSession({
+        redirectUri: body?.redirectUri,
+        authorizeUrl: body?.authorizeUrl,
+        clientId: body?.clientId,
+        scope: body?.scope,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        sessionId: session.sessionId,
+        state: session.state,
+        authorizeUrl: session.authorizeUrl,
+        redirectUri: session.redirectUri,
+        expiresAt: session.expiresAt,
+      });
+      return true;
+    }
+
+    // POST /api/model-gateway/codex-oauth/exchange
+    if (pathname === '/api/model-gateway/codex-oauth/exchange') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const callbackInput =
+        body?.callbackUrl !== undefined && String(body.callbackUrl).trim()
+          ? body.callbackUrl
+          : body?.code || '';
+      const { code, state: parsedState } = extractAuthCodeAndState(callbackInput);
+      const expectedState = parsedState || String(body?.state || '').trim();
+      const session = consumeCodexOAuthPkceSession(body?.sessionId || '', expectedState);
+
+      const providerId = String(body?.providerId || '').trim();
+      let proxyUrl = body?.proxyUrl !== undefined ? String(body.proxyUrl || '').trim() : '';
+      let tlsInsecure = Boolean(body?.tlsInsecure ?? false);
+      if (providerId) {
+        const existingProvider = modelGateway.getProvider(providerId, { includeModels: false });
+        if (!existingProvider) {
+          sendError(res, 404, `Provider 不存在: ${providerId}`);
+          return true;
+        }
+        if (body?.proxyUrl === undefined && existingProvider.proxyUrl) {
+          proxyUrl = existingProvider.proxyUrl;
+        }
+        if (body?.tlsInsecure === undefined) {
+          tlsInsecure = Boolean(existingProvider.tlsInsecure);
+        }
+      }
+
+      const bundle = await exchangeCodexOAuthCode({
+        code,
+        codeVerifier: session.codeVerifier,
+        redirectUri: body?.redirectUri || session.redirectUri,
+        proxyUrl,
+        tokenUrl: body?.tokenUrl,
+        clientId: body?.clientId,
+        timeoutMs: body?.timeoutMs,
+        tlsInsecure,
+      });
+
+      if (providerId) {
+        const oauthMeta = modelGateway.updateProviderOAuthBundle(providerId, bundle);
+        logAudit(db, {
+          actor: actorName,
+          module: 'model_gateway',
+          action: 'codex_oauth_exchange',
+          target: providerId,
+          detail: `Saved Codex OAuth bundle (plan=${oauthMeta.planType || 'unknown'})`,
+          status: 'ok',
+        });
+        sendJson(res, 200, {
+          ok: true,
+          providerId,
+          oauthMeta,
+        });
+        return true;
+      }
+
+      const oauthMeta = summarizeCodexAuthMeta(bundle);
+      logAudit(db, {
+        actor: actorName,
+        module: 'model_gateway',
+        action: 'codex_oauth_exchange',
+        target: 'draft',
+        detail: `Exchanged Codex OAuth code for draft provider (plan=${oauthMeta.planType || 'unknown'})`,
+        status: 'ok',
+      });
+      sendJson(res, 200, {
+        ok: true,
+        authBundleJson: JSON.stringify(bundle),
+        oauthMeta,
+      });
+      return true;
+    }
+
+    // POST /api/model-gateway/codex-oauth/parse
+    if (pathname === '/api/model-gateway/codex-oauth/parse') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const rawInput =
+        body?.rawJson !== undefined
+          ? body.rawJson
+          : body?.bundle !== undefined
+            ? body.bundle
+            : body?.raw;
+      const bundle = parseCodexAuthBundle(rawInput);
+      const oauthMeta = summarizeCodexAuthMeta(bundle);
+      sendJson(res, 200, {
+        ok: true,
+        oauthMeta,
+      });
+      return true;
+    }
+
+    // POST /api/model-gateway/providers/:id/refresh-oauth
+    const refreshOAuthMatch = pathname.match(
+      /^\/api\/model-gateway\/providers\/([^/]+)\/refresh-oauth$/
+    );
+    if (refreshOAuthMatch) {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const id = safeDecodeURIComponent(refreshOAuthMatch[1]).trim();
+      const body = await readJsonBody(req);
+      const result = await modelGateway.refreshProviderOAuth(id, body || {});
+      logAudit(db, {
+        actor: actorName,
+        module: 'model_gateway',
+        action: 'refresh_provider_oauth',
+        target: id,
+        detail: `Refreshed Codex OAuth token (plan=${result.oauthMeta?.planType || 'unknown'})`,
+        status: 'ok',
+      });
+      sendJson(res, 200, {
+        ok: true,
+        providerId: id,
+        oauthMeta: result.oauthMeta,
+      });
       return true;
     }
 
@@ -341,6 +501,63 @@ export async function handleModelGatewayRoutes(reqOrCtx, resArg, pathnameArg, ur
       }
 
       sendError(res, 405, 'Method not allowed');
+      return true;
+    }
+
+    // GET /api/model-gateway/compat-status
+    if (pathname === '/api/model-gateway/compat-status') {
+      if (method !== 'GET') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const standalone = ctx.compatGatewayServer?.getStatus?.() || {
+        running: false,
+        protocol: 'http',
+        host: ctx.config?.modelGatewayCompat?.host || '0.0.0.0',
+        port: Number(ctx.config?.modelGatewayCompat?.port || 0),
+        tls: false,
+      };
+      const providers = modelGateway.listProviders({ includeDisabled: false, includeModels: true });
+      const enabledModelIds = new Set();
+      for (const p of providers) {
+        for (const m of p.models || []) {
+          if (m.enabled && m.modelId) enabledModelIds.add(m.modelId);
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        mainPathPrefix: '/v1',
+        endpoints: ['/v1/models', '/v1/chat/completions', '/v1/responses'],
+        standalone,
+        keyInfo: modelGateway.getCompatKeyInfo?.() || { configured: false, keyCount: 0, maskedHint: '' },
+        enabledProvidersCount: providers.length,
+        enabledModelsCount: enabledModelIds.size,
+        transportPriority: ['openai-codex-oauth', 'direct', 'gateway', 'local', 'cli-acp-bridge'],
+      });
+      return true;
+    }
+
+    // POST /api/model-gateway/compat-key/rotate
+    if (pathname === '/api/model-gateway/compat-key/rotate') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const rotated = modelGateway.rotateCompatApiKey(body?.customKey || '');
+      logAudit(db, {
+        actor: actorName,
+        module: 'model_gateway',
+        action: 'rotate_compat_api_key',
+        target: 'compat_gateway',
+        detail: `Rotated outbound OpenAI-compatible gateway API key (${rotated.keyInfo?.maskedHint || ''})`,
+        status: 'ok',
+      });
+      sendJson(res, 200, {
+        ok: true,
+        apiKey: rotated.apiKey,
+        keyInfo: rotated.keyInfo,
+      });
       return true;
     }
 

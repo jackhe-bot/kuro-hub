@@ -47,6 +47,7 @@ const BALANCE_ADAPTERS = [
   { id: 'openrouter-credits', label: 'OpenRouter Credits (openrouter-credits)' },
   { id: 'siliconflow-info', label: '硅基流动账户余额 (siliconflow-info)' },
   { id: 'moonshot-balance', label: 'Moonshot Kimi 余额 (moonshot-balance)' },
+  { id: 'codex-wham-quota', label: 'OpenAI Codex 订阅额度 (codex-wham-quota)' },
 ];
 
 const GATEWAY_ADAPTERS = [
@@ -63,6 +64,7 @@ const ADMIN_EXTENSIONS = [
 const DEFAULT_PROTOCOLS = [
   { id: 'openai-chat', name: 'OpenAI Chat Completions', shortName: 'OpenAI Chat' },
   { id: 'openai-responses', name: 'OpenAI Responses API', shortName: 'OpenAI Responses' },
+  { id: 'openai-codex-oauth', name: 'OpenAI Codex (ChatGPT OAuth)', shortName: 'Codex OAuth' },
   { id: 'anthropic-messages', name: 'Anthropic Messages API', shortName: 'Anthropic' },
   { id: 'gemini-native', name: 'Google Gemini Native', shortName: 'Gemini Native' },
   { id: 'ollama-native', name: 'Ollama Native (Local)', shortName: 'Ollama' },
@@ -86,6 +88,7 @@ const QUOTA_MODE_LABELS = {
 
 const PRESET_MONOS = {
   openai: 'OA',
+  'openai-codex-oauth': 'CX',
   anthropic: 'CL',
   gemini: 'GM',
   deepseek: 'DS',
@@ -137,6 +140,7 @@ function getProtocolShortName(protocolId, protocolsList = DEFAULT_PROTOCOLS) {
   if (hit?.shortName) return hit.shortName;
   if (id === 'openai-chat') return 'OpenAI Chat';
   if (id === 'openai-responses') return 'OpenAI Responses';
+  if (id === 'openai-codex-oauth') return 'Codex OAuth';
   if (id === 'anthropic-messages') return 'Anthropic';
   if (id === 'gemini-native') return 'Gemini Native';
   if (id === 'ollama-native') return 'Ollama';
@@ -181,12 +185,605 @@ function fmtCurrencyAmount(amount, currency = 'USD') {
   const num = Number(amount);
   if (!Number.isFinite(num)) return '—';
   const cur = String(currency || 'USD').trim().toUpperCase();
+  if (cur === '%') {
+    return `${num.toFixed(1).replace(/\.0$/, '')}%`;
+  }
   const abs = Math.abs(num);
   const digits = abs > 0 && abs < 0.01 ? 4 : 2;
   const formatted = num.toFixed(digits);
   if (cur === 'USD' || cur === '$') return `$${formatted}`;
   if (cur === 'CNY' || cur === 'RMB' || cur === '¥') return `¥${formatted}`;
   return `${formatted} ${cur}`;
+}
+
+function fmtPercentValue(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '—';
+  const clamped = Math.max(0, Math.min(100, num));
+  return `${clamped.toFixed(1).replace(/\.0$/, '')}%`;
+}
+
+function formatPlanTypeLabel(planType) {
+  const raw = String(planType || '').trim();
+  if (!raw) return '—';
+  const low = raw.toLowerCase();
+  if (low === 'plus') return 'ChatGPT Plus';
+  if (low === 'pro') return 'ChatGPT Pro';
+  if (low === 'team') return 'ChatGPT Team';
+  if (low === 'enterprise') return 'ChatGPT Enterprise';
+  if (low === 'edu') return 'ChatGPT Edu';
+  if (low === 'free') return 'ChatGPT Free';
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+function parseFlexibleTimestampMs(val) {
+  if (val === null || val === undefined || val === '') return NaN;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return NaN;
+    return val < 1e12 ? val * 1000 : val;
+  }
+  const str = String(val).trim();
+  if (!str) return NaN;
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    const n = Number(str);
+    return n < 1e12 ? n * 1000 : n;
+  }
+  return Date.parse(str);
+}
+
+function formatResetCountdown(resetVal, { short = false } = {}) {
+  const ts = parseFlexibleTimestampMs(resetVal);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.floor((ts - Date.now()) / 1000);
+  if (diffSec <= 0) return short ? '即将重置' : '即将重置';
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  if (short) {
+    if (days >= 1) return `${days}d${hours > 0 ? `${hours}h` : ''}`;
+    if (hours >= 1) return `${hours}h${mins > 0 ? `${mins}m` : ''}`;
+    return `${Math.max(1, mins)}m`;
+  }
+  if (days >= 1) return `${days}天${hours > 0 ? ` ${hours}小时` : ''}后重置`;
+  if (hours >= 1) return `${hours}小时${mins > 0 ? ` ${mins}分` : ''}后重置`;
+  return `${Math.max(1, mins)}分钟后重置`;
+}
+
+function formatCodexWindowLabel(win = {}) {
+  const sec = Number(win.seconds || 0);
+  let durLabel = '';
+  if (Number.isFinite(sec) && sec > 0) {
+    if (sec >= 2300000) durLabel = '月';
+    else if (sec >= 518400 && sec <= 691200) durLabel = '周';
+    else if (sec === 86400) durLabel = '24h';
+    else if (sec >= 3600 && sec % 3600 === 0) durLabel = `${Math.round(sec / 3600)}h`;
+    else if (sec >= 86400) durLabel = `${Math.round(sec / 86400)}天`;
+    else if (sec >= 3600) durLabel = `${(sec / 3600).toFixed(1).replace(/\.0$/, '')}h`;
+    else durLabel = `${Math.max(1, Math.round(sec / 60))}m`;
+  }
+  const groupRaw = String(win.group || '').trim();
+  const groupLow = groupRaw.toLowerCase();
+  const genericGroups = new Set(['', 'primary', 'secondary', 'default', 'codex', 'chat', 'main', 'wham']);
+  if (!genericGroups.has(groupLow)) {
+    const cleanGroup = groupLow === 'code_review' ? 'Review' : groupRaw;
+    return durLabel ? `${cleanGroup} · ${durLabel}` : cleanGroup;
+  }
+  return durLabel || groupRaw || '窗口';
+}
+
+function createCodexOAuthUiState() {
+  return {
+    tab: 'browser', // 'browser' | 'import'
+    starting: false,
+    exchanging: false,
+    parsing: false,
+    sessionId: '',
+    authorizeUrl: '',
+    redirectUri: '',
+    sessionExpiresAt: '',
+    callbackUrl: '',
+    rawJson: '',
+    importedFileName: '',
+    authBundleJson: '',
+    oauthMeta: null,
+    error: '',
+  };
+}
+
+async function copyTextWithToast(text, successMsg = '已复制到剪贴板') {
+  const str = String(text || '');
+  if (!str) return;
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(str);
+      toast(successMsg, 'ok');
+      return;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast(successMsg, 'ok');
+  } catch {
+    toast('复制失败，请手动全选复制', 'warn');
+  }
+}
+
+function renderOAuthVerifiedBadgeHtml(meta, mode = 'exchange') {
+  if (!meta) return '';
+  const planLabel = formatPlanTypeLabel(meta.planType);
+  const parts = [];
+  if (mode === 'import') {
+    parts.push('✓ 凭据格式有效');
+  } else {
+    parts.push('✓ 已获取 Codex OAuth 凭据');
+  }
+  if (meta.accountIdMasked) parts.push(`账号: ${meta.accountIdMasked}`);
+  if (planLabel && planLabel !== '—') parts.push(`套餐: ${planLabel}`);
+  if (meta.expiresAt) {
+    const expStr = fmtDate(meta.expiresAt);
+    parts.push(`到期: ${expStr}${meta.isExpired ? ' (已过期)' : ''}`);
+  }
+  parts.push(meta.hasRefreshToken ? '支持自动续期' : '未含 Refresh Token');
+  const toneCls = meta.isExpired ? 'is-warn' : '';
+  return `
+    <div class="mg-oauth-verified ${toneCls}" role="status">
+      <span class="mg-oauth-verified-text">${esc(parts.join(' · '))}</span>
+    </div>
+  `;
+}
+
+function renderCodexOAuthWidgetHtml(oauthState, {
+  prefix = 'mgWizCodex',
+  proxyUrl = '',
+  showProxyInput = true,
+  isExistingProvider = false,
+  savingCred = false,
+  disabled = false,
+} = {}) {
+  const st = oauthState || createCodexOAuthUiState();
+  const safeAuth = st.authorizeUrl ? safeUrl(st.authorizeUrl) : '';
+  const hasVerified = Boolean(st.authBundleJson && st.oauthMeta);
+
+  return `
+    <div class="mg-oauth-box" data-oauth-prefix="${esc(prefix)}">
+      <div class="mg-oauth-head">
+        <div class="mg-oauth-subtabs" role="tablist" aria-label="Codex OAuth 凭据配置方式">
+          <button type="button" role="tab" class="mg-oauth-subtab ${st.tab === 'browser' ? 'active' : ''}" data-oauth-tab="browser" aria-selected="${st.tab === 'browser'}">
+            🌐 浏览器 OAuth 登录
+          </button>
+          <button type="button" role="tab" class="mg-oauth-subtab ${st.tab === 'import' ? 'active' : ''}" data-oauth-tab="import" aria-selected="${st.tab === 'import'}">
+            📄 导入 auth.json
+          </button>
+        </div>
+        ${hasVerified ? `<span class="mg-oauth-ready-pill">✓ 凭据就绪</span>` : ''}
+      </div>
+
+      ${st.error ? `<div class="mg-probe-banner error" role="alert"><div class="mg-probe-detail">✕ ${esc(st.error)}</div></div>` : ''}
+
+      ${
+        st.tab === 'browser'
+          ? `
+        <div class="mg-oauth-pane">
+          ${
+            showProxyInput
+              ? `
+            <div class="mg-oauth-step">
+              <span class="mg-oauth-step-num">1</span>
+              <div class="mg-oauth-step-body">
+                <label class="mg-label" for="${esc(prefix)}ProxyUrl">
+                  <span>HTTP/HTTPS 代理地址 (proxyUrl，可选)</span>
+                </label>
+                <input
+                  class="mg-input mono"
+                  id="${esc(prefix)}ProxyUrl"
+                  type="url"
+                  spellcheck="false"
+                  value="${esc(proxyUrl)}"
+                  placeholder="可选，如 http://127.0.0.1:7890（国内网络直连 chatgpt.com 建议填写）"
+                  ${disabled ? 'disabled' : ''}
+                />
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="mg-oauth-step">
+            <span class="mg-oauth-step-num">${showProxyInput ? '2' : '1'}</span>
+            <div class="mg-oauth-step-body">
+              <div class="mg-label">
+                <span>前往 ChatGPT 官方页面完成 OAuth 授权</span>
+                ${st.sessionExpiresAt ? `<span class="mg-label-hint">会话有效至 ${esc(fmtDate(st.sessionExpiresAt))}</span>` : ''}
+              </div>
+              <div class="mg-oauth-btn-row">
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  id="${esc(prefix)}StartBtn"
+                  ${st.starting || disabled || savingCred ? 'disabled' : ''}
+                >
+                  ${st.starting ? '生成授权链接中…' : '🔗 生成授权链接并打开浏览器'}
+                </button>
+                ${
+                  safeAuth
+                    ? `<a class="btn btn-tonal btn-sm" href="${esc(safeAuth)}" target="_blank" rel="noopener noreferrer">↗ 重新打开授权页</a>`
+                    : ''
+                }
+              </div>
+              ${
+                safeAuth
+                  ? `
+                <div class="mg-oauth-link-box">
+                  <div class="mg-oauth-link-hint">若浏览器拦截了弹窗，可复制下方链接手动打开：</div>
+                  <div class="mg-oauth-link-row">
+                    <input class="mg-input mono" type="text" readonly value="${esc(safeAuth)}" id="${esc(prefix)}AuthUrlVal" />
+                    <button type="button" class="btn btn-tonal btn-sm" id="${esc(prefix)}CopyUrlBtn">📋 复制链接</button>
+                  </div>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+          </div>
+
+          <div class="mg-oauth-step">
+            <span class="mg-oauth-step-num">${showProxyInput ? '3' : '2'}</span>
+            <div class="mg-oauth-step-body">
+              <label class="mg-label" for="${esc(prefix)}CallbackUrl">
+                <span>粘贴授权后浏览器跳转的完整回调 URL（http://localhost:1455/auth/callback?code=...）</span>
+              </label>
+              <div class="mg-oauth-callback-row">
+                <input
+                  class="mg-input mono"
+                  id="${esc(prefix)}CallbackUrl"
+                  type="text"
+                  spellcheck="false"
+                  autocomplete="off"
+                  value="${esc(st.callbackUrl)}"
+                  placeholder="http://localhost:1455/auth/callback?code=...&state=..."
+                  ${disabled || savingCred ? 'disabled' : ''}
+                />
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  id="${esc(prefix)}ExchangeBtn"
+                  ${st.exchanging || savingCred || disabled || !st.sessionId ? 'disabled' : ''}
+                >
+                  ${st.exchanging || savingCred ? '换取中…' : isExistingProvider ? '⚡ 换取并更新凭据' : '⚡ 换取 OAuth 凭据'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          ${hasVerified ? renderOAuthVerifiedBadgeHtml(st.oauthMeta, 'exchange') : ''}
+        </div>
+      `
+          : `
+        <div class="mg-oauth-pane">
+          <div class="mg-oauth-file-row">
+            <input type="file" id="${esc(prefix)}FileInput" accept=".json,application/json" style="display:none;" />
+            <button
+              type="button"
+              class="btn btn-tonal btn-sm"
+              id="${esc(prefix)}PickFileBtn"
+              ${st.parsing || disabled || savingCred ? 'disabled' : ''}
+            >
+              📂 选择本地 auth.json
+            </button>
+            ${
+              st.importedFileName
+                ? `<span class="mg-mode-chip mono">已载入: ${esc(st.importedFileName)}</span>`
+                : `<span class="mg-label-hint">支持 Codex CLI ~/.codex/auth.json 或 ChatGPT auth.json</span>`
+            }
+          </div>
+
+          <div class="mg-field">
+            <label class="mg-label" for="${esc(prefix)}JsonInput">
+              <span>或直接粘贴 auth.json 内容</span>
+              <span class="mg-label-hint">校验后仅展示脱敏元数据，不回显明文 Token</span>
+            </label>
+            <textarea
+              class="mg-textarea mono"
+              id="${esc(prefix)}JsonInput"
+              rows="4"
+              spellcheck="false"
+              placeholder="${
+                st.importedFileName
+                  ? `已从本地文件 ${esc(st.importedFileName)} 读取（为防泄露不展示明文），也可直接粘贴新 JSON 覆盖`
+                  : '支持 Codex CLI ~/.codex/auth.json 或 ChatGPT auth.json 格式，例如 {"tokens":{"access_token":"...","refresh_token":"..."}}'
+              }"
+              ${disabled || savingCred ? 'disabled' : ''}
+            >${st.importedFileName ? '' : esc(st.rawJson)}</textarea>
+          </div>
+
+          <div class="mg-oauth-btn-row">
+            <button
+              type="button"
+              class="btn btn-tonal btn-sm"
+              id="${esc(prefix)}ParseBtn"
+              ${st.parsing || disabled || savingCred ? 'disabled' : ''}
+            >
+              ${st.parsing ? '校验中…' : '🔍 校验凭据格式'}
+            </button>
+            ${
+              isExistingProvider && hasVerified
+                ? `
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                id="${esc(prefix)}ApplyImportBtn"
+                ${savingCred || disabled ? 'disabled' : ''}
+              >
+                ${savingCred ? '加密保存中…' : '💾 加密保存新凭据'}
+              </button>
+            `
+                : ''
+            }
+          </div>
+
+          ${hasVerified ? renderOAuthVerifiedBadgeHtml(st.oauthMeta, 'import') : ''}
+
+          ${
+            showProxyInput
+              ? `
+            <div class="mg-field" style="padding-top:4px;border-top:1px dashed var(--border);">
+              <label class="mg-label" for="${esc(prefix)}ProxyUrlImport">
+                <span>HTTP/HTTPS 代理地址 (proxyUrl，可选)</span>
+              </label>
+              <input
+                class="mg-input mono"
+                id="${esc(prefix)}ProxyUrlImport"
+                type="url"
+                spellcheck="false"
+                value="${esc(proxyUrl)}"
+                placeholder="可选，如 http://127.0.0.1:7890（国内网络直连 chatgpt.com 建议填写）"
+                ${disabled ? 'disabled' : ''}
+              />
+            </div>
+          `
+              : ''
+          }
+        </div>
+      `
+      }
+    </div>
+  `;
+}
+
+function bindCodexOAuthWidgetEvents(container, oauthState, {
+  prefix = 'mgWizCodex',
+  getProxyUrl = () => '',
+  setProxyUrl = null,
+  getProviderId = () => '',
+  isAlive = () => true,
+  onStateChange = () => {},
+  onVerified = null,
+  onApplyImport = null,
+} = {}) {
+  if (!container || !oauthState) return;
+  const box = container.querySelector(`[data-oauth-prefix="${prefix}"]`);
+  if (!box) return;
+
+  box.querySelectorAll('[data-oauth-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const next = tabBtn.getAttribute('data-oauth-tab');
+      if (!next || next === oauthState.tab) return;
+      oauthState.tab = next;
+      oauthState.error = '';
+      onStateChange();
+    });
+  });
+
+  const bindProxyEl = (selector) => {
+    box.querySelector(selector)?.addEventListener('input', (e) => {
+      if (typeof setProxyUrl === 'function') setProxyUrl(e.target.value);
+    });
+  };
+  bindProxyEl(`#${prefix}ProxyUrl`);
+  bindProxyEl(`#${prefix}ProxyUrlImport`);
+
+  box.querySelector(`#${prefix}CopyUrlBtn`)?.addEventListener('click', () => {
+    copyTextWithToast(oauthState.authorizeUrl, '已复制 ChatGPT 授权链接');
+  });
+
+  box.querySelector(`#${prefix}CallbackUrl`)?.addEventListener('input', (e) => {
+    oauthState.callbackUrl = e.target.value;
+    if (oauthState.error) oauthState.error = '';
+  });
+
+  // Tab A: Start OAuth
+  box.querySelector(`#${prefix}StartBtn`)?.addEventListener('click', async () => {
+    if (oauthState.starting) return;
+    oauthState.starting = true;
+    oauthState.error = '';
+    onStateChange();
+    try {
+      const res = await apiPost('/api/model-gateway/codex-oauth/start', {});
+      if (!isAlive()) return;
+      if (!res?.ok || !res?.authorizeUrl || !res?.sessionId) {
+        throw new Error(res?.error || '后端未返回有效的授权会话');
+      }
+      oauthState.sessionId = String(res.sessionId);
+      oauthState.authorizeUrl = String(res.authorizeUrl);
+      oauthState.redirectUri = String(res.redirectUri || '');
+      oauthState.sessionExpiresAt = String(res.expiresAt || '');
+      const safeAuth = safeUrl(oauthState.authorizeUrl);
+      if (safeAuth) {
+        const win = window.open(safeAuth, '_blank', 'noopener,noreferrer');
+        if (win) {
+          toast('已打开 ChatGPT 授权页，完成后请粘贴回调 URL', 'ok');
+        } else {
+          toast('授权链接已生成（浏览器拦截了弹窗，请点击下方「重新打开」或复制链接）', 'info');
+        }
+      } else {
+        toast('授权链接已生成', 'ok');
+      }
+    } catch (err) {
+      if (!isAlive()) return;
+      oauthState.error = err?.message || '生成 OAuth 授权链接失败';
+      toast(oauthState.error, 'danger');
+    } finally {
+      oauthState.starting = false;
+      if (isAlive()) onStateChange();
+    }
+  });
+
+  // Tab A: Exchange Callback URL
+  box.querySelector(`#${prefix}ExchangeBtn`)?.addEventListener('click', async () => {
+    if (oauthState.exchanging) return;
+    if (!oauthState.sessionId) {
+      toast('请先点击「生成授权链接并打开浏览器」发起授权会话', 'warn');
+      return;
+    }
+    const cbUrl = String(oauthState.callbackUrl || '').trim();
+    if (!cbUrl) {
+      toast('请粘贴授权完成后浏览器跳转的完整回调 URL', 'warn');
+      box.querySelector(`#${prefix}CallbackUrl`)?.focus();
+      return;
+    }
+    oauthState.exchanging = true;
+    oauthState.error = '';
+    onStateChange();
+    try {
+      const proxyVal = String(getProxyUrl() || '').trim();
+      const providerIdVal = String(getProviderId() || '').trim();
+      const body = {
+        sessionId: oauthState.sessionId,
+        callbackUrl: cbUrl,
+        proxyUrl: proxyVal,
+      };
+      if (providerIdVal) body.providerId = providerIdVal;
+      const res = await apiPost('/api/model-gateway/codex-oauth/exchange', body);
+      if (!isAlive()) return;
+      if (!res?.ok || !res?.authBundleJson) {
+        throw new Error(res?.error || '未能换取有效 OAuth 凭据');
+      }
+      oauthState.authBundleJson = String(res.authBundleJson);
+      oauthState.oauthMeta = res.oauthMeta || { configured: true };
+      oauthState.error = '';
+      if (typeof onVerified === 'function') {
+        await onVerified({
+          source: 'exchange',
+          authBundleJson: oauthState.authBundleJson,
+          oauthMeta: oauthState.oauthMeta,
+        });
+      } else {
+        toast('已成功换取 Codex OAuth 凭据', 'ok');
+      }
+    } catch (err) {
+      if (!isAlive()) return;
+      oauthState.error = err?.message || '换取 OAuth 凭据失败，请确认回调 URL 与代理配置';
+      toast(oauthState.error, 'danger');
+    } finally {
+      oauthState.exchanging = false;
+      if (isAlive()) onStateChange();
+    }
+  });
+
+  // Tab B: Parse helper
+  const runParseJson = async (rawText) => {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      toast('请先选择本地 auth.json 文件或粘贴 JSON 内容', 'warn');
+      return;
+    }
+    oauthState.parsing = true;
+    oauthState.error = '';
+    onStateChange();
+    try {
+      const res = await apiPost('/api/model-gateway/codex-oauth/parse', { rawJson: trimmed });
+      if (!isAlive()) return;
+      if (!res?.ok || !res?.oauthMeta) {
+        throw new Error(res?.error || 'auth.json 凭据格式无效');
+      }
+      oauthState.rawJson = trimmed;
+      oauthState.authBundleJson = trimmed;
+      oauthState.oauthMeta = res.oauthMeta;
+      oauthState.error = '';
+      if (typeof onVerified === 'function') {
+        await onVerified({
+          source: 'import',
+          authBundleJson: oauthState.authBundleJson,
+          oauthMeta: oauthState.oauthMeta,
+        });
+      } else {
+        toast('Codex auth.json 校验通过', 'ok');
+      }
+    } catch (err) {
+      if (!isAlive()) return;
+      oauthState.authBundleJson = '';
+      oauthState.oauthMeta = null;
+      oauthState.error = err?.message || '校验 auth.json 失败，请检查 JSON 格式';
+      toast(oauthState.error, 'danger');
+    } finally {
+      oauthState.parsing = false;
+      if (isAlive()) onStateChange();
+    }
+  };
+
+  // Tab B: File picker
+  const fileInput = box.querySelector(`#${prefix}FileInput`);
+  box.querySelector(`#${prefix}PickFileBtn`)?.addEventListener('click', () => {
+    if (fileInput) {
+      fileInput.value = '';
+      fileInput.click();
+    }
+  });
+  fileInput?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast('文件过大（超过 2MB），请确认是否为有效的 auth.json', 'warn');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (!isAlive()) return;
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      oauthState.importedFileName = file.name;
+      oauthState.rawJson = content;
+      oauthState.authBundleJson = '';
+      oauthState.oauthMeta = null;
+      runParseJson(content);
+    };
+    reader.onerror = () => {
+      if (!isAlive()) return;
+      toast('读取本地文件失败', 'danger');
+    };
+    reader.readAsText(file, 'utf-8');
+  });
+
+  // Tab B: Direct JSON textarea
+  box.querySelector(`#${prefix}JsonInput`)?.addEventListener('input', (e) => {
+    oauthState.rawJson = e.target.value;
+    oauthState.importedFileName = '';
+    oauthState.authBundleJson = '';
+    oauthState.oauthMeta = null;
+    oauthState.error = '';
+  });
+
+  box.querySelector(`#${prefix}ParseBtn`)?.addEventListener('click', () => {
+    runParseJson(oauthState.rawJson);
+  });
+
+  box.querySelector(`#${prefix}ApplyImportBtn`)?.addEventListener('click', async () => {
+    if (typeof onApplyImport === 'function' && oauthState.authBundleJson) {
+      await onApplyImport({
+        authBundleJson: oauthState.authBundleJson,
+        oauthMeta: oauthState.oauthMeta,
+      });
+    }
+  });
 }
 
 function fmtContextWin(n) {
@@ -213,7 +810,7 @@ function diagnoseProbeFailure(result = {}) {
   if (status === 401 || status === 403 || code === 'MISSING_API_KEY' || /\b401\b|\b403\b|unauthorized|invalid.*key|authentication/i.test(rawErr)) {
     return {
       title: '认证失败 (401/403)',
-      hint: '请检查 API Key 是否正确、有效，或对应协议头是否匹配。',
+      hint: '请检查 API Key 或 OAuth 凭据是否有效、未过期，以及对应协议头是否匹配。',
       raw: rawErr,
     };
   }
@@ -262,10 +859,12 @@ function createDraftFromPreset(preset) {
     enabled: true,
     protocol: p.protocol || 'openai-chat',
     baseUrl: p.defaultBaseUrl || '',
+    proxyUrl: p.proxyUrl || '',
     apiKey: '',
     clearApiKey: false,
     hasApiKey: false,
     apiKeyPreview: '',
+    oauthMeta: null,
     tlsInsecure: false, // STRICT: always false by default
     allowNoKey: p.requiresApiKey === false || p.protocol === 'ollama-native',
     adminExtension: p.adminExtension || 'none',
@@ -285,7 +884,7 @@ function createDraftFromPreset(preset) {
       totalPath: '',
       remainingPath: '',
       resetAtPath: '',
-      unit: 'USD',
+      unit: p.defaultQuotaAdapterId === 'codex-wham-quota' || p.protocol === 'openai-codex-oauth' ? '%' : 'USD',
       authHeaderName: 'Authorization',
       authPrefix: 'Bearer ',
     },
@@ -309,10 +908,12 @@ function createDraftFromProvider(prov) {
     enabled: Boolean(prov.enabled),
     protocol: prov.protocol || 'openai-chat',
     baseUrl: prov.baseUrl || '',
+    proxyUrl: prov.proxyUrl || '',
     apiKey: '',
     clearApiKey: false,
     hasApiKey: Boolean(prov.hasApiKey),
     apiKeyPreview: prov.apiKeyPreview || '',
+    oauthMeta: prov.oauthMeta && typeof prov.oauthMeta === 'object' ? { ...prov.oauthMeta } : null,
     tlsInsecure: Boolean(prov.tlsInsecure),
     allowNoKey: Boolean(prov.allowNoKey),
     adminExtension: prov.adminExtension || 'none',
@@ -401,6 +1002,7 @@ function buildProviderPayloadFromDraft(draft) {
     enabled: Boolean(draft.enabled),
     protocol: String(draft.protocol || 'openai-chat').trim(),
     baseUrl: String(draft.baseUrl || '').trim(),
+    proxyUrl: String(draft.proxyUrl || '').trim(),
     tlsInsecure: Boolean(draft.tlsInsecure),
     allowNoKey: Boolean(draft.allowNoKey),
     adminExtension: String(draft.adminExtension || 'none').trim(),
@@ -523,8 +1125,12 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
   const providerCardsHtml = providers
     .map((card) => {
       const status = String(card.status || 'healthy');
-      const modeLabel = QUOTA_MODE_LABELS[card.mode] || card.mode || '本地计量';
-      const cur = card.currency || card.unit || 'USD';
+      const isCodexWham = card.adapterId === 'codex-wham-quota' || card.protocol === 'openai-codex-oauth';
+      const isPercentUnit = card.unit === '%' || card.currency === '%' || card.adapterId === 'codex-wham-quota';
+      const modeLabel = isCodexWham && card.mode === 'provider-balance-api'
+        ? '订阅额度'
+        : QUOTA_MODE_LABELS[card.mode] || card.mode || '本地计量';
+      const cur = isPercentUnit ? '%' : (card.currency || card.unit || 'USD');
       const pct = card.percentUsed !== null && card.percentUsed !== undefined && Number.isFinite(Number(card.percentUsed))
         ? Math.max(0, Math.min(100, Number(card.percentUsed)))
         : null;
@@ -533,9 +1139,95 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
         : pct !== null && pct >= 80 || status === 'warning'
           ? 'tone-warn'
           : 'tone-ok';
+      const details = card.details && typeof card.details === 'object' ? card.details : null;
+      const planLabel = details?.planType ? formatPlanTypeLabel(details.planType) : '';
+      const windows = Array.isArray(details?.windows) ? details.windows : [];
+      const isUnlimited = Boolean(details?.unlimited);
 
       let mainMetricHtml = '';
-      if (card.remaining !== null && card.remaining !== undefined && card.total === null) {
+      if (isPercentUnit && (pct !== null || (card.remaining !== null && card.remaining !== undefined) || isUnlimited)) {
+        const remainingPct = card.remaining !== null && card.remaining !== undefined && Number.isFinite(Number(card.remaining))
+          ? Math.max(0, Math.min(100, Number(card.remaining)))
+          : pct !== null
+            ? Math.max(0, Math.min(100, 100 - pct))
+            : 100;
+        const usedPct = pct !== null ? pct : Math.max(0, Math.min(100, 100 - remainingPct));
+        const resetCountdown = card.resetAt ? formatResetCountdown(card.resetAt) : '';
+        const resetTitle = card.resetAt ? fmtDate(card.resetAt) : '';
+
+        const windowsHtml = windows.length > 0
+          ? `
+            <div class="mg-window-pills">
+              ${windows
+                .map((w) => {
+                  const wRem = Number(w?.remaining_pct);
+                  const wRemValid = Number.isFinite(wRem);
+                  const wClamped = wRemValid ? Math.max(0, Math.min(100, wRem)) : null;
+                  const wTone = wClamped !== null && wClamped <= 0
+                    ? 'danger'
+                    : wClamped !== null && wClamped <= 20
+                      ? 'warn'
+                      : 'ok';
+                  const wLabel = formatCodexWindowLabel(w);
+                  const wResetShort = w?.reset ? formatResetCountdown(w.reset, { short: true }) : '';
+                  const wResetFull = w?.reset ? formatResetCountdown(w.reset) : '';
+                  const wTitle = [
+                    `${wLabel} 剩余 ${wRemValid ? fmtPercentValue(wClamped) : '—'}`,
+                    wResetFull || '',
+                  ].filter(Boolean).join(' · ');
+                  return `
+                    <span class="mg-window-pill tone-${esc(wTone)}" title="${esc(wTitle)}">
+                      <span class="mg-window-dot"></span>
+                      <span class="mg-window-lbl">${esc(wLabel)}</span>
+                      <span class="mg-window-val">${wRemValid ? esc(fmtPercentValue(wClamped)) : '—'}</span>
+                      ${wResetShort ? `<span class="mg-window-rst">· ${esc(wResetShort)}</span>` : ''}
+                    </span>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : '';
+
+        let creditsNote = '';
+        if (details?.credits !== null && details?.credits !== undefined) {
+          if (typeof details.credits === 'object') {
+            if (details.credits.unlimited) {
+              creditsNote = '无限 Credits';
+            } else if (details.credits.has_credits && details.credits.balance !== undefined && details.credits.balance !== null) {
+              creditsNote = `附加余额 ${details.credits.balance}`;
+            }
+          } else if (Number.isFinite(Number(details.credits)) && Number(details.credits) > 0) {
+            creditsNote = `Credits ${details.credits}`;
+          }
+        }
+
+        mainMetricHtml = `
+          <div class="mg-quota-metric">
+            <div>
+              <div class="mg-quota-main-val ${fillTone}">
+                ${isUnlimited ? '∞' : esc(fmtPercentValue(remainingPct))}
+              </div>
+              <div class="mg-quota-main-sub">
+                ${isUnlimited ? '订阅无限额度' : '剩余可用额度'}
+              </div>
+            </div>
+            <div class="mg-quota-main-sub">
+              ${creditsNote ? esc(creditsNote) : `已用 ${esc(fmtPercentValue(usedPct))} / 100%`}
+            </div>
+          </div>
+          <div class="mg-progress-wrap">
+            <div class="mg-progress-track">
+              <div class="mg-progress-fill ${fillTone}" style="width:${usedPct.toFixed(1)}%;"></div>
+            </div>
+            <div class="mg-progress-labels">
+              <span>已使用 ${esc(fmtPercentValue(usedPct))}</span>
+              <span title="${esc(resetTitle)}">${resetCountdown ? esc(resetCountdown) : `水位 ${status === 'exhausted' ? '已满' : status === 'warning' ? '预警' : '健康'}`}</span>
+            </div>
+          </div>
+          ${windowsHtml}
+        `;
+      } else if (card.remaining !== null && card.remaining !== undefined && card.total === null) {
         // Pure balance mode (DeepSeek / SiliconFlow / Moonshot)
         mainMetricHtml = `
           <div class="mg-quota-metric">
@@ -595,8 +1287,10 @@ export function renderDynamicQuotaWallHtml(quotaData = null, opts = {}) {
             <div class="mg-quota-title-col">
               <div class="mg-quota-name" title="${esc(card.providerName)}">${esc(card.providerName || card.providerId)}</div>
               <div class="mg-quota-chips">
-                <span class="mg-proto-tag proto-${esc(card.protocol || 'openai-chat')}">${esc(card.protocol || 'openai-chat')}</span>
+                <span class="mg-proto-tag proto-${esc(card.protocol || 'openai-chat')}">${esc(getProtocolShortName(card.protocol || 'openai-chat'))}</span>
                 <span class="mg-mode-chip">${esc(modeLabel)}</span>
+                ${planLabel && planLabel !== '—' ? `<span class="mg-plan-pill">${esc(planLabel)}</span>` : ''}
+                ${isUnlimited ? `<span class="mg-plan-pill is-unlimited">∞ Unlimited</span>` : ''}
               </div>
             </div>
             ${renderStatusBadge(status)}
@@ -795,6 +1489,8 @@ export function openAddProviderModal(options = {}) {
   let draft = null;
   let tlsTouched = false;
   let showSecret = false;
+  let showWizardProxy = false;
+  let codexOAuth = createCodexOAuthUiState();
   let checkedSampleIds = new Set();
   let extraModelsText = '';
   let syncAfterCreate = true;
@@ -853,6 +1549,8 @@ export function openAddProviderModal(options = {}) {
     draft.tlsInsecure = isPrivateHttpsUrl(draft.baseUrl);
     tlsTouched = false;
     showSecret = false;
+    showWizardProxy = Boolean(draft.proxyUrl);
+    codexOAuth = createCodexOAuthUiState();
     const samples = Array.isArray(selectedPreset.sampleModels) ? selectedPreset.sampleModels : [];
     checkedSampleIds = new Set(samples.map((m) => m.id).filter(Boolean));
     extraModelsText = '';
@@ -867,9 +1565,11 @@ export function openAddProviderModal(options = {}) {
       const focusTarget =
         !draft.baseUrl
           ? '#mgWizBaseUrl'
-          : draft.allowNoKey || draft.protocol === 'ollama-native'
-            ? '#mgWizName'
-            : '#mgWizApiKey';
+          : draft.protocol === 'openai-codex-oauth'
+            ? '#mgWizCodexProxyUrl'
+            : draft.allowNoKey || draft.protocol === 'ollama-native'
+              ? '#mgWizName'
+              : '#mgWizApiKey';
       modalEl.querySelector(focusTarget)?.focus();
     });
   }
@@ -956,8 +1656,15 @@ export function openAddProviderModal(options = {}) {
                     <div class="mg-wiz-preset-name" title="${esc(p.name)}">${esc(p.name)}</div>
                     <div class="mg-wiz-preset-badges">
                       <span class="mg-proto-tag proto-${esc(p.protocol)}">${esc(protoShort)}</span>
-                      ${p.requiresApiKey === false ? `<span class="mg-mode-chip">免 Key</span>` : ''}
-                      ${p.defaultQuotaMode === 'provider-balance-api' ? `<span class="mg-mode-chip">官方余额</span>` : ''}
+                      ${p.protocol === 'openai-codex-oauth' ? `<span class="mg-mode-chip">OAuth 登录</span>` : ''}
+                      ${p.requiresApiKey === false && p.protocol !== 'openai-codex-oauth' ? `<span class="mg-mode-chip">免 Key</span>` : ''}
+                      ${
+                        p.defaultQuotaAdapterId === 'codex-wham-quota' || p.protocol === 'openai-codex-oauth'
+                          ? `<span class="mg-mode-chip">订阅额度</span>`
+                          : p.defaultQuotaMode === 'provider-balance-api'
+                            ? `<span class="mg-mode-chip">官方余额</span>`
+                            : ''
+                      }
                       ${p.defaultQuotaMode === 'gateway-admin-api' ? `<span class="mg-mode-chip">网关额度</span>` : ''}
                     </div>
                   </div>
@@ -1035,7 +1742,7 @@ export function openAddProviderModal(options = {}) {
             class="mg-wiz-search"
             id="mgWizSearchInput"
             value="${esc(searchQuery)}"
-            placeholder="搜索厂商或模型，如 OpenAI / Claude / DeepSeek / CLI / Ollama..."
+            placeholder="搜索厂商或模型，如 OpenAI / Codex / Claude / DeepSeek / CLI / Ollama..."
             autocomplete="off"
           />
         </div>
@@ -1050,7 +1757,8 @@ export function openAddProviderModal(options = {}) {
     if (!draft || !selectedPreset) return '';
     const samples = Array.isArray(selectedPreset.sampleModels) ? selectedPreset.sampleModels : [];
     const protoShort = getProtocolShortName(draft.protocol, protocols);
-    const keyOptional = Boolean(draft.allowNoKey || draft.protocol === 'ollama-native');
+    const isCodexOAuth = draft.protocol === 'openai-codex-oauth';
+    const keyOptional = !isCodexOAuth && Boolean(draft.allowNoKey || draft.protocol === 'ollama-native');
 
     return `
       <div class="mg-wiz-step2-bar">
@@ -1061,7 +1769,7 @@ export function openAddProviderModal(options = {}) {
             <div style="font-size:13.5px;font-weight:700;color:var(--text-primary);">${esc(selectedPreset.name)}</div>
             <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
               <span class="mg-proto-tag proto-${esc(draft.protocol)}">${esc(protoShort)}</span>
-              ${selectedPreset.requiresApiKey === false ? `<span class="mg-mode-chip">免 Key</span>` : ''}
+              ${isCodexOAuth ? `<span class="mg-mode-chip">ChatGPT OAuth</span>` : selectedPreset.requiresApiKey === false ? `<span class="mg-mode-chip">免 Key</span>` : ''}
             </div>
           </div>
         </div>
@@ -1082,7 +1790,11 @@ export function openAddProviderModal(options = {}) {
 
       <div class="mg-vault-note">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span>API Key 将通过后端 AES-256-GCM Vault 加密入库，绝不明文存储或回传前端。</span>
+        <span>${
+          isCodexOAuth
+            ? 'Codex OAuth 凭据（含 Access/Refresh Token）将经后端 AES-256-GCM Vault 加密入库，支持自动续期，绝不明文落盘或回传前端。'
+            : 'API Key 将通过后端 AES-256-GCM Vault 加密入库，绝不明文存储或回传前端。'
+        }</span>
       </div>
 
       ${renderWizardProbeHtml()}
@@ -1091,7 +1803,7 @@ export function openAddProviderModal(options = {}) {
         <div class="mg-form-grid">
           <div class="mg-field">
             <label class="mg-label" for="mgWizName">显示名称 *</label>
-            <input class="mg-input" id="mgWizName" type="text" required maxlength="80" value="${esc(draft.name)}" placeholder="例如：OpenAI 官方 / 本地 CLI 桥接" />
+            <input class="mg-input" id="mgWizName" type="text" required maxlength="80" value="${esc(draft.name)}" placeholder="例如：OpenAI Codex / 本地 CLI 桥接" />
           </div>
 
           <div class="mg-field">
@@ -1109,38 +1821,87 @@ export function openAddProviderModal(options = {}) {
           <div class="mg-field is-full">
             <label class="mg-label" for="mgWizBaseUrl">
               <span>API Base URL *</span>
-              <span class="mg-label-hint mono">自动规范化路径，避免重复 /v1</span>
+              <span class="mg-label-hint mono">${isCodexOAuth ? 'ChatGPT Codex Responses 官方端点' : '自动规范化路径，避免重复 /v1'}</span>
             </label>
-            <input class="mg-input mono" id="mgWizBaseUrl" type="url" required value="${esc(draft.baseUrl)}" placeholder="https://api.openai.com/v1" spellcheck="false" />
+            <input class="mg-input mono" id="mgWizBaseUrl" type="url" required value="${esc(draft.baseUrl)}" placeholder="${isCodexOAuth ? 'https://chatgpt.com/backend-api/codex/responses' : 'https://api.openai.com/v1'}" spellcheck="false" />
           </div>
 
-          <div class="mg-field is-full">
-            <div class="mg-label">
-              <label for="mgWizApiKey">
-                API Key
-                <span class="mg-label-hint">${keyOptional ? '· 当前配置允许免密钥（可选）' : '· 将写入 AES-256-GCM Vault'}</span>
-              </label>
+          ${
+            isCodexOAuth
+              ? `
+            <div class="mg-field is-full">
+              <div class="mg-label">
+                <span>Codex OAuth 凭据配置区 *</span>
+                <span class="mg-label-hint">支持浏览器 OAuth 登录或导入本地 ~/.codex/auth.json</span>
+              </div>
+              ${renderCodexOAuthWidgetHtml(codexOAuth, {
+                prefix: 'mgWizCodex',
+                proxyUrl: draft.proxyUrl || '',
+                showProxyInput: true,
+                isExistingProvider: false,
+                disabled: submitting,
+              })}
             </div>
-            <div class="mg-secret-row">
-              <input
-                class="mg-input mono"
-                id="mgWizApiKey"
-                type="${showSecret ? 'text' : 'password'}"
-                autocomplete="new-password"
-                spellcheck="false"
-                value="${esc(draft.apiKey)}"
-                placeholder="${keyOptional ? '本地服务 / CLI 桥接通常可留空' : '粘贴 API Key (sk-...)'}"
-              />
-              <button type="button" class="btn btn-tonal btn-sm" id="mgWizToggleSecret">${showSecret ? '隐藏' : '显示'}</button>
+          `
+              : `
+            <div class="mg-field is-full">
+              <div class="mg-label">
+                <label for="mgWizApiKey">
+                  API Key
+                  <span class="mg-label-hint">${keyOptional ? '· 当前配置允许免密钥（可选）' : '· 将写入 AES-256-GCM Vault'}</span>
+                </label>
+              </div>
+              <div class="mg-secret-row">
+                <input
+                  class="mg-input mono"
+                  id="mgWizApiKey"
+                  type="${showSecret ? 'text' : 'password'}"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  value="${esc(draft.apiKey)}"
+                  placeholder="${keyOptional ? '本地服务 / CLI 桥接通常可留空' : '粘贴 API Key (sk-...)'}"
+                />
+                <button type="button" class="btn btn-tonal btn-sm" id="mgWizToggleSecret">${showSecret ? '隐藏' : '显示'}</button>
+              </div>
             </div>
-          </div>
+
+            <div class="mg-field is-full">
+              <div class="mg-proxy-toggle-row">
+                <span class="mg-label" style="margin:0;">HTTP/HTTPS 代理地址 (proxyUrl，可选)</span>
+                <button type="button" class="btn btn-ghost btn-sm" id="mgWizToggleProxy">
+                  ${showWizardProxy || draft.proxyUrl ? '收起代理设置' : '🌐 配置代理地址'}
+                </button>
+              </div>
+              ${
+                showWizardProxy || draft.proxyUrl
+                  ? `
+                <input
+                  class="mg-input mono"
+                  id="mgWizProxyUrl"
+                  type="url"
+                  spellcheck="false"
+                  value="${esc(draft.proxyUrl || '')}"
+                  placeholder="可选，如 http://127.0.0.1:7890（上游需要代理访问时填写）"
+                />
+              `
+                  : ''
+              }
+            </div>
+          `
+          }
 
           <div class="mg-field is-full">
             <div class="mg-check-row">
-              <label class="mg-check">
-                <input type="checkbox" id="mgWizAllowNoKey" ${draft.allowNoKey ? 'checked' : ''} />
-                <span>允许无 API Key（本地 Ollama / CLI 桥接 / vLLM）</span>
-              </label>
+              ${
+                !isCodexOAuth
+                  ? `
+                <label class="mg-check">
+                  <input type="checkbox" id="mgWizAllowNoKey" ${draft.allowNoKey ? 'checked' : ''} />
+                  <span>允许无 API Key（本地 Ollama / CLI 桥接 / vLLM）</span>
+                </label>
+              `
+                  : ''
+              }
               <label class="mg-check">
                 <input type="checkbox" id="mgWizTlsInsecure" ${draft.tlsInsecure ? 'checked' : ''} />
                 <span>信任自签名 TLS 证书（局域网私有 HTTPS 自动勾选）</span>
@@ -1151,11 +1912,11 @@ export function openAddProviderModal(options = {}) {
 
         <div class="mg-wiz-models-box">
           <div class="mg-wiz-models-head">
-            <span class="mg-subbox-title">初始模型与上游同步</span>
+            <span class="mg-subbox-title">${isCodexOAuth ? '初始 Codex 模型与额度校验' : '初始模型与上游同步'}</span>
             ${
               samples.length > 0
                 ? `<button type="button" class="btn btn-ghost btn-sm" id="mgWizToggleAllSamples">${checkedSampleIds.size === samples.length ? '取消全选' : '全选推荐模型'} (${checkedSampleIds.size}/${samples.length})</button>`
-                : `<span class="mg-label-hint">该预设默认通过上游接口拉取模型</span>`
+                : `<span class="mg-label-hint">${isCodexOAuth ? '可在下方追加任意 Codex 支持的模型 ID' : '该预设默认通过上游接口拉取模型'}</span>`
             }
           </div>
 
@@ -1194,14 +1955,18 @@ export function openAddProviderModal(options = {}) {
               id="mgWizExtraModels"
               type="text"
               value="${esc(extraModelsText)}"
-              placeholder="例如：gpt-4.1-mini, deepseek-r1, my-custom-model"
+              placeholder="${isCodexOAuth ? '例如：gpt-5.3-codex, gpt-5.2-codex, o3' : '例如：gpt-4.1-mini, deepseek-r1, my-custom-model'}"
               spellcheck="false"
             />
           </div>
 
           <label class="mg-check">
             <input type="checkbox" id="mgWizSyncAfterCreate" ${syncAfterCreate ? 'checked' : ''} />
-            <span>创建后立即从上游拉取完整模型列表（/v1/models）</span>
+            <span>${
+              isCodexOAuth
+                ? '创建后立即校验凭据并拉取 Codex 订阅额度'
+                : '创建后立即从上游拉取完整模型列表（/v1/models）'
+            }</span>
           </label>
         </div>
       </form>
@@ -1237,6 +2002,13 @@ export function openAddProviderModal(options = {}) {
       `;
     }
 
+    const isCodexOAuth = draft?.protocol === 'openai-codex-oauth';
+    const submitLabel = submitting
+      ? (isCodexOAuth ? '创建并校验中…' : '创建并同步中…')
+      : syncAfterCreate
+        ? (isCodexOAuth ? '创建并校验凭据' : '创建并同步模型')
+        : '创建 Provider';
+
     return `
       <div class="mg-add-modal-foot-left">
         <button type="button" class="btn btn-tonal btn-sm" id="mgWizTestBtn" ${testing || submitting ? 'disabled' : ''}>
@@ -1246,7 +2018,7 @@ export function openAddProviderModal(options = {}) {
       <div class="mg-add-modal-foot-right">
         <button type="button" class="btn btn-ghost btn-sm" id="mgWizCancelBtn" ${submitting ? 'disabled' : ''}>取消</button>
         <button type="button" class="btn btn-primary btn-sm" id="mgWizSubmitBtn" ${submitting ? 'disabled' : ''}>
-          ${submitting ? '创建并同步中…' : syncAfterCreate ? '创建并同步模型' : '创建 Provider'}
+          ${esc(submitLabel)}
         </button>
       </div>
     `;
@@ -1282,6 +2054,10 @@ export function openAddProviderModal(options = {}) {
     if (!payload.baseUrl) {
       toast('请先填写 API Base URL 再测试连接', 'warn');
       modalEl.querySelector('#mgWizBaseUrl')?.focus();
+      return;
+    }
+    if (payload.protocol === 'openai-codex-oauth' && !payload.apiKey) {
+      toast('请先完成浏览器 OAuth 登录或导入并校验 auth.json 凭据再测试连接', 'warn');
       return;
     }
     testing = true;
@@ -1326,7 +2102,33 @@ export function openAddProviderModal(options = {}) {
       modalEl.querySelector('#mgWizBaseUrl')?.focus();
       return;
     }
-    if (!payload.allowNoKey && payload.protocol !== 'ollama-native' && !payload.apiKey) {
+    if (payload.protocol === 'openai-codex-oauth') {
+      if (!payload.apiKey && codexOAuth.rawJson && codexOAuth.rawJson.trim()) {
+        // Auto-validate pasted auth.json before submitting
+        try {
+          const parseRes = await apiPost('/api/model-gateway/codex-oauth/parse', {
+            rawJson: codexOAuth.rawJson.trim(),
+          });
+          if (!parseRes?.ok || !parseRes?.oauthMeta) {
+            throw new Error(parseRes?.error || 'auth.json 凭据格式无效');
+          }
+          codexOAuth.authBundleJson = codexOAuth.rawJson.trim();
+          codexOAuth.oauthMeta = parseRes.oauthMeta;
+          draft.apiKey = codexOAuth.authBundleJson;
+          draft.oauthMeta = parseRes.oauthMeta;
+          payload.apiKey = codexOAuth.authBundleJson;
+        } catch (parseErr) {
+          codexOAuth.error = parseErr?.message || 'auth.json 格式校验失败';
+          toast(codexOAuth.error, 'warn');
+          render();
+          return;
+        }
+      }
+      if (!payload.apiKey) {
+        toast('请先完成浏览器 OAuth 登录或导入 auth.json 凭据', 'warn');
+        return;
+      }
+    } else if (!payload.allowNoKey && payload.protocol !== 'ollama-native' && !payload.apiKey) {
       toast('请填写 API Key（若上游免密钥，请勾选「允许无 API Key」）', 'warn');
       modalEl.querySelector('#mgWizApiKey')?.focus();
       return;
@@ -1388,21 +2190,44 @@ export function openAddProviderModal(options = {}) {
         addedManualCount = results.filter((r) => r.status === 'fulfilled').length;
       }
 
-      // 3. Optionally sync upstream models gracefully
+      // 3. Optionally sync upstream models (or verify Codex credentials & quota) gracefully
       let syncSummary = null;
       let syncErrorMsg = '';
       if (syncAfterCreate) {
-        try {
-          syncSummary = await apiPost(
-            `/api/model-gateway/providers/${encodeURIComponent(createdProvider.id)}/models/sync`,
-            {}
-          );
-        } catch (syncErr) {
-          syncErrorMsg = syncErr?.message || '上游 /v1/models 拉取失败';
+        if (payload.protocol === 'openai-codex-oauth') {
+          try {
+            const [testRes] = await Promise.allSettled([
+              apiPost(`/api/model-gateway/providers/${encodeURIComponent(createdProvider.id)}/test`, {}),
+              apiGet('/api/model-gateway/quota?force=1'),
+            ]);
+            if (testRes.status === 'fulfilled' && testRes.value?.result?.ok) {
+              syncSummary = { codexVerified: true, result: testRes.value.result };
+            } else if (testRes.status === 'fulfilled' && testRes.value?.result?.error) {
+              syncErrorMsg = testRes.value.result.error;
+            } else if (testRes.status === 'rejected') {
+              syncErrorMsg = testRes.reason?.message || '凭据连通性校验未通过';
+            }
+          } catch (verifyErr) {
+            syncErrorMsg = verifyErr?.message || '凭据校验与额度拉取失败';
+          }
+        } else {
+          try {
+            syncSummary = await apiPost(
+              `/api/model-gateway/providers/${encodeURIComponent(createdProvider.id)}/models/sync`,
+              {}
+            );
+          } catch (syncErr) {
+            syncErrorMsg = syncErr?.message || '上游 /v1/models 拉取失败';
+          }
         }
       }
 
-      if (syncSummary) {
+      if (syncSummary?.codexVerified) {
+        toast(
+          `已创建「${createdProvider.name}」并完成凭据校验与 Codex 订阅额度拉取`,
+          'ok'
+        );
+      } else if (syncSummary) {
         const totalDiscovered = Number(syncSummary.discoveredCount ?? syncSummary.models?.length ?? 0);
         toast(
           `已创建「${createdProvider.name}」并同步 ${totalDiscovered} 个上游模型`,
@@ -1410,7 +2235,9 @@ export function openAddProviderModal(options = {}) {
         );
       } else if (syncErrorMsg) {
         toast(
-          `已创建「${createdProvider.name}」（上游拉取未成功：${syncErrorMsg}${addedManualCount ? `，已保留 ${addedManualCount} 个预选模型` : ''}）`,
+          payload.protocol === 'openai-codex-oauth'
+            ? `已创建「${createdProvider.name}」（凭据或额度校验提示：${syncErrorMsg}）`
+            : `已创建「${createdProvider.name}」（上游拉取未成功：${syncErrorMsg}${addedManualCount ? `，已保留 ${addedManualCount} 个预选模型` : ''}）`,
           'warn'
         );
       } else {
@@ -1514,6 +2341,15 @@ export function openAddProviderModal(options = {}) {
         if (!draft) return;
         draft.protocol = e.target.value;
         if (draft.protocol === 'ollama-native') draft.allowNoKey = true;
+        if (draft.protocol === 'openai-codex-oauth') {
+          draft.allowNoKey = false;
+          if (!draft.baseUrl) draft.baseUrl = 'https://chatgpt.com/backend-api/codex/responses';
+          if (draft.quotaConfig) {
+            draft.quotaConfig.mode = 'provider-balance-api';
+            draft.quotaConfig.adapterId = 'codex-wham-quota';
+            draft.quotaConfig.unit = '%';
+          }
+        }
         render();
       });
       modalEl.querySelector('#mgWizBaseUrl')?.addEventListener('input', (e) => {
@@ -1531,6 +2367,38 @@ export function openAddProviderModal(options = {}) {
       modalEl.querySelector('#mgWizApiKey')?.addEventListener('input', (e) => {
         if (draft) draft.apiKey = e.target.value;
       });
+      modalEl.querySelector('#mgWizToggleProxy')?.addEventListener('click', () => {
+        showWizardProxy = !showWizardProxy;
+        if (!showWizardProxy && draft && !draft.proxyUrl) {
+          // keep collapsed
+        }
+        render();
+        if (showWizardProxy) modalEl.querySelector('#mgWizProxyUrl')?.focus();
+      });
+      modalEl.querySelector('#mgWizProxyUrl')?.addEventListener('input', (e) => {
+        if (draft) draft.proxyUrl = e.target.value;
+      });
+      if (draft?.protocol === 'openai-codex-oauth') {
+        bindCodexOAuthWidgetEvents(modalEl, codexOAuth, {
+          prefix: 'mgWizCodex',
+          getProxyUrl: () => draft?.proxyUrl || '',
+          setProxyUrl: (val) => {
+            if (draft) draft.proxyUrl = val;
+          },
+          isAlive: () => !closed,
+          onStateChange: render,
+          onVerified: ({ source, authBundleJson, oauthMeta }) => {
+            if (draft) {
+              draft.apiKey = authBundleJson;
+              draft.oauthMeta = oauthMeta;
+            }
+            toast(
+              source === 'import' ? 'Codex auth.json 校验通过，已就绪' : '已成功换取 Codex OAuth 凭据',
+              'ok'
+            );
+          },
+        });
+      }
       modalEl.querySelector('#mgWizToggleSecret')?.addEventListener('click', () => {
         showSecret = !showSecret;
         const inp = modalEl.querySelector('#mgWizApiKey');
@@ -1573,7 +2441,10 @@ export function openAddProviderModal(options = {}) {
         syncAfterCreate = Boolean(e.target.checked);
         const submitBtn = modalEl.querySelector('#mgWizSubmitBtn');
         if (submitBtn && !submitting) {
-          submitBtn.textContent = syncAfterCreate ? '创建并同步模型' : '创建 Provider';
+          const isCodex = draft?.protocol === 'openai-codex-oauth';
+          submitBtn.textContent = syncAfterCreate
+            ? (isCodex ? '创建并校验凭据' : '创建并同步模型')
+            : '创建 Provider';
         }
       });
       modalEl.querySelector('#mgWizConfigForm')?.addEventListener('submit', (e) => {
@@ -1631,6 +2502,9 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
   let providers = [];
   let slots = {};
   let slotsDraft = {};
+  let compatStatus = null;
+  let rotatingCompatKey = false;
+  let revealedCompatKey = '';
 
   let selectedProviderId = ''; // provider id or '__new__'
   let draft = null;
@@ -1646,6 +2520,12 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
   let manualModelOpen = false;
   let addingManualModel = false;
   let savingSlots = false;
+
+  // Codex OAuth management state in Provider Detail view
+  let refreshingOAuth = false;
+  let savingCodexCred = false;
+  let codexEditorOpen = false;
+  let codexOAuth = createCodexOAuthUiState();
 
   // Per-slot fallback adder temporary state: { [slotId]: { providerId, modelId } }
   const fbAdderState = {};
@@ -1689,6 +2569,8 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
     showExtraHeaders = Boolean(draft?.extraHeadersText);
     manualModelOpen = false;
     modelSearch = '';
+    codexEditorOpen = false;
+    codexOAuth = createCodexOAuthUiState();
     if (!preserveProbe) probeResult = null;
   }
 
@@ -1697,10 +2579,11 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
     loadError = '';
     render();
     try {
-      const [presetsRes, providersRes, slotsRes] = await Promise.all([
+      const [presetsRes, providersRes, slotsRes, compatRes] = await Promise.all([
         apiGet('/api/model-gateway/presets'),
         apiGet('/api/model-gateway/providers?includeDisabled=1&includeModels=1'),
         apiGet('/api/model-gateway/slots'),
+        apiGet('/api/model-gateway/compat-status').catch(() => null),
       ]);
       if (destroyed) return;
 
@@ -1713,6 +2596,7 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
       }
       providers = Array.isArray(providersRes?.providers) ? providersRes.providers : [];
       slots = slotsRes?.slots && typeof slotsRes.slots === 'object' ? slotsRes.slots : {};
+      compatStatus = compatRes?.ok ? compatRes : null;
       syncSlotsDraftFromServer(slots);
 
       if (preserveSelection && selectedProviderId && selectedProviderId !== '__new__') {
@@ -1863,7 +2747,7 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
           </div>
           <div class="mg-empty-wall-title">开始配置你的第一个模型 Provider</div>
           <div class="mg-empty-wall-desc">
-            支持 5 大固定线协议（OpenAI Chat / Responses / Anthropic / Gemini / Ollama）与 17 个开箱预设，所有密钥均由后端 AES-256-GCM Vault 加密保管。
+            支持 6 大固定线协议（OpenAI Chat / Responses / Codex OAuth / Anthropic / Gemini / Ollama）与开箱预设，所有密钥与 OAuth 凭据均由后端 AES-256-GCM Vault 加密保管。
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="mgEmptyAddProvider">+ 添加 Provider</button>
         </div>
@@ -1873,6 +2757,15 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
     const qc = draft.quotaConfig || {};
     const qMode = qc.mode || 'local-metering';
     const enabledModelsCount = (draft.models || []).filter((m) => m.enabled).length;
+    const isCodexOAuth = draft.protocol === 'openai-codex-oauth';
+    const oMeta = draft.oauthMeta || null;
+    const oConfigured = Boolean(oMeta?.configured || draft.hasApiKey);
+    const oExpired = Boolean(oMeta?.isExpired);
+    const oStatusBadge = !oConfigured
+      ? badgeHtml('未配置凭据', 'warn')
+      : oExpired
+        ? badgeHtml('Token 已过期', 'danger')
+        : badgeHtml('已授权', 'ok');
 
     return `
       <!-- Card 1: Connection & Security Config -->
@@ -1882,7 +2775,7 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
             <h3 class="mg-card-title">
               <span>${draft.isNew ? '新建 Provider' : esc(draft.name || 'Provider 配置')}</span>
               ${draft.isNew ? badgeHtml('未保存草稿', 'indigo') : badgeHtml(draft.enabled ? '已启用' : '已停用', draft.enabled ? 'ok' : 'neutral')}
-              <span class="mg-proto-tag proto-${esc(draft.protocol)}">${esc(draft.protocol)}</span>
+              <span class="mg-proto-tag proto-${esc(draft.protocol)}">${esc(getProtocolShortName(draft.protocol, protocols))}</span>
             </h3>
             <div class="mg-card-sub">
               ${
@@ -1902,7 +2795,11 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
 
         <div class="mg-vault-note">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>API Key 将经后端 AES-256-GCM Vault 加密保存，绝不明文落盘或回传。</span>
+          <span>${
+            isCodexOAuth
+              ? 'Codex OAuth 凭据（含 Access/Refresh Token）经后端 AES-256-GCM Vault 加密保存，支持自动续期，绝不明文落盘或回传。'
+              : 'API Key 将经后端 AES-256-GCM Vault 加密保存，绝不明文落盘或回传。'
+          }</span>
         </div>
 
         ${renderProbeBannerHtml()}
@@ -1928,49 +2825,158 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
           <div class="mg-field is-full">
             <label class="mg-label" for="mgInputBaseUrl">
               <span>API Base URL</span>
-              <span class="mg-label-hint mono">自动规范化路径，避免重复 /v1</span>
+              <span class="mg-label-hint mono">${isCodexOAuth ? 'ChatGPT Codex Responses 官方端点' : '自动规范化路径，避免重复 /v1'}</span>
             </label>
-            <input class="mg-input mono" id="mgInputBaseUrl" type="url" required value="${esc(draft.baseUrl)}" placeholder="https://api.openai.com/v1" spellcheck="false" />
+            <input class="mg-input mono" id="mgInputBaseUrl" type="url" required value="${esc(draft.baseUrl)}" placeholder="${isCodexOAuth ? 'https://chatgpt.com/backend-api/codex/responses' : 'https://api.openai.com/v1'}" spellcheck="false" />
           </div>
 
           <div class="mg-field is-full">
-            <div class="mg-label">
-              <label for="mgInputApiKey">
-                API Key
+            <label class="mg-label" for="mgInputProxyUrl">
+              <span>HTTP/HTTPS 代理地址 (proxyUrl，可选)</span>
+              <span class="mg-label-hint">${isCodexOAuth ? '国内网络直连 chatgpt.com 建议填写' : '上游需走代理访问时填写，留空直连'}</span>
+            </label>
+            <input class="mg-input mono" id="mgInputProxyUrl" type="url" value="${esc(draft.proxyUrl || '')}" placeholder="可选，如 http://127.0.0.1:7890" spellcheck="false" />
+          </div>
+
+          ${
+            isCodexOAuth
+              ? `
+            <div class="mg-field is-full">
+              <div class="mg-oauth-status-card">
+                <div class="mg-oauth-status-head">
+                  <div class="mg-oauth-status-title">
+                    <span>Codex OAuth 凭据状态</span>
+                    ${oStatusBadge}
+                  </div>
+                  ${
+                    oMeta?.updatedAt
+                      ? `<span class="mg-label-hint" title="${esc(fmtDate(oMeta.updatedAt))}">更新于 ${esc(fmtRelative(oMeta.updatedAt))}</span>`
+                      : ''
+                  }
+                </div>
+
+                <div class="mg-oauth-meta-grid">
+                  <div class="mg-oauth-meta-item">
+                    <span class="mg-oauth-meta-label">套餐类型</span>
+                    <span class="mg-oauth-meta-val">${esc(formatPlanTypeLabel(oMeta?.planType))}</span>
+                  </div>
+                  <div class="mg-oauth-meta-item">
+                    <span class="mg-oauth-meta-label">账号掩码</span>
+                    <span class="mg-oauth-meta-val mono">${esc(oMeta?.accountIdMasked || '—')}</span>
+                  </div>
+                  <div class="mg-oauth-meta-item">
+                    <span class="mg-oauth-meta-label">Token 到期时间</span>
+                    <span class="mg-oauth-meta-val mono ${oExpired ? 'is-danger' : ''}">
+                      ${oMeta?.expiresAt ? `${esc(fmtDate(oMeta.expiresAt))}${oExpired ? ' (已过期)' : ''}` : '—'}
+                    </span>
+                  </div>
+                  <div class="mg-oauth-meta-item">
+                    <span class="mg-oauth-meta-label">自动续期状态</span>
+                    <span class="mg-oauth-meta-val ${oMeta?.hasRefreshToken ? 'is-ok' : ''}">
+                      ${oConfigured ? (oMeta?.hasRefreshToken ? '✓ 支持自动续期' : '未含 Refresh Token') : '—'}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="mg-oauth-actions">
+                  ${
+                    !draft.isNew
+                      ? `
+                    <button
+                      type="button"
+                      class="btn btn-tonal btn-sm"
+                      id="mgCodexRefreshBtn"
+                      ${refreshingOAuth || savingCodexCred || !oMeta?.hasRefreshToken ? 'disabled' : ''}
+                      title="${oMeta?.hasRefreshToken ? '立即使用 Refresh Token 刷新访问凭据' : '当前凭据未包含 Refresh Token，请重新登录或更新 auth.json'}"
+                    >
+                      ${refreshingOAuth ? '刷新中…' : '🔄 立即刷新 Token'}
+                    </button>
+                  `
+                      : ''
+                  }
+                  <button
+                    type="button"
+                    class="btn btn-tonal btn-sm ${codexEditorOpen && codexOAuth.tab === 'browser' ? 'is-active' : ''}"
+                    id="mgCodexReloginBtn"
+                    ${savingCodexCred ? 'disabled' : ''}
+                  >
+                    🌐 重新 OAuth 登录
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-tonal btn-sm ${codexEditorOpen && codexOAuth.tab === 'import' ? 'is-active' : ''}"
+                    id="mgCodexUpdateJsonBtn"
+                    ${savingCodexCred ? 'disabled' : ''}
+                  >
+                    📄 更新 auth.json
+                  </button>
+                  ${
+                    codexEditorOpen && !draft.isNew
+                      ? `<button type="button" class="btn btn-ghost btn-sm" id="mgCodexCloseEditorBtn" style="margin-left:auto;">收起</button>`
+                      : ''
+                  }
+                </div>
+
+                ${
+                  codexEditorOpen || draft.isNew
+                    ? `
+                  <div class="mg-oauth-inline-wrap">
+                    ${renderCodexOAuthWidgetHtml(codexOAuth, {
+                      prefix: 'mgDetailCodex',
+                      proxyUrl: draft.proxyUrl || '',
+                      showProxyInput: false,
+                      isExistingProvider: !draft.isNew,
+                      savingCred: savingCodexCred,
+                      disabled: savingProvider,
+                    })}
+                  </div>
+                `
+                    : ''
+                }
+              </div>
+            </div>
+          `
+              : `
+            <div class="mg-field is-full">
+              <div class="mg-label">
+                <label for="mgInputApiKey">
+                  API Key
+                  ${
+                    !draft.isNew && draft.hasApiKey
+                      ? `<span class="mg-label-hint mono">· 已加密保存 ${esc(draft.apiKeyPreview || '••••••')}</span>`
+                      : draft.allowNoKey || draft.protocol === 'ollama-native'
+                        ? `<span class="mg-label-hint">· 当前协议允许免密钥</span>`
+                        : `<span class="mg-label-hint">· 必填</span>`
+                  }
+                </label>
                 ${
                   !draft.isNew && draft.hasApiKey
-                    ? `<span class="mg-label-hint mono">· 已加密保存 ${esc(draft.apiKeyPreview || '••••••')}</span>`
-                    : draft.allowNoKey || draft.protocol === 'ollama-native'
-                      ? `<span class="mg-label-hint">· 当前协议允许免密钥</span>`
-                      : `<span class="mg-label-hint">· 必填</span>`
+                    ? `<label class="mg-check is-danger"><input type="checkbox" id="mgInputClearKey" ${draft.clearApiKey ? 'checked' : ''} /><span>清空当前 Vault 密钥</span></label>`
+                    : ''
                 }
-              </label>
-              ${
-                !draft.isNew && draft.hasApiKey
-                  ? `<label class="mg-check is-danger"><input type="checkbox" id="mgInputClearKey" ${draft.clearApiKey ? 'checked' : ''} /><span>清空当前 Vault 密钥</span></label>`
-                  : ''
-              }
+              </div>
+              <div class="mg-secret-row">
+                <input
+                  class="mg-input mono"
+                  id="mgInputApiKey"
+                  type="${showSecret ? 'text' : 'password'}"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  value="${esc(draft.apiKey)}"
+                  placeholder="${
+                    !draft.isNew && draft.hasApiKey
+                      ? '留空保持当前 Vault 密钥不变，输入新密钥即覆盖'
+                      : draft.allowNoKey || draft.protocol === 'ollama-native'
+                        ? '本地服务通常可留空'
+                        : '粘贴 API Key (sk-...)'
+                  }"
+                  ${draft.clearApiKey ? 'disabled' : ''}
+                />
+                <button type="button" class="btn btn-tonal btn-sm" id="mgToggleSecretVis">${showSecret ? '隐藏' : '显示'}</button>
+              </div>
             </div>
-            <div class="mg-secret-row">
-              <input
-                class="mg-input mono"
-                id="mgInputApiKey"
-                type="${showSecret ? 'text' : 'password'}"
-                autocomplete="new-password"
-                spellcheck="false"
-                value="${esc(draft.apiKey)}"
-                placeholder="${
-                  !draft.isNew && draft.hasApiKey
-                    ? '留空保持当前 Vault 密钥不变，输入新密钥即覆盖'
-                    : draft.allowNoKey || draft.protocol === 'ollama-native'
-                      ? '本地服务通常可留空'
-                      : '粘贴 API Key (sk-...)'
-                }"
-                ${draft.clearApiKey ? 'disabled' : ''}
-              />
-              <button type="button" class="btn btn-tonal btn-sm" id="mgToggleSecretVis">${showSecret ? '隐藏' : '显示'}</button>
-            </div>
-          </div>
+          `
+          }
 
           <div class="mg-field">
             <label class="mg-label" for="mgInputAdminExt">网关管理扩展 (Admin Extension)</label>
@@ -1984,10 +2990,16 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
 
           <div class="mg-field" style="justify-content:flex-end;">
             <div class="mg-check-row" style="padding-bottom:6px;">
-              <label class="mg-check">
-                <input type="checkbox" id="mgInputAllowNoKey" ${draft.allowNoKey ? 'checked' : ''} />
-                <span>允许无 API Key (Ollama / vLLM)</span>
-              </label>
+              ${
+                !isCodexOAuth
+                  ? `
+                <label class="mg-check">
+                  <input type="checkbox" id="mgInputAllowNoKey" ${draft.allowNoKey ? 'checked' : ''} />
+                  <span>允许无 API Key (Ollama / vLLM)</span>
+                </label>
+              `
+                  : ''
+              }
               <label class="mg-check">
                 <input type="checkbox" id="mgInputTlsInsecure" ${draft.tlsInsecure ? 'checked' : ''} />
                 <span>信任自签名 TLS 证书</span>
@@ -2419,7 +3431,7 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
                     <span class="mg-provider-name" title="${esc(p.name)}">${esc(p.name)}</span>
                   </div>
                   <div class="mg-provider-sub">
-                    <span class="mg-proto-tag proto-${esc(p.protocol)}">${esc(p.protocol)}</span>
+                    <span class="mg-proto-tag proto-${esc(p.protocol)}">${esc(getProtocolShortName(p.protocol, protocols))}</span>
                     <span class="mg-model-count-mini">${mCount} 模型</span>
                   </div>
                 </div>
@@ -2432,6 +3444,43 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
           })
           .join('')
       : `<div class="mg-card-sub" style="padding:14px 6px;text-align:center;">暂无已配置的 Provider</div>`;
+
+    const renderCompatStripHtml = () => {
+      if (!compatStatus) return '';
+      const st = compatStatus.standalone || {};
+      const keyInfo = compatStatus.keyInfo || {};
+      const originBase =
+        typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const standaloneEndpoint =
+        st.running && st.port > 0
+          ? `${st.protocol || 'http'}://${typeof window !== 'undefined' ? window.location.hostname || '127.0.0.1' : '127.0.0.1'}:${st.port}/v1`
+          : `${originBase}/v1`;
+      return `
+        <div class="mg-compat-strip" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2, rgba(255,255,255,0.55));margin-bottom:12px;font-size:12px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;">
+            <span class="badge ${st.running ? 'badge-ok' : 'badge-info'}">${st.running ? `⚡ 内置对外网关 :${esc(String(st.port))}${st.tls ? ' TLS' : ''}` : '⚡ 内置 /v1 兼容网关'}</span>
+            <code class="mono" style="font-size:11.5px;padding:2px 6px;border-radius:6px;background:var(--bg-subtle, rgba(0,0,0,0.04));">${esc(standaloneEndpoint)}</code>
+            <span style="color:var(--text-muted);">传输优先级：<b>OAuth</b> &gt; <b>直连 API</b> &gt; <b>聚合网关</b> &gt; <b>本地</b> &gt; <b>ACP</b></span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <span class="mono" style="color:var(--text-muted);">
+              ${keyInfo.configured ? `Key: ${esc(keyInfo.maskedHint || '已配置')}` : '未设置网关 Key'}
+            </span>
+            <button type="button" class="btn btn-tonal btn-sm" id="mgBtnRotateCompatKey" ${rotatingCompatKey ? 'disabled' : ''}>
+              ${rotatingCompatKey ? '生成中…' : keyInfo.configured ? '↻ 轮换网关 Key' : '+ 生成网关 Key'}
+            </button>
+          </div>
+          ${
+            revealedCompatKey
+              ? `<div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);margin-top:4px;">
+                  <span style="font-size:12px;">新网关 Key（仅本次展示）：<code class="mono" style="user-select:all;font-weight:600;">${esc(revealedCompatKey)}</code></span>
+                  <button type="button" class="btn btn-ghost btn-sm" id="mgBtnCopyCompatKey">复制</button>
+                </div>`
+              : ''
+          }
+        </div>
+      `;
+    };
 
     hostEl.innerHTML = `
       <div class="mg-root">
@@ -2452,6 +3501,7 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
             <button type="button" class="btn btn-primary btn-sm" id="mgBtnTopAdd">+ 添加 Provider</button>
           </div>
         </div>
+        ${renderCompatStripHtml()}
 
         ${
           activeSubTab === 'providers'
@@ -2590,6 +3640,67 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
       }
     } finally {
       testingProvider = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleRefreshCodexOAuth() {
+    if (!draft || draft.isNew || refreshingOAuth) return;
+    refreshingOAuth = true;
+    render();
+    try {
+      const res = await apiPost(`/api/model-gateway/providers/${encodeURIComponent(draft.id)}/refresh-oauth`, {});
+      if (destroyed) return;
+      if (!res?.ok) {
+        throw new Error(res?.error || '刷新 OAuth Token 失败');
+      }
+      if (res.oauthMeta) {
+        draft.oauthMeta = { ...res.oauthMeta };
+        const prov = providers.find((p) => p.id === draft.id);
+        if (prov) prov.oauthMeta = { ...res.oauthMeta };
+      }
+      toast('Codex OAuth Token 已刷新并更新至 Vault', 'ok');
+    } catch (err) {
+      if (!destroyed) {
+        toast(err?.message || '刷新 Codex OAuth Token 失败', 'danger');
+      }
+    } finally {
+      refreshingOAuth = false;
+      if (!destroyed) render();
+    }
+  }
+
+  async function handlePersistCodexCredentials(authBundleJson, oauthMeta, successMsg) {
+    if (!draft || draft.isNew || !authBundleJson || savingCodexCred) return;
+    savingCodexCred = true;
+    render();
+    try {
+      const res = await apiPut(`/api/model-gateway/providers/${encodeURIComponent(draft.id)}`, {
+        apiKey: authBundleJson,
+        proxyUrl: String(draft.proxyUrl || '').trim(),
+      });
+      if (destroyed) return;
+      const updated = res?.provider;
+      if (updated) {
+        const idx = providers.findIndex((p) => p.id === draft.id);
+        if (idx >= 0) providers[idx] = { ...providers[idx], ...updated };
+        draft.hasApiKey = Boolean(updated.hasApiKey ?? true);
+        draft.oauthMeta = updated.oauthMeta ? { ...updated.oauthMeta } : (oauthMeta ? { ...oauthMeta } : draft.oauthMeta);
+      } else if (oauthMeta) {
+        draft.hasApiKey = true;
+        draft.oauthMeta = { ...oauthMeta };
+      }
+      draft.apiKey = '';
+      codexEditorOpen = false;
+      codexOAuth = createCodexOAuthUiState();
+      toast(successMsg || 'Codex OAuth 凭据已更新并加密保存', 'ok');
+    } catch (err) {
+      if (!destroyed) {
+        codexOAuth.error = err?.message || '保存 Codex OAuth 凭据失败';
+        toast(codexOAuth.error, 'danger');
+      }
+    } finally {
+      savingCodexCred = false;
       if (!destroyed) render();
     }
   }
@@ -2779,6 +3890,41 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
     hostEl.querySelector('#mgBtnAddProvider')?.addEventListener('click', openPresetPickerModal);
     hostEl.querySelector('#mgEmptyAddProvider')?.addEventListener('click', openPresetPickerModal);
     hostEl.querySelector('#mgSlotsGoAdd')?.addEventListener('click', openPresetPickerModal);
+    hostEl.querySelector('#mgBtnRotateCompatKey')?.addEventListener('click', async () => {
+      if (rotatingCompatKey) return;
+      if (compatStatus?.keyInfo?.hasVaultKey) {
+        const ok = await confirmAction({
+          title: '轮换对外网关 API Key？',
+          message: '生成新 Key 后，旧 Vault Key 将失效（环境变量中的 Key 不受影响）。请记得同步更新外部调用方。',
+          confirmText: '确认轮换',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      rotatingCompatKey = true;
+      render();
+      try {
+        const res = await apiPost('/api/model-gateway/compat-key/rotate', {});
+        if (destroyed) return;
+        revealedCompatKey = res?.apiKey || '';
+        if (compatStatus && res?.keyInfo) compatStatus.keyInfo = res.keyInfo;
+        toast('已生成新的对外兼容网关 Key，请及时复制保存', 'ok');
+      } catch (err) {
+        if (!destroyed) toast(err?.message || '生成网关 Key 失败', 'danger');
+      } finally {
+        rotatingCompatKey = false;
+        if (!destroyed) render();
+      }
+    });
+    hostEl.querySelector('#mgBtnCopyCompatKey')?.addEventListener('click', async () => {
+      if (!revealedCompatKey) return;
+      try {
+        await navigator.clipboard.writeText(revealedCompatKey);
+        toast('网关 Key 已复制到剪贴板', 'ok');
+      } catch {
+        toast('请手动选中并复制 Key', 'info');
+      }
+    });
 
     // Sidebar Provider Selection
     hostEl.querySelectorAll('[data-select-provider]').forEach((item) => {
@@ -2844,6 +3990,10 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
       hostEl.querySelector('#mgInputProtocol')?.addEventListener('change', (e) => {
         draft.protocol = e.target.value;
         if (draft.protocol === 'ollama-native') draft.allowNoKey = true;
+        if (draft.protocol === 'openai-codex-oauth') {
+          draft.allowNoKey = false;
+          if (!draft.baseUrl) draft.baseUrl = 'https://chatgpt.com/backend-api/codex/responses';
+        }
         markDirty();
         render();
       });
@@ -2851,6 +4001,77 @@ export function renderModelGatewayPanel(hostEl, ctx = {}) {
         draft.baseUrl = e.target.value;
         markDirty();
       });
+      hostEl.querySelector('#mgInputProxyUrl')?.addEventListener('input', (e) => {
+        draft.proxyUrl = e.target.value;
+        markDirty();
+      });
+      hostEl.querySelector('#mgCodexRefreshBtn')?.addEventListener('click', handleRefreshCodexOAuth);
+      hostEl.querySelector('#mgCodexReloginBtn')?.addEventListener('click', () => {
+        if (codexEditorOpen && codexOAuth.tab === 'browser') {
+          codexEditorOpen = false;
+        } else {
+          codexEditorOpen = true;
+          codexOAuth.tab = 'browser';
+          codexOAuth.error = '';
+        }
+        render();
+      });
+      hostEl.querySelector('#mgCodexUpdateJsonBtn')?.addEventListener('click', () => {
+        if (codexEditorOpen && codexOAuth.tab === 'import') {
+          codexEditorOpen = false;
+        } else {
+          codexEditorOpen = true;
+          codexOAuth.tab = 'import';
+          codexOAuth.error = '';
+        }
+        render();
+      });
+      hostEl.querySelector('#mgCodexCloseEditorBtn')?.addEventListener('click', () => {
+        codexEditorOpen = false;
+        codexOAuth.error = '';
+        render();
+      });
+      if (draft.protocol === 'openai-codex-oauth' && (codexEditorOpen || draft.isNew)) {
+        bindCodexOAuthWidgetEvents(hostEl, codexOAuth, {
+          prefix: 'mgDetailCodex',
+          getProxyUrl: () => draft?.proxyUrl || '',
+          setProxyUrl: (val) => {
+            if (draft) {
+              draft.proxyUrl = val;
+              markDirty();
+            }
+          },
+          getProviderId: () => (draft && !draft.isNew ? draft.id : ''),
+          isAlive: () => !destroyed,
+          onStateChange: render,
+          onVerified: async ({ source, authBundleJson, oauthMeta }) => {
+            if (draft.isNew) {
+              draft.apiKey = authBundleJson;
+              draft.oauthMeta = oauthMeta;
+              markDirty();
+              toast(
+                source === 'import' ? 'Codex auth.json 校验通过，请点击「创建并保存」' : '已获取 Codex OAuth 凭据，请点击「创建并保存」',
+                'ok'
+              );
+            } else if (source === 'exchange') {
+              await handlePersistCodexCredentials(
+                authBundleJson,
+                oauthMeta,
+                '已通过 OAuth 重新授权并加密保存凭据'
+              );
+            } else {
+              toast('Codex auth.json 校验通过，点击「加密保存新凭据」即可生效', 'ok');
+            }
+          },
+          onApplyImport: async ({ authBundleJson, oauthMeta }) => {
+            await handlePersistCodexCredentials(
+              authBundleJson,
+              oauthMeta,
+              '已加密更新 Codex auth.json 凭据'
+            );
+          },
+        });
+      }
       hostEl.querySelector('#mgInputApiKey')?.addEventListener('input', (e) => {
         draft.apiKey = e.target.value;
         markDirty();

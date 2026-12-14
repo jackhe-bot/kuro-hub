@@ -15,6 +15,16 @@ import http from 'node:http';
 import https from 'node:https';
 import { assertSafeOutboundTargetUrl } from '../../adapters/dsh.mjs';
 import { getProviderPreset, inferModelTags, isValidWireProtocol } from './presets.mjs';
+import {
+  codexOAuthChatCompletion,
+  codexOAuthStreamCompletion,
+  ensureFreshCodexBundle,
+  fetchCodexWhamQuota,
+  requestJsonViaProxy,
+  requestStreamViaProxy,
+  resolveCodexResponsesUrl,
+  summarizeCodexAuthMeta,
+} from './codex-oauth.mjs';
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_FIRST_TOKEN_TIMEOUT_MS = 30_000;
@@ -145,6 +155,8 @@ export function normalizeBaseUrl(rawUrl, protocol = 'openai-chat') {
     pathname = pathname.replace(/\/chat\/completions$/i, '');
   } else if (proto === 'openai-responses') {
     pathname = pathname.replace(/\/responses$/i, '');
+  } else if (proto === 'openai-codex-oauth') {
+    return `${parsed.origin}${pathname}`.replace(/\/+$/, '');
   }
 
   return `${parsed.origin}${pathname}`.replace(/\/+$/, '');
@@ -195,6 +207,11 @@ export function resolveProtocolEndpoint(rawBaseUrl, protocol = 'openai-chat', ac
     if (action === 'models') return `${root}/api/tags`;
     if (action === 'models_openai_fallback') return `${root}/v1/models`;
     return `${root}/api/chat`;
+  }
+
+  if (proto === 'openai-codex-oauth') {
+    if (action === 'models') return '';
+    return resolveCodexResponsesUrl(base);
   }
 
   throw createProtocolError(400, `不支持的线协议: ${protocol}`, { code: 'UNSUPPORTED_PROTOCOL' });
@@ -261,6 +278,7 @@ export async function rawGatewayHttpRequest(
   {
     headers = {},
     body = undefined,
+    proxyUrl = '',
     tlsInsecure = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     totalTimeoutMs = 0,
@@ -268,6 +286,18 @@ export async function rawGatewayHttpRequest(
     maxBytes = MAX_JSON_RESPONSE_BYTES,
   } = {}
 ) {
+  if (String(proxyUrl || '').trim()) {
+    return requestJsonViaProxy(method, targetUrlStr, {
+      headers,
+      body,
+      proxyUrl,
+      tlsInsecure,
+      timeoutMs,
+      totalTimeoutMs,
+      signal,
+      maxBytes,
+    });
+  }
   if (signal?.aborted) {
     throw createAbortError(signal.reason);
   }
@@ -438,6 +468,7 @@ async function rawGatewayStreamRequest(
   {
     headers = {},
     body = {},
+    proxyUrl = '',
     tlsInsecure = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     firstTokenTimeoutMs = DEFAULT_FIRST_TOKEN_TIMEOUT_MS,
@@ -447,6 +478,20 @@ async function rawGatewayStreamRequest(
     onEvent = () => {},
   } = {}
 ) {
+  if (String(proxyUrl || '').trim()) {
+    return requestStreamViaProxy(targetUrlStr, {
+      headers,
+      body,
+      proxyUrl,
+      tlsInsecure,
+      timeoutMs,
+      firstTokenTimeoutMs,
+      totalTimeoutMs,
+      signal,
+      mode,
+      onEvent,
+    });
+  }
   if (signal?.aborted) {
     throw createAbortError(signal.reason);
   }
@@ -792,13 +837,60 @@ export async function listModels(provider = {}, apiKey = '', opts = {}) {
     throw createProtocolError(400, `不支持的线协议: ${protocol}`, { code: 'UNSUPPORTED_PROTOCOL' });
   }
   const baseUrl = normalizeBaseUrl(provider.baseUrl || provider.base_url, protocol);
+  const proxyUrl = String(provider.proxyUrl || provider.proxy_url || opts.proxyUrl || '').trim();
   const tlsInsecure = Boolean(provider.tlsInsecure ?? provider.tls_insecure ?? false);
   const adminExt = String(provider.adminExtension || provider.admin_extension || 'none')
     .trim()
     .toLowerCase();
   const timeoutMs = parseIntClamped(opts.timeoutMs, 12_000, 1000, 60_000);
   const headers = buildRequestHeaders(provider, apiKey);
-  const reqOpts = { headers, tlsInsecure, timeoutMs, signal: opts.signal || null };
+  const reqOpts = { headers, proxyUrl, tlsInsecure, timeoutMs, signal: opts.signal || null };
+
+  // 0) openai-codex-oauth (ChatGPT Codex backend has no /v1/models endpoint)
+  if (protocol === 'openai-codex-oauth') {
+    const preset =
+      getProviderPreset(provider.presetId || provider.preset_id || 'openai-codex-oauth') ||
+      getProviderPreset('openai-codex-oauth');
+    const seen = new Set();
+    const out = [];
+    for (const m of preset?.sampleModels || []) {
+      const norm = normalizeDiscoveredModel(
+        {
+          id: m.id,
+          label: m.label,
+          ownedBy: 'openai-codex',
+          contextWindow: m.contextWindow,
+          tags: m.tags,
+          raw: m,
+        },
+        'preset'
+      );
+      if (norm && !seen.has(norm.id)) {
+        seen.add(norm.id);
+        out.push(norm);
+      }
+    }
+    if (Array.isArray(provider.models)) {
+      for (const m of provider.models) {
+        const mid = String(m?.modelId || m?.id || '').trim();
+        if (!mid || seen.has(mid)) continue;
+        seen.add(mid);
+        const norm = normalizeDiscoveredModel(
+          {
+            id: mid,
+            label: m.label || mid,
+            ownedBy: 'openai-codex',
+            contextWindow: m.contextWindow || 0,
+            tags: m.tags || [],
+            raw: m,
+          },
+          m.source || 'manual'
+        );
+        if (norm) out.push(norm);
+      }
+    }
+    return out;
+  }
 
   // 1) openai-chat / openai-responses
   if (protocol === 'openai-chat' || protocol === 'openai-responses') {
@@ -985,6 +1077,58 @@ export async function testConnection(provider = {}, apiKey = '', opts = {}) {
     .toLowerCase();
 
   try {
+    if (protocol === 'openai-codex-oauth') {
+      const timeoutMs = parseIntClamped(opts.timeoutMs, 12_000, 1000, 30_000);
+      const proxyUrl = String(provider.proxyUrl || provider.proxy_url || opts.proxyUrl || '').trim();
+      const tlsInsecure = Boolean(provider.tlsInsecure ?? provider.tls_insecure ?? false);
+      const { bundle } = await ensureFreshCodexBundle({
+        providerId: provider.id || '',
+        rawSecret: apiKey,
+        proxyUrl,
+        onRefreshed: opts.onRefreshed,
+        forceRefresh: false,
+        tokenUrl: opts.tokenUrl,
+        timeoutMs,
+        tlsInsecure,
+        signal: opts.signal || null,
+      });
+
+      // Verify reachability against /backend-api/wham/usage (respects anti-risk guardrails)
+      const quotaCard = await fetchCodexWhamQuota(provider, bundle, {
+        proxyUrl,
+        onRefreshed: opts.onRefreshed,
+        usageUrl: opts.usageUrl,
+        tokenUrl: opts.tokenUrl,
+        timeoutMs,
+        tlsInsecure,
+        signal: opts.signal || null,
+        bypassCooldown: Boolean(opts.bypassCooldown),
+        nowMs: opts.nowMs,
+      });
+
+      const models = await listModels(provider, apiKey, { timeoutMs, signal: opts.signal || null });
+      const latencyMs = Date.now() - start;
+
+      return {
+        ok: true,
+        latencyMs,
+        protocol,
+        modelCount: models.length,
+        sampleModels: models.slice(0, 12).map((m) => ({
+          id: m.id,
+          label: m.label,
+          contextWindow: m.contextWindow,
+          tags: m.tags,
+          source: m.source || 'preset',
+        })),
+        detectedExtension: 'none',
+        oauthMeta: summarizeCodexAuthMeta(bundle),
+        quota: quotaCard,
+        error: '',
+        errorCode: '',
+      };
+    }
+
     const models = await listModels(provider, apiKey, {
       timeoutMs: parseIntClamped(opts.timeoutMs, 10_000, 1000, 30_000),
       signal: opts.signal || null,
@@ -1792,9 +1936,14 @@ export async function chatCompletion(provider = {}, apiKey = '', req = {}) {
     throw createProtocolError(400, '缺少 model 参数', { code: 'MISSING_MODEL' });
   }
 
+  if (protocol === 'openai-codex-oauth') {
+    return codexOAuthChatCompletion(provider, apiKey, req);
+  }
+
   const baseUrl = normalizeBaseUrl(provider.baseUrl || provider.base_url, protocol);
   const endpoint = resolveProtocolEndpoint(baseUrl, protocol, 'chat', { model: requestedModel });
   const headers = buildRequestHeaders(provider, apiKey);
+  const proxyUrl = String(provider.proxyUrl || provider.proxy_url || req.proxyUrl || '').trim();
   const tlsInsecure = Boolean(provider.tlsInsecure ?? provider.tls_insecure ?? false);
 
   let body;
@@ -1807,6 +1956,7 @@ export async function chatCompletion(provider = {}, apiKey = '', req = {}) {
   const res = await rawGatewayHttpRequest('POST', endpoint, {
     headers,
     body,
+    proxyUrl,
     tlsInsecure,
     timeoutMs: req.timeoutMs || DEFAULT_TIMEOUT_MS,
     totalTimeoutMs: req.totalTimeoutMs || DEFAULT_TOTAL_TIMEOUT_MS,
@@ -1883,9 +2033,14 @@ export async function streamCompletion(provider = {}, apiKey = '', req = {}, onC
     }
   };
 
+  if (protocol === 'openai-codex-oauth') {
+    return codexOAuthStreamCompletion(provider, apiKey, req, onChunk);
+  }
+
   const baseUrl = normalizeBaseUrl(provider.baseUrl || provider.base_url, protocol);
   const endpoint = resolveProtocolEndpoint(baseUrl, protocol, 'stream', { model: requestedModel });
   const headers = buildRequestHeaders(provider, apiKey);
+  const proxyUrl = String(provider.proxyUrl || provider.proxy_url || req.proxyUrl || '').trim();
   const tlsInsecure = Boolean(provider.tlsInsecure ?? provider.tls_insecure ?? false);
 
   let body;
@@ -2085,6 +2240,7 @@ export async function streamCompletion(provider = {}, apiKey = '', req = {}, onC
   let res = await rawGatewayStreamRequest(endpoint, {
     headers,
     body,
+    proxyUrl,
     tlsInsecure,
     timeoutMs: req.timeoutMs || DEFAULT_TIMEOUT_MS,
     firstTokenTimeoutMs: req.firstTokenTimeoutMs ?? DEFAULT_FIRST_TOKEN_TIMEOUT_MS,
@@ -2106,6 +2262,7 @@ export async function streamCompletion(provider = {}, apiKey = '', req = {}, onC
     res = await rawGatewayStreamRequest(endpoint, {
       headers,
       body: retryBody,
+      proxyUrl,
       tlsInsecure,
       timeoutMs: req.timeoutMs || DEFAULT_TIMEOUT_MS,
       firstTokenTimeoutMs: req.firstTokenTimeoutMs ?? DEFAULT_FIRST_TOKEN_TIMEOUT_MS,

@@ -59,6 +59,17 @@ export const FIXED_WIRE_PROTOCOLS = Object.freeze([
     supportsVision: true,
     description: 'Ollama 本地原生协议（/api/tags + /api/chat，无需 API Key）',
   }),
+  Object.freeze({
+    id: 'openai-codex-oauth',
+    name: 'OpenAI Codex OAuth (ChatGPT 直连)',
+    shortName: 'Codex OAuth',
+    endpointPath: '/backend-api/codex/responses',
+    modelsPath: '',
+    supportsStreaming: true,
+    supportsTools: true,
+    supportsVision: true,
+    description: '直连 ChatGPT / Codex OAuth Responses 流式接口（自动 refresh_token 续期，免 ACP 子进程开销）',
+  }),
 ]);
 
 export const VALID_WIRE_PROTOCOL_SET = Object.freeze(
@@ -139,6 +150,28 @@ export const MODEL_PROVIDER_PRESETS = Object.freeze([
       { id: 'gpt-4o', label: 'GPT-4o', contextWindow: 128000, tags: ['vision', 'tools'], inputPricePer1M: 2.5, outputPricePer1M: 10.0 },
       { id: 'gpt-4o-mini', label: 'GPT-4o Mini', contextWindow: 128000, tags: ['vision', 'tools'], inputPricePer1M: 0.15, outputPricePer1M: 0.6 },
       { id: 'o3-mini', label: 'o3-mini', contextWindow: 200000, tags: ['reasoning', 'tools'], inputPricePer1M: 1.1, outputPricePer1M: 4.4 },
+    ],
+  }),
+  freezePreset({
+    id: 'openai-codex-oauth',
+    name: 'OpenAI Codex (ChatGPT OAuth)',
+    category: 'direct',
+    protocol: 'openai-codex-oauth',
+    defaultBaseUrl: 'https://chatgpt.com/backend-api/codex/responses',
+    requiresApiKey: true,
+    adminExtension: 'none',
+    defaultQuotaMode: 'provider-balance-api',
+    defaultQuotaAdapterId: 'codex-wham-quota',
+    icon: 'openai',
+    description: '直连 ChatGPT / Codex OAuth Responses 流式接口（支持 PKCE 授权与 ~/.codex/auth.json 导入，自动续期与官方额度监控）',
+    sampleModels: [
+      { id: 'gpt-5.4', label: 'GPT-5.4 (Codex)', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'gpt-5.1-codex-max', label: 'GPT-5.1 Codex Max', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'gpt-5.1-codex-mini', label: 'GPT-5.1 Codex Mini', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'gpt-6-luna', label: 'GPT-6 Luna', contextWindow: 272000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
     ],
   }),
   freezePreset({

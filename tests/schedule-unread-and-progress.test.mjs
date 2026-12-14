@@ -11,8 +11,11 @@ import { DshAdapter } from '../server/adapters/dsh.mjs';
 import { createApp } from '../server/index.mjs';
 import { ensureAgentChatSchema } from '../server/routes/agent-chat.mjs';
 import {
+  SHANGHAI_OFFSET_MS,
   countUnreadScheduleResults,
   ensureScheduleSchema,
+  getScheduleRunDetail,
+  linkScheduleRunFollowupRoom,
   listScheduleResults,
   listScheduleRuns,
   listUnifiedSchedules,
@@ -906,5 +909,261 @@ describe('Scheduled Tasks Unread Results (seen_at) & Live Progress Telemetry', (
 
     // Critical A2 rule: previewing/selecting in modal must NOT auto-mark seen
     assert.doesNotMatch(src, /markRunAsSeen\(/);
+  });
+
+  test('followup_room_id migration, linkScheduleRunFollowupRoom persistence, deleted-room invalidation, legacy fallback, and E2E POST /rooms sourceScheduleRunId', async () => {
+    const harness = makeHarness({ initScheduleSchema: false });
+    try {
+      insertRoom(harness.db);
+
+      // Legacy table WITHOUT followup_room_id column
+      const nowIso = new Date().toISOString();
+      const startedAt = Date.UTC(2026, 11, 14, 1, 30, 0); // 2026-12-14 09:30 Asia/Shanghai
+      const finishedAt = startedAt + 12_000;
+      harness.db.db.exec(`
+        CREATE TABLE agent_chat_schedules (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          goal TEXT NOT NULL,
+          schedule_type TEXT NOT NULL,
+          cron_expr TEXT DEFAULT '',
+          interval_minutes INTEGER DEFAULT 0,
+          time_hm TEXT DEFAULT '09:00',
+          date_ymd TEXT DEFAULT '',
+          weekday INTEGER DEFAULT 1,
+          target_type TEXT NOT NULL DEFAULT 'room_message',
+          room_id TEXT DEFAULT '',
+          role_id TEXT DEFAULT 'chief',
+          model TEXT DEFAULT '',
+          effort TEXT DEFAULT 'medium',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          finished INTEGER NOT NULL DEFAULT 0,
+          next_run_at INTEGER,
+          last_run_at INTEGER,
+          last_status TEXT DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE agent_chat_schedule_runs (
+          id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          finished_at INTEGER,
+          status TEXT NOT NULL,
+          room_id TEXT DEFAULT '',
+          message_id TEXT DEFAULT '',
+          dsh_task_id TEXT DEFAULT '',
+          model TEXT DEFAULT '',
+          summary TEXT DEFAULT '',
+          error TEXT DEFAULT '',
+          seen_at INTEGER DEFAULT NULL,
+          outcome TEXT NOT NULL DEFAULT 'normal',
+          alert_email_status TEXT NOT NULL DEFAULT ''
+        );
+      `);
+
+      harness.db.db
+        .prepare(`
+          INSERT INTO agent_chat_schedules (
+            id, name, goal, schedule_type, time_hm, target_type, room_id, role_id,
+            enabled, finished, next_run_at, last_run_at, last_status, created_at, updated_at
+          ) VALUES ('sched_followup_1', '证书巡检跟进测试', '检查 SSL 证书', 'daily', '09:30', 'room_message', 'room-assistant-main', 'chief', 1, 0, NULL, ?, 'completed', ?, ?)
+        `)
+        .run(startedAt, nowIso, nowIso);
+
+      harness.db.db
+        .prepare(`
+          INSERT INTO agent_chat_schedule_runs (
+            id, schedule_id, title, started_at, finished_at, status, room_id, summary, error, seen_at
+          ) VALUES
+            ('srun_followup_1', 'sched_followup_1', '[定时] 证书巡检跟进测试', ?, ?, 'completed', 'room-assistant-main', '发现 1 张证书临期', '', NULL),
+            ('srun_legacy_room', 'sched_followup_1', '[定时] 证书巡检跟进测试', ?, ?, 'completed', 'room-assistant-main', '历史巡检记录', '', ?)
+        `)
+        .run(startedAt, finishedAt, startedAt - 86_400_000, finishedAt - 86_400_000, finishedAt - 86_400_000);
+
+      // Online migration adds followup_room_id idempotently
+      ensureScheduleSchema(harness.db);
+      const cols = harness.db.db.prepare('PRAGMA table_info(agent_chat_schedule_runs)').all();
+      assert.ok(cols.some((c) => c.name === 'followup_room_id'));
+
+      // Pre-migration legacy follow-up channel matches by title/timestamp when followup_room_id is empty
+      const legacyDate = new Date(finishedAt - 86_400_000 + SHANGHAI_OFFSET_MS);
+      const legacyTimeStr = `${String(legacyDate.getUTCMonth() + 1).padStart(2, '0')}-${String(legacyDate.getUTCDate()).padStart(2, '0')} ${String(legacyDate.getUTCHours()).padStart(2, '0')}:${String(legacyDate.getUTCMinutes()).padStart(2, '0')}`;
+      insertRoom(harness.db, {
+        id: 'room-legacy-followup',
+        name: `定时结果 · 证书巡检跟进测试 (${legacyTimeStr})`,
+        kind: 'channel',
+      });
+
+      const beforeLinkResults = listScheduleResults(harness.db, { state: 'all' });
+      const beforeNew = beforeLinkResults.items.find((r) => r.id === 'srun_followup_1');
+      const beforeLegacy = beforeLinkResults.items.find((r) => r.id === 'srun_legacy_room');
+      assert.equal(beforeNew.followupRoomId, '');
+      assert.equal(beforeLegacy.followupRoomId, 'room-legacy-followup');
+
+      // Create explicit follow-up room and link via linkScheduleRunFollowupRoom
+      insertRoom(harness.db, {
+        id: 'room-followup-explicit',
+        name: '自定义重命名后的跟进频道',
+        kind: 'channel',
+      });
+      const linkRes = linkScheduleRunFollowupRoom(harness.db, 'srun_followup_1', 'room-followup-explicit');
+      assert.equal(linkRes.ok, true);
+      assert.equal(linkRes.updated, true);
+      assert.equal(linkRes.followupRoomId, 'room-followup-explicit');
+
+      // Verify listScheduleResults, listScheduleRuns, and getScheduleRunDetail all return followupRoomId
+      const linkedResults = listScheduleResults(harness.db, { state: 'all' });
+      const linkedResItem = linkedResults.items.find((r) => r.id === 'srun_followup_1');
+      assert.equal(linkedResItem.followupRoomId, 'room-followup-explicit');
+      assert.equal(linkedResItem.followupRoomName, '自定义重命名后的跟进频道');
+
+      const linkedRuns = await listScheduleRuns(
+        { db: harness.db, dsh: harness.dsh },
+        { engine: 'local', id: 'sched_followup_1' }
+      );
+      const linkedRunItem = linkedRuns.items.find((r) => r.id === 'srun_followup_1');
+      assert.equal(linkedRunItem.followupRoomId, 'room-followup-explicit');
+
+      const linkedDetail = await getScheduleRunDetail(
+        { db: harness.db, dsh: harness.dsh },
+        { engine: 'local', reportId: 'srun_followup_1' }
+      );
+      assert.equal(linkedDetail.report.followupRoomId, 'room-followup-explicit');
+
+      // Delete the linked room -> backend treats followupRoomId as '' so user can open a fresh channel
+      harness.db.db.prepare('DELETE FROM agent_chat_rooms WHERE id = ?').run('room-followup-explicit');
+
+      const afterDeleteResults = listScheduleResults(harness.db, { state: 'all' });
+      assert.equal(afterDeleteResults.items.find((r) => r.id === 'srun_followup_1').followupRoomId, '');
+
+      const afterDeleteRuns = await listScheduleRuns(
+        { db: harness.db, dsh: harness.dsh },
+        { engine: 'local', id: 'sched_followup_1' }
+      );
+      assert.equal(afterDeleteRuns.items.find((r) => r.id === 'srun_followup_1').followupRoomId, '');
+
+      const afterDeleteDetail = await getScheduleRunDetail(
+        { db: harness.db, dsh: harness.dsh },
+        { engine: 'local', reportId: 'srun_followup_1' }
+      );
+      assert.equal(afterDeleteDetail.report.followupRoomId, '');
+    } finally {
+      harness.close();
+    }
+
+    // E2E REST + SSE: POST /api/agent-chat/rooms with sourceScheduleRunId links & DELETE clears
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-sched-followup-e2e-'));
+    const app = createApp({
+      skipDotEnv: true,
+      HOST: '127.0.0.1',
+      PORT: 0,
+      DATA_DIR: tmpDir,
+      DEMO_MODE: 'true',
+      ADMIN_USERNAME: 'admin',
+      ADMIN_PASSWORD: 'TestPassword123!',
+      ENABLE_SCHEDULER: 'false',
+      DSH_API_TOKEN: '',
+    });
+    const { port } = await app.start();
+    let sse = null;
+    try {
+      const cookie = await loginSession(port);
+      const authHeaders = { Cookie: cookie };
+      sse = await openSseClient(port, cookie);
+      await sse.waitForEvent((e) => e.event === 'ready');
+
+      const createSched = await sendHttp(port, {
+        method: 'POST',
+        path: '/api/agent-chat/schedules',
+        headers: authHeaders,
+        body: {
+          engine: 'local',
+          name: 'E2E 跟进频道去重',
+          goal: '输出巡检结果',
+          scheduleType: 'daily',
+          timeHm: '10:00',
+          targetType: 'room_message',
+          roomId: 'room-assistant-main',
+          roleId: 'chief',
+        },
+      });
+      assert.equal(createSched.status, 200);
+      const schedId = createSched.json.schedule.id;
+
+      const runRes = await sendHttp(port, {
+        method: 'POST',
+        path: `/api/agent-chat/schedules/${encodeURIComponent(schedId)}/run`,
+        headers: authHeaders,
+        body: { engine: 'local' },
+      });
+      assert.equal(runRes.status, 200);
+      const runId = runRes.json.run.id;
+
+      const roomRes = await sendHttp(port, {
+        method: 'POST',
+        path: '/api/agent-chat/rooms',
+        headers: authHeaders,
+        body: {
+          name: '定时结果 · E2E 跟进频道去重',
+          topic: '测试跟进频道联动',
+          defaultRoleId: 'chief',
+          members: ['chief'],
+          sourceScheduleRunId: runId,
+        },
+      });
+      assert.equal(roomRes.status, 201);
+      const followupRoomId = roomRes.json.room.id;
+
+      const linkEv = await sse.waitForEvent(
+        (e) =>
+          e.event === 'schedules_changed' &&
+          e.data?.action === 'followup_linked' &&
+          e.data?.runId === runId &&
+          e.data?.followupRoomId === followupRoomId,
+        3000
+      );
+      assert.equal(linkEv.data.followupRoomId, followupRoomId);
+
+      const resultsAfterLink = await sendHttp(port, {
+        path: '/api/agent-chat/schedules/results?state=all',
+        headers: authHeaders,
+      });
+      assert.equal(resultsAfterLink.status, 200);
+      const linkedRow = resultsAfterLink.json.items.find((x) => x.id === runId);
+      assert.equal(linkedRow.followupRoomId, followupRoomId);
+
+      // Deleting the follow-up channel clears followupRoomId
+      const delRoom = await sendHttp(port, {
+        method: 'DELETE',
+        path: `/api/agent-chat/rooms/${encodeURIComponent(followupRoomId)}`,
+        headers: authHeaders,
+      });
+      assert.equal(delRoom.status, 200);
+
+      const resultsAfterDelete = await sendHttp(port, {
+        path: '/api/agent-chat/schedules/results?state=all',
+        headers: authHeaders,
+      });
+      assert.equal(resultsAfterDelete.status, 200);
+      assert.equal(resultsAfterDelete.json.items.find((x) => x.id === runId).followupRoomId, '');
+    } finally {
+      if (sse) sse.close();
+      await app.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('Frontend agent-chat.js renders 进入已开频道 when a follow-up room exists and sends sourceScheduleRunId when creating one', () => {
+    const viewPath = path.resolve(process.cwd(), 'public/js/views/agent-chat.js');
+    const src = fs.readFileSync(viewPath, 'utf8');
+
+    assert.match(src, /function findFollowupRoomForScheduleRun\(/);
+    assert.match(src, /sourceScheduleRunId:\s*run\.id/);
+    assert.match(src, /data-jump-followup-room=/);
+    assert.match(src, /id="acBtnHistJumpFollowup"/);
+    assert.match(src, /↗ 进入已开频道/);
   });
 });

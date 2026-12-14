@@ -1015,7 +1015,8 @@ export function ensureScheduleSchema(db) {
       error TEXT DEFAULT '',
       seen_at INTEGER DEFAULT NULL,
       outcome TEXT NOT NULL DEFAULT 'normal',
-      alert_email_status TEXT NOT NULL DEFAULT ''
+      alert_email_status TEXT NOT NULL DEFAULT '',
+      followup_room_id TEXT NOT NULL DEFAULT ''
     );
 
     CREATE INDEX IF NOT EXISTS idx_agent_chat_sched_runs_sid
@@ -1037,12 +1038,13 @@ export function ensureScheduleSchema(db) {
     );
   }
 
-  // Smooth online migration for agent_chat_schedule_runs: seen_at, outcome, alert_email_status
+  // Smooth online migration for agent_chat_schedule_runs: seen_at, outcome, alert_email_status, followup_room_id
   // Backfill historical completed/failed runs so old results don't explode the unread badge on upgrade.
   const runCols = db.db.prepare('PRAGMA table_info(agent_chat_schedule_runs)').all();
   const hasSeenAtCol = runCols.some((c) => c && c.name === 'seen_at');
   const hasOutcomeCol = runCols.some((c) => c && c.name === 'outcome');
   const hasAlertEmailStatusCol = runCols.some((c) => c && c.name === 'alert_email_status');
+  const hasFollowupRoomIdCol = runCols.some((c) => c && c.name === 'followup_room_id');
   if (!hasSeenAtCol) {
     db.db.exec('ALTER TABLE agent_chat_schedule_runs ADD COLUMN seen_at INTEGER DEFAULT NULL');
     db.db.exec(`
@@ -1059,6 +1061,11 @@ export function ensureScheduleSchema(db) {
   if (!hasAlertEmailStatusCol) {
     db.db.exec(
       "ALTER TABLE agent_chat_schedule_runs ADD COLUMN alert_email_status TEXT NOT NULL DEFAULT ''"
+    );
+  }
+  if (!hasFollowupRoomIdCol) {
+    db.db.exec(
+      "ALTER TABLE agent_chat_schedule_runs ADD COLUMN followup_room_id TEXT NOT NULL DEFAULT ''"
     );
   }
 
@@ -1252,6 +1259,140 @@ export function markScheduleRunUnseen(db, runId) {
   };
 }
 
+export function linkScheduleRunFollowupRoom(db, runId, roomId) {
+  if (!db?.db) {
+    throw makeHttpError(500, '数据库实例不可用');
+  }
+  ensureScheduleSchema(db);
+  const cleanRunId = String(runId ?? '').trim();
+  const cleanRoomId = String(roomId ?? '').trim();
+  if (!cleanRunId || !SAFE_PLAN_ID_RE.test(cleanRunId)) {
+    return { ok: false, runId: cleanRunId, scheduleId: '', followupRoomId: '', updated: false };
+  }
+  if (cleanRoomId.length > 128) {
+    return { ok: false, runId: cleanRunId, scheduleId: '', followupRoomId: '', updated: false };
+  }
+  const existing = db.db
+    .prepare('SELECT id, schedule_id FROM agent_chat_schedule_runs WHERE id = ?')
+    .get(cleanRunId);
+  if (!existing) {
+    return { ok: false, runId: cleanRunId, scheduleId: '', followupRoomId: '', updated: false };
+  }
+  const res = db.db
+    .prepare('UPDATE agent_chat_schedule_runs SET followup_room_id = ? WHERE id = ?')
+    .run(cleanRoomId, cleanRunId);
+  const updated = Number(res?.changes || 0) > 0;
+  emitAgentChatEvent('schedules_changed', {
+    action: 'followup_linked',
+    runId: cleanRunId,
+    scheduleId: String(existing.schedule_id || ''),
+    followupRoomId: cleanRoomId,
+    unreadResultsCount: countUnreadScheduleResults(db),
+    at: nowIso(),
+  });
+  return {
+    ok: true,
+    runId: cleanRunId,
+    scheduleId: String(existing.schedule_id || ''),
+    followupRoomId: cleanRoomId,
+    updated,
+  };
+}
+
+function fmtShanghaiMdHm(ms) {
+  const ts = Number(ms || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts + SHANGHAI_OFFSET_MS);
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${m}-${day} ${hh}:${mm}`;
+}
+
+function lookupLegacyFollowupRooms(db) {
+  if (!db?.db) return [];
+  try {
+    return db.db
+      .prepare(
+        "SELECT id, name, description FROM agent_chat_rooms WHERE COALESCE(archived, 0) = 0 AND name LIKE '定时结果 · %' ORDER BY updated_at DESC"
+      )
+      .all();
+  } catch {
+    return [];
+  }
+}
+
+function matchLegacyFollowupRoom(legacyRooms, { taskName = '', finishedAt = null, startedAt = 0 } = {}) {
+  if (!Array.isArray(legacyRooms) || legacyRooms.length === 0) return null;
+  const cleanTaskName = String(taskName || '')
+    .replace(/^\[定时\]\s*/, '')
+    .trim();
+  const timeStr = fmtShanghaiMdHm(finishedAt || startedAt);
+  if (!cleanTaskName || !timeStr) return null;
+  const rawTitle = `定时结果 · ${cleanTaskName} (${timeStr})`;
+  const roomTitle = rawTitle.length > 58 ? `${rawTitle.slice(0, 57)}…` : rawTitle;
+  for (const r of legacyRooms) {
+    if (!r || !r.id) continue;
+    const rName = String(r.name || '');
+    const rDesc = String(r.description || '');
+    if (
+      rName === roomTitle ||
+      rName === rawTitle ||
+      (rDesc && rDesc.includes(cleanTaskName) && rDesc.includes(timeStr))
+    ) {
+      return { id: String(r.id), name: rName };
+    }
+  }
+  return null;
+}
+
+function resolveVerifiedFollowupRoom(
+  db,
+  runRow,
+  { scheduleName = '', existingRoomMap = null, legacyRooms = null } = {}
+) {
+  const rawFollowupId = String(runRow?.followup_room_id || '').trim();
+  if (rawFollowupId) {
+    if (existingRoomMap && existingRoomMap instanceof Map) {
+      if (existingRoomMap.has(rawFollowupId)) {
+        return {
+          followupRoomId: rawFollowupId,
+          followupRoomName: existingRoomMap.get(rawFollowupId) || '',
+        };
+      }
+      return { followupRoomId: '', followupRoomName: '' };
+    }
+    if (db?.db) {
+      try {
+        const found = db.db
+          .prepare('SELECT id, name FROM agent_chat_rooms WHERE id = ?')
+          .get(rawFollowupId);
+        if (found?.id) {
+          return {
+            followupRoomId: String(found.id),
+            followupRoomName: String(found.name || ''),
+          };
+        }
+      } catch {
+        // agent_chat_rooms may not exist in isolated unit tests
+      }
+    }
+    return { followupRoomId: '', followupRoomName: '' };
+  }
+
+  const candidates = Array.isArray(legacyRooms) ? legacyRooms : lookupLegacyFollowupRooms(db);
+  const matched = matchLegacyFollowupRoom(candidates, {
+    taskName: scheduleName || runRow?.schedule_name || runRow?.title || '',
+    finishedAt: runRow?.finished_at,
+    startedAt: runRow?.started_at,
+  });
+  if (matched) {
+    return { followupRoomId: matched.id, followupRoomName: matched.name };
+  }
+  return { followupRoomId: '', followupRoomName: '' };
+}
+
 function escapeSqlLikePattern(raw) {
   return String(raw || '').replace(/[\\%_]/g, '\\$&');
 }
@@ -1365,6 +1506,7 @@ export function listScheduleResults(
         r.seen_at,
         r.outcome,
         r.alert_email_status,
+        r.followup_room_id,
         s.name AS schedule_name,
         s.goal AS schedule_goal,
         s.role_id AS schedule_role_id,
@@ -1378,6 +1520,13 @@ export function listScheduleResults(
       LIMIT ? OFFSET ?
     `)
     .all(...params, safeLimit, safeOffset);
+
+  const followupRoomMap = lookupRoomNameMap(
+    db,
+    rows.map((r) => r.followup_room_id).filter(Boolean)
+  );
+  const needsLegacyFollowupLookup = rows.some((r) => !String(r.followup_room_id || '').trim());
+  const legacyFollowupRooms = needsLegacyFollowupLookup ? lookupLegacyFollowupRooms(db) : [];
 
   const items = rows.map((r) => {
     const startedAt = Number(r.started_at || 0);
@@ -1398,6 +1547,11 @@ export function listScheduleResults(
     const effectiveModel = String(r.model || r.schedule_model || '').trim();
     const summaryText = String(r.summary || '');
     const errorText = String(r.error || '');
+    const { followupRoomId, followupRoomName } = resolveVerifiedFollowupRoom(db, r, {
+      scheduleName,
+      existingRoomMap: followupRoomMap,
+      legacyRooms: legacyFollowupRooms,
+    });
 
     return {
       engine: 'local',
@@ -1427,6 +1581,8 @@ export function listScheduleResults(
       isPending,
       isUnread: isPending,
       roomId: String(r.room_id || ''),
+      followupRoomId,
+      ...(followupRoomName ? { followupRoomName } : {}),
       messageId: String(r.message_id || ''),
       dshTaskId: String(r.dsh_task_id || ''),
       isUnattended: true,
@@ -1873,6 +2029,12 @@ function mapLocalRunRow(row, extra = {}) {
     extra.alertEmailStatus !== undefined
       ? String(extra.alertEmailStatus || '')
       : String(row.alert_email_status || '');
+  const followupRoomId =
+    extra.followupRoomId !== undefined
+      ? String(extra.followupRoomId || '')
+      : String(row.followup_room_id || '');
+  const followupRoomName =
+    extra.followupRoomName !== undefined ? String(extra.followupRoomName || '') : '';
   const isUnread = Boolean(
     (status === 'completed' || status === 'failed') && !seenAt && outcome !== 'silent_ok'
   );
@@ -1894,6 +2056,8 @@ function mapLocalRunRow(row, extra = {}) {
     isUnread,
     roomId,
     roomName,
+    followupRoomId,
+    ...(followupRoomName ? { followupRoomName } : {}),
     messageId: row.message_id || '',
     dshTaskId: row.dsh_task_id || '',
     model: row.model || '',
@@ -2169,7 +2333,14 @@ function buildActiveRunProgressTelemetry(
 function reconcileSingleRunRow(
   db,
   runRow,
-  { roomNameMap = null, nowMs = Date.now(), updateScheduleLastStatus = false } = {}
+  {
+    roomNameMap = null,
+    followupRoomMap = null,
+    legacyFollowupRooms = null,
+    scheduleName = '',
+    nowMs = Date.now(),
+    updateScheduleLastStatus = false,
+  } = {}
 ) {
   if (!runRow) return null;
   const prevStatus = String(runRow.status || '').trim().toLowerCase() || 'completed';
@@ -2480,9 +2651,21 @@ function reconcileSingleRunRow(
       _runningIds.has(runRow.schedule_id) ||
       (!msgRow && nowMs - Number(runRow.started_at || 0) <= STALE_ORPHAN_RUN_MS));
 
+  const { followupRoomId, followupRoomName } = resolveVerifiedFollowupRoom(
+    db,
+    { ...runRow, finished_at: finishedAt },
+    {
+      scheduleName,
+      existingRoomMap: followupRoomMap,
+      legacyRooms: legacyFollowupRooms,
+    }
+  );
+
   const mapped = mapLocalRunRow(runRow, {
     roomId: effectiveRoomId,
     roomName,
+    followupRoomId,
+    followupRoomName,
     status,
     finishedAt,
     summary,
@@ -3652,9 +3835,27 @@ export async function listScheduleRuns(
     db,
     rows.map((r) => r.room_id).filter(Boolean)
   );
+  const followupRoomMap = lookupRoomNameMap(
+    db,
+    rows.map((r) => r.followup_room_id).filter(Boolean)
+  );
+  const needsLegacyFollowup = rows.some((r) => !String(r.followup_room_id || '').trim());
+  const legacyFollowupRooms = needsLegacyFollowup ? lookupLegacyFollowupRooms(db) : [];
+  let schedName = '';
+  try {
+    const sRow = db.db
+      .prepare('SELECT name FROM agent_chat_schedules WHERE id = ?')
+      .get(cleanId);
+    schedName = String(sRow?.name || '').trim();
+  } catch {
+    schedName = '';
+  }
   const items = rows.map((row, idx) => {
     const res = reconcileSingleRunRow(db, row, {
       roomNameMap,
+      followupRoomMap,
+      legacyFollowupRooms,
+      scheduleName: schedName,
       updateScheduleLastStatus: idx === 0 && beforeMs === 0,
     });
     return res.run;
@@ -3694,12 +3895,23 @@ export async function getScheduleRunDetail(
   if (!row) {
     throw makeHttpError(404, `执行记录不存在: ${cleanReportId}`);
   }
+  let schedRow = null;
+  try {
+    schedRow = row.schedule_id
+      ? db.db
+          .prepare('SELECT name, goal, role_id, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?')
+          .get(row.schedule_id)
+      : null;
+  } catch {
+    schedRow = null;
+  }
   const latestForSchedule = db.db
     .prepare(
       'SELECT id FROM agent_chat_schedule_runs WHERE schedule_id = ? ORDER BY started_at DESC LIMIT 1'
     )
     .get(row.schedule_id);
   const { run } = reconcileSingleRunRow(db, row, {
+    scheduleName: String(schedRow?.name || '').trim(),
     updateScheduleLastStatus: Boolean(latestForSchedule && latestForSchedule.id === row.id),
   });
 
@@ -3714,17 +3926,6 @@ export async function getScheduleRunDetail(
 
   const parsedTraces = safeParseJson(msgRow?.traces_json, []);
   const traces = Array.isArray(parsedTraces) ? parsedTraces : [];
-
-  let schedRow = null;
-  try {
-    schedRow = row.schedule_id
-      ? db.db
-          .prepare('SELECT name, goal, role_id, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?')
-          .get(row.schedule_id)
-      : null;
-  } catch {
-    schedRow = null;
-  }
 
   return {
     engine: 'local',

@@ -29,7 +29,13 @@ import {
 import {
   collectAllProviderQuotas,
   invalidateQuotaCache,
+  resetOfficialQuotaGuardState,
 } from './quota.mjs';
+import {
+  ensureFreshCodexBundle,
+  parseCodexAuthBundle,
+  summarizeCodexAuthMeta,
+} from './codex-oauth.mjs';
 
 export const VALID_SLOTS = VALID_MODEL_SLOTS;
 
@@ -101,6 +107,21 @@ function sanitizeExtraHeadersObj(input) {
     out[key] = val.slice(0, 512);
   }
   return out;
+}
+
+function sanitizeProxyUrl(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw makeHttpError(400, 'HTTP 代理地址 (proxyUrl) 格式无效，需要以 http:// 或 https:// 开头');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw makeHttpError(400, 'HTTP 代理地址 (proxyUrl) 仅支持 http:// 或 https:// 协议');
+  }
+  return clean.slice(0, 512);
 }
 
 function sanitizeQuotaConfig(input, preset = null) {
@@ -175,6 +196,7 @@ export function ensureModelGatewaySchema(db) {
       enabled INTEGER NOT NULL DEFAULT 1,
       protocol TEXT NOT NULL DEFAULT 'openai-chat',
       base_url TEXT NOT NULL DEFAULT '',
+      proxy_url TEXT NOT NULL DEFAULT '',
       api_key_ref TEXT NOT NULL DEFAULT '',
       extra_headers_json TEXT NOT NULL DEFAULT '{}',
       tls_insecure INTEGER NOT NULL DEFAULT 0,
@@ -219,6 +241,24 @@ export function ensureModelGatewaySchema(db) {
     );
   `);
 
+  // Idempotent column migration for existing databases
+  try {
+    const providerCols = sqliteDb.prepare('PRAGMA table_info(model_providers)').all();
+    if (!providerCols.some((c) => c.name === 'proxy_url')) {
+      sqliteDb.exec("ALTER TABLE model_providers ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''");
+    }
+  } catch {
+    // ignore if migration already applied
+  }
+  try {
+    const catalogCols = sqliteDb.prepare('PRAGMA table_info(model_catalog)').all();
+    if (!catalogCols.some((c) => c.name === 'upstream_model_id')) {
+      sqliteDb.exec("ALTER TABLE model_catalog ADD COLUMN upstream_model_id TEXT NOT NULL DEFAULT ''");
+    }
+  } catch {
+    // ignore if migration already applied
+  }
+
   // Ensure all 5 default slot rows exist
   const ts = nowIso();
   const insertSlot = sqliteDb.prepare(
@@ -231,6 +271,39 @@ export function ensureModelGatewaySchema(db) {
   }
 
   initializedDbs.add(sqliteDb);
+}
+
+function getProviderTransportPriority(provider) {
+  if (!provider) return 99;
+  const protocol = String(provider.protocol || '').trim().toLowerCase();
+  const presetId = String(provider.presetId || '').trim().toLowerCase();
+  const preset = getProviderPreset(presetId);
+
+  // 1. Native OAuth (highest priority — fast, subscription-backed, zero ACP overhead)
+  if (protocol === 'openai-codex-oauth') return 10;
+  // 2. Direct Official API
+  if (preset?.category === 'direct') return 20;
+  // 3. Aggregator / Gateway
+  if (preset?.category === 'gateway' || (provider.adminExtension && provider.adminExtension !== 'none')) {
+    return 30;
+  }
+  // 4. Local native inference (Ollama / vLLM / LM Studio)
+  if (protocol === 'ollama-native' || (preset?.category === 'local' && presetId !== 'cli-acp-bridge')) {
+    return 40;
+  }
+  // 5. CLI / ACP bridge fallback (lowest priority when OAuth/Direct exists)
+  if (presetId === 'cli-acp-bridge') return 50;
+  return 25;
+}
+
+function compareProvidersByTransportPriority(a, b) {
+  const pa = getProviderTransportPriority(a);
+  const pb = getProviderTransportPriority(b);
+  if (pa !== pb) return pa - pb;
+  const sa = Number(a?.sortOrder ?? 100);
+  const sb = Number(b?.sortOrder ?? 100);
+  if (sa !== sb) return sa - sb;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
 }
 
 function isRetryableFallbackError(err) {
@@ -402,6 +475,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       id: row.id,
       providerId: row.provider_id,
       modelId: row.model_id,
+      upstreamModelId: String(row.upstream_model_id || '').trim(),
       label: row.label || row.model_id,
       enabled: Boolean(row.enabled),
       source: row.source || 'synced',
@@ -425,21 +499,35 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
 
   function mapProviderRow(row, { includeModels = true } = {}) {
     if (!row) return null;
+    const protocol = row.protocol || 'openai-chat';
     const secretMeta = getSecretMetadata(row.api_key_ref);
     const extraHeaders = parseJsonSafe(row.extra_headers_json, {});
     const quotaConfig = parseJsonSafe(row.quota_config_json, {});
     const models = includeModels ? listProviderModels(row.id, { includeDisabled: true }) : undefined;
+
+    let oauthMeta = undefined;
+    let apiKeyPreview = secretMeta.apiKeyPreview;
+    if (protocol === 'openai-codex-oauth') {
+      const resolvedSecret = row.api_key_ref ? resolveSecretValue(row.api_key_ref) : '';
+      oauthMeta = summarizeCodexAuthMeta(resolvedSecret);
+      apiKeyPreview =
+        oauthMeta.accountIdMasked ||
+        oauthMeta.emailMasked ||
+        (oauthMeta.configured ? 'Codex OAuth' : '');
+    }
 
     return {
       id: row.id,
       name: row.name,
       presetId: row.preset_id || 'custom',
       enabled: Boolean(row.enabled),
-      protocol: row.protocol || 'openai-chat',
+      protocol,
       baseUrl: row.base_url || '',
+      proxyUrl: row.proxy_url || '',
       apiKeyRef: row.api_key_ref || '',
       hasApiKey: secretMeta.hasApiKey,
-      apiKeyPreview: secretMeta.apiKeyPreview,
+      apiKeyPreview,
+      ...(oauthMeta ? { oauthMeta } : {}),
       extraHeaders: extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {},
       tlsInsecure: Boolean(row.tls_insecure),
       allowNoKey: Boolean(row.allow_no_key),
@@ -687,6 +775,14 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           : existingRow?.base_url || preset?.defaultBaseUrl || '';
     const baseUrl = normalizeBaseUrl(rawBaseUrl, protocol);
 
+    const rawProxyUrl =
+      payload.proxyUrl !== undefined
+        ? payload.proxyUrl
+        : payload.proxy_url !== undefined
+          ? payload.proxy_url
+          : existingRow?.proxy_url || '';
+    const proxyUrl = sanitizeProxyUrl(rawProxyUrl);
+
     const enabled =
       payload.enabled !== undefined
         ? Boolean(payload.enabled)
@@ -743,11 +839,44 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
         ? Number(existingRow.sort_order ?? 100)
         : 100;
 
-    // Handle API key cleanly via Vault (NEVER store plaintext in SQLite!)
+    // Handle API key / OAuth bundle cleanly via Vault (NEVER store plaintext in SQLite!)
     let apiKeyRef = existingRow?.api_key_ref || '';
+    let credentialChanged = false;
+    const rawOAuthInput =
+      protocol === 'openai-codex-oauth'
+        ? payload.authBundle !== undefined
+          ? payload.authBundle
+          : payload.authBundleJson !== undefined
+            ? payload.authBundleJson
+            : payload.apiKey
+        : undefined;
+
     if (payload.clearApiKey === true) {
       if (apiKeyRef) deleteProviderSecret(apiKeyRef);
       apiKeyRef = '';
+      credentialChanged = true;
+    } else if (
+      protocol === 'openai-codex-oauth' &&
+      rawOAuthInput !== undefined &&
+      rawOAuthInput !== null &&
+      !(typeof rawOAuthInput === 'string' && !rawOAuthInput.trim())
+    ) {
+      if (typeof rawOAuthInput === 'string' && rawOAuthInput.trim().startsWith('vault://')) {
+        apiKeyRef = rawOAuthInput.trim();
+      } else {
+        const normalizedBundle = parseCodexAuthBundle(rawOAuthInput);
+        let targetHost = '';
+        try {
+          targetHost = new URL(baseUrl).host;
+        } catch {
+          targetHost = '';
+        }
+        apiKeyRef = storeProviderSecret(id, JSON.stringify(normalizedBundle), {
+          label: `${name} Codex OAuth Bundle`,
+          targetHost,
+        });
+        credentialChanged = true;
+      }
     } else if (typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
       const cleanKey = payload.apiKey.trim();
       if (cleanKey.startsWith('vault://')) {
@@ -763,6 +892,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           label: `${name} API Key`,
           targetHost,
         });
+        credentialChanged = true;
       }
     } else if (typeof payload.apiKeyRef === 'string' && payload.apiKeyRef.trim().startsWith('vault://')) {
       apiKeyRef = payload.apiKeyRef.trim();
@@ -774,7 +904,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
         .prepare(
           `UPDATE model_providers
            SET name = ?, preset_id = ?, enabled = ?, protocol = ?, base_url = ?,
-               api_key_ref = ?, extra_headers_json = ?, tls_insecure = ?,
+               proxy_url = ?, api_key_ref = ?, extra_headers_json = ?, tls_insecure = ?,
                allow_no_key = ?, admin_extension = ?, quota_config_json = ?,
                sort_order = ?, updated_at = ?
            WHERE id = ?`
@@ -785,6 +915,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           enabled ? 1 : 0,
           protocol,
           baseUrl,
+          proxyUrl,
           apiKeyRef,
           JSON.stringify(extraHeaders),
           tlsInsecure ? 1 : 0,
@@ -799,11 +930,11 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       sqliteDb
         .prepare(
           `INSERT INTO model_providers (
-            id, name, preset_id, enabled, protocol, base_url, api_key_ref,
+            id, name, preset_id, enabled, protocol, base_url, proxy_url, api_key_ref,
             extra_headers_json, tls_insecure, allow_no_key, admin_extension,
             quota_config_json, last_test_status, last_test_latency_ms,
             last_test_error, last_tested_at, sort_order, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', '', ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', '', ?, ?, ?)`
         )
         .run(
           id,
@@ -812,6 +943,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           enabled ? 1 : 0,
           protocol,
           baseUrl,
+          proxyUrl,
           apiKeyRef,
           JSON.stringify(extraHeaders),
           tlsInsecure ? 1 : 0,
@@ -828,8 +960,90 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       }
     }
 
+    if (credentialChanged) {
+      resetOfficialQuotaGuardState(id);
+    }
     invalidateQuotaCache();
     return getProvider(id, { includeModels: true });
+  }
+
+  /**
+   * Persist an updated Codex OAuth token bundle into Vault for an existing provider.
+   * Returns safe, masked `oauthMeta` (NEVER exposes raw tokens).
+   */
+  function updateProviderOAuthBundle(
+    providerId,
+    bundleObjOrJson,
+    { invalidateQuota = true, resetGuard = true } = {}
+  ) {
+    const pid = String(providerId || '').trim();
+    const row = pid
+      ? sqliteDb.prepare('SELECT * FROM model_providers WHERE id = ? LIMIT 1').get(pid)
+      : null;
+    if (!row) {
+      throw makeHttpError(404, `Provider 不存在: ${providerId}`);
+    }
+    const normalized = parseCodexAuthBundle(bundleObjOrJson);
+    let targetHost = '';
+    try {
+      targetHost = new URL(row.base_url).host;
+    } catch {
+      targetHost = '';
+    }
+    const apiKeyRef = storeProviderSecret(pid, JSON.stringify(normalized), {
+      label: `${row.name} Codex OAuth Bundle`,
+      targetHost,
+    });
+    const ts = nowIso();
+    sqliteDb
+      .prepare('UPDATE model_providers SET api_key_ref = ?, updated_at = ? WHERE id = ?')
+      .run(apiKeyRef, ts, pid);
+    if (resetGuard) {
+      resetOfficialQuotaGuardState(pid);
+    }
+    if (invalidateQuota) {
+      invalidateQuotaCache();
+    }
+    return summarizeCodexAuthMeta(normalized);
+  }
+
+  /**
+   * Force immediate `refresh_token` renewal for an `openai-codex-oauth` provider,
+   * persist the refreshed bundle back into Vault, and invalidate quota cache.
+   */
+  async function refreshProviderOAuth(providerId, opts = {}) {
+    const pid = String(providerId || '').trim();
+    const provider = getProvider(pid, { includeModels: false });
+    if (!provider) {
+      throw makeHttpError(404, `Provider 不存在: ${providerId}`);
+    }
+    if (provider.protocol !== 'openai-codex-oauth') {
+      throw makeHttpError(400, `Provider "${pid}" 不是 openai-codex-oauth 协议，不支持 OAuth 刷新`);
+    }
+    const rawSecret = resolveSecretValue(provider.apiKeyRef);
+    if (!rawSecret) {
+      throw makeHttpError(400, '该 Codex Provider 尚未配置 OAuth 凭据，请先登录授权或导入 auth.json');
+    }
+    const { bundle } = await ensureFreshCodexBundle({
+      providerId: provider.id,
+      rawSecret,
+      proxyUrl: opts.proxyUrl !== undefined ? sanitizeProxyUrl(opts.proxyUrl) : provider.proxyUrl,
+      onRefreshed: (refreshedJson) =>
+        updateProviderOAuthBundle(provider.id, refreshedJson, {
+          invalidateQuota: true,
+          resetGuard: false,
+        }),
+      forceRefresh: true,
+      tokenUrl: opts.tokenUrl,
+      timeoutMs: opts.timeoutMs || 20_000,
+      tlsInsecure: provider.tlsInsecure,
+    });
+    invalidateQuotaCache();
+    return {
+      ok: true,
+      providerId: provider.id,
+      oauthMeta: summarizeCodexAuthMeta(bundle),
+    };
   }
 
   function deleteProvider(id) {
@@ -873,6 +1087,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       deleteProviderSecret(existing.api_key_ref);
     }
     providerQuotaStatus.delete(pid);
+    resetOfficialQuotaGuardState(pid);
     invalidateQuotaCache();
     return true;
   }
@@ -901,6 +1116,13 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       const baseUrl = String(
         idOrDraft.baseUrl ?? idOrDraft.base_url ?? saved?.baseUrl ?? preset?.defaultBaseUrl ?? ''
       ).trim();
+      const proxyUrl = sanitizeProxyUrl(
+        idOrDraft.proxyUrl !== undefined
+          ? idOrDraft.proxyUrl
+          : idOrDraft.proxy_url !== undefined
+            ? idOrDraft.proxy_url
+            : saved?.proxyUrl || ''
+      );
 
       providerObj = {
         id: saved?.id || idOrDraft.id || 'draft',
@@ -908,6 +1130,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
         presetId: idOrDraft.presetId || saved?.presetId || 'custom',
         protocol,
         baseUrl,
+        proxyUrl,
         tlsInsecure:
           idOrDraft.tlsInsecure !== undefined
             ? Boolean(idOrDraft.tlsInsecure)
@@ -924,15 +1147,23 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
             : saved?.extraHeaders || {},
       };
 
-      if (typeof idOrDraft.apiKey === 'string' && idOrDraft.apiKey.trim()) {
-        apiKey = idOrDraft.apiKey.trim().startsWith('vault://')
-          ? resolveSecretValue(idOrDraft.apiKey.trim())
-          : idOrDraft.apiKey.trim();
+      const rawDraftKey =
+        idOrDraft.apiKey !== undefined
+          ? idOrDraft.apiKey
+          : idOrDraft.authBundleJson !== undefined
+            ? idOrDraft.authBundleJson
+            : idOrDraft.authBundle !== undefined
+              ? JSON.stringify(idOrDraft.authBundle)
+              : '';
+      if (typeof rawDraftKey === 'string' && rawDraftKey.trim()) {
+        apiKey = rawDraftKey.trim().startsWith('vault://')
+          ? resolveSecretValue(rawDraftKey.trim())
+          : rawDraftKey.trim();
       } else if (saved?.apiKeyRef) {
         apiKey = resolveSecretValue(saved.apiKeyRef);
       }
 
-      if (saved && !idOrDraft.baseUrl && !idOrDraft.apiKey) {
+      if (saved && !idOrDraft.baseUrl && !idOrDraft.apiKey && !idOrDraft.authBundle && !idOrDraft.authBundleJson) {
         persistToId = saved.id;
       }
     } else {
@@ -952,7 +1183,19 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       };
     }
 
-    const result = await protocolTestConnection(providerObj, apiKey, opts);
+    const testOpts = {
+      ...opts,
+      ...(persistToId && providerObj.protocol === 'openai-codex-oauth'
+        ? {
+            onRefreshed: (refreshedJson) =>
+              updateProviderOAuthBundle(persistToId, refreshedJson, {
+                invalidateQuota: false,
+                resetGuard: false,
+              }),
+          }
+        : {}),
+    };
+    const result = await protocolTestConnection(providerObj, apiKey, testOpts);
 
     if (persistToId) {
       sqliteDb
@@ -1134,6 +1377,16 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           ? Number(existing.output_price_per_1m || 0)
           : 0;
     const source = String(model.source || existing?.source || 'manual').trim().slice(0, 32);
+    const rawUpstream =
+      model.upstreamModelId !== undefined
+        ? model.upstreamModelId
+        : model.upstream_model_id !== undefined
+          ? model.upstream_model_id
+          : existing?.upstream_model_id ?? '';
+    const upstreamModelId = String(rawUpstream || '').trim();
+    if (upstreamModelId && !SAFE_MODEL_ID_RE.test(upstreamModelId)) {
+      throw makeHttpError(400, '上游映射模型 ID (upstreamModelId) 包含非法字符');
+    }
     const ts = nowIso();
 
     if (existing) {
@@ -1141,7 +1394,8 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
         .prepare(
           `UPDATE model_catalog
            SET label = ?, enabled = ?, source = ?, context_window = ?,
-               tags_json = ?, input_price_per_1m = ?, output_price_per_1m = ?, updated_at = ?
+               tags_json = ?, input_price_per_1m = ?, output_price_per_1m = ?,
+               upstream_model_id = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -1152,6 +1406,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           JSON.stringify(tags),
           inputPrice,
           outputPrice,
+          upstreamModelId,
           ts,
           existing.id
         );
@@ -1159,14 +1414,15 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       sqliteDb
         .prepare(
           `INSERT INTO model_catalog (
-            id, provider_id, model_id, label, enabled, source, context_window,
+            id, provider_id, model_id, upstream_model_id, label, enabled, source, context_window,
             tags_json, input_price_per_1m, output_price_per_1m, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           generateCatalogId(),
           provider.id,
           modelId,
+          upstreamModelId,
           label,
           enabled ? 1 : 0,
           source,
@@ -1316,6 +1572,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           : 'balanced';
 
     const enabledProviders = listProviders({ includeDisabled: false, includeModels: true });
+    const prioritizedProviders = [...enabledProviders].sort(compareProvidersByTransportPriority);
     const providerById = new Map(enabledProviders.map((p) => [p.id, p]));
     const candidates = [];
     const seen = new Set();
@@ -1339,8 +1596,11 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
         return;
       }
 
+      const catalogMatch = (provider.models || []).find((m) => m.modelId === cleanMid);
+      const upstreamModelId = String(catalogMatch?.upstreamModelId || '').trim() || cleanMid;
+
       seen.add(key);
-      candidates.push({ provider, modelId: cleanMid, apiKey });
+      candidates.push({ provider, modelId: cleanMid, upstreamModelId, apiKey });
     };
 
     const explicitPid = String(providerId || '').trim();
@@ -1351,14 +1611,15 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       tryAddCandidate(explicitPid, explicitMid, { allowExhausted: true });
     } else if (explicitMid) {
       // 2) Model ID specified without provider -> match catalog on enabled providers
-      for (const p of enabledProviders) {
+      // Ranked by transport priority: OAuth > Direct API > Gateway > Local > CLI/ACP
+      for (const p of prioritizedProviders) {
         if ((p.models || []).some((m) => m.enabled && m.modelId === explicitMid)) {
           tryAddCandidate(p.id, explicitMid);
         }
       }
-      // If not found in catalog, still try first ready enabled provider
+      // If not found in catalog, still try highest-priority ready enabled provider
       if (candidates.length === 0) {
-        for (const p of enabledProviders) {
+        for (const p of prioritizedProviders) {
           tryAddCandidate(p.id, explicitMid);
           if (candidates.length > 0) break;
         }
@@ -1387,9 +1648,9 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       }
     }
 
-    // 5) Last resort: any ready enabled provider + first enabled catalog model
+    // 5) Last resort: any ready enabled provider (transport priority order) + first enabled catalog model
     if (candidates.length === 0) {
-      for (const p of enabledProviders) {
+      for (const p of prioritizedProviders) {
         const enabledModels = (p.models || []).filter((m) => m.enabled);
         const preferred = requireVision
           ? enabledModels.find((m) => (m.tags || []).includes('vision')) || enabledModels[0]
@@ -1429,12 +1690,23 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       const cand = resolved.candidates[i];
       attempted.push({ providerId: cand.provider.id, modelId: cand.modelId });
       try {
+        const onRefreshed =
+          cand.provider.protocol === 'openai-codex-oauth'
+            ? (refreshedJson) =>
+                updateProviderOAuthBundle(cand.provider.id, refreshedJson, {
+                  invalidateQuota: false,
+                  resetGuard: false,
+                })
+            : undefined;
         const result = await protocolChatCompletion(cand.provider, cand.apiKey, {
           ...req,
-          model: cand.modelId,
+          model: cand.upstreamModelId || cand.modelId,
+          ...(onRefreshed ? { onRefreshed } : {}),
         });
         return {
           ...result,
+          model: cand.modelId,
+          upstreamModel: cand.upstreamModelId || cand.modelId,
           providerId: cand.provider.id,
           providerName: cand.provider.name,
           protocol: cand.provider.protocol,
@@ -1485,14 +1757,24 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       };
 
       try {
+        const onRefreshed =
+          cand.provider.protocol === 'openai-codex-oauth'
+            ? (refreshedJson) =>
+                updateProviderOAuthBundle(cand.provider.id, refreshedJson, {
+                  invalidateQuota: false,
+                  resetGuard: false,
+                })
+            : undefined;
         const result = await protocolStreamCompletion(
           cand.provider,
           cand.apiKey,
-          { ...req, model: cand.modelId },
+          { ...req, model: cand.upstreamModelId || cand.modelId, ...(onRefreshed ? { onRefreshed } : {}) },
           wrappedOnChunk
         );
         return {
           ...result,
+          model: cand.modelId,
+          upstreamModel: cand.upstreamModelId || cand.modelId,
           providerId: cand.provider.id,
           providerName: cand.provider.name,
           protocol: cand.provider.protocol,
@@ -1510,6 +1792,75 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     }
 
     throw lastErr || makeHttpError(502, '所有候选流式模型均调用失败');
+  }
+
+  const COMPAT_KEY_VAULT_NAME = 'model-gateway/compat-api-key';
+  const COMPAT_KEY_VAULT_REF = `vault://${COMPAT_KEY_VAULT_NAME}`;
+
+  function getCompatApiKeys() {
+    const keys = [];
+    const seen = new Set();
+    const pushKey = (raw) => {
+      const k = String(raw || '').trim();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        keys.push(k);
+      }
+    };
+    const envKey = config?.modelGatewayCompat?.apiKey || process.env.MODEL_GATEWAY_COMPAT_API_KEY || '';
+    if (envKey) {
+      for (const part of String(envKey).split(',')) {
+        pushKey(part);
+      }
+    }
+    const vaultKey = resolveSecretValue(COMPAT_KEY_VAULT_REF);
+    if (vaultKey) pushKey(vaultKey);
+    return keys;
+  }
+
+  function getCompatKeyInfo() {
+    const envKey = String(config?.modelGatewayCompat?.apiKey || process.env.MODEL_GATEWAY_COMPAT_API_KEY || '').trim();
+    const vaultKey = resolveSecretValue(COMPAT_KEY_VAULT_REF);
+    const primary = envKey ? envKey.split(',')[0].trim() : vaultKey;
+    return {
+      configured: Boolean(envKey || vaultKey),
+      hasEnvKey: Boolean(envKey),
+      hasVaultKey: Boolean(vaultKey),
+      keyCount: getCompatApiKeys().length,
+      maskedHint: primary ? buildMaskedPreview(primary) : '',
+    };
+  }
+
+  function rotateCompatApiKey(customKey = '') {
+    const nextKey = String(customKey || '').trim() || `sk-kuro-${crypto.randomBytes(20).toString('hex')}`;
+    if (nextKey.length < 12) {
+      throw makeHttpError(400, '网关访问密钥长度至少需要 12 个字符');
+    }
+    if (typeof vault?.storeSystemSecret === 'function') {
+      vault.storeSystemSecret(COMPAT_KEY_VAULT_NAME, nextKey, {
+        label: 'Kuro Hub Outbound OpenAI-Compat Gateway Key',
+        category: 'api_key',
+        description: 'Bearer API Key for Kuro Hub OpenAI-compatible /v1/* gateway endpoints',
+        source: 'model_gateway',
+      });
+    } else if (typeof vault?.upsertSecret === 'function') {
+      vault.upsertSecret({
+        keyName: COMPAT_KEY_VAULT_NAME,
+        value: nextKey,
+        label: 'Kuro Hub Outbound OpenAI-Compat Gateway Key',
+        category: 'api_key',
+        description: 'Bearer API Key for Kuro Hub OpenAI-compatible /v1/* gateway endpoints',
+        source: 'model_gateway',
+        actorRole: 'system',
+        createdBy: 'system',
+      });
+    } else {
+      fallbackSecretStore.set(COMPAT_KEY_VAULT_REF, nextKey);
+    }
+    return {
+      apiKey: nextKey,
+      keyInfo: getCompatKeyInfo(),
+    };
   }
 
   function _syncProviderQuotaStatuses(providerCards = []) {
@@ -1530,6 +1881,8 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     listProviders,
     getProvider,
     upsertProvider,
+    updateProviderOAuthBundle,
+    refreshProviderOAuth,
     deleteProvider,
     testProvider,
     syncProviderModels,
@@ -1543,6 +1896,11 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     chatCompletion,
     streamCompletion,
     resolveSecretValue,
+    invalidateQuotaCache,
+    getCompatApiKeys,
+    getCompatKeyInfo,
+    rotateCompatApiKey,
+    getProviderTransportPriority,
     _syncProviderQuotaStatuses,
     getQuotas: ({ days = 30, forceRefresh = false } = {}) =>
       collectAllProviderQuotas({

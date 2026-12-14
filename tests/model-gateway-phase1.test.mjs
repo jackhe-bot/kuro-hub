@@ -329,7 +329,7 @@ test('Phase 1 E2E: 5 wire protocols, Vault encryption, 5-slot fallback, custom M
     const presetsRes = await reqJson(baseUrl, '/api/model-gateway/presets', { token });
     assert.equal(presetsRes.status, 200);
     assert.ok(presetsRes.json.presets.length >= 15);
-    assert.equal(presetsRes.json.protocols.length, 5);
+    assert.ok(presetsRes.json.protocols.length >= 6);
 
     // 2. Create all 5 fixed-protocol providers via REST API
     const createOai = await reqJson(baseUrl, '/api/model-gateway/providers', {

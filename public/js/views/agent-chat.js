@@ -6291,6 +6291,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let schedLivePollTimer = null;
   let schedCardElapsedTimer = null;
   let schedSseRefreshTimer = null;
+  let schedSseNeedRoomsRefresh = false;
   let nextInlineAttSeq = 1;
   let pendingDraftText = '';
   let inspectRoleId = '';
@@ -10883,6 +10884,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         schedulePoll();
       } else {
         render({ preserveFocus: silent });
+        if (activeHistoryModalRedraw) activeHistoryModalRedraw();
       }
 
       if (pendingOpenCreateRole) {
@@ -17077,6 +17079,41 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return { tone: 'danger', label: '失败', isOk: false, isErr: true, isRunning: false };
   }
 
+  function findFollowupRoomForScheduleRun(run, matchedSched = null, detObj = null) {
+    if (!run) return null;
+    const explicitRoomId = String(run.followupRoomId || detObj?.followupRoomId || '').trim();
+    if (explicitRoomId) {
+      const byId = rooms.find((r) => r && r.id === explicitRoomId);
+      if (byId) return byId;
+      if (rooms.length === 0) {
+        return {
+          id: explicitRoomId,
+          name: String(run.followupRoomName || detObj?.followupRoomName || '已创建的跟进频道'),
+        };
+      }
+    }
+    const taskName = String(
+      detObj?.scheduleName || run.scheduleName || matchedSched?.name || run.title || ''
+    )
+      .replace(/^\[定时\]\s*/, '')
+      .trim();
+    const timeStr = fmtShanghaiDateTime(run.finishedAt || run.startedAt || run.at);
+    if (!taskName || !timeStr || timeStr === '—') return null;
+    const rawTitle = `定时结果 · ${taskName} (${timeStr})`;
+    const roomTitle = rawTitle.length > 58 ? `${rawTitle.slice(0, 57)}…` : rawTitle;
+    const legacyMatch = rooms.find((r) => {
+      if (!r || !r.id || r.archived) return false;
+      const rName = String(r.name || '');
+      const rTopic = String(r.topic || r.description || '');
+      return (
+        rName === roomTitle ||
+        rName === rawTitle ||
+        (rTopic && rTopic.includes(taskName) && rTopic.includes(timeStr))
+      );
+    });
+    return legacyMatch || null;
+  }
+
   async function startNewSessionFromScheduleRun(
     run,
     { scheduleItem = null, detObj = null, onBeforeJump = null } = {}
@@ -17169,6 +17206,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       contextBudgetTokens: 16000,
       autoEgmReview: false,
       members: Array.from(memberSet),
+      sourceScheduleRunId: run.id,
     });
     const newRoom = createRes?.room;
     const newRoomId = newRoom?.id;
@@ -17181,6 +17219,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const existsIdx = rooms.findIndex((r) => r.id === normNewRoom.id);
       if (existsIdx >= 0) rooms[existsIdx] = { ...rooms[existsIdx], ...normNewRoom };
       else rooms = [...rooms, normNewRoom];
+    }
+    const followupName = normNewRoom?.name || newRoom?.name || roomTitle;
+    run.followupRoomId = newRoomId;
+    run.followupRoomName = followupName;
+    if (effectiveDet && typeof effectiveDet === 'object') {
+      effectiveDet.followupRoomId = newRoomId;
+      effectiveDet.followupRoomName = followupName;
+    }
+    if (Array.isArray(schedResultsData?.items)) {
+      for (const it of schedResultsData.items) {
+        if (it && it.id === runId) {
+          it.followupRoomId = newRoomId;
+          it.followupRoomName = followupName;
+        }
+      }
+    }
+    for (const entry of schedRunsByKey.values()) {
+      if (Array.isArray(entry?.items)) {
+        for (const it of entry.items) {
+          if (it && it.id === runId) {
+            it.followupRoomId = newRoomId;
+            it.followupRoomName = followupName;
+          }
+        }
+      }
     }
     broadcastChannelsSync('agent-chat');
 
@@ -30855,6 +30918,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             : Date.now();
       const initialLiveElapsed = fmtElapsed(Math.max(0, Date.now() - startMs)) || '0s';
       const canStartSession = Boolean(activeRun && !creatingSession && (!activeStatus?.isRunning || Boolean(reportText && !isPlaceholderRunningText)));
+      const existingFollowupRoom = activeRun ? findFollowupRoomForScheduleRun(activeRun, item, detObj) : null;
 
       backdrop.innerHTML = `
         <div class="ac-sched-history-dialog" role="dialog" aria-modal="true" aria-label="定时任务结果 · ${esc(item.name || '未命名计划')}">
@@ -30960,7 +31024,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                             : ''
                         }
                         <button type="button" class="ac-btn subtle sm" id="acBtnHistCopy" ${!copyableText ? 'disabled' : ''}>📋 复制报告</button>
-                        <button type="button" class="ac-btn primary sm ac-sched-hist-chat-btn" id="acBtnHistNewSession" ${!canStartSession ? 'disabled' : ''} title="${esc(canStartSession ? '以此份执行结果为上下文开启全新对话会话（自动标为已处理）' : '等待本次定时任务产出结果后即可开启会话')}">${creatingSession ? '正在开启会话…' : '💬 基于此结果开启会话'}</button>
+                        ${
+                          existingFollowupRoom
+                            ? `<button type="button" class="ac-btn subtle sm ac-sched-followup-jump-btn" style="color:var(--ok, #0f766e);border-color:color-mix(in srgb, var(--ok, #0f766e) 35%, transparent);background:color-mix(in srgb, var(--ok, #0f766e) 9%, transparent);" id="acBtnHistJumpFollowup" data-jump-followup-room="${esc(existingFollowupRoom.id)}" title="进入已创建的跟进频道：${esc(existingFollowupRoom.name || existingFollowupRoom.id)}">↗ 进入已开频道</button>`
+                            : `<button type="button" class="ac-btn primary sm ac-sched-hist-chat-btn" id="acBtnHistNewSession" ${!canStartSession ? 'disabled' : ''} title="${esc(canStartSession ? '以此份执行结果为上下文开启全新对话会话（自动标为已处理）' : '等待本次定时任务产出结果后即可开启会话')}">${creatingSession ? '正在开启会话…' : '💬 基于此结果开启会话'}</button>`
+                        }
                       </div>
                     </div>
 
@@ -31107,6 +31175,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       backdrop.querySelector('#acBtnHistCopy')?.addEventListener('click', () => {
         if (!copyableText) return;
         copyTextSafe(copyableText, '已复制执行报告');
+      });
+      backdrop.querySelector('#acBtnHistJumpFollowup')?.addEventListener('click', () => {
+        if (!existingFollowupRoom) return;
+        close();
+        void jumpToScheduledRoomMessage(existingFollowupRoom.id, '', {
+          focusComposer: true,
+          roomObj: existingFollowupRoom,
+        });
       });
       backdrop.querySelector('#acBtnHistNewSession')?.addEventListener('click', () => {
         if (!activeRun || !canStartSession) return;
@@ -31601,6 +31677,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       const excerpt = cleanSchedRunExcerpt(rawBodyText);
                       const handledExact = run.seenAt ? fmtShanghaiDateTime(run.seenAt) : '';
                       const handledRel = run.seenAt ? fmtRelative(run.seenAt) : '';
+                      const matchedSched =
+                        (schedulesData?.items || []).find(
+                          (x) => x && x.id === run.scheduleId && (x.engine || 'local') === (run.engine || 'local')
+                        ) || null;
+                      const existingFollowupRoom = findFollowupRoomForScheduleRun(run, matchedSched);
 
                       return `
                         <article class="ac-sched-result-card ${st.isErr ? 'is-failed' : ''} ${!isPending ? 'is-handled' : ''}" data-sched-res-card="${esc(run.id)}">
@@ -31660,6 +31741,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                               >
                                 <span>📄 查看完整报告</span>
                               </button>
+                              ${
+                                existingFollowupRoom
+                                  ? `
+                              <button
+                                type="button"
+                                class="ac-btn subtle sm ac-sched-followup-jump-btn"
+                                style="color:var(--ok, #0f766e);border-color:color-mix(in srgb, var(--ok, #0f766e) 35%, transparent);background:color-mix(in srgb, var(--ok, #0f766e) 9%, transparent);"
+                                data-jump-followup-room="${esc(existingFollowupRoom.id)}"
+                                title="进入已创建的跟进频道：${esc(existingFollowupRoom.name || existingFollowupRoom.id)}"
+                              >
+                                <span>↗ 进入已开频道</span>
+                              </button>
+                              `
+                                  : `
                               <button
                                 type="button"
                                 class="ac-btn primary sm"
@@ -31669,6 +31764,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                               >
                                 <span>${isBusy ? '处理中…' : '💬 开新会话处理'}</span>
                               </button>
+                              `
+                              }
                             </div>
                             <div class="ac-sched-res-foot-secondary">
                               ${
@@ -36701,6 +36798,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    hostEl.querySelectorAll('[data-jump-followup-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetRoomId = String(btn.getAttribute('data-jump-followup-room') || '').trim();
+        if (!targetRoomId) return;
+        const targetRoomObj = rooms.find((r) => r && r.id === targetRoomId) || null;
+        void jumpToScheduledRoomMessage(targetRoomId, '', {
+          focusComposer: true,
+          roomObj: targetRoomObj,
+        });
+      });
+    });
+
     hostEl.querySelectorAll('[data-sched-res-chat]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const runId = btn.getAttribute('data-sched-res-chat') || '';
@@ -39379,19 +39488,34 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ev.type === 'message_updated' ||
         ev.type === 'message_completed' ||
         ev.type === 'message_created' ||
-        ev.type === 'rooms_changed'
+        ev.type === 'rooms_changed' ||
+        ev.type === 'room_deleted'
       ) {
         if (ev.type === 'schedules_changed' && typeof ev.unreadResultsCount === 'number') {
           emitSchedulesUnreadCount(ev.unreadResultsCount);
         }
+        if (
+          ev.type === 'rooms_changed' ||
+          ev.type === 'room_deleted' ||
+          ev.action === 'followup_linked' ||
+          ev.action === 'followup_unlinked'
+        ) {
+          schedSseNeedRoomsRefresh = true;
+        }
         if (!schedSseRefreshTimer) {
           schedSseRefreshTimer = setTimeout(() => {
             schedSseRefreshTimer = null;
+            const refreshRooms = schedSseNeedRoomsRefresh;
+            schedSseNeedRoomsRefresh = false;
             if (!destroyed && pageMode === 'schedules') {
-              void Promise.all([
+              const tasks = [
                 fetchSchedules({ silent: true }),
                 fetchScheduleResults({ silent: true }),
-              ]);
+              ];
+              if (refreshRooms) {
+                tasks.push(fetchBootstrap({ silent: true }));
+              }
+              void Promise.all(tasks);
             }
           }, ev.type === 'schedules_changed' ? 220 : 650);
         }

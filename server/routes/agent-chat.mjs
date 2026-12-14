@@ -82,6 +82,7 @@ import {
   countUnreadScheduleResults,
   deleteUnifiedSchedule,
   getScheduleRunDetail,
+  linkScheduleRunFollowupRoom,
   listScheduleResults,
   listScheduleRuns,
   listUnifiedSchedules,
@@ -33436,6 +33437,15 @@ export async function handleAgentChatRoutes(ctx) {
           ts
         );
 
+      const sourceScheduleRunId = String(body.sourceScheduleRunId ?? '').trim();
+      if (sourceScheduleRunId) {
+        try {
+          linkScheduleRunFollowupRoom(db, sourceScheduleRunId, id);
+        } catch {
+          // non-fatal: room creation still succeeds even if schedule run linkage fails
+        }
+      }
+
       db.addAudit({
         actor,
         module: 'agent_chat',
@@ -34126,6 +34136,7 @@ export async function handleAgentChatRoutes(ctx) {
 
       const deletedSubagentIds = [];
       let unlinkedInboxCount = 0;
+      let unlinkedScheduleRunCount = 0;
       for (const targetRoom of roomsToDelete) {
         const activeMsgRows = db.db
           .prepare("SELECT id, dsh_task_id, meta_json FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'agent' AND status IN ('running', 'queued')")
@@ -34170,6 +34181,14 @@ export async function handleAgentChatRoutes(ctx) {
         } catch {
           // inbox_item_state table may not exist yet
         }
+        try {
+          const unlinkSchedRes = db.db
+            .prepare("UPDATE agent_chat_schedule_runs SET followup_room_id = '' WHERE followup_room_id = ?")
+            .run(targetRoom.id);
+          unlinkedScheduleRunCount += Number(unlinkSchedRes?.changes || 0);
+        } catch {
+          // agent_chat_schedule_runs table or followup_room_id column may not exist yet
+        }
         await acpPool.evictSessionsByPrefix(`${targetRoom.id}:`);
 
         if (targetRoom.kind === 'subagent') {
@@ -34195,6 +34214,14 @@ export async function handleAgentChatRoutes(ctx) {
 
       emitAgentChatEvent('room_deleted', { roomId, action: 'deleted', at: ts });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'deleted', at: ts });
+      if (unlinkedScheduleRunCount > 0) {
+        emitAgentChatEvent('schedules_changed', {
+          action: 'followup_unlinked',
+          roomId,
+          unreadResultsCount: countUnreadScheduleResults(db),
+          at: ts,
+        });
+      }
       emitAgentChatEvent('notifications_updated', {
         action: 'room_deleted',
         roomId,

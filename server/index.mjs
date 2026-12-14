@@ -51,6 +51,10 @@ import { handleClientActionRoutes } from './routes/client-actions.mjs';
 import { handleVaultRoutes } from './routes/vault.mjs';
 import { createVaultManager } from './lib/vault.mjs';
 import { createModelGatewayManager } from './lib/model-gateway/registry.mjs';
+import {
+  createOpenAiCompatGatewayHandler,
+  createStandaloneOpenAiCompatServer,
+} from './lib/model-gateway/openai-compat-server.mjs';
 import { handleModelGatewayRoutes } from './routes/model-gateway.mjs';
 import { createPluginHost } from '../core/server/plugin-host.mjs';
 import { handlePluginRoutes } from '../core/server/plugin-routes.mjs';
@@ -113,6 +117,23 @@ export function createApp(configOverrides = {}) {
   const vault = createVaultManager({ config, db });
   vault.syncRedactor();
   const modelGateway = createModelGatewayManager({ config, db, vault });
+  const compatGatewayHandler = createOpenAiCompatGatewayHandler({
+    modelGateway,
+    getApiKeys: () => modelGateway.getCompatApiKeys(),
+    allowUnauthenticated: Boolean(config.modelGatewayCompat?.allowUnauthenticated),
+  });
+  const compatGatewayServer =
+    Number(config.modelGatewayCompat?.port || 0) > 0
+      ? createStandaloneOpenAiCompatServer({
+          modelGateway,
+          host: config.modelGatewayCompat.host || '0.0.0.0',
+          port: Number(config.modelGatewayCompat.port),
+          tlsCertPath: config.modelGatewayCompat.tlsCertPath || '',
+          tlsKeyPath: config.modelGatewayCompat.tlsKeyPath || '',
+          getApiKeys: () => modelGateway.getCompatApiKeys(),
+          allowUnauthenticated: Boolean(config.modelGatewayCompat.allowUnauthenticated),
+        })
+      : null;
   const pluginHostConfig = {
     ...config,
     ...(configOverrides?.pluginsDir || configOverrides?.PLUGINS_DIR || process.env.PLUGINS_DIR
@@ -592,17 +613,27 @@ export function createApp(configOverrides = {}) {
       const pathname = url.pathname.replace(/\/{2,}/g, '/');
       const lowerPath = pathname.toLowerCase();
 
-      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhooks/events & token-authed MCP)
+      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhooks/events, OpenAI /v1/* & token-authed MCP)
       const isPluginWebhookPath = PLUGIN_EXTERNAL_CALLBACK_PATH_RE.test(lowerPath);
+      const isOpenAiCompatPath =
+        lowerPath === '/v1/models' ||
+        lowerPath === '/v1/chat/completions' ||
+        lowerPath === '/v1/responses';
       if (
         lowerPath !== '/api/webhook/usage' &&
         !(isPluginWebhookPath && !req.headers.cookie) &&
-        !(lowerPath === '/api/mcp' && !req.headers.cookie)
+        !(lowerPath === '/api/mcp' && !req.headers.cookie) &&
+        !(isOpenAiCompatPath && !req.headers.cookie)
       ) {
         const csrfCheck = verifyCsrfOrigin(req, config, db.getSettings());
         if (!csrfCheck.ok) {
           return sendError(res, 403, csrfCheck.reason || 'Cross-origin request forbidden');
         }
+      }
+
+      if (isOpenAiCompatPath) {
+        await compatGatewayHandler(req, res);
+        return;
       }
 
       const user = auth.authenticateRequest(req);
@@ -627,6 +658,7 @@ export function createApp(configOverrides = {}) {
         personalLock,
         vault,
         modelGateway,
+        compatGatewayServer,
         pluginHost,
         pluginHostReady,
         cliUpdater,
@@ -973,6 +1005,7 @@ export function createApp(configOverrides = {}) {
         db,
         vault,
         modelGateway,
+        compatGatewayServer,
         pluginHost,
       })
     ) {
@@ -998,6 +1031,7 @@ export function createApp(configOverrides = {}) {
     personalLock,
     vault,
     modelGateway,
+    compatGatewayServer,
     pluginHost,
     pluginHostReady,
     cliUpdater,
@@ -1008,6 +1042,16 @@ export function createApp(configOverrides = {}) {
       scheduler.start();
       if (config.enableScheduler) {
         cliUpdater.startScheduler();
+      }
+      if (compatGatewayServer) {
+        try {
+          const st = await compatGatewayServer.start();
+          console.log(
+            `[Kuro Hub] OpenAI-compatible Model Gateway listening on ${st.protocol}://${st.host}:${st.port} (tls=${st.tls})`
+          );
+        } catch (err) {
+          console.error('[Kuro Hub] Failed to start standalone OpenAI-compatible gateway:', err?.message || err);
+        }
       }
       return new Promise((resolve) => {
         server.listen(config.port, config.host, () => {
@@ -1030,6 +1074,13 @@ export function createApp(configOverrides = {}) {
       vault.cleanupExpiredLeases();
       return new Promise((resolve) => {
         server.close(async () => {
+          if (compatGatewayServer) {
+            try {
+              await compatGatewayServer.stop();
+            } catch {
+              // ignore standalone gateway close error
+            }
+          }
           try {
             await pluginHostReady;
           } catch {

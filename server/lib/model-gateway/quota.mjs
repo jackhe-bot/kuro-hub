@@ -17,8 +17,18 @@ import {
   rawGatewayHttpRequest,
   resolveProtocolEndpoint,
 } from './protocols.mjs';
+import {
+  CODEX_QUOTA_BACKOFF_MS,
+  CODEX_QUOTA_COOLDOWN_MS,
+  CODEX_QUOTA_MIN_TTL_MS,
+  fetchCodexWhamQuota,
+  resetCodexQuotaGuardState,
+} from './codex-oauth.mjs';
 
 const QUOTA_CACHE_TTL_MS = 60_000;
+const OFFICIAL_BALANCE_MIN_TTL_MS = CODEX_QUOTA_MIN_TTL_MS; // 15 min base TTL
+const OFFICIAL_BALANCE_COOLDOWN_MS = CODEX_QUOTA_COOLDOWN_MS; // 60s min manual refresh cooldown
+const OFFICIAL_BALANCE_BACKOFF_MS = CODEX_QUOTA_BACKOFF_MS; // 60 min circuit breaker on 429/403
 const REMOTE_QUOTA_TIMEOUT_MS = 8_000;
 const DANGEROUS_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NEWAPI_QUOTA_PER_USD = 500_000;
@@ -28,6 +38,14 @@ const quotaExtensionHooks = new Map();
 
 /** @type {Map<string, { at: number, data: any }>} */
 const quotaCache = new Map();
+
+/**
+ * Per-provider anti-risk-control cache & circuit-breaker state for official external balance APIs
+ * (DeepSeek / OpenRouter / SiliconFlow / Moonshot). Separate from 60s top-level `quotaCache` so
+ * normal cache invalidations and page loads NEVER hammer external balance endpoints.
+ * @type {Map<string, { card: object|null, fetchedAtMs: number, expiresAtMs: number, lastAttemptAtMs: number, backoffUntilMs: number, backoffStatus: number, backoffReason: string }>}
+ */
+const officialBalanceGuardMap = new Map();
 
 function roundUsd(n) {
   const v = Number(n);
@@ -111,6 +129,36 @@ export function listQuotaExtensionHooks() {
 
 export function invalidateQuotaCache() {
   quotaCache.clear();
+}
+
+/**
+ * Reset anti-risk-control cache/backoff state for official external quota endpoints
+ * (e.g. when provider credentials are replaced/deleted, or in deterministic unit tests).
+ */
+export function resetOfficialQuotaGuardState(providerId = '') {
+  const key = String(providerId || '').trim();
+  resetCodexQuotaGuardState(key);
+  if (!key) {
+    officialBalanceGuardMap.clear();
+    return;
+  }
+  for (const mapKey of [...officialBalanceGuardMap.keys()]) {
+    if (mapKey === key || mapKey.startsWith(`${key}::`)) {
+      officialBalanceGuardMap.delete(mapKey);
+    }
+  }
+}
+
+function computeOfficialTtlMs(baseTtlMs, jitterMsOverride) {
+  const base = Number.isFinite(Number(baseTtlMs)) && Number(baseTtlMs) >= 0
+    ? Number(baseTtlMs)
+    : OFFICIAL_BALANCE_MIN_TTL_MS;
+  if (jitterMsOverride !== undefined && Number.isFinite(Number(jitterMsOverride))) {
+    return Math.max(0, Math.round(base + Number(jitterMsOverride)));
+  }
+  const jitterRange = Math.round(base * 0.1);
+  const offset = Math.round((Math.random() * 2 - 1) * jitterRange);
+  return Math.max(1000, base + offset);
 }
 
 /**
@@ -541,23 +589,209 @@ function buildDegradedCard(provider, mode, adapterId, localSlice, errorMsg) {
   };
 }
 
-async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlice, timeoutMs) {
+async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlice, timeoutMs, opts = {}) {
   const key = String(apiKey || '').trim();
   if (!key) {
-    return buildDegradedCard(provider, 'provider-balance-api', adapterId, localSlice, '未配置 API Key，无法查询余额');
+    return buildDegradedCard(
+      provider,
+      'provider-balance-api',
+      adapterId,
+      localSlice,
+      adapterId === 'codex-wham-quota' ? '未配置 Codex OAuth 凭据，无法查询官方额度' : '未配置 API Key，无法查询余额'
+    );
   }
+
+  // Codex official /backend-api/wham/usage (enforces 15m TTL, 60s cooldown, 60m 429/403 backoff internally)
+  if (adapterId === 'codex-wham-quota') {
+    const card = await fetchCodexWhamQuota(provider, key, {
+      proxyUrl: provider.proxyUrl || provider.proxy_url || opts.proxyUrl || '',
+      onRefreshed: opts.onRefreshed,
+      usageUrl: opts.usageUrl || '',
+      tokenUrl: opts.tokenUrl,
+      timeoutMs,
+      tlsInsecure: Boolean(provider.tlsInsecure ?? false),
+      warningThresholdPct: provider.quotaConfig?.warningThresholdPct,
+      forceRefresh: Boolean(opts.forceRefresh),
+      bypassCooldown: Boolean(opts.bypassCooldown),
+      nowMs: opts.nowMs,
+      cacheTtlMs: opts.cacheTtlMs,
+      jitterMs: opts.jitterMs,
+      cooldownMs: opts.cooldownMs,
+      backoffMs: opts.backoffMs,
+    });
+    return {
+      ...card,
+      localUsage: localSlice,
+    };
+  }
+
+  // Anti-risk-control guard for all other official external balance APIs (DeepSeek / OpenRouter / SiliconFlow / Moonshot)
+  const now = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const guardKey = `${provider.id || 'prov'}::${adapterId}`;
+  const state = officialBalanceGuardMap.get(guardKey) || null;
+  const forceRefresh = Boolean(opts.forceRefresh);
+  const bypassCooldown = Boolean(opts.bypassCooldown);
+  const effectiveCooldownMs = Number.isFinite(Number(opts.cooldownMs)) && Number(opts.cooldownMs) >= 0
+    ? Number(opts.cooldownMs)
+    : OFFICIAL_BALANCE_COOLDOWN_MS;
+  const effectiveBackoffMs = Number.isFinite(Number(opts.backoffMs)) && Number(opts.backoffMs) > 0
+    ? Number(opts.backoffMs)
+    : OFFICIAL_BALANCE_BACKOFF_MS;
+
+  // 1) Active 60-minute circuit-breaker backoff on HTTP 429/403
+  if (state && !bypassCooldown && state.backoffUntilMs > now) {
+    const retryAfterMin = Math.max(1, Math.ceil((state.backoffUntilMs - now) / 60_000));
+    const backoffUntilIso = new Date(state.backoffUntilMs).toISOString();
+    const note = `官方余额接口触发防风控退避 (${state.backoffReason || 'HTTP 429/403'})，将在 ${retryAfterMin} 分钟后自动恢复，当前展示缓存数据`;
+    if (state.card) {
+      return {
+        ...state.card,
+        localUsage: localSlice,
+        cached: true,
+        stale: true,
+        backoffActive: true,
+        backoffUntil: backoffUntilIso,
+        antiRiskNote: note,
+        details: {
+          ...(state.card.details || {}),
+          backoffActive: true,
+          backoffUntil: backoffUntilIso,
+          antiRiskNote: note,
+        },
+      };
+    }
+    return {
+      ...buildDegradedCard(provider, 'provider-balance-api', adapterId, localSlice, note),
+      stale: true,
+      backoffActive: true,
+      backoffUntil: backoffUntilIso,
+      antiRiskNote: note,
+    };
+  }
+
+  // 2) Normal 15-minute TTL cache hit
+  if (state?.card && !forceRefresh && !bypassCooldown && now < state.expiresAtMs) {
+    return {
+      ...state.card,
+      localUsage: localSlice,
+      cached: true,
+      stale: false,
+      backoffActive: false,
+      cacheExpiresAt: new Date(state.expiresAtMs).toISOString(),
+    };
+  }
+
+  // 3) 60-second manual refresh cooldown
+  if (
+    state?.card &&
+    forceRefresh &&
+    !bypassCooldown &&
+    effectiveCooldownMs > 0 &&
+    now - state.lastAttemptAtMs < effectiveCooldownMs
+  ) {
+    const remainingSec = Math.max(1, Math.ceil((effectiveCooldownMs - (now - state.lastAttemptAtMs)) / 1000));
+    const note = `防风控冷却中（${remainingSec}s 后可再次手动刷新），当前返回缓存余额`;
+    return {
+      ...state.card,
+      localUsage: localSlice,
+      cached: true,
+      stale: false,
+      cooldownActive: true,
+      cooldownRemainingSec: remainingSec,
+      backoffActive: false,
+      antiRiskNote: note,
+      details: {
+        ...(state.card.details || {}),
+        cooldownActive: true,
+        cooldownRemainingSec: remainingSec,
+        antiRiskNote: note,
+      },
+    };
+  }
+
   const tlsInsecure = Boolean(provider.tlsInsecure ?? false);
+  const proxyUrl = String(provider.proxyUrl || provider.proxy_url || opts.proxyUrl || '').trim();
   const authHeaders = {
     Authorization: `Bearer ${key}`,
     Accept: 'application/json',
   };
 
+  const handleRateLimitBackoff = (statusCode) => {
+    const backoffUntilMs = now + effectiveBackoffMs;
+    const backoffUntilIso = new Date(backoffUntilMs).toISOString();
+    const reason = `HTTP ${statusCode} ${statusCode === 429 ? 'Too Many Requests' : 'Forbidden / WAF'}`;
+    const note = `官方余额接口触发防风控退避 (${reason})，已自动暂停查询 60 分钟并保留上次缓存数据`;
+    officialBalanceGuardMap.set(guardKey, {
+      card: state?.card || null,
+      fetchedAtMs: state?.fetchedAtMs || 0,
+      expiresAtMs: state?.expiresAtMs || 0,
+      lastAttemptAtMs: now,
+      backoffUntilMs,
+      backoffStatus: statusCode,
+      backoffReason: reason,
+    });
+    if (state?.card) {
+      return {
+        ...state.card,
+        localUsage: localSlice,
+        cached: true,
+        stale: true,
+        backoffActive: true,
+        backoffUntil: backoffUntilIso,
+        antiRiskNote: note,
+        details: {
+          ...(state.card.details || {}),
+          backoffActive: true,
+          backoffUntil: backoffUntilIso,
+          antiRiskNote: note,
+        },
+      };
+    }
+    return {
+      ...buildDegradedCard(provider, 'provider-balance-api', adapterId, localSlice, note),
+      stale: true,
+      backoffActive: true,
+      backoffUntil: backoffUntilIso,
+      antiRiskNote: note,
+    };
+  };
+
+  const cacheSuccessCard = (card) => {
+    const effectiveTtlMs =
+      opts.cacheTtlMs !== undefined
+        ? computeOfficialTtlMs(opts.cacheTtlMs, opts.jitterMs !== undefined ? opts.jitterMs : 0)
+        : computeOfficialTtlMs(OFFICIAL_BALANCE_MIN_TTL_MS, opts.jitterMs);
+    const expiresAtMs = now + effectiveTtlMs;
+    const enriched = {
+      ...card,
+      cached: false,
+      stale: false,
+      backoffActive: false,
+      cacheExpiresAt: new Date(expiresAtMs).toISOString(),
+      fetchedAt: new Date(now).toISOString(),
+    };
+    officialBalanceGuardMap.set(guardKey, {
+      card: enriched,
+      fetchedAtMs: now,
+      expiresAtMs,
+      lastAttemptAtMs: now,
+      backoffUntilMs: 0,
+      backoffStatus: 0,
+      backoffReason: '',
+    });
+    return enriched;
+  };
+
   if (adapterId === 'deepseek-balance') {
-    const res = await rawGatewayHttpRequest('GET', 'https://api.deepseek.com/user/balance', {
+    const res = await rawGatewayHttpRequest('GET', opts.balanceUrl || 'https://api.deepseek.com/user/balance', {
       headers: authHeaders,
+      proxyUrl,
       tlsInsecure,
       timeoutMs,
     });
+    if (res.statusCode === 429 || res.statusCode === 403) {
+      return handleRateLimitBackoff(res.statusCode);
+    }
     if (res.statusCode < 200 || res.statusCode >= 300 || !res.json) {
       return buildDegradedCard(
         provider,
@@ -572,7 +806,7 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
     const totalBal = Number(primary.total_balance ?? 0);
     const isAvailable = res.json.is_available !== false && totalBal > 0;
     const currency = String(primary.currency || 'CNY').toUpperCase();
-    return {
+    return cacheSuccessCard({
       providerId: provider.id,
       providerName: provider.name,
       presetId: provider.presetId || 'deepseek',
@@ -595,16 +829,20 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
         balanceInfos: infos,
       },
       localUsage: localSlice,
-      fetchedAt: new Date().toISOString(),
-    };
+      fetchedAt: new Date(now).toISOString(),
+    });
   }
 
   if (adapterId === 'openrouter-credits') {
-    const res = await rawGatewayHttpRequest('GET', 'https://openrouter.ai/api/v1/credits', {
+    const res = await rawGatewayHttpRequest('GET', opts.balanceUrl || 'https://openrouter.ai/api/v1/credits', {
       headers: authHeaders,
+      proxyUrl,
       tlsInsecure,
       timeoutMs,
     });
+    if (res.statusCode === 429 || res.statusCode === 403) {
+      return handleRateLimitBackoff(res.statusCode);
+    }
     if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
       return buildDegradedCard(
         provider,
@@ -624,7 +862,7 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
         : pct !== null && pct >= 85
           ? 'warning'
           : 'healthy';
-    return {
+    return cacheSuccessCard({
       providerId: provider.id,
       providerName: provider.name,
       presetId: provider.presetId || 'openrouter',
@@ -641,16 +879,20 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
       currency: 'USD',
       resetAt: '',
       localUsage: localSlice,
-      fetchedAt: new Date().toISOString(),
-    };
+      fetchedAt: new Date(now).toISOString(),
+    });
   }
 
   if (adapterId === 'siliconflow-info') {
-    const res = await rawGatewayHttpRequest('GET', 'https://api.siliconflow.cn/v1/user/info', {
+    const res = await rawGatewayHttpRequest('GET', opts.balanceUrl || 'https://api.siliconflow.cn/v1/user/info', {
       headers: authHeaders,
+      proxyUrl,
       tlsInsecure,
       timeoutMs,
     });
+    if (res.statusCode === 429 || res.statusCode === 403) {
+      return handleRateLimitBackoff(res.statusCode);
+    }
     if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
       return buildDegradedCard(
         provider,
@@ -662,7 +904,7 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
     }
     const d = res.json.data;
     const totalBal = Number(d.totalBalance ?? d.balance ?? 0);
-    return {
+    return cacheSuccessCard({
       providerId: provider.id,
       providerName: provider.name,
       presetId: provider.presetId || 'siliconflow',
@@ -684,16 +926,20 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
         status: d.status || '',
       },
       localUsage: localSlice,
-      fetchedAt: new Date().toISOString(),
-    };
+      fetchedAt: new Date(now).toISOString(),
+    });
   }
 
   if (adapterId === 'moonshot-balance') {
-    const res = await rawGatewayHttpRequest('GET', 'https://api.moonshot.cn/v1/users/me/balance', {
+    const res = await rawGatewayHttpRequest('GET', opts.balanceUrl || 'https://api.moonshot.cn/v1/users/me/balance', {
       headers: authHeaders,
+      proxyUrl,
       tlsInsecure,
       timeoutMs,
     });
+    if (res.statusCode === 429 || res.statusCode === 403) {
+      return handleRateLimitBackoff(res.statusCode);
+    }
     if (res.statusCode < 200 || res.statusCode >= 300 || !res.json?.data) {
       return buildDegradedCard(
         provider,
@@ -705,7 +951,7 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
     }
     const d = res.json.data;
     const avail = Number(d.available_balance ?? 0);
-    return {
+    return cacheSuccessCard({
       providerId: provider.id,
       providerName: provider.name,
       presetId: provider.presetId || 'moonshot',
@@ -726,8 +972,8 @@ async function fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlic
         cashBalance: Number(d.cash_balance ?? 0),
       },
       localUsage: localSlice,
-      fetchedAt: new Date().toISOString(),
-    };
+      fetchedAt: new Date(now).toISOString(),
+    });
   }
 
   return buildDegradedCard(
@@ -1042,7 +1288,7 @@ export async function fetchProviderQuota(provider, apiKey = '', localMeteringSli
 
   try {
     if (mode === 'provider-balance-api') {
-      return await fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlice, timeoutMs);
+      return await fetchBuiltInBalanceAdapter(adapterId, provider, apiKey, localSlice, timeoutMs, opts);
     }
 
     if (mode === 'gateway-admin-api') {
@@ -1170,7 +1416,20 @@ export async function collectAllProviderQuotas({
     enabledProviders.map(async (provider) => {
       const apiKey = provider.apiKeyRef ? await resolveSecret(provider.apiKeyRef) : '';
       const slice = metering.providerSliceMap.get(provider.id) || emptyProviderSlice(provider.id);
-      return fetchProviderQuota(provider, apiKey, slice, { resolveSecret });
+      const onRefreshed =
+        provider.protocol === 'openai-codex-oauth' &&
+        typeof registry?.updateProviderOAuthBundle === 'function'
+          ? (refreshedJson) =>
+              registry.updateProviderOAuthBundle(provider.id, refreshedJson, {
+                invalidateQuota: false,
+                resetGuard: false,
+              })
+          : undefined;
+      return fetchProviderQuota(provider, apiKey, slice, {
+        resolveSecret,
+        onRefreshed,
+        forceRefresh,
+      });
     })
   );
 

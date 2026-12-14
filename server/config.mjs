@@ -211,6 +211,19 @@ export function loadConfig(overrides = {}) {
       : path.resolve(ROOT_DIR, rawWafRoutesFile)
     : '';
 
+  const modelGatewayCompatPort = Math.max(0, parseIntSafe(get('MODEL_GATEWAY_COMPAT_PORT', '0'), 0));
+  const modelGatewayCompatHost = String(get('MODEL_GATEWAY_COMPAT_HOST', '0.0.0.0')).trim() || '0.0.0.0';
+  const modelGatewayCompatTlsCert = String(get('MODEL_GATEWAY_COMPAT_TLS_CERT', '')).trim();
+  const modelGatewayCompatTlsKey = String(get('MODEL_GATEWAY_COMPAT_TLS_KEY', '')).trim();
+  const modelGatewayCompatApiKeyFile = String(get('MODEL_GATEWAY_COMPAT_API_KEY_FILE', '')).trim();
+  const modelGatewayCompatApiKey =
+    readSecretFromFile(modelGatewayCompatApiKeyFile) ||
+    String(get('MODEL_GATEWAY_COMPAT_API_KEY', '')).trim();
+  const modelGatewayCompatAllowUnauth = parseBool(
+    get('MODEL_GATEWAY_COMPAT_ALLOW_UNAUTHENTICATED', 'false'),
+    false
+  );
+
   return {
     appName: 'Kuro Hub',
     version: '1.0.0',
@@ -313,6 +326,16 @@ export function loadConfig(overrides = {}) {
       modelGatewayUrl,
       modelGatewayKey,
       deepseekApiKey,
+    },
+
+    modelGatewayCompat: {
+      port: modelGatewayCompatPort,
+      host: modelGatewayCompatHost,
+      tlsCertPath: modelGatewayCompatTlsCert,
+      tlsKeyPath: modelGatewayCompatTlsKey,
+      apiKey: modelGatewayCompatApiKey,
+      apiKeyFile: modelGatewayCompatApiKeyFile,
+      allowUnauthenticated: modelGatewayCompatAllowUnauth,
     },
 
     iconhub: {
