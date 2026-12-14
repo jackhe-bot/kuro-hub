@@ -766,7 +766,9 @@ async function createOutboundRequest(
     rejectUnauthorized: !tlsInsecure,
   });
 
-  const req = https.request(
+  // Use http.request on the already-TLS-upgraded socket so Node 24 honors createConnection
+  // instead of https.request re-opening a direct connection to targetUrl.hostname.
+  const req = http.request(
     {
       hostname: targetUrl.hostname,
       port: targetPort,
