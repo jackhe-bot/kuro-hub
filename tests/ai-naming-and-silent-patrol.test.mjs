@@ -486,6 +486,29 @@ test('sendInspectionAlertEmail auto-discovers Gmail recipient via verified gmail
     assert.equal(res2.to, 'owner@example.org');
     assert.equal(gmailCalls.length, 3);
     assert.equal(gmailCalls[2].tool, 'gmail_send_email');
+
+    // Also verifies direct data.data.email envelope (Host 12 Gmail Control Plane shape when messages: [])
+    db.db.prepare("DELETE FROM settings WHERE key = 'schedule_alert_email_auto'").run();
+    const res3 = await sendInspectionAlertEmail(db, {
+      schedule: { id: 'sched_1', name: '家庭基础设施巡检' },
+      run: { id: 'run_3', status: 'failed' },
+      error: 'test envelope discovery',
+      gmailCaller: async (_db, req) => {
+        if (req.tool === 'gmail_search') {
+          return {
+            ok: true,
+            data: {
+              ok: true,
+              tool: 'gmail_search',
+              data: { ok: true, email: 'mailbox-owner@example.com', messages: [] },
+            },
+          };
+        }
+        return { ok: true, data: { id: 'sent-3' } };
+      },
+    });
+    assert.equal(res3.ok, true);
+    assert.equal(res3.to, 'mailbox-owner@example.com');
   } finally {
     if (prevAlertEnv !== undefined) process.env.ALERT_EMAIL_TO = prevAlertEnv;
     db.close();

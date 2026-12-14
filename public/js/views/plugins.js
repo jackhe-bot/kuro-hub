@@ -58,7 +58,7 @@ export async function renderView(hostEl, ctx = {}) {
   const initialPluginId = resolveInitialPluginId(ctx);
 
   hostEl.innerHTML = `
-    <div class="plugins-center-page" style="display:flex;flex-direction:column;gap:12px;width:100%;max-width:1440px;margin:0 auto;">
+    <div class="plugins-center-page">
       <div id="pluginsCenterMount">
         <div class="bento-card" style="padding:18px;display:flex;flex-direction:column;gap:10px;">
           <div class="skeleton-row" style="width:32%;height:18px;border-radius:8px;"></div>

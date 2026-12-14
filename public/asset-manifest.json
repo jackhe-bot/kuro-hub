@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T04:21:21.060Z",
+  "generatedAt": "2026-12-14T04:26:07.799Z",
   "totalFiles": 94,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -53,7 +53,7 @@
     "/js/views/mesh.js": "b8bfd97c",
     "/js/views/notes.js": "ed4fd3c6",
     "/js/views/openlucky.js": "1f1ff832",
-    "/js/views/plugins.js": "b31b02eb",
+    "/js/views/plugins.js": "6dcfcffa",
     "/js/views/pve-usage.js": "794474f0",
     "/js/views/pve.js": "49f42fb2",
     "/js/views/routing-templates.js": "147f1aa8",
@@ -91,7 +91,7 @@
     "/styles/mesh-routing.css": "b5f43283",
     "/styles/model-gateway.css": "9e741566",
     "/styles/personal-space.css": "c5aaffb0",
-    "/styles/plugin-manager.css": "a6394b28",
+    "/styles/plugin-manager.css": "e8eb5339",
     "/styles/proactive-assistant.css": "1dafa07d",
     "/styles/role-plugin-matrix.css": "b369dc02",
     "/styles/tokens.css": "359b04ff",

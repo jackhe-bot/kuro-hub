@@ -644,6 +644,38 @@ function extractGmailItemsForAddressDiscovery(data) {
   return [];
 }
 
+function extractAccountEmailFromGmailResponse(data, depth = 0) {
+  if (!data || typeof data !== 'object' || depth > 4) return '';
+  for (const key of ['email', 'accountEmail', 'account_email', 'userEmail', 'user_email', 'mailbox']) {
+    const candidate = extractEmailAddressFromHeader(data[key]);
+    if (candidate && !/no-?reply|mailer-daemon|postmaster@/i.test(candidate)) {
+      return candidate;
+    }
+  }
+  if (data.data && data.data !== data) {
+    const inner = extractAccountEmailFromGmailResponse(data.data, depth + 1);
+    if (inner) return inner;
+  }
+  if (data.result && data.result !== data) {
+    const inner = extractAccountEmailFromGmailResponse(data.result, depth + 1);
+    if (inner) return inner;
+  }
+  if (Array.isArray(data.content)) {
+    for (const part of data.content) {
+      if (part?.type === 'text' && typeof part.text === 'string') {
+        try {
+          const parsed = JSON.parse(part.text);
+          const inner = extractAccountEmailFromGmailResponse(parsed, depth + 1);
+          if (inner) return inner;
+        } catch {
+          // ignore non-json text part
+        }
+      }
+    }
+  }
+  return '';
+}
+
 export async function resolveAutoAlertEmailRecipient(
   db,
   { gmailUrl = '', gmailCaller = null } = {}
@@ -666,6 +698,12 @@ export async function resolveAutoAlertEmailRecipient(
         ...(gmailUrl ? { endpointUrl: gmailUrl } : {}),
       });
       if (!res?.ok) continue;
+      // Host 12 Gmail Control Plane returns the authenticated owner's email directly in data.email
+      const accountEmail = extractAccountEmailFromGmailResponse(res.data);
+      if (accountEmail) {
+        writeDbSettingString(db, 'schedule_alert_email_auto', accountEmail);
+        return accountEmail;
+      }
       const items = extractGmailItemsForAddressDiscovery(res.data);
       for (const item of items) {
         if (!item || typeof item !== 'object') continue;
