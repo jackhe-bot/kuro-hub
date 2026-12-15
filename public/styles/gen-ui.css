@@ -1288,6 +1288,13 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 .gui-choice-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 8px;
+  align-items: stretch;
+}
+
+.gui-choice-options.is-instant {
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1296,6 +1303,8 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 .gui-choice-opt {
   position: relative;
   width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: flex-start;
   gap: 10px;

@@ -50024,3 +50024,40 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card .ac-md-table-wrap {
 .ac-user-long-collapse-bar .ac-user-long-toggle:active {
   transform: scale(0.98);
 }
+
+/* ============================================================================
+ * Rich / Structured Agent Bubbles Full-Column Width Expansion
+ * Keep short plain-text replies compact (fit-content), but expand bubbles that
+ * contain Digest cards, Gen-UI interactive cards, tables, code blocks, or
+ * approval/vault cards to fill the 900px reading column cleanly.
+ * ============================================================================ */
+.ac-msg.agent .ac-msg-bubble:has(
+  .ac-digest-card,
+  .gui-stack,
+  .gui-block,
+  .ac-html-preview-card,
+  .ac-md-table-wrap,
+  .ac-code-wrap,
+  .ac-vault-cap-card,
+  .ac-secret-card,
+  .ac-approval-card,
+  .ac-confirm-card,
+  .ac-steps-wrap.open
+),
+body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:has(
+  .ac-digest-card,
+  .gui-stack,
+  .gui-block,
+  .ac-html-preview-card,
+  .ac-md-table-wrap,
+  .ac-code-wrap,
+  .ac-vault-cap-card,
+  .ac-secret-card,
+  .ac-approval-card,
+  .ac-confirm-card,
+  .ac-steps-wrap.open
+) {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box;
+}

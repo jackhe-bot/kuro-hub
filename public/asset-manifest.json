@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T17:32:45.760Z",
+  "generatedAt": "2026-12-15T03:43:07.370Z",
   "totalFiles": 101,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -80,12 +80,12 @@
     "/portal-icons/icon-26.svg": "8dc85149",
     "/portal-icons/icon-27.svg": "27c3aeec",
     "/portal-icons/icon-30.svg": "6032cd09",
-    "/styles/agent-chat.css": "97a6c3b9",
+    "/styles/agent-chat.css": "65ac9e54",
     "/styles/app.css": "041015a9",
     "/styles/artifact-preview-modal.css": "a1afa2b9",
     "/styles/feishu-chat-composer.css": "b475d345",
     "/styles/feishu-md-editor.css": "253e4e34",
-    "/styles/gen-ui.css": "806bb759",
+    "/styles/gen-ui.css": "7809f7fd",
     "/styles/homepage-portal.css": "8061ff31",
     "/styles/iconhub-embed-theme.css": "065ad107",
     "/styles/iconhub-workbench.css": "023c8ed3",
