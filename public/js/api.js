@@ -3,7 +3,7 @@
  * Cookie-authenticated JSON client with 401 session-expiry broadcast.
  */
 
-export async function apiRequest(method, path, body) {
+export async function apiRequest(method, path, body, { signal } = {}) {
   const headers = {
     Accept: 'application/json',
   };
@@ -12,6 +12,7 @@ export async function apiRequest(method, path, body) {
     credentials: 'same-origin',
     headers,
   };
+  if (signal) init.signal = signal;
 
   if (body !== undefined && body !== null && init.method !== 'GET' && init.method !== 'HEAD') {
     headers['Content-Type'] = 'application/json';
@@ -22,6 +23,14 @@ export async function apiRequest(method, path, body) {
   try {
     res = await fetch(path, init);
   } catch (networkErr) {
+    if (networkErr?.name === 'AbortError' || signal?.aborted) {
+      const abortErr = new Error('请求已取消');
+      abortErr.name = 'AbortError';
+      abortErr.aborted = true;
+      abortErr.status = 0;
+      abortErr.cause = networkErr;
+      throw abortErr;
+    }
     const err = new Error('无法连接到 Kuro Hub 服务，请检查网络或服务状态');
     err.cause = networkErr;
     err.status = 0;
@@ -64,7 +73,7 @@ export async function apiRequest(method, path, body) {
   return data;
 }
 
-export const apiGet = (path) => apiRequest('GET', path);
+export const apiGet = (path, opts) => apiRequest('GET', path, undefined, opts);
 export const apiPost = (path, body) => apiRequest('POST', path, body);
 export const apiPatch = (path, body) => apiRequest('PATCH', path, body);
 export const apiPut = (path, body) => apiRequest('PUT', path, body);

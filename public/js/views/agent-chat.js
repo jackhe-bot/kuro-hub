@@ -7,6 +7,7 @@
  */
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js';
+import { createRoomFetchCoordinator, isAbortError } from '../room-fetch-coordinator.js';
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, renderViewLoadingStageHtml, safeUrl, toast } from '../components.js';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSubagentRoom, isSpawnedChannel } from '../state.js';
 import {
@@ -6479,9 +6480,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let sseConnected = Boolean(window.__kuroAgentChatSseConnected);
   let sseRefetchTimer = null;
   let sseDeltaRafId = null;
-  let fetchingRoomMsgs = false;
-  let refetchRoomMsgsQueued = null;
-  let roomMsgsInflightPromise = null;
+  // Per-room single-flight + AbortController (replaces the old global boolean fetch lock
+  // that made room B wait for room A's request and leaked A's errors into B).
+  const roomFetches = createRoomFetchCoordinator();
 
   // Codex-style smooth 60fps streaming reveal + live thinking clock + sticky scroll state
   const sessionRunningMsgIds = new Set();
@@ -11547,29 +11548,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function fetchRoomMessages({ silent = false, scrollBottom = false, markRead = null } = {}) {
     if (!activeRoomId || destroyed) return;
-    if (fetchingRoomMsgs) {
-      refetchRoomMsgsQueued = {
-        silent: refetchRoomMsgsQueued ? refetchRoomMsgsQueued.silent && silent : silent,
-        scrollBottom: Boolean(refetchRoomMsgsQueued?.scrollBottom || scrollBottom),
-        markRead:
-          markRead !== null
-            ? Boolean(markRead)
-            : refetchRoomMsgsQueued?.markRead !== undefined
-              ? refetchRoomMsgsQueued.markRead
-              : null,
-      };
-      return roomMsgsInflightPromise || undefined;
+    const reqRoomId = activeRoomId;
+    // Leaving a room: abort its in-flight request right away instead of queueing behind it.
+    roomFetches.abortOthers(reqRoomId);
+    if (roomFetches.queue(reqRoomId, { silent, scrollBottom, markRead })) {
+      return roomFetches.get(reqRoomId)?.promise;
     }
 
-    const reqRoomId = activeRoomId;
     const isVisibleActive = pageMode === 'chat' && document.visibilityState === 'visible';
     const shouldMarkRead = markRead !== null ? Boolean(markRead) : isVisibleActive && !silent;
-    fetchingRoomMsgs = true;
 
-    const runPromise = (async () => {
+    const slot = roomFetches.run(reqRoomId, async (signal) => {
       try {
         const qs = shouldMarkRead ? '?markRead=1' : '';
-        const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/messages${qs}`);
+        const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/messages${qs}`, { signal });
         if (destroyed || reqRoomId !== activeRoomId) return;
         const nextMsgs = Array.isArray(data.messages) ? data.messages : [];
         if (Array.isArray(data.pendingSecretRequests)) {
@@ -11933,6 +11925,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
         runAutoClientActionsForRoom(reqRoomId, nextMsgs);
       } catch (err) {
+        if (isAbortError(err) || destroyed || reqRoomId !== activeRoomId) return;
         if (
           reqRoomId === CHIEF_INBOX_ROOM_ID &&
           (err?.status === 404 || /not found|不存在/i.test(String(err?.message || '')))
@@ -11945,22 +11938,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           toast(err?.message || '拉取消息失败', 'danger');
         }
       } finally {
-        fetchingRoomMsgs = false;
-        if (!destroyed && refetchRoomMsgsQueued) {
-          const nextOpts = refetchRoomMsgsQueued;
-          refetchRoomMsgsQueued = null;
+        const nextOpts = roomFetches.finish(reqRoomId, signal);
+        if (!destroyed && nextOpts && !signal.aborted && reqRoomId === activeRoomId) {
           await fetchRoomMessages(nextOpts);
         }
       }
-    })();
+    });
 
-    roomMsgsInflightPromise = runPromise;
     try {
-      await runPromise;
-    } finally {
-      if (roomMsgsInflightPromise === runPromise) {
-        roomMsgsInflightPromise = null;
-      }
+      await slot.promise;
+    } catch (err) {
+      if (!isAbortError(err)) throw err;
     }
   }
 
@@ -41272,6 +41260,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     lastRenderedStageCtxSig = '';
     document.body.classList.remove('ac-pane-resizing-body');
+    roomFetches.abortAll();
     if (activeRoomId && Array.isArray(messages) && messages.length > 0) {
       __acHubSwrCache.messagesByRoom.set(activeRoomId, messages);
     }
