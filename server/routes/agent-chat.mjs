@@ -3120,6 +3120,12 @@ export function ensureAgentChatSchema(db) {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS agent_chat_subagent_policies (
+      role_id TEXT PRIMARY KEY,
+      allowed_roles_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS agent_chat_role_prefs (
       role_id TEXT PRIMARY KEY,
       name TEXT NOT NULL DEFAULT '',
@@ -9690,6 +9696,63 @@ export function syncObservedAcpSubagents(
   return syncedSubagents;
 }
 
+// -----------------------------------------------------------------------------
+// Subagent spawn whitelist (Claude Code `Task(agent_type)`-style):
+// agent_chat_subagent_policies.role_id = owner role; allowed_roles_json = target role
+// ids it may delegate to. No row → unrestricted (legacy behaviour). '*' = any role.
+// Self-delegation (owner === target) is always allowed.
+// -----------------------------------------------------------------------------
+export function normalizeAllowedSubagentRoles(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  for (const item of raw) {
+    const id = String(item ?? '').trim();
+    if (!id || (id !== '*' && !SAFE_ID_RE.test(id))) continue;
+    if (!out.includes(id)) out.push(id);
+  }
+  return out.slice(0, 64);
+}
+
+export function isSubagentRoleAllowed(allowedRoles, ownerRoleId, targetRoleId) {
+  if (!Array.isArray(allowedRoles)) return true;
+  if (ownerRoleId && targetRoleId && ownerRoleId === targetRoleId) return true;
+  return allowedRoles.includes('*') || allowedRoles.includes(targetRoleId);
+}
+
+export function getAllowedSubagentRoles(db, ownerRoleId) {
+  const rid = String(ownerRoleId ?? '').trim();
+  if (!rid || !db?.db) return null;
+  try {
+    const row = db.db
+      .prepare('SELECT allowed_roles_json FROM agent_chat_subagent_policies WHERE role_id = ?')
+      .get(rid);
+    if (!row) return null;
+    return normalizeAllowedSubagentRoles(parseJsonSafe(row.allowed_roles_json, []));
+  } catch {
+    return null;
+  }
+}
+
+export function setAllowedSubagentRoles(db, ownerRoleId, allowedRoles) {
+  const rid = String(ownerRoleId ?? '').trim();
+  const normalized = normalizeAllowedSubagentRoles(allowedRoles);
+  if (normalized === null) {
+    db.db.prepare('DELETE FROM agent_chat_subagent_policies WHERE role_id = ?').run(rid);
+    return null;
+  }
+  db.db
+    .prepare(`
+      INSERT INTO agent_chat_subagent_policies (role_id, allowed_roles_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(role_id) DO UPDATE SET
+        allowed_roles_json = excluded.allowed_roles_json,
+        updated_at = excluded.updated_at
+    `)
+    .run(rid, JSON.stringify(normalized), nowIso());
+  return normalized;
+}
+
 function makeSubagentHttpError(statusCode, message) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -9833,6 +9896,34 @@ export async function spawnOrReuseSubagent({
       effectiveOwnerRoleId =
         String(ownerRoleId || standbyRow.owner_role_id || standbyRow.default_role_id || targetRole?.id || '').trim() ||
         targetRole.id;
+    }
+  }
+
+  // Enforce owner-role spawn whitelist BEFORE any DB mutation.
+  // Policy owner is derived server-side (explicit owner > room default role > chief), never from the target role.
+  const policyOwnerRoleId =
+    String(ownerRoleId ?? '').trim() || String(parentRoom.defaultRoleId || '').trim() || 'chief';
+  const allowedSubagentRoles = getAllowedSubagentRoles(db, policyOwnerRoleId);
+  if (!isSubagentRoleAllowed(allowedSubagentRoles, policyOwnerRoleId, targetRole?.id)) {
+    const explicitTarget = Boolean(String(roleId ?? '').trim() || String(roleRef ?? '').trim() || reused);
+    const fallbackAllowed = explicitTarget
+      ? null
+      : enabledRoles.find((r) => isSubagentRoleAllowed(allowedSubagentRoles, policyOwnerRoleId, r.id));
+    if (fallbackAllowed) {
+      targetRole = fallbackAllowed;
+    } else {
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'subagent_spawn_denied',
+        target: parentRoom.id,
+        detail: `owner=${policyOwnerRoleId} target=${targetRole?.id || '?'} allowed=[${(allowedSubagentRoles || []).join(',')}]${reused ? ' (reuse)' : ''}`,
+        status: 'error',
+      });
+      throw makeSubagentHttpError(
+        403,
+        `角色 ${policyOwnerRoleId} 不允许派生 ${targetRole?.name || targetRole?.id || '该角色'} 子代理（allowedSubagentRoles: ${(allowedSubagentRoles || []).join(', ') || '空'}）`
+      );
     }
   }
 
@@ -36216,6 +36307,45 @@ export async function handleAgentChatRoutes(ctx) {
         releaseGatewayCallSlot();
       }
     }
+  }
+
+  // 7f-0. GET & PUT /api/agent-chat/roles/:roleId/subagent-policy
+  const subagentPolicyMatch = pathname.match(/^\/api\/agent-chat\/roles\/([^/]+)\/subagent-policy$/);
+  if (subagentPolicyMatch && (method === 'GET' || method === 'PUT')) {
+    const ownerRoleId = safeDecodeURIComponent(subagentPolicyMatch[1]).trim();
+    if (!SAFE_ID_RE.test(ownerRoleId)) return sendError(res, 400, '无效的角色 ID');
+    const allRoles = await dsh.fetchRoles({ includeRemote: true });
+    const knownIds = new Set(allRoles.map((r) => r.id));
+    if (!knownIds.has(ownerRoleId)) return sendError(res, 404, `角色 ${ownerRoleId} 不存在`);
+    if (method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        roleId: ownerRoleId,
+        allowedSubagentRoles: getAllowedSubagentRoles(db, ownerRoleId),
+      });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const raw = body?.allowedSubagentRoles;
+    if (raw !== null && !Array.isArray(raw)) {
+      return sendError(res, 400, 'allowedSubagentRoles 必须是角色 ID 数组或 null（不限制）');
+    }
+    if (Array.isArray(raw)) {
+      const unknown = raw
+        .map((x) => String(x ?? '').trim())
+        .filter((x) => x && x !== '*' && !knownIds.has(x));
+      if (unknown.length) return sendError(res, 400, `未知角色：${unknown.join(', ')}`);
+    }
+    const saved = setAllowedSubagentRoles(db, ownerRoleId, raw);
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'set_subagent_policy',
+      target: ownerRoleId,
+      detail: saved === null ? 'allowedSubagentRoles=unrestricted' : `allowedSubagentRoles=[${saved.join(',')}]`,
+    });
+    sendJson(res, 200, { ok: true, roleId: ownerRoleId, allowedSubagentRoles: saved });
+    return true;
   }
 
   // 7f. GET & POST /api/agent-chat/rooms/:id/subagents
