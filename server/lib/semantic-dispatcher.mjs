@@ -1218,7 +1218,8 @@ export async function dispatchSemantics({
         controller.abort(new Error('semantic_dispatch_timeout'));
         reject(new Error('semantic_dispatch_timeout'));
       }, safeTimeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
+      // NOTE: not unref'd — this deadline gates an awaited Promise.race and is cleared in
+      // `finally`; unref'ing it lets the event loop drain mid-await (node:test cancelledByParent).
     });
 
     const llmRes = await Promise.race([invokeTask, timeoutPromise]);

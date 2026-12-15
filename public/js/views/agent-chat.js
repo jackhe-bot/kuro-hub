@@ -5394,7 +5394,11 @@ export function renderMarkdownLite(
     skillTitles = null,
   } = {}
 ) {
-  const text = String(raw || '').replace(/\r\n?/g, '\n');
+  const text = String(raw || '')
+    .replace(/\r\n?/g, '\n')
+    // Subagent ask marker → readable blockquote (the parent composer shows the live ask card)
+    .replace(/\[\[NEEDS_INPUT\]\]([\s\S]*?)\[\[\/NEEDS_INPUT\]\]/gi, (_m, q) => `\n> ❓ 等待你的回复：${String(q).trim()}\n`)
+    .replace(/\[\[NEEDS_INPUT:\s*([\s\S]*?)\]\]/gi, (_m, q) => `\n> ❓ 等待你的回复：${String(q).trim()}\n`);
   const renderInline = (src) =>
     renderInlineMarkdown(src, {
       roles: mdRoles,
@@ -8604,6 +8608,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     if (st === 'failed') {
       return { state: 'failed', cls: 'is-failed', dotCls: 'is-failed', label: '失败', railTag: '失败' };
+    }
+    if (st === 'needs_input') {
+      return { state: 'needs_input', cls: 'is-needs-input', dotCls: 'is-needs-input', label: '等待回复', railTag: '待回复' };
     }
     if (st === 'cancelled') {
       return { state: 'cancelled', cls: 'is-cancelled', dotCls: 'is-idle', label: '已停止', railTag: '已停' };
@@ -27320,10 +27327,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const subagentBreadcrumbHtml = renderSubagentBreadcrumbHtml();
     const sessionPinHtml = renderRoomModelPinPillHtml(room);
 
+    const subagentAskHtml = renderSubagentAskCardsHtml(activeRoomId);
+
     if (stagePartsOnly) {
       return {
         streamInnerHtml,
         subagentBarHtml,
+        subagentAskHtml,
         activityBannerHtml,
         stageCtxStripHtml,
         subagentBreadcrumbHtml,
@@ -27712,6 +27722,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-mention-pop ac-skill-pop ${skillMenuOpen ? 'open' : ''}" id="acSkillPop">
               ${renderSkillPopoverInnerHtml()}
             </div>
+
+            <div id="acSubagentAskSlot">${subagentAskHtml}</div>
 
             <div id="acQuoteSlot">${renderQuoteBarHtml()}</div>
 
@@ -34810,6 +34822,94 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return true;
   }
 
+  // Inline subagent questions above the parent composer (OpenClaw-style): a child in
+  // `needs_input` shows its question here; replying calls the explicit reuse API so the
+  // child resumes with its own context — no need to switch rooms.
+  function renderSubagentAskCardsHtml(parentId = activeRoomId) {
+    const asks = getSubagentsForParent(parentId).filter(
+      (s) => s && !s.archived && s.subagentState === 'needs_input' && String(s.subagentQuestion || '').trim()
+    );
+    if (!asks.length) return '';
+    return `
+      <div class="ac-sub-ask-stack" role="region" aria-label="子代理等待你的回复">
+        ${asks
+          .map(
+            (s) => `
+          <div class="ac-sub-ask-card" data-sub-ask-card="${esc(s.id)}">
+            <div class="ac-sub-ask-head">
+              <span class="ac-sub-ask-dot" aria-hidden="true"></span>
+              <span class="ac-sub-ask-title">${esc(s.name || '子代理')} 需要你的回复</span>
+              <button type="button" class="ac-sub-ask-link" data-sub-ask-open="${esc(s.id)}">打开子代理</button>
+            </div>
+            <div class="ac-sub-ask-q">${esc(s.subagentQuestion)}</div>
+            <div class="ac-sub-ask-row">
+              <textarea class="ac-sub-ask-input" rows="1" data-sub-ask-input="${esc(s.id)}" placeholder="直接在这里回复，Enter 发送 / Shift+Enter 换行"></textarea>
+              <button type="button" class="btn btn-primary btn-sm ac-sub-ask-send" data-sub-ask-send="${esc(s.id)}">回复</button>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>`;
+  }
+
+  function findSubAskEl(attr, subId) {
+    for (const el of hostEl.querySelectorAll(`[${attr}]`)) {
+      if (el.getAttribute(attr) === subId) return el;
+    }
+    return null;
+  }
+
+  async function sendSubagentAskReply(subId) {
+    const parentId = activeRoomId;
+    if (!subId || !parentId) return;
+    const input = findSubAskEl('data-sub-ask-input', subId);
+    const btn = findSubAskEl('data-sub-ask-send', subId);
+    const text = String(input?.value || '').trim();
+    if (!text) {
+      toast('请先输入要回复子代理的内容', 'warn');
+      input?.focus();
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(parentId)}/subagents`, {
+        reuseSubagentId: subId,
+        prompt: text,
+      });
+      if (res?.subagent) {
+        upsertSubagentRoom({ ...res.subagent, kind: 'subagent', parentRoomId: parentId, subagentQuestion: '' });
+      }
+      toast('已回复子代理，继续执行中', 'ok');
+      if (activeRoomId === parentId) {
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: !userDetachedScroll });
+      }
+    } catch (err) {
+      toast(err?.message || '回复子代理失败', 'danger');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  const onSubAskClick = (e) => {
+    const sendBtn = e.target?.closest?.('[data-sub-ask-send]');
+    if (sendBtn) {
+      e.preventDefault();
+      sendSubagentAskReply(sendBtn.getAttribute('data-sub-ask-send') || '');
+      return;
+    }
+    const openBtn = e.target?.closest?.('[data-sub-ask-open]');
+    if (openBtn) {
+      e.preventDefault();
+      const subId = openBtn.getAttribute('data-sub-ask-open') || '';
+      if (subId) enterSubagentView(subId, { focusComposer: true });
+    }
+  };
+  const onSubAskKeydown = (e) => {
+    const input = e.target?.closest?.('[data-sub-ask-input]');
+    if (!input || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    sendSubagentAskReply(input.getAttribute('data-sub-ask-input') || '');
+  };
+
   function bindWaitingChildrenEvents(scopeEl) {
     if (!scopeEl) return;
     scopeEl.querySelectorAll('[data-open-subagent]').forEach((btn) => {
@@ -36899,6 +36999,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       subSlot.querySelectorAll('[data-cancel-msg]').forEach((btn) => {
         btn.addEventListener('click', () => handleCancelSubagent(btn.getAttribute('data-cancel-msg')));
       });
+    }
+
+    const askSlot = hostEl.querySelector('#acSubagentAskSlot');
+    if (askSlot && typeof parts.subagentAskHtml === 'string' && askSlot.innerHTML !== parts.subagentAskHtml) {
+      askSlot.innerHTML = parts.subagentAskHtml;
     }
 
     const actSlot = hostEl.querySelector('#acActivitySlot');
@@ -39820,6 +39925,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   hostEl.addEventListener('click', onHostSessionJumpClick);
   hostEl.addEventListener('click', onHostLightboxClick);
   hostEl.addEventListener('keydown', onHostDigestCodeKeydown);
+  hostEl.addEventListener('click', onSubAskClick);
+  hostEl.addEventListener('keydown', onSubAskKeydown);
 
   const onDocClick = (e) => {
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
@@ -40530,12 +40637,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           kind: 'subagent',
         });
       } else if (subId && prevSub && action) {
-        const nextSt = ['running', 'standby', 'failed', 'cancelled', 'readonly'].includes(action)
+        const nextSt = ['running', 'standby', 'needs_input', 'failed', 'cancelled', 'readonly'].includes(action)
           ? action
           : prevSub.subagentState;
         normSub = upsertSubagentRoom({ ...prevSub, subagentState: nextSt });
       } else if (subId && parentId) {
-        const nextSt = ['running', 'standby', 'failed', 'cancelled', 'readonly'].includes(action)
+        const nextSt = ['running', 'standby', 'needs_input', 'failed', 'cancelled', 'readonly'].includes(action)
           ? action
           : 'running';
         normSub = upsertSubagentRoom({
@@ -40549,6 +40656,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const curState = normSub?.subagentState || action;
       const isDoneTransition =
         action === 'standby' ||
+        action === 'needs_input' ||
         action === 'failed' ||
         action === 'done' ||
         action === 'completed' ||
@@ -41310,6 +41418,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.removeEventListener('click', onHostSessionJumpClick);
     hostEl.removeEventListener('click', onHostLightboxClick);
     hostEl.removeEventListener('keydown', onHostDigestCodeKeydown);
+    hostEl.removeEventListener('click', onSubAskClick);
+    hostEl.removeEventListener('keydown', onSubAskKeydown);
     document.removeEventListener('click', onDocClick);
     document.removeEventListener('keydown', onDocKeydown);
     window.removeEventListener('keydown', onMissionModalKeydown, true);

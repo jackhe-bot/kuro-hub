@@ -3467,6 +3467,7 @@ export function ensureAgentChatSchema(db) {
     ['owner_role_id', "ALTER TABLE agent_chat_rooms ADD COLUMN owner_role_id TEXT NOT NULL DEFAULT ''"],
     ['subagent_state', "ALTER TABLE agent_chat_rooms ADD COLUMN subagent_state TEXT NOT NULL DEFAULT ''"],
     ['subagent_summary', "ALTER TABLE agent_chat_rooms ADD COLUMN subagent_summary TEXT NOT NULL DEFAULT ''"],
+    ['subagent_question', "ALTER TABLE agent_chat_rooms ADD COLUMN subagent_question TEXT NOT NULL DEFAULT ''"],
     ['reuse_count', 'ALTER TABLE agent_chat_rooms ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 0'],
     ['model_override', "ALTER TABLE agent_chat_rooms ADD COLUMN model_override TEXT NOT NULL DEFAULT ''"],
     ['permission_mode', "ALTER TABLE agent_chat_rooms ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'full_access'"],
@@ -3805,6 +3806,7 @@ function mapRoomRow(row) {
     ownerRoleId: row.owner_role_id || row.default_role_id || '',
     subagentState: row.subagent_state || '',
     subagentSummary: row.subagent_summary || '',
+    subagentQuestion: row.subagent_question || '',
     reuseCount: Number(row.reuse_count || 0),
     modelOverride: row.model_override || '',
     permissionMode: row.permission_mode === 'sandbox' ? 'sandbox' : 'full_access',
@@ -6442,6 +6444,11 @@ export function assembleRoomContext({
     ? dividerMeta?.summary || divider.content || ''
     : '';
   const layer2Parts = [];
+  if (String(room.kind || '') === 'subagent') {
+    layer2Parts.push(
+      '[子代理协作约定] 若必须由用户补充信息或拍板才能继续，请在回复末尾单独输出 [[NEEDS_INPUT]]一句清晰的问题[[/NEEDS_INPUT]]，父会话会在输入框上方直接向用户提问；信息充分时不要输出该标记。'
+    );
+  }
   if (dividerSummaryRaw && (!roleSummaryRaw || !compactedSupersedesDivider)) {
     layer2Parts.push(`[话题分界摘要] ${dividerSummaryRaw}`);
   }
@@ -9445,6 +9452,34 @@ function updateSubagentCardsInParentRoom(
   return updatedIds;
 }
 
+// Subagent → parent inline question (OpenClaw-style "ask above the composer").
+// Explicit: [[NEEDS_INPUT]]…[[/NEEDS_INPUT]] (or [[NEEDS_INPUT: …]]).
+// Heuristic (conservative): the LAST paragraph ends with ？/? AND contains a request cue.
+const SUBAGENT_ASK_CUE_RE =
+  /(请确认|请提供|请选择|请告知|请回复|请决定|需要你|需要您|是否|要不要|可否|能否|还是|哪(个|种|一)|should i|shall i|do you want|would you like|please confirm|please provide|which )/i;
+
+export function extractSubagentQuestion(content = '') {
+  const text = String(content ?? '').trim();
+  if (!text) return '';
+  const explicit =
+    text.match(/\[\[NEEDS_INPUT\]\]([\s\S]*?)\[\[\/NEEDS_INPUT\]\]/i) ||
+    text.match(/\[\[NEEDS_INPUT:\s*([\s\S]*?)\]\]/i);
+  if (explicit) {
+    const q = explicit[1].replace(/\s+/g, ' ').trim();
+    return q.length > 300 ? `${q.slice(0, 299)}…` : q;
+  }
+  const paragraphs = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .split(/\n\s*\n|\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const last = paragraphs[paragraphs.length - 1] || '';
+  if (!/[？?]\s*$/.test(last)) return '';
+  if (!SUBAGENT_ASK_CUE_RE.test(last)) return '';
+  const q = last.replace(/\s+/g, ' ').trim();
+  return q.length > 300 ? `${q.slice(0, 299)}…` : q;
+}
+
 export function syncSubagentTerminalState(
   db,
   { roomId, messageId = '', status = '', content = '', traces = null, modelUsed = '', ts = nowIso() } = {}
@@ -9487,6 +9522,12 @@ export function syncSubagentTerminalState(
     }
   }
 
+  let pendingQuestion = '';
+  if (nextState === 'standby' && subRow.subagent_source === 'kuro_native') {
+    pendingQuestion = extractSubagentQuestion(effectiveContent);
+    if (pendingQuestion) nextState = 'needs_input';
+  }
+
   const derivedSummary =
     effectiveContent && !isPlaceholderAgentContent(effectiveContent)
       ? extractSubagentSummary(effectiveContent, 180)
@@ -9512,6 +9553,9 @@ export function syncSubagentTerminalState(
       }
     }
   }
+  if (pendingQuestion) {
+    latestStep = `等待你的回复：${pendingQuestion}`.slice(0, 140);
+  }
   if (!latestStep) {
     latestStep =
       nextState === 'standby'
@@ -9525,9 +9569,9 @@ export function syncSubagentTerminalState(
 
   db.db
     .prepare(
-      'UPDATE agent_chat_rooms SET subagent_state = ?, subagent_summary = ?, updated_at = ? WHERE id = ?'
+      'UPDATE agent_chat_rooms SET subagent_state = ?, subagent_summary = ?, subagent_question = ?, updated_at = ? WHERE id = ?'
     )
-    .run(nextState, nextSummary, ts, roomId);
+    .run(nextState, nextSummary, pendingQuestion, ts, roomId);
 
   const updatedSubagent = getRoomById(db, roomId);
   const parentRoomId = String(subRow.parent_room_id || '').trim();
@@ -9958,7 +10002,7 @@ export async function spawnOrReuseSubagent({
     db.db
       .prepare(`
         UPDATE agent_chat_rooms
-        SET name = ?, owner_role_id = ?, subagent_state = 'running', reuse_count = ?, model_override = ?, archived = 0, updated_at = ?
+        SET name = ?, owner_role_id = ?, subagent_state = 'running', subagent_question = '', reuse_count = ?, model_override = ?, archived = 0, updated_at = ?
         WHERE id = ?
       `)
       .run(subagentName, effectiveOwnerRoleId, nextReuseCount, effectiveModelOverride, ts, subagentId);
@@ -37034,7 +37078,7 @@ export async function handleAgentChatRoutes(ctx) {
         db.db
           .prepare(`
             UPDATE agent_chat_rooms
-            SET reuse_count = ?, subagent_state = 'running', archived = 0, updated_at = ?
+            SET reuse_count = ?, subagent_state = 'running', subagent_question = '', archived = 0, updated_at = ?
             WHERE id = ?
           `)
           .run(nextReuseCount, followUpTs, roomId);
