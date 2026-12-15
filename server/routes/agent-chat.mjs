@@ -3069,6 +3069,17 @@ function normalizeKeywords(raw) {
   return out;
 }
 
+/** Human-readable note on ACP zero-output retry outcome for failure messages. */
+export function describeAcpRetryOutcome(err) {
+  if (!(err instanceof AcpDispatchUncertainError)) return '';
+  const attempts = Number(err.retryAttempts) || 0;
+  if (err.retryCancelled) return `已在第 ${attempts + 1} 次重试退避期间按用户取消停止`;
+  if (attempts > 0) return `零输出瞬态失败(${err.transientReason || 'transient'})，已安全重试 ${attempts} 次仍失败`;
+  if (err.zeroOutput === false) return '已产生部分输出/工具调用，为避免重复副作用未自动重试';
+  if (!err.transientReason) return '非白名单瞬态错误，未自动重试';
+  return '';
+}
+
 export function estimateTokens(text) {
   const str = String(text ?? '');
   if (!str) return 0;
@@ -31624,7 +31635,8 @@ function scheduleLocalAcpExecution(
         }
 
         if (err instanceof AcpDispatchUncertainError || localAcpRuntimeOpts.onUnavailable === 'error' || !demoMode) {
-          const errMsg = `本地 ACP 引擎执行失败：${err?.message || 'CLI unavailable'}`;
+          const retryNote = describeAcpRetryOutcome(err);
+          const errMsg = `本地 ACP 引擎执行失败：${err?.message || 'CLI unavailable'}${retryNote ? `（${retryNote}）` : ''}`;
           const traces = [
             ...existingTraces,
             {
@@ -31638,6 +31650,16 @@ function scheduleLocalAcpExecution(
             ...currentMeta,
             error: String(err?.message || err),
             localAcpError: String(err?.message || err),
+            ...(err instanceof AcpDispatchUncertainError
+              ? {
+                  acpRetry: {
+                    attempts: Number(err.retryAttempts) || 0,
+                    zeroOutput: err.zeroOutput === true,
+                    transientReason: err.transientReason || '',
+                    cancelled: Boolean(err.retryCancelled || err.cancelRequested),
+                  },
+                }
+              : {}),
           };
           const localAcpErrRes = db.db
             .prepare(`

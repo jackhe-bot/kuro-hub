@@ -151,6 +151,28 @@ export class AcpDispatchUncertainError extends Error {
   }
 }
 
+/**
+ * Zero-output transient failure whitelist (Vercel AI SDK 7.1-style safe retry).
+ * Returns a short reason tag when `err` is a transient transport/upstream failure
+ * that is safe to replay **only if** the turn produced no text/thought/tool output.
+ * Timeouts are deliberately excluded: the upstream may still be executing.
+ */
+export function classifyAcpTransientError(err) {
+  if (!err) return '';
+  const msg = String(err?.message || err || '');
+  const code = err?.code;
+  if (/RPC 超时|timed? ?out|ETIMEDOUT/i.test(msg) || code === 'ETIMEDOUT') return '';
+  if (err?.name === 'AcpProcessCrashedError' || err instanceof AcpProcessCrashedError) return 'process_crashed';
+  if (code === 'ECONNRESET' || /ECONNRESET|socket hang up/i.test(msg)) return 'econnreset';
+  if (code === 'EPIPE' || /\bEPIPE\b/.test(msg)) return 'epipe';
+  if (code === 429 || /\b429\b|too many requests|rate[ _-]?limit/i.test(msg)) return 'rate_limited';
+  if (/overload/i.test(msg)) return 'overloaded';
+  if (code === 502 || code === 503 || /\b50[23]\b|service unavailable|bad gateway/i.test(msg)) return 'upstream_5xx';
+  return '';
+}
+
+export const DEFAULT_ZERO_OUTPUT_RETRY = Object.freeze({ maxRetries: 2, backoffMs: [1000, 3000] });
+
 export class AcpProcessCrashedError extends Error {
   constructor(message, stderrTail = []) {
     super(message);
@@ -675,7 +697,14 @@ export class AcpPoolManager {
     warmPoolMax = DEFAULT_WARM_POOL_MAX,
     idleTtlMs = DEFAULT_IDLE_TTL_MS,
     enableAutoReplenish = true,
+    zeroOutputRetry = DEFAULT_ZERO_OUTPUT_RETRY,
   } = {}) {
+    const zr = zeroOutputRetry || {};
+    this.zeroOutputRetry = {
+      maxRetries: Math.max(0, Math.min(3, Number.isFinite(Number(zr.maxRetries)) ? Number(zr.maxRetries) : 2)),
+      backoffMs: Array.isArray(zr.backoffMs) && zr.backoffMs.length ? zr.backoffMs.map((n) => Math.max(0, Number(n) || 0)) : [1000, 3000],
+    };
+    this.retryWaits = new Map(); // runId -> { cancel(): void } while sleeping between retries
     this.sessionPoolMax = sessionPoolMax;
     this.warmPoolMax = warmPoolMax;
     this.idleTtlMs = idleTtlMs;
@@ -1293,13 +1322,20 @@ export class AcpPoolManager {
           },
         };
       } catch (err) {
+        const cancelRequested = Boolean(this.activeRuns.get(runId)?.cancelRequested);
         wire.healthy = false;
         this._stopDetached(wire);
         if (phase === 'dispatched') {
-          throw new AcpDispatchUncertainError(
+          const uncertain = new AcpDispatchUncertainError(
             `ACP 提示已派发但结果未确认: ${err?.message || err}`,
             err
           );
+          uncertain.zeroOutput =
+            textChunks.length === 0 && thoughtChunks.length === 0 && toolTraces.length === 0;
+          uncertain.transientReason = classifyAcpTransientError(err);
+          uncertain.cancelRequested = cancelRequested;
+          uncertain.retryAttempts = 0;
+          throw uncertain;
         }
         throw err;
       } finally {
@@ -1309,7 +1345,71 @@ export class AcpPoolManager {
       }
     };
 
-    return this._withSessionLock(sessionKey, execute);
+    // Zero-output safe retry: only replay when the dispatched turn produced NO
+    // text/thought/tool output AND the failure is whitelisted-transient AND the user
+    // did not cancel. Each retry drops native-session/delta state so the FULL prompt
+    // is re-sent on a fresh wire (the failed wire was already stopped above).
+    const executeWithRetry = async () => {
+      const { maxRetries, backoffMs } = this.zeroOutputRetry;
+      const overallDeadline = Date.now() + Math.max(2000, timeoutMs);
+      const retries = [];
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const res = await execute();
+          if (retries.length) {
+            res.retries = retries;
+            res.traces = [
+              ...retries.map((r) => ({
+                id: `acp-retry-${r.attempt}`,
+                kind: 'retry',
+                name: 'acp_retry',
+                status: 'ok',
+                startedAt: r.at,
+                durationMs: r.backoffMs,
+                args: JSON.stringify({ attempt: r.attempt, reason: r.reason }),
+                output: `零输出瞬态失败(${r.reason})，已退避 ${r.backoffMs}ms 后以完整提示词在新连接重试`,
+              })),
+              ...(res.traces || []),
+            ];
+          } else {
+            res.retries = [];
+          }
+          return res;
+        } catch (err) {
+          if (!(err instanceof AcpDispatchUncertainError)) throw err;
+          err.retryAttempts = retries.length;
+          err.retries = retries;
+          const wait = backoffMs[Math.min(attempt, backoffMs.length - 1)] ?? 0;
+          const retryable =
+            attempt < maxRetries &&
+            err.zeroOutput === true &&
+            Boolean(err.transientReason) &&
+            !err.cancelRequested &&
+            Date.now() + wait < overallDeadline;
+          if (!retryable) throw err;
+
+          retries.push({ attempt: attempt + 1, reason: err.transientReason, backoffMs: wait, at: Date.now() });
+          if (sessionKey) this.sessionState.delete(sessionKey);
+          const cancelled = await new Promise((resolve) => {
+            const t = setTimeout(() => resolve(false), wait);
+            this.retryWaits.set(runId, {
+              cancel: () => {
+                clearTimeout(t);
+                resolve(true);
+              },
+            });
+          });
+          this.retryWaits.delete(runId);
+          if (cancelled) {
+            err.retryCancelled = true;
+            err.retryAttempts = retries.length - 1;
+            throw err;
+          }
+        }
+      }
+    };
+
+    return this._withSessionLock(sessionKey, executeWithRetry);
   }
 
   /**
@@ -1317,6 +1417,12 @@ export class AcpPoolManager {
    * escalating to process teardown only if grace period expires.
    */
   async cancelRun(runId, graceMs = DEFAULT_CANCEL_GRACE_MS) {
+    const waiting = this.retryWaits.get(runId);
+    if (waiting) {
+      this.retryWaits.delete(runId);
+      waiting.cancel();
+      return { cancelled: true, method: 'retry_backoff_cancelled' };
+    }
     const active = this.activeRuns.get(runId);
     if (!active) return { cancelled: false, method: 'not_found' };
     active.cancelRequested = true;
