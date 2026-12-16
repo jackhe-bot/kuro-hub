@@ -298,6 +298,37 @@ test('Vault lease: writes 0600 temp files without returning plaintext, auto-expi
     vault.cleanupExpiredLeases();
     assert.equal(fs.existsSync(lease2.rawFilePath), false);
     assert.equal(fs.existsSync(lease2.envFilePath), false);
+
+    // Custom isolated leaseDir + leaseHostDir + group-readable 0640 mode (for host DSH executors)
+    const customLeaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-vault-shared-lease-'));
+    try {
+      const sharedVault = createVaultManager({
+        config: {
+          ...env.config,
+          vault: {
+            leaseDir: customLeaseDir,
+            leaseHostDir: '/var/lib/kuro-vault-leases',
+            leaseGroupReadable: true,
+          },
+        },
+        db: env.db,
+      });
+      const lease3 = sharedVault.issueSecretLease('ssh_node11_pass', { ttlSec: 60 });
+      assert.ok(lease3.rawFilePath.startsWith('/var/lib/kuro-vault-leases') || lease3.rawFilePath.includes('kuro-vault-leases'));
+      const actualRaw = path.join(customLeaseDir, path.basename(lease3.rawFilePath));
+      const actualEnv = path.join(customLeaseDir, path.basename(lease3.envFilePath));
+      assert.equal(fs.existsSync(actualRaw), true);
+      assert.equal(fs.readFileSync(actualRaw, 'utf8'), secretVal);
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(actualRaw).mode & 0o777, 0o640);
+        assert.equal(fs.statSync(actualEnv).mode & 0o777, 0o640);
+      }
+      sharedVault.cleanupExpiredLeases();
+      assert.equal(fs.existsSync(actualRaw), false);
+      assert.equal(fs.existsSync(actualEnv), false);
+    } finally {
+      fs.rmSync(customLeaseDir, { recursive: true, force: true });
+    }
   } finally {
     if (prevEnv !== undefined) process.env.VAULT_MASTER_KEY = prevEnv;
     env.cleanup();

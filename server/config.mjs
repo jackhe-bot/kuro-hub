@@ -353,6 +353,12 @@ export function loadConfig(overrides = {}) {
       url: gmailControlPlaneUrl,
     },
 
+    vault: {
+      leaseDir: String(get('VAULT_LEASE_DIR', '')).trim(),
+      leaseHostDir: String(get('VAULT_LEASE_HOST_DIR', '')).trim(),
+      leaseGroupReadable: parseBool(get('VAULT_LEASE_GROUP_READABLE', 'false'), false),
+    },
+
     timezone,
 
     extensionsDir: String(get('KURO_EXTENSIONS_DIR', '') || get('EXTENSIONS_DIR', '')).trim(),

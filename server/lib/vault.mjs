@@ -507,7 +507,19 @@ export function createVaultManager({ config = {}, db } = {}) {
   ensureVaultSchema(db);
   const masterKey = resolveVaultMasterKey(config);
   const dataDir = String(config?.dataDir || './data').trim() || './data';
-  const leaseDir = path.join(dataDir, '.vault-leases');
+  const configuredLeaseDir = String(
+    config?.vault?.leaseDir || config?.vaultLeaseDir || process.env.VAULT_LEASE_DIR || ''
+  ).trim();
+  const leaseDir = configuredLeaseDir || path.join(dataDir, '.vault-leases');
+  const configuredLeaseHostDir = String(
+    config?.vault?.leaseHostDir || config?.vaultLeaseHostDir || process.env.VAULT_LEASE_HOST_DIR || ''
+  ).trim();
+  const leaseHostDir = configuredLeaseHostDir || leaseDir;
+  const leaseGroupReadable = Boolean(
+    config?.vault?.leaseGroupReadable ??
+      config?.vaultLeaseGroupReadable ??
+      /^(?:1|true|yes|on)$/i.test(String(process.env.VAULT_LEASE_GROUP_READABLE || '').trim())
+  );
 
   /** @type {Map<string, { leaseId: string, keyName: string, rawFilePath: string, envFilePath: string, expiresAt: string, timer: any }>} */
   const activeLeases = new Map();
@@ -814,22 +826,31 @@ export function createVaultManager({ config = {}, db } = {}) {
         : Math.min(300_000, Math.max(50, Math.round((Number(ttlSec) || 60) * 1000)));
     const effectiveTtlSec = Number((effectiveTtlMs / 1000).toFixed(3));
 
-    fs.mkdirSync(leaseDir, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(leaseDir, 0o700);
-    } catch {
-      // ignore on non-POSIX
+    const dirMode = leaseGroupReadable ? 0o2750 : 0o700;
+    const fileMode = leaseGroupReadable ? 0o640 : 0o600;
+    const existedBefore = fs.existsSync(leaseDir);
+    fs.mkdirSync(leaseDir, { recursive: true, mode: dirMode });
+    if (!leaseGroupReadable || !existedBefore) {
+      try {
+        fs.chmodSync(leaseDir, dirMode);
+      } catch {
+        // ignore on non-POSIX
+      }
     }
 
     const leaseId = crypto.randomBytes(12).toString('hex');
-    const rawFilePath = path.join(leaseDir, `lease_${leaseId}.raw`);
-    const envFilePath = path.join(leaseDir, `lease_${leaseId}.env`);
+    const rawFileName = `lease_${leaseId}.raw`;
+    const envFileName = `lease_${leaseId}.env`;
+    const rawFilePath = path.join(leaseDir, rawFileName);
+    const envFilePath = path.join(leaseDir, envFileName);
+    const exposedRawFilePath = path.join(leaseHostDir, rawFileName);
+    const exposedEnvFilePath = path.join(leaseHostDir, envFileName);
 
-    fs.writeFileSync(rawFilePath, plaintext, { encoding: 'utf8', mode: 0o600 });
-    fs.writeFileSync(envFilePath, formatShellEnvValue(plaintext), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(rawFilePath, plaintext, { encoding: 'utf8', mode: fileMode });
+    fs.writeFileSync(envFilePath, formatShellEnvValue(plaintext), { encoding: 'utf8', mode: fileMode });
     try {
-      fs.chmodSync(rawFilePath, 0o600);
-      fs.chmodSync(envFilePath, 0o600);
+      fs.chmodSync(rawFilePath, fileMode);
+      fs.chmodSync(envFilePath, fileMode);
     } catch {
       // ignore on non-POSIX
     }
@@ -867,12 +888,12 @@ export function createVaultManager({ config = {}, db } = {}) {
 
     return {
       leaseId,
-      rawFilePath,
-      envFilePath,
+      rawFilePath: exposedRawFilePath,
+      envFilePath: exposedEnvFilePath,
       keyName: normKey,
       expiresAt,
       ttlSec: effectiveTtlSec,
-      usageHint: `仅限后端命令通过 SECRET=$(cat "${rawFilePath}") 或 source "${envFilePath}" 读取并立即使用，严禁 echo/打印到聊天或日志；租约文件将在 ${effectiveTtlSec} 秒后自动覆写销毁。`,
+      usageHint: `仅限后端命令通过 SECRET=$(cat "${exposedRawFilePath}") 或 source "${exposedEnvFilePath}" 读取并立即使用，严禁 echo/打印到聊天或日志；租约文件将在 ${effectiveTtlSec} 秒后自动覆写销毁。`,
     };
   }
 
