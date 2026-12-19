@@ -30027,54 +30027,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     return `
       <div class="ac-engine-page" id="acEngineConfigPage">
-        <!-- 1. Status Overview Cards (Clean, plain-language role split) -->
-        <div class="ac-engine-grid">
-          <div class="ac-pane ac-engine-card ac-engine-status-card">
-            <div class="ac-engine-card-head">
-              <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.globe}<span>极速对话通道</span><span class="ac-engine-role-tag">模型网关</span></div>
-              ${gwStatusBadge}
-            </div>
-            <p class="ac-engine-plain-desc">负责日常问答、代码与网页生成、流式秒回（聚合 Codex / Claude / Gemini 热启动 / DeepSeek 兜底）。</p>
-            <div class="ac-engine-meta-kv">
-              <span><strong>地址</strong><code class="mono">${esc(gwUrlVal || '未配置')}</code></span>
-              <span><strong>密钥</strong><code class="mono">${config?.hasModelGatewayKey ? esc(config.modelGatewayKeyMask || '已保存') : '未配置'}</code></span>
-            </div>
-            <div class="ac-engine-card-foot">
-              <button type="button" class="ac-btn primary sm" id="acBtnOpenModelGateway">打开多协议模型网关管理 →</button>
-              <button type="button" class="ac-btn subtle sm" data-open-engine-conn="gateway">修改连接</button>
-              <button type="button" class="ac-btn subtle sm" id="acBtnTestGateway" ${gatewayProbing ? 'disabled' : ''}>
-                ${gatewayProbing ? '探测中…' : `${AC_ICONS.zap}<span>测试连通</span>`}
-              </button>
-            </div>
+        <!-- 1. Compact Runtime Infra Strip (Infra ops decoupled to Plugin Center SSOT) -->
+        <div class="ac-engine-model-banner" style="flex-wrap:wrap;gap:10px;justify-content:space-between;">
+          <div class="ac-engine-model-banner-txt" style="flex-wrap:wrap;gap:8px;">
+            <span class="ac-pill indigo">运行底座</span>
+            <span>模型网关：${gwStatusBadge}</span>
+            <span>·</span>
+            <span>12 号主机 DSH：${dshStatusBadge}</span>
+            <span>·</span>
+            <span>兜底模型 <strong class="mono">${esc(fallbackModelShort)}</strong></span>
           </div>
-
-          <div class="ac-pane ac-engine-card ac-engine-status-card">
-            <div class="ac-engine-card-head">
-              <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.server}<span>工具与协作引擎</span><span class="ac-engine-role-tag">12 号主机 DSH</span></div>
-              ${dshStatusBadge}
-            </div>
-            <p class="ac-engine-plain-desc">负责飞牛 NAS、主机运维、MCP 工具调用、多角色频道协作与 OpenCode 免费模型池。</p>
-            <div class="ac-engine-meta-kv">
-              <span><strong>地址</strong><code class="mono">${esc(dshUrlVal || '未配置')}</code></span>
-              <span><strong>令牌</strong><code class="mono">${config?.hasToken ? esc(config.tokenMask || '已保存') : '未配置'}</code></span>
-            </div>
-            <div class="ac-engine-card-foot">
-              <button type="button" class="ac-btn subtle sm" data-open-engine-conn="dsh">修改连接</button>
-              <button type="button" class="ac-btn subtle sm" id="acBtnTestConn">${AC_ICONS.zap}<span>测试连通</span></button>
-            </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ac-btn subtle sm" id="acBtnOpenAgentOpsPlugin">DSH 与 CLI 运维 ↗</button>
+            <button type="button" class="ac-btn subtle sm" id="acBtnOpenModelGateway">模型网关 ↗</button>
+            <button type="button" class="ac-btn subtle sm" id="acBtnGoModels">额度与用量 ↗</button>
           </div>
         </div>
 
-        <!-- 2. Redirect Banner to Model Management (Replaces redundant default-model text input) -->
-        <div class="ac-engine-model-banner">
-          <div class="ac-engine-model-banner-txt">
-            <span class="ac-pill indigo">✦ 统一收口</span>
-            <span>自动路由策略、模型开关与兜底模型（当前：<strong class="mono">${esc(fallbackModelShort)}</strong>）已集中到「模型管理」维护。</span>
-          </div>
-          <button type="button" class="ac-btn subtle sm" id="acBtnGoModels">前往模型管理 ↗</button>
-        </div>
-
-        <!-- 3. Plain-Language Conversation & Memory Preferences -->
+        <!-- 2. Plain-Language Conversation & Collaboration Rules -->
         <div class="ac-pane ac-engine-pref-card">
           <div class="ac-engine-card-head">
             <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.sliders}<span>对话体验与记忆偏好</span></div>
@@ -31000,18 +30970,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               </button>
               <button type="button" class="ac-seg-btn ${settingsTab === 'engine' ? 'active' : ''}" data-settings-tab="engine" title="${esc(engineDotTip)}">
                 <span class="ac-tab-dot ${engineDotCls}" aria-hidden="true"></span>
-                ${AC_ICONS.cpu}
-                <span>AI 引擎接入</span>
-              </button>
-              <button type="button" class="ac-seg-btn ${settingsTab === 'cli' ? 'active' : ''}" data-settings-tab="cli">
-                ${cliTabDot}
-                ${AC_ICONS.terminal}
-                <span>CLI 升级</span>
-                ${cliUpdateCount > 0 ? `<span class="ac-tab-count mono">${cliUpdateCount}</span>` : ''}
+                ${AC_ICONS.sliders}
+                <span>协作规则</span>
               </button>
               <button type="button" class="ac-seg-btn ${settingsTab === 'mcp' ? 'active' : ''}" data-settings-tab="mcp">
                 ${AC_ICONS.wrench}
-                <span>MCP 工具授权</span>
+                <span>角色工具权限</span>
                 <span class="ac-tab-count mono">${mcpTabCount}</span>
               </button>
               <button type="button" class="ac-seg-btn ${settingsTab === 'proactive' ? 'active' : ''}" data-settings-tab="proactive">
@@ -31020,13 +30984,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               </button>
             </div>
           </div>
+          <div class="ac-head-right" style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="ac-btn subtle sm" id="acBtnGoInfraOpsCenter" title="管理 DSH 连接、CLI 升级巡检与插件底座">
+              ${AC_ICONS.server}
+              <span>引擎与 CLI 运维 ↗</span>
+              ${cliUpdateCount > 0 ? `<span class="ac-tab-count mono">${cliUpdateCount}</span>` : ''}
+            </button>
+          </div>
         </div>
 
         <div class="ac-tab-panel-anim">
           ${settingsTab === 'roles' ? renderRolesMasterDetail() : ''}
           ${settingsTab === 'skills' ? renderSkillsMasterDetail() : ''}
           ${settingsTab === 'engine' ? renderEngineConfigView() : ''}
-          ${settingsTab === 'cli' ? renderCliUpdaterView() : ''}
+          ${
+            settingsTab === 'cli'
+              ? `<div class="ac-engine-model-banner" style="margin-bottom:14px;">
+                   <div class="ac-engine-model-banner-txt">
+                     <span class="ac-pill indigo">入口已整合</span>
+                     <span>DSH 连接与 CLI 升级巡检已统一收口至「插件中心 → AI 协同工作台」运维面板，下方仍可临时查看历史记录。</span>
+                   </div>
+                   <button type="button" class="ac-btn primary sm" id="acBtnCliJumpPluginOps">前往插件中心运维面板 ↗</button>
+                 </div>${renderCliUpdaterView()}`
+              : ''
+          }
           ${settingsTab === 'mcp' ? renderMcpView() : ''}
           ${settingsTab === 'proactive' ? '<div id="acProactiveSettingsHost"></div>' : ''}
         </div>
@@ -37165,6 +37146,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnGoModels')?.addEventListener('click', () => {
       ctx?.navigate?.('agent-usage', { tab: 'models' });
     });
+    const openAgentOpsPluginPanel = () => {
+      if (typeof ctx?.navigate === 'function') {
+        ctx.navigate('plugins', { pluginId: 'agent-chat', tab: 'engine-ops' });
+      } else {
+        window.location.hash = '#/plugins?plugin=agent-chat';
+      }
+    };
+    hostEl.querySelector('#acBtnGoInfraOpsCenter')?.addEventListener('click', openAgentOpsPluginPanel);
+    hostEl.querySelector('#acBtnOpenAgentOpsPlugin')?.addEventListener('click', openAgentOpsPluginPanel);
+    hostEl.querySelector('#acBtnCliJumpPluginOps')?.addEventListener('click', openAgentOpsPluginPanel);
     hostEl.querySelectorAll('[data-pref-cont]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const val = btn.getAttribute('data-pref-cont');

@@ -1296,12 +1296,19 @@ export function runBackupTick(db, { nowDate = new Date() } = {}) {
   }
 }
 
-export function startBackupScheduler(db, { intervalMs = 60 * 60 * 1000 } = {}) {
+export function startBackupScheduler(db, { intervalMs = 60 * 60 * 1000, isEnabled = null } = {}) {
   let stopped = false;
   let running = false;
 
   const timer = setInterval(() => {
     if (stopped || running) return;
+    if (typeof isEnabled === 'function') {
+      try {
+        if (!isEnabled()) return;
+      } catch {
+        // ignore predicate error
+      }
+    }
     running = true;
     try {
       runBackupTick(db);

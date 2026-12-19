@@ -113,18 +113,7 @@ export default {
     },
   },
 
-  configSchema: [
-    {
-      key: 'baseUrl',
-      env: 'BASE_URL',
-      label: '门户外部基准地址',
-      type: 'url',
-      required: false,
-      secret: false,
-      default: '',
-      description: '用于生成门户分享链接与相对入口跳转的规范化站点前缀。',
-    },
-  ],
+  configSchema: [],
 
   backupPaths: [],
 

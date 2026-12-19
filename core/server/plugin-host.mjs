@@ -2845,6 +2845,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
     const enabledPluginIds = [];
     const navGroupsMap = new Map();
     const views = [];
+    const settingsTabs = [];
     const viewAliases = {};
     const homeWidgets = [];
     const quickAskChips = [];
@@ -2926,6 +2927,33 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
         };
         views.push(viewDef);
 
+        if (effectiveZone === 'settings-tab' && !hiddenInNav) {
+          const resolvedSettingsUi = resolvePluginSettingsUI(
+            manifest,
+            resolvePluginUiCategory(manifest)
+          );
+          const firstCustomPanel = Array.isArray(resolvedSettingsUi?.customPanels)
+            ? resolvedSettingsUi.customPanels[0] || null
+            : null;
+          const tabId = String(item.render?.tab || item.view || manifest.id).trim();
+          settingsTabs.push({
+            id: tabId,
+            tabId,
+            viewId: item.view,
+            pluginId: manifest.id,
+            pluginName: manifest.name,
+            label,
+            shortLabel,
+            description: manifest.description || '',
+            order,
+            aliases: Array.isArray(item.aliases) ? [...item.aliases] : [],
+            icon,
+            module: String(item.render?.module || '').trim(),
+            entry: String(item.render?.entry || firstCustomPanel?.entry || '').trim(),
+            customPanelId: String(item.render?.customPanelId || firstCustomPanel?.id || '').trim(),
+          });
+        }
+
         for (const alias of item.aliases || []) {
           viewAliases[alias] = item.view;
         }
@@ -2992,6 +3020,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 
     views.sort((a, b) => a.order - b.order || a.view.localeCompare(b.view));
+    settingsTabs.sort((a, b) => a.order - b.order || a.tabId.localeCompare(b.tabId));
     homeWidgets.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     enabledPluginIds.sort();
 
@@ -3000,6 +3029,7 @@ export function createPluginHost({ config = {}, db, vault = null, rootDir = proc
       capabilities: capabilityBus.listCapabilities(),
       navGroups,
       views,
+      settingsTabs,
       viewAliases,
       homeWidgets,
       homeLayout,

@@ -102,29 +102,7 @@ export default {
     },
   },
 
-  configSchema: [
-    {
-      key: 'masterKey',
-      env: 'VAULT_MASTER_KEY',
-      label: 'Vault 主密钥',
-      type: 'string',
-      required: false,
-      secret: true,
-      vaultCategory: 'other',
-      default: '',
-      description: '可选外部主密钥（64 位十六进制或 32 字节 Base64）；未设置时自动在 DATA_DIR/.vault.key 生成并持久化。',
-    },
-    {
-      key: 'masterKeyFile',
-      env: 'VAULT_MASTER_KEY_FILE',
-      label: '主密钥文件路径',
-      type: 'string',
-      required: false,
-      secret: false,
-      default: '',
-      description: '从挂载密钥文件读取主密钥，优先级高于明文环境变量。',
-    },
-  ],
+  configSchema: [],
 
   backupPaths: ['.vault.key'],
 

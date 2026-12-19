@@ -425,6 +425,15 @@ export function createPersonalLockManager(db) {
     };
   }
 
+  let unlockTtlMs = UNLOCK_TTL_MS;
+
+  function setAutoLockMinutes(minutes) {
+    const n = Number(minutes);
+    if (!Number.isFinite(n)) return;
+    const clamped = Math.min(240, Math.max(1, Math.round(n)));
+    unlockTtlMs = clamped * 60 * 1000;
+  }
+
   function touchUnlocked(user) {
     const pinConfigured = isPinConfigured();
     const key = sessionKeyFor(user);
@@ -437,7 +446,7 @@ export function createPersonalLockManager(db) {
       unlockMap.delete(key);
       return { pinConfigured, unlocked: false, expiresAt: null };
     }
-    const nextExp = now + UNLOCK_TTL_MS;
+    const nextExp = now + unlockTtlMs;
     unlockMap.set(key, nextExp);
     return {
       pinConfigured,
@@ -448,7 +457,7 @@ export function createPersonalLockManager(db) {
 
   function unlockSession(user) {
     const key = sessionKeyFor(user);
-    const nextExp = Date.now() + UNLOCK_TTL_MS;
+    const nextExp = Date.now() + unlockTtlMs;
     if (key) {
       unlockMap.set(key, nextExp);
       failureBuckets.delete(key);
@@ -491,6 +500,7 @@ export function createPersonalLockManager(db) {
     checkPinRateLimit,
     recordPinFailure,
     resetPinFailures,
+    setAutoLockMinutes,
   };
 }
 

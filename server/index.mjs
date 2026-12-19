@@ -378,6 +378,41 @@ export function createApp(configOverrides = {}) {
         }
         waf.isLiveConfigured = Boolean(waf.healthUrl || waf.routesFile || waf.syncUrl);
         waf.isDemo = !waf.isLiveConfigured && Boolean(config.demoMode);
+        return;
+      }
+
+      if (pluginId === 'personal-ledger') {
+        if (cfg.pinAutoLockMinutes !== undefined && cfg.pinAutoLockMinutes !== null && cfg.pinAutoLockMinutes !== '') {
+          personalLock?.setAutoLockMinutes?.(cfg.pinAutoLockMinutes);
+        }
+        return;
+      }
+
+      if (pluginId === 'vps-sub') {
+        if (cfg.probeIntervalMin !== undefined && cfg.probeIntervalMin !== null && cfg.probeIntervalMin !== '') {
+          const n = Number(cfg.probeIntervalMin);
+          if (Number.isFinite(n)) {
+            db.updateSettings({ probeIntervalMin: Math.min(1440, Math.max(0, Math.round(n))) });
+          }
+        }
+        const secret = getSecret();
+        if (secret) {
+          config.webhookSecret = secret;
+        } else if (clearSecret) {
+          config.webhookSecret = '';
+        }
+        return;
+      }
+
+      if (pluginId === 'iconhub') {
+        const nextEngineUrl = toTrimmedUrl(cfg.engineUrl ?? cfg.iconhubEngineUrl);
+        if (nextEngineUrl) config.iconhubEngineUrl = nextEngineUrl;
+        const secret = getSecret();
+        if (secret) {
+          config.iconhubEngineToken = secret;
+        } else if (clearSecret) {
+          config.iconhubEngineToken = '';
+        }
       }
     } catch (err) {
       console.error(`[Kuro Hub] Failed to propagate plugin config for "${pluginId}":`, err?.message || err);
@@ -385,7 +420,7 @@ export function createApp(configOverrides = {}) {
   });
   const dsh = new DshAdapter(config, db, { vault, modelGateway });
   const vncProxy = new VncProxyManager(config);
-  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh, modelGateway });
+  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh, modelGateway, pluginHost });
   const autonomousExecutor = async ({ db: execDb, concern, event, directivePrompt, nowDate = new Date() }) => {
     if (!dsh?.isLiveReady?.()) {
       throw new Error('DSH 执行引擎未就绪，无法自动派发处理');
@@ -593,7 +628,9 @@ export function createApp(configOverrides = {}) {
       }
     },
   });
-  const backupScheduler = startBackupScheduler(db);
+  const backupScheduler = startBackupScheduler(db, {
+    isEnabled: () => pluginHost.isPluginEnabled('backup'),
+  });
   const cliUpdater = createCliUpdaterController({ db, config });
   const personalLock = createPersonalLockManager(db);
   const assetVersionCache = createAssetVersionCache(config.publicDir);
@@ -602,7 +639,7 @@ export function createApp(configOverrides = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       // Host-based transparent auth gateway must run before Hub's own path/CSRF guards
-      if (await handleServiceGateway(req, res, { config, db, auth })) {
+      if (pluginHost.isPluginEnabled('gateway') && (await handleServiceGateway(req, res, { config, db, auth }))) {
         return;
       }
 
@@ -653,6 +690,12 @@ export function createApp(configOverrides = {}) {
       }
 
       if (isOpenAiCompatPath) {
+        if (!pluginHost.isPluginEnabled('model-gateway')) {
+          return sendError(res, 503, '模型网关插件已停用，请在「插件中心」启用后再调用', {
+            code: 'PLUGIN_DISABLED',
+            pluginId: 'model-gateway',
+          });
+        }
         await compatGatewayHandler(req, res);
         return;
       }
@@ -758,62 +801,93 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
+        const rejectIfPluginDisabled = (pluginId, label = pluginId) => {
+          if (pluginHost && typeof pluginHost.isPluginEnabled === 'function' && !pluginHost.isPluginEnabled(pluginId)) {
+            sendError(res, 503, `插件「${label}」当前已停用，请在「插件中心」启用后再使用`, {
+              code: 'PLUGIN_DISABLED',
+              pluginId,
+            });
+            return true;
+          }
+          return false;
+        };
+
         if (pathname.startsWith('/api/vps/') || pathname.startsWith('/api/subscriptions') || /^\/api\/rule-(?:groups|templates)(?:\/|$)/.test(pathname)) {
+          if (rejectIfPluginDisabled('vps-sub', '订阅与规则')) return;
           const handled = await handleVpsSubRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname.startsWith('/api/mesh/')) {
+          if (rejectIfPluginDisabled('mesh', '组网 Mesh')) return;
           const handled = await handleMeshRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname.startsWith('/api/openlucky/')) {
+          const isWafSubPath = pathname.startsWith('/api/openlucky/waf');
+          const olOk = pluginHost.isPluginEnabled('openlucky');
+          const wafOk = pluginHost.isPluginEnabled('waf');
+          if (isWafSubPath ? (!olOk && !wafOk) : !olOk) {
+            if (rejectIfPluginDisabled(isWafSubPath ? 'waf' : 'openlucky', isWafSubPath ? '应用防火墙 WAF' : '反代与证书 OpenLucky')) return;
+          }
           const handled = await handleOpenLuckyRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname.startsWith('/api/logs/')) {
+          if (rejectIfPluginDisabled('logs', '日志中心')) return;
           const handled = await handleLogsRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname.startsWith('/api/pve/')) {
+          if (rejectIfPluginDisabled('pve', '虚拟机 PVE')) return;
           const handled = await handlePveRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/portal' || pathname.startsWith('/api/portal/')) {
+          if (rejectIfPluginDisabled('portal', '门户导航')) return;
           const handled = await handlePortalRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname.startsWith('/api/iconhub/')) {
+          if (rejectIfPluginDisabled('iconhub', 'IconHub 图标库')) return;
           const handled = await handleIconHubRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/gateway/routes' || pathname.startsWith('/api/gateway/routes/')) {
+          if (rejectIfPluginDisabled('gateway', '服务网关')) return;
           const handled = await handleGatewayRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/personal' || pathname.startsWith('/api/personal/')) {
+          const isLedgerPath = pathname.startsWith('/api/personal/ledger') || pathname.startsWith('/api/personal/pin');
+          const isNotesPath = pathname.startsWith('/api/personal/notes');
+          if (isLedgerPath && rejectIfPluginDisabled('personal-ledger', '往来账')) return;
+          if (isNotesPath && rejectIfPluginDisabled('personal-notes', '随手记')) return;
           const handled = await handlePersonalRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/vault' || pathname.startsWith('/api/vault/')) {
+          if (rejectIfPluginDisabled('vault', '密钥保险库 Vault')) return;
           const handled = await handleVaultRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/model-gateway' || pathname.startsWith('/api/model-gateway/')) {
+          if (rejectIfPluginDisabled('model-gateway', '模型网关')) return;
           const handled = await handleModelGatewayRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/agent-chat' || pathname.startsWith('/api/agent-chat/')) {
+          if (rejectIfPluginDisabled('agent-chat', 'AI 协同工作台')) return;
           const handled = await handleAgentChatRoutes(ctx);
           if (handled !== false) return;
         }
@@ -831,11 +905,13 @@ export function createApp(configOverrides = {}) {
           pathname === '/api/inbox' ||
           pathname.startsWith('/api/inbox/')
         ) {
+          if (rejectIfPluginDisabled('agent-chat', 'AI 协同工作台')) return;
           const handled = await handleProactiveRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname === '/api/backup' || pathname.startsWith('/api/backup/')) {
+          if (rejectIfPluginDisabled('backup', '快照与备份')) return;
           const handled = await handleBackupRoutes(ctx);
           if (handled !== false) return;
         }

@@ -88,38 +88,7 @@ export default {
     },
   },
 
-  configSchema: [
-    {
-      key: 'upstreamUrl',
-      env: 'GATEWAY_UPSTREAM_URL',
-      label: '默认回源上游地址',
-      type: 'url',
-      required: false,
-      secret: false,
-      default: '',
-      description: '当未命中独立路由时的默认内部上游 HTTP/HTTPS 地址。',
-    },
-    {
-      key: 'lanAutologinUrl',
-      env: 'LAN_AUTOLOGIN_URL',
-      label: '内网自动登录回跳地址',
-      type: 'url',
-      required: false,
-      secret: false,
-      default: '',
-      description: '可选内网受信入口自动会话衔接地址。',
-    },
-    {
-      key: 'sessionCookieDomain',
-      env: 'SESSION_COOKIE_DOMAIN',
-      label: '共享会话 Cookie 域',
-      type: 'string',
-      required: false,
-      secret: false,
-      default: '',
-      description: '同根域子站点共享登录态时配置的 Cookie Domain（如 .example.com）。',
-    },
-  ],
+  configSchema: [],
 
   backupPaths: [],
 

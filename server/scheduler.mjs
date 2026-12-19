@@ -18,11 +18,21 @@ export class HubScheduler {
     this.pve = deps.pve || null;
     this.dsh = deps.dsh || null;
     this.modelGateway = deps.modelGateway || null;
+    this.pluginHost = deps.pluginHost || null;
     this.dispatchRoomHook = typeof deps.dispatchRoomHook === 'function' ? deps.dispatchRoomHook : null;
     this._scheduler = deps.scheduler || createUnifiedScheduler();
     this._lastIngestAt = 0;
     this._inflightIngest = null;
     this._inflightModelSync = null;
+  }
+
+  isPluginEnabled(pluginId) {
+    if (!this.pluginHost || typeof this.pluginHost.isPluginEnabled !== 'function') return true;
+    try {
+      return this.pluginHost.isPluginEnabled(pluginId);
+    } catch {
+      return true;
+    }
   }
 
   setDispatchRoomHook(fn) {
@@ -113,10 +123,15 @@ export class HubScheduler {
 
   async runModelCatalogSyncTick() {
     if (this._inflightModelSync) return this._inflightModelSync;
+    const mgEnabled = this.isPluginEnabled('model-gateway');
+    const agentEnabled = this.isPluginEnabled('agent-chat');
+    if (!mgEnabled && !agentEnabled) {
+      return { skipped: true, reason: 'plugins_disabled', providersSynced: 0, providersFailed: 0, dshModelsRefreshed: false, dshQuotaRefreshed: false };
+    }
     this._inflightModelSync = (async () => {
       const summary = { providersSynced: 0, providersFailed: 0, dshModelsRefreshed: false, dshQuotaRefreshed: false };
       try {
-        if (this.modelGateway && typeof this.modelGateway.listProviders === 'function' && typeof this.modelGateway.syncProviderModels === 'function') {
+        if (mgEnabled && this.modelGateway && typeof this.modelGateway.listProviders === 'function' && typeof this.modelGateway.syncProviderModels === 'function') {
           const providers = this.modelGateway.listProviders({ includeDisabled: false, includeModels: false }) || [];
           for (const p of providers) {
             if (!p?.id || !p.enabled) continue;
@@ -131,7 +146,7 @@ export class HubScheduler {
             this.modelGateway.invalidateQuotaCache();
           }
         }
-        if (this.dsh && typeof this.dsh.isLiveReady === 'function' && this.dsh.isLiveReady()) {
+        if (agentEnabled && this.dsh && typeof this.dsh.isLiveReady === 'function' && this.dsh.isLiveReady()) {
           if (typeof this.dsh.fetchModels === 'function') {
             await this.dsh.fetchModels({ forceRefresh: true }).then(() => {
               summary.dshModelsRefreshed = true;
@@ -152,6 +167,9 @@ export class HubScheduler {
   }
 
   async runAgentSchedulesTick(nowMs = Date.now()) {
+    if (!this.isPluginEnabled('agent-chat')) {
+      return { ok: true, skipped: true, reason: 'plugin_disabled' };
+    }
     return tickLocalSchedules({
       db: this.db,
       dsh: this.dsh,
@@ -169,6 +187,14 @@ export class HubScheduler {
   }
 
   async ingestExternalAnomalies({ hours = 24, force = false } = {}) {
+    if (!this.isPluginEnabled('logs')) {
+      return { ok: true, skipped: true, reason: 'logs_plugin_disabled', ingestedWaf: 0, ingestedOpenlucky: 0 };
+    }
+    const wafEnabled = this.isPluginEnabled('waf');
+    const olEnabled = this.isPluginEnabled('openlucky');
+    if (!wafEnabled && !olEnabled) {
+      return { ok: true, skipped: true, reason: 'source_plugins_disabled', ingestedWaf: 0, ingestedOpenlucky: 0 };
+    }
     const now = Date.now();
     if (!force && this._lastIngestAt > 0 && now - this._lastIngestAt < ANOMALY_INGEST_THROTTLE_MS) {
       return { ok: true, skipped: true, ingestedWaf: 0, ingestedOpenlucky: 0 };
@@ -184,10 +210,10 @@ export class HubScheduler {
       let ingestedOpenlucky = 0;
 
       const [wafRes, olRes] = await Promise.allSettled([
-        this.waf && typeof this.waf.getRecentLogs === 'function'
+        wafEnabled && this.waf && typeof this.waf.getRecentLogs === 'function'
           ? this.waf.getRecentLogs(syncHours)
           : Promise.resolve([]),
-        this.openlucky && typeof this.openlucky.getAccessLogs === 'function'
+        olEnabled && this.openlucky && typeof this.openlucky.getAccessLogs === 'function'
           ? this.openlucky.getAccessLogs({ hours: syncHours, limit: 150 })
           : Promise.resolve([]),
       ]);
@@ -262,7 +288,12 @@ export class HubScheduler {
 
   runMaintenanceTick(now = new Date()) {
     this.db.pruneExpiredSessions();
-    this.db.pruneExpiredLogs(now.getTime());
+    if (this.isPluginEnabled('logs')) {
+      this.db.pruneExpiredLogs(now.getTime());
+    }
+    if (!this.isPluginEnabled('vps-sub')) {
+      return;
+    }
     const settings = this.db.getSettings();
 
     // Subscription expiration & quota enforcement
@@ -325,6 +356,7 @@ export class HubScheduler {
   }
 
   async runProbeTick() {
+    if (!this.isPluginEnabled('vps-sub')) return;
     const nodes = this.db.listNodes().filter((n) => n.enabled);
     await Promise.all(
       nodes.map(async (node) => {
@@ -358,7 +390,7 @@ export class HubScheduler {
   }
 
   async runCertAutoRenewTick() {
-    if (!this.openlucky) return null;
+    if (!this.openlucky || !this.isPluginEnabled('openlucky')) return null;
     const settings = this.db.getSettings();
     if (settings.certAutoRenewEnabled !== true) {
       return { ok: true, skipped: true, reason: 'policy_disabled', renewed: [], failed: [] };

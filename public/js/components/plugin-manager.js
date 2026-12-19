@@ -1325,7 +1325,8 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
         'ok'
       );
       await loadPlugins({ silent: true, refreshSelectedDetail: drawerOpen && affected.includes(selectedPluginId) });
-      await notifyBootstrapRefresh();
+      await notifyBootstrapRefresh(res?.bootstrap || null);
+      window.dispatchEvent(new CustomEvent('kuro:plugins-updated', { detail: { pluginId, affectedIds: affected } }));
     } catch (err) {
       if (destroyed) return;
       const code = err?.data?.code || '';
@@ -2498,7 +2499,7 @@ export function renderPluginManagerPanel(hostEl, ctx = {}, options = {}) {
 
     const settingsUI = resolvePluginSettingsUI(p);
     const customPanelMap = new Map(settingsUI.customPanels.map((cp) => [String(cp.id), cp]));
-    const allowedTabOrder = [...settingsUI.tabs, ...settingsUI.customPanels.map((cp) => String(cp.id))];
+    const allowedTabOrder = [...settingsUI.customPanels.map((cp) => String(cp.id)), ...settingsUI.tabs];
     const normalizedCurrent = normalizeInspectorTabKey(detailTab);
     if (!normalizedCurrent || !allowedTabOrder.includes(normalizedCurrent)) {
       detailTab = allowedTabOrder[0] || 'overview';

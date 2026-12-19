@@ -6447,6 +6447,11 @@ async function mountCurrentView(force = false, opts = {}) {
 
     // 2. Dynamic bootstrap view NOT in static VIEW_LOADERS (zero-core-edit native-esm, iframe-embed, declarative-card, http-service)
     if (!VIEW_LOADERS[viewKey] && dynBootstrapView) {
+      if (dynBootstrapView.zone === 'settings-tab') {
+        const targetTab = String(dynBootstrapView.render?.tab || dynBootstrapView.view || '').trim();
+        await openSettings({ tab: targetTab });
+        return;
+      }
       const renderSpec = dynBootstrapView.render && typeof dynBootstrapView.render === 'object' ? dynBootstrapView.render : {};
       const entryRaw = String(renderSpec.entry || renderSpec.module || '').trim();
       const isNativeEsm =

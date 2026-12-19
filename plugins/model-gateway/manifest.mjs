@@ -37,6 +37,7 @@ export default {
           type: 'native-view',
           module: '/js/views/settings.js',
           tab: 'model-gateway',
+          entry: '/js/components/plugin-panels/model-gateway-settings-panel.js',
         },
       },
       {
@@ -131,40 +132,21 @@ export default {
     },
   },
 
-  configSchema: [
-    {
-      key: 'gatewayUrl',
-      env: 'MODEL_GATEWAY_URL',
-      label: '默认上游网关地址',
-      type: 'url',
-      required: false,
-      secret: false,
-      default: '',
-      description: '兼容 OpenAI / Anthropic 协议的模型聚合网关基础地址。',
-    },
-    {
-      key: 'gatewayApiKey',
-      env: 'MODEL_GATEWAY_API_KEY',
-      label: '上游网关 API Key',
-      type: 'string',
-      required: false,
-      secret: true,
-      vaultCategory: 'api_key',
-      default: '',
-      description: '支持通过 MODEL_GATEWAY_API_KEY_FILE 或 Vault 密钥库托管。',
-    },
-    {
-      key: 'deepseekApiKey',
-      env: 'DEEPSEEK_API_KEY',
-      label: 'DeepSeek 直连 API Key',
-      type: 'string',
-      required: false,
-      secret: true,
-      vaultCategory: 'api_key',
-      default: '',
-      description: '可选直连供应商密钥，支持 DEEPSEEK_API_KEY_FILE 或 Vault 托管。',
-    },
-  ],
+  settingsUI: {
+    tabs: ['mcp', 'overview'],
+    customPanels: [
+      {
+        id: 'model-gateway-panel',
+        label: '模型网关与槽位',
+        icon: 'cpu',
+        order: 10,
+        entry: '/js/components/plugin-panels/model-gateway-settings-panel.js',
+        description: '管理多厂商模型供应商、模型槽位路由、降级策略与实时额度（与系统设置共享同一面板）。',
+      },
+    ],
+  },
+
+  configSchema: [],
 
   backupPaths: [],
 

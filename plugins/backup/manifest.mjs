@@ -36,6 +36,7 @@ export default {
           type: 'native-view',
           module: '/js/views/settings.js',
           tab: 'backup',
+          entry: '/js/components/plugin-panels/backup-settings-panel.js',
         },
       },
     ],
@@ -84,18 +85,21 @@ export default {
     },
   },
 
-  configSchema: [
-    {
-      key: 'dataDir',
-      env: 'DATA_DIR',
-      label: '核心数据目录',
-      type: 'string',
-      required: false,
-      secret: false,
-      default: './data',
-      description: '数据库与 `hub-snapshots/` 快照仓库所在的基准目录。',
-    },
-  ],
+  settingsUI: {
+    tabs: ['mcp', 'overview'],
+    customPanels: [
+      {
+        id: 'backup-panel',
+        label: '快照与定时备份',
+        icon: 'hard-drive-download',
+        order: 10,
+        entry: '/js/components/plugin-panels/backup-settings-panel.js',
+        description: '创建/下载/恢复整站加密快照并管理定时自动备份计划（停用本插件时后台自动快照将同步暂停）。',
+      },
+    ],
+  },
+
+  configSchema: [],
 
   backupPaths: ['hub-snapshots/'],
 

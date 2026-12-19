@@ -8755,6 +8755,9 @@ export function startProactiveEngine(
 
   const timer = setInterval(() => {
     if (stopped || inFlight) return;
+    if (typeof pluginHost?.isPluginEnabled === 'function' && !pluginHost.isPluginEnabled('agent-chat')) {
+      return;
+    }
     inFlight = true;
     runProactiveTick(db, { gmailCaller, llmCaller, autonomousExecutor })
       .catch(() => {

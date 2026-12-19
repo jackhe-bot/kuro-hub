@@ -437,7 +437,11 @@ export async function handlePluginRoutes(ctx) {
       if (method === 'DELETE') {
         const result = await pluginHost.deleteCustomPlugin(customId);
         recordAudit(db, actor, 'delete_custom_plugin', customId);
-        sendJson(res, 200, { ok: true, ...result });
+        sendJson(res, 200, {
+        ok: true,
+        ...result,
+        bootstrap: pluginHost.getBootstrapPayload(),
+      });
         return true;
       }
       sendError(res, 405, 'Method not allowed');
@@ -531,7 +535,11 @@ export async function handlePluginRoutes(ctx) {
         pluginId,
         `cascade=${Boolean(body.cascade)}, affected=${result.affectedIds.join(',')}`
       );
-      sendJson(res, 200, { ok: true, ...result });
+      sendJson(res, 200, {
+        ok: true,
+        ...result,
+        bootstrap: pluginHost.getBootstrapPayload(),
+      });
       return true;
     }
 
@@ -565,7 +573,11 @@ export async function handlePluginRoutes(ctx) {
       if (method === 'DELETE') {
         const result = pluginHost.resetPluginUiOverride(pluginId);
         recordAudit(db, actor, 'reset_plugin_ui_override', pluginId);
-        sendJson(res, 200, { ok: true, ...result });
+        sendJson(res, 200, {
+        ok: true,
+        ...result,
+        bootstrap: pluginHost.getBootstrapPayload(),
+      });
         return true;
       }
       sendError(res, 405, 'Method not allowed');
@@ -600,7 +612,11 @@ export async function handlePluginRoutes(ctx) {
         }
         const result = pluginHost.purgePluginStorage(pluginId);
         recordAudit(db, actor, 'purge_plugin_storage', pluginId, `purged=${Boolean(result.purged)}`);
-        sendJson(res, 200, { ok: true, ...result });
+        sendJson(res, 200, {
+        ok: true,
+        ...result,
+        bootstrap: pluginHost.getBootstrapPayload(),
+      });
         return true;
       }
       sendError(res, 405, 'Method not allowed');

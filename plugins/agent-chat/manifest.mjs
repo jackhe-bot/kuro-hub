@@ -214,48 +214,21 @@ export default {
     },
   },
 
-  configSchema: [
-    {
-      key: 'agentArtifactsRoot',
-      env: 'AGENT_ARTIFACTS_ROOT',
-      label: '产物存储根目录',
-      type: 'string',
-      required: false,
-      secret: false,
-      default: '',
-      description: '可选自定义 Agent 生成文件的持久化根目录。',
-    },
-    {
-      key: 'agentArtifactsDisplayPath',
-      env: 'AGENT_ARTIFACTS_DISPLAY_PATH',
-      label: '产物展示路径前缀',
-      type: 'string',
-      required: false,
-      secret: false,
-      default: '',
-      description: '在前端产物视图中向用户展示的逻辑路径提示。',
-    },
-    {
-      key: 'enableScheduler',
-      env: 'ENABLE_SCHEDULER',
-      label: '启用后台定时调度器',
-      type: 'boolean',
-      required: false,
-      secret: false,
-      default: true,
-      description: '控制是否运行内置 Cron 定时任务与主动巡检调度循环。',
-    },
-    {
-      key: 'timezone',
-      env: 'TZ',
-      label: '调度时区',
-      type: 'string',
-      required: false,
-      secret: false,
-      default: 'UTC',
-      description: '定时任务与每日简报使用的 IANA 时区名称（如 Asia/Shanghai）。',
-    },
-  ],
+  settingsUI: {
+    tabs: ['mcp', 'agent', 'overview'],
+    customPanels: [
+      {
+        id: 'engine-ops',
+        label: 'DSH 引擎与 CLI 运维',
+        icon: 'cpu',
+        order: 10,
+        entry: '/js/components/plugin-panels/agent-ops-settings-panel.js',
+        description: '集中管理 12 号主机 DSH 连接、CLI 版本巡检与自动升级、MCP 底座入口；角色与技能请在「智能体设置」配置。',
+      },
+    ],
+  },
+
+  configSchema: [],
 
   backupPaths: [],
 
