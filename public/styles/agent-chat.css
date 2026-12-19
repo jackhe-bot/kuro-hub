@@ -43416,45 +43416,35 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   word-break: break-word;
 }
 
-/* Role Reply Card */
+/* Role Reply Wrapper (transparent layout container — single card lives on .ac-rs-turn-fold) */
 .ac-rs-reply {
-  border-radius: 12px;
-  border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.08));
-  background: var(--ac-surface-elev, #FFFFFF);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  padding: 11px 14px 13px;
+  border-radius: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 0;
   min-width: 0;
-  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
-.ac-rs-turn.is-running .ac-rs-reply {
-  border-color: color-mix(in srgb, var(--ac-accent, #2563EB) 32%, transparent);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--ac-accent, #2563EB) 8%, rgba(15, 23, 42, 0.03));
-}
-
-.ac-rs-turn.is-alert .ac-rs-reply {
-  border-color: rgba(217, 119, 6, 0.26);
-}
-
+.ac-rs-turn.is-running .ac-rs-reply,
+.ac-rs-turn.is-alert .ac-rs-reply,
 .ac-rs-turn.is-failed .ac-rs-reply,
-.ac-rs-turn.is-blocked .ac-rs-reply {
-  border-color: rgba(220, 38, 38, 0.24);
-}
-
+.ac-rs-turn.is-blocked .ac-rs-reply,
 .ac-rs-turn.is-highlighted .ac-rs-reply {
-  border-color: color-mix(in srgb, var(--ac-accent, #2563EB) 52%, transparent);
-  animation: acRsHighlight 1.8s ease-out 1;
+  border: none;
+  box-shadow: none;
+  animation: none;
 }
 
-/* Collapsible Turn Card (.ac-rs-turn-fold) */
+/* Single Unified Turn Card (.ac-rs-turn-fold) */
 .ac-rs-turn-fold {
-  border-radius: 12px;
+  border-radius: 4px 14px 14px 14px;
   border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.08));
   background: var(--ac-surface-elev, #FFFFFF);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   overflow: hidden;
   margin: 0;
   min-width: 0;
@@ -43467,16 +43457,17 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 .ac-rs-turn.is-alert .ac-rs-turn-fold {
-  border-color: rgba(217, 119, 6, 0.26);
+  border-color: rgba(217, 119, 6, 0.28);
+  box-shadow: 0 2px 10px -6px rgba(217, 119, 6, 0.22);
 }
 
 .ac-rs-turn.is-failed .ac-rs-turn-fold,
 .ac-rs-turn.is-blocked .ac-rs-turn-fold {
-  border-color: rgba(220, 38, 38, 0.24);
+  border-color: rgba(220, 38, 38, 0.26);
 }
 
 .ac-rs-turn.is-cancelled .ac-rs-turn-fold {
-  border-color: rgba(100, 116, 139, 0.24);
+  border-color: rgba(100, 116, 139, 0.22);
   background: color-mix(in srgb, var(--ac-surface-subtle, #F8FAFC) 45%, var(--ac-surface-elev, #FFFFFF));
 }
 
@@ -43554,11 +43545,11 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 .ac-rs-turn-body {
-  padding: 10px 14px 13px;
-  border-top: 1px solid var(--ac-border, rgba(15, 23, 42, 0.08));
+  padding: 9px 14px 13px;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -43566,7 +43557,8 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
+  margin-top: -2px;
   min-width: 0;
 }
 
@@ -43589,8 +43581,8 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 7px;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  padding-bottom: 0;
+  border-bottom: none;
   min-width: 0;
 }
 
@@ -43654,15 +43646,19 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 .ac-rs-turn-chip {
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.045);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ac-rs-turn-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex: 0 0 auto;
 }
 
@@ -43670,9 +43666,9 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   height: 22px;
   padding: 0 7px;
   border-radius: 6px;
-  border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.1));
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--ac-text-2, #475569);
+  color: var(--ac-text-3, #64748B);
   font-family: inherit;
   font-size: 11px;
   font-weight: 550;
@@ -43686,8 +43682,8 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 .ac-rs-mini-btn:hover {
-  background: rgba(15, 23, 42, 0.045);
-  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.055);
+  border-color: transparent;
   color: var(--ac-text-1, #0F172A);
 }
 
@@ -43696,10 +43692,24 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   outline-offset: 1px;
 }
 
+/* Flat recessed thinking strip (eliminates nested box-in-box clutter) */
 .ac-rs-think-fold,
-.ac-rs-turn .ac-rs-think-fold.ac-mc-fold-sec {
+.ac-rs-turn .ac-rs-think-fold.ac-mc-fold-sec,
+.ac-rs-sub-bubble .ac-rs-think-fold.ac-mc-fold-sec {
   margin: 0;
-  border-color: rgba(15, 23, 42, 0.08);
+  border: none;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.034);
+  box-shadow: none;
+}
+
+.ac-rs-think-fold > .ac-mc-fold-head {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.ac-rs-think-fold > .ac-mc-fold-body {
+  border-top: 1px solid rgba(15, 23, 42, 0.05);
 }
 
 .ac-rs-output {
@@ -44113,28 +44123,19 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 [data-theme="dark"] .ac-rs-reply {
-  background: var(--ac-surface-elev, #181F2E);
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
 
-[data-theme="dark"] .ac-rs-turn.is-running .ac-rs-reply {
-  border-color: rgba(96, 165, 250, 0.38);
-  box-shadow: 0 2px 12px rgba(37, 99, 235, 0.16);
-}
-
-[data-theme="dark"] .ac-rs-turn.is-alert .ac-rs-reply {
-  border-color: rgba(251, 191, 36, 0.32);
-}
-
+[data-theme="dark"] .ac-rs-turn.is-running .ac-rs-reply,
+[data-theme="dark"] .ac-rs-turn.is-alert .ac-rs-reply,
 [data-theme="dark"] .ac-rs-turn.is-failed .ac-rs-reply,
-[data-theme="dark"] .ac-rs-turn.is-blocked .ac-rs-reply {
-  border-color: rgba(248, 113, 113, 0.32);
-}
-
+[data-theme="dark"] .ac-rs-turn.is-blocked .ac-rs-reply,
 [data-theme="dark"] .ac-rs-turn.is-highlighted .ac-rs-reply {
-  border-color: rgba(96, 165, 250, 0.62);
-  animation: acRsHighlightDark 1.8s ease-out 1;
+  border: none;
+  box-shadow: none;
+  animation: none;
 }
 
 [data-theme="dark"] .ac-rs-turn-fold {
@@ -44202,7 +44203,7 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 [data-theme="dark"] .ac-rs-turn-head {
-  border-bottom-color: rgba(255, 255, 255, 0.07);
+  border-bottom: none;
 }
 
 [data-theme="dark"] .ac-rs-turn-num {
@@ -44245,19 +44246,26 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 [data-theme="dark"] .ac-rs-mini-btn {
-  border-color: rgba(255, 255, 255, 0.12);
-  color: #9AA6B8;
+  border-color: transparent;
+  color: #8B98AC;
 }
 
 [data-theme="dark"] .ac-rs-mini-btn:hover {
   background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.22);
+  border-color: transparent;
   color: #E6EDF5;
 }
 
 [data-theme="dark"] .ac-rs-think-fold,
-[data-theme="dark"] .ac-rs-turn .ac-rs-think-fold.ac-mc-fold-sec {
-  border-color: rgba(255, 255, 255, 0.08);
+[data-theme="dark"] .ac-rs-turn .ac-rs-think-fold.ac-mc-fold-sec,
+[data-theme="dark"] .ac-rs-sub-bubble .ac-rs-think-fold.ac-mc-fold-sec {
+  border: none;
+  background: rgba(255, 255, 255, 0.046);
+  box-shadow: none;
+}
+
+[data-theme="dark"] .ac-rs-think-fold > .ac-mc-fold-body {
+  border-top-color: rgba(255, 255, 255, 0.06);
 }
 
 [data-theme="dark"] .ac-rs-running-live {
@@ -46084,14 +46092,15 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 .ac-rs-mini-btn.is-dismiss-ask {
-  border-color: rgba(100, 116, 139, 0.22);
-  color: var(--ac-text-3, #64748B);
+  border-color: transparent;
+  background: rgba(217, 119, 6, 0.06);
+  color: #B45309;
 }
 
 .ac-rs-mini-btn.is-dismiss-ask:hover:not(:disabled) {
-  background: rgba(217, 119, 6, 0.08);
-  border-color: rgba(217, 119, 6, 0.3);
-  color: #B45309;
+  background: rgba(217, 119, 6, 0.13);
+  border-color: transparent;
+  color: #92400E;
 }
 
 [data-theme="dark"] .ac-genui-dismiss-btn {
@@ -46106,14 +46115,15 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 [data-theme="dark"] .ac-rs-mini-btn.is-dismiss-ask {
-  border-color: rgba(148, 163, 184, 0.2);
-  color: #8B98AC;
+  border-color: transparent;
+  background: rgba(251, 191, 36, 0.1);
+  color: #FCD34D;
 }
 
 [data-theme="dark"] .ac-rs-mini-btn.is-dismiss-ask:hover:not(:disabled) {
-  background: rgba(251, 191, 36, 0.12);
-  border-color: rgba(251, 191, 36, 0.34);
-  color: #FCD34D;
+  background: rgba(251, 191, 36, 0.18);
+  border-color: transparent;
+  color: #FEF3C7;
 }
 
 /* 9. Left Chat Awaiting-Interaction Header Pill, Subtle Rim & Action-Bar Stop/End Button */
