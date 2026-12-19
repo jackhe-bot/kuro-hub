@@ -256,31 +256,31 @@ test('Single-chat subagent full lifecycle: isolation, guardrails, reuse, stop, s
   assert.equal(chRes.status, 201);
   const chRoomId = chRes.json.room.id;
 
-  // 1. Channel rejects subagent creation & /subagent slash, returns [] on GET
+  // 1. Multi-member channel also supports subagent dispatch (201) and lists them on GET, while nested subagent under subagent is rejected (400)
   const chSubCreate = await sendHttp(port, {
     method: 'POST',
     path: `/api/agent-chat/rooms/${encodeURIComponent(chRoomId)}/subagents`,
     headers: authHeaders,
     body: { prompt: '检查路由' },
   });
-  assert.equal(chSubCreate.status, 400);
-  assert.match(chSubCreate.json.error, /仅单聊会话支持派发子代理/);
+  assert.equal(chSubCreate.status, 201);
+  const chSubId = chSubCreate.json?.subagent?.id;
+  assert.ok(chSubId);
 
-  const chSlashRes = await sendHttp(port, {
+  const chNestedReject = await sendHttp(port, {
     method: 'POST',
-    path: `/api/agent-chat/rooms/${encodeURIComponent(chRoomId)}/messages`,
+    path: `/api/agent-chat/rooms/${encodeURIComponent(chSubId)}/subagents`,
     headers: authHeaders,
-    body: { content: '/subagent 检查频道路由' },
+    body: { prompt: '禁止嵌套子代理' },
   });
-  assert.equal(chSlashRes.status, 400);
-  assert.match(chSlashRes.json.error, /仅单聊会话支持 \/subagent/);
+  assert.equal(chNestedReject.status, 400);
 
   const chSubList = await sendHttp(port, {
     path: `/api/agent-chat/rooms/${encodeURIComponent(chRoomId)}/subagents`,
     headers: authHeaders,
   });
   assert.equal(chSubList.status, 200);
-  assert.deepEqual(chSubList.json.subagents, []);
+  assert.ok(chSubList.json.subagents.some((s) => s.id === chSubId));
 
   // 2. Create subagent under DM succeeds (201)
   const createSub1 = await sendHttp(port, {

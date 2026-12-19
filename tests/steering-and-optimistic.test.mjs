@@ -681,7 +681,10 @@ test('3-stage Chief orchestration in #channel: sequential steward_plan -> step-b
       const model = body?.model || 'antigravity/gemini-4-neon';
       const wantsStream = Boolean(body?.stream);
       const messages = Array.isArray(body?.messages) ? body.messages : [];
-      const sysText = String(messages[0]?.content || '');
+      const sysText = messages
+        .filter((m) => m?.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n\n');
       const userText = messages
         .filter((m) => m.role === 'user')
         .map((m) => String(m.content || ''))
@@ -1201,7 +1204,10 @@ test('Production incident reproduction: chief running + guided note -> unmention
     if (req.url === '/v1/chat/completions') {
       const model = body?.model || 'antigravity/gemini-4-neon';
       const messages = Array.isArray(body?.messages) ? body.messages : [];
-      const sysText = String(messages[0]?.content || '');
+      const sysText = messages
+        .filter((m) => m?.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n\n');
       const userText = messages
         .filter((m) => m.role === 'user')
         .map((m) => String(m.content || ''))
@@ -1461,7 +1467,10 @@ test('Running specialist absorbs unmentioned cross-role follow-up via guide/inte
       const model = body?.model || 'antigravity/gemini-4-neon';
       const wantsStream = Boolean(body?.stream);
       const messages = Array.isArray(body?.messages) ? body.messages : [];
-      const sysText = String(messages[0]?.content || '');
+      const sysText = messages
+        .filter((m) => m?.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n\n');
       const userText = messages
         .filter((m) => m.role === 'user')
         .map((m) => String(m.content || ''))
@@ -1650,7 +1659,10 @@ test('Explicit @mention & explicit parallel cue keep true parallel execution and
       const model = body?.model || 'antigravity/gemini-4-neon';
       const wantsStream = Boolean(body?.stream);
       const messages = Array.isArray(body?.messages) ? body.messages : [];
-      const sysText = String(messages[0]?.content || '');
+      const sysText = messages
+        .filter((m) => m?.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n\n');
       const userText = messages
         .filter((m) => m.role === 'user')
         .map((m) => String(m.content || ''))

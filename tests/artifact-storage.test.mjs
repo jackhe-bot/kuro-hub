@@ -554,7 +554,7 @@ test('REST API: upload magic validation, channel disband keeps files & room_disb
     assert.equal(imgArt.roomTitle, '家庭网络中枢协作室');
     assert.equal(imgArt.roomName, '家庭网络中枢协作室');
     assert.ok(fs.existsSync(imgArt.absolutePath), 'uploaded PNG must be persisted on disk');
-    assert.match(imgArt.storagePath, /^uploads\/家庭网络中枢协作室\/\d{4}-\d{2}-\d{2}\/.+\.png$/);
+    assert.match(imgArt.storagePath, /^uploads\/家庭网络中枢协作室-[0-9a-f]{6}\/\d{4}-\d{2}-\d{2}\/.+\.png$/);
 
     // Download & inline content check
     const dlImg = await sendHttp(port, {

@@ -641,7 +641,7 @@ describe('Scheduled Tasks Unread Results (seen_at) & Live Progress Telemetry', (
     }
   });
 
-  test('Frontend app.js uses Inbox-style red unread badge for 定时任务, never shows schedulesLabel (5/5), handles SSE + custom event, and bumps cache-busters to 20261213v159', () => {
+  test('Frontend app.js uses Inbox-style red unread badge for 定时任务, never shows schedulesLabel (5/5), handles SSE + custom event, and uses clean importmap specifiers', () => {
     const appPath = path.resolve(process.cwd(), 'public/js/app.js');
     const src = fs.readFileSync(appPath, 'utf8');
 
@@ -659,13 +659,14 @@ describe('Scheduled Tasks Unread Results (seen_at) & Live Progress Telemetry', (
     assert.match(src, /if \(evType === 'schedules_changed'\)/);
     assert.match(src, /window\.addEventListener\('homenet:schedules-unread'/);
 
-    // Cache-buster updated to >= 20261213v159 for all 5 target view modules
-    assert.match(src, /from '\.\/views\/agent-chat\.js\?v=2026121\dv1\d\d'/);
-    assert.match(src, /'agent-chat': '\.\/views\/agent-chat\.js\?v=2026121\dv1\d\d'/);
-    assert.match(src, /'agent-schedules': '\.\/views\/agent-schedules\.js\?v=20261213v159'/);
-    assert.match(src, /'agent-artifacts': '\.\/views\/agent-artifacts\.js\?v=20261213v159'/);
-    assert.match(src, /'agent-usage': '\.\/views\/agent-usage\.js\?v=20261213v159'/);
-    assert.match(src, /'agent-settings': '\.\/views\/agent-settings\.js\?v=20261213v159'/);
+    // Clean importmap-compatible module specifiers (no stale hardcoded ?v= suffixes)
+    assert.match(src, /from '\.\/views\/agent-chat\.js'/);
+    assert.match(src, /'agent-chat': '\.\/views\/agent-chat\.js'/);
+    assert.match(src, /'agent-schedules': '\.\/views\/agent-schedules\.js'/);
+    assert.match(src, /'agent-artifacts': '\.\/views\/agent-artifacts\.js'/);
+    assert.match(src, /'agent-usage': '\.\/views\/agent-usage\.js'/);
+    assert.match(src, /'agent-settings': '\.\/views\/agent-settings\.js'/);
+    assert.match(src, /function versionedAssetUrl\(/);
   });
 
   test('E2E Results Workbench API: listScheduleResults filtering (state/status/search), seen-all, unseen + SSE schedules_changed', async () => {

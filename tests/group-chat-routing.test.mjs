@@ -827,7 +827,10 @@ test('Homelab Redesign Collaboration: bypasses 180s continuous_window, infers ho
     );
     assert.equal(answerReqs.length, expectedIds.size);
     for (const req of answerReqs) {
-      const sysPrompt = String(req.body?.messages?.[0]?.content || '');
+      const sysPrompt = (req.body?.messages || [])
+        .filter((m) => m.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n\n');
       assert.ok(sysPrompt.includes('[Kuro Hub 系统架构自述]'), 'must inject Kuro Hub manifest');
       assert.ok(sysPrompt.includes('[本轮同场协同分工]'), 'must inject multi-speaker division prompt');
       assert.ok(sysPrompt.includes('家庭网络中枢全域实况'), 'must inject live homelab-overview snapshot');

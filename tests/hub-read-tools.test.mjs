@@ -181,7 +181,10 @@ function startMockHubToolsGateway({ rejectTools400 = false } = {}) {
 
     if (req.url === '/v1/chat/completions') {
       const messages = Array.isArray(body?.messages) ? body.messages : [];
-      const sysText = String(messages[0]?.content || '');
+      const sysText = messages
+        .filter((m) => m?.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n\n');
       const hasTools = Array.isArray(body?.tools) && body.tools.length > 0;
       const wantsStream = Boolean(body?.stream);
       const model = body?.model || 'antigravity/gemini-4-neon';
@@ -924,7 +927,10 @@ test('E2E Model Gateway HTTP 400 tools-unsupported fallback still gets enriched 
       .filter((r) => r.url === '/v1/chat/completions')
       .find((r) => !r.body?.tools && Boolean(r.body?.stream));
     assert.ok(fallbackReq, 'expected retry request without tools');
-    const sysPrompt = String(fallbackReq.body.messages?.[0]?.content || '');
+    const sysPrompt = (fallbackReq.body.messages || [])
+      .filter((m) => m?.role === 'system')
+      .map((m) => String(m.content || ''))
+      .join('\n\n');
     assert.ok(sysPrompt.includes('我的主力订阅'));
     assert.ok(sysPrompt.includes('30.00 GB'));
     assert.ok(sysPrompt.includes('300.00 GB'));

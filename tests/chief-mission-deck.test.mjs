@@ -517,9 +517,9 @@ test('renderChiefMissionDeckHtml, renderSubagentContextDrawerHtml (all 3 tabs), 
   assert.ok(traceHtml.includes('节点在线，负载 0.42'));
   assert.ok(traceHtml.includes('class="ac-mc-think-prose"'));
   assert.ok(traceHtml.includes('&lt;b&gt;iptables&lt;/b&gt;'));
-  assert.ok(traceHtml.includes('class="ac-mc-tool-list"'));
-  assert.ok(traceHtml.includes('class="ac-mc-tool-item'));
-  assert.ok(traceHtml.includes('port 22 open'));
+  // Completed turns show header tool count only; finished tool logs are intentionally hidden
+  assert.ok(traceHtml.includes('1 次工具'));
+  assert.equal(traceHtml.includes('class="ac-mc-tool-list"'), false);
 
   // 3. Drawer HTML — output tab (with custom renderMarkdownLite)
   const outputHtml = renderSubagentContextDrawerHtml(mission, {
@@ -1194,8 +1194,8 @@ test('renderSubagentContextDrawerHtml renders centered modal shell, default outp
     selectedNodeKey: 'step-1',
     activeTab: 'trace',
   });
-  const thinkIdx = traceModalHtml.indexOf('class="ac-mc-think-sec"');
-  const toolsIdx = traceModalHtml.indexOf('class="ac-mc-tools-sec"');
+  const thinkIdx = traceModalHtml.indexOf('class="ac-mc-fold-sec ac-mc-think-sec"');
+  const toolsIdx = traceModalHtml.indexOf('class="ac-mc-fold-sec ac-mc-tools-sec"');
   const upstreamIdx = traceModalHtml.indexOf('<details class="ac-mc-upstream-details">');
   assert.ok(thinkIdx > 0 && toolsIdx > thinkIdx && upstreamIdx > toolsIdx);
   assert.ok(traceModalHtml.includes('上游交接输入 · 来自 开发员（点击展开）'));
@@ -1207,11 +1207,9 @@ test('renderSubagentContextDrawerHtml renders centered modal shell, default outp
     activeTab: 'trace',
   });
   assert.ok(devTraceHtml.includes('<p>第一段思路</p><p>第二段结论</p>'));
-  assert.ok(devTraceHtml.includes('class="ac-mc-tool-badge is-shell">Shell</span>'));
-  assert.ok(devTraceHtml.includes('class="ac-mc-tool-exit is-ok">exit 0</span>'));
-  assert.ok(devTraceHtml.includes('class="ac-mc-tool-cmd"'));
-  assert.ok(devTraceHtml.includes('class="ac-mc-tool-out"'));
-  assert.ok(devTraceHtml.includes('141: TRUSTED_PROXY_IPS'));
+  // Completed step hides finished tool logs while keeping header tool count
+  assert.ok(devTraceHtml.includes('1 次工具'));
+  assert.equal(devTraceHtml.includes('class="ac-mc-tool-list"'), false);
   assert.equal(devTraceHtml.includes('Command exited with code 0.'), false);
 
   // 5. Context tab shows compact KPI strip, side-by-side Goal/Boundary pair, clickable dependency pill, and structured handoff
@@ -2789,8 +2787,8 @@ test('renderSplitWorkbenchRightPaneHtml renders embedded graph + trace-first 3-t
   assert.ok(idxTrace > 0 && idxOutput > idxTrace && idxHandoff > idxOutput);
   assert.ok(traceSplitHtml.includes('data-split-pane="trace"'));
   assert.ok(traceSplitHtml.includes('先执行 mtr 检查各核心出口延迟'));
-  assert.ok(traceSplitHtml.includes('mtr -r -c 5 1.1.1.1'));
-  assert.ok(traceSplitHtml.includes('avg=22ms loss=0%'));
+  assert.ok(traceSplitHtml.includes('1 次工具'));
+  assert.equal(traceSplitHtml.includes('class="ac-mc-tool-list"'), false);
   assertNoNestedButtons(traceSplitHtml, 'SplitWorkbenchTrace');
 
   // 3. Trace tab on trace-less step-1 shows helpful fallback summary + 1-click switch to output
@@ -3077,7 +3075,8 @@ test('v121 Carbon A/B fixes: selectedMsgId inspects historical failed attempt, r
   });
   assert.ok(splitFailTrace.includes('data-mc-drawer-msg="w-v121-fail"'));
   assert.ok(splitFailTrace.includes('首次尝试连接测试环境拉取日志'));
-  assert.ok(splitFailTrace.includes('curl rpc-health'));
+  assert.ok(splitFailTrace.includes('1 次工具'));
+  assert.equal(splitFailTrace.includes('class="ac-mc-tool-list"'), false);
 
   // Drawer modal also supports selectedMsgId for historical failed attempt
   const drawerFailOut = renderSubagentContextDrawerHtml(mission, {

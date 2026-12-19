@@ -202,7 +202,8 @@ test('1. Plain .tar.gz snapshot creation, manifest counts, SHA256 & UTF-8 PAX un
     assert.ok(footprint.artifactsBytes > 0);
     assert.equal(footprint.counts.notes, 1);
     assert.equal(footprint.counts.ledger, 1);
-    assert.equal(footprint.counts.chatRooms, 1);
+    // ensureProactiveSchema seeds default room-assistant-main alongside room_1
+    assert.equal(footprint.counts.chatRooms, 2);
     assert.equal(footprint.counts.chatMessages, 2);
     assert.equal(footprint.counts.memories, 1);
     assert.equal(footprint.counts.homepageServices, 2);

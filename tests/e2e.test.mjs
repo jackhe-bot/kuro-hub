@@ -100,7 +100,7 @@ test('Auth lifecycle: setupRequired -> 401 gate -> setup -> duplicate 403 -> pas
 
     // Stable asset names must not retain an older UI after a deployment.
     for (const [asset, expectedCache] of [
-      ['/', 'no-store, no-cache, must-revalidate'],
+      ['/', 'no-cache, no-store, must-revalidate'],
       ['/js/app.js', 'no-cache'],
       ['/js/components.js', 'no-cache'],
       ['/styles/app.css', 'no-cache'],

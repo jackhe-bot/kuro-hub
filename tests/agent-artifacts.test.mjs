@@ -151,9 +151,9 @@ test('agent-artifacts unit: {role} path template rendering (CJK, fallback, uploa
   });
   assert.equal(fallbackRolePath, 'general/global/2026-12-05/doc-11223344.txt');
 
-  // Preview helper includes default role segment
+  // Preview helper includes default role segment and 6-char room UID suffix
   const preview = previewArtifactPathTemplate(DEFAULT_ARTIFACT_RULES.pathTemplate, { now: fixedDate });
-  assert.match(preview, /^开发员\/家庭网络中枢协作室\/2026-12-05\/.+\.md$/);
+  assert.match(preview, /^开发员\/家庭网络中枢协作室-[0-9a-f]{6}\/2026-12-05\/.+\.md$/);
 
   // loadConfig reads AGENT_ARTIFACTS_ROOT
   const customRoot = path.join(os.tmpdir(), 'kuro-custom-artifacts-root');
@@ -329,7 +329,7 @@ test('agent-artifacts REST: AGENT_ARTIFACTS_ROOT, HTML auto-archive + PATCH html
     assert.equal(archivedHtmlList.length, 1);
     assert.equal(archivedHtmlList[0].category, 'html');
     assert.equal(archivedHtmlList[0].title, '网络拓扑监控台');
-    assert.match(archivedHtmlList[0].storagePath, /^开发员\/家庭网络中枢协作室\/\d{4}-\d{2}-\d{2}\/.+\.html$/);
+    assert.match(archivedHtmlList[0].storagePath, /^开发员\/家庭网络中枢协作室-[0-9a-f]{6}\/\d{4}-\d{2}-\d{2}\/.+\.html$/);
     const htmlArtId = archivedHtmlList[0].id;
 
     // Verify file was written directly under mounted AGENT_ARTIFACTS_ROOT!
@@ -393,7 +393,7 @@ test('agent-artifacts REST: AGENT_ARTIFACTS_ROOT, HTML auto-archive + PATCH html
     assert.equal(uploadRes.status, 201);
     assert.equal(uploadRes.json.artifact.roleId, '');
     assert.equal(uploadRes.json.artifact.roleName, '用户上传');
-    assert.match(uploadRes.json.artifact.storagePath, /^uploads\/家庭网络中枢协作室\/\d{4}-\d{2}-\d{2}\/.+\.png$/);
+    assert.match(uploadRes.json.artifact.storagePath, /^uploads\/家庭网络中枢协作室-[0-9a-f]{6}\/\d{4}-\d{2}-\d{2}\/.+\.png$/);
 
     // 5) GET /api/agent-chat/artifacts filtering & enriched fields + stats
     const allRes = await sendHttp(port, {

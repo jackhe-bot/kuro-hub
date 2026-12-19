@@ -635,11 +635,25 @@ export function normalizeTaskUsageStats(rawUsage, { fallbackModel = '' } = {}) {
     return '';
   };
 
+  const extractCached = (obj) => {
+    if (!obj || typeof obj !== 'object') return 0;
+    return toNonNegInt(
+      obj.cachedTokens ??
+        obj.cacheReadTokens ??
+        obj.cached_tokens ??
+        obj.cache_read_tokens ??
+        obj.cache_read_input_tokens ??
+        obj.prompt_tokens_details?.cached_tokens ??
+        obj.input_tokens_details?.cached_tokens
+    );
+  };
+
   // Already flat usage object with numeric tokens
   const flatInp = toNonNegInt(rawUsage.inputTokens ?? rawUsage.prompt_tokens ?? rawUsage.input_tokens);
   const flatOut = toNonNegInt(rawUsage.outputTokens ?? rawUsage.completion_tokens ?? rawUsage.output_tokens);
   const flatTotalRaw = toNonNegInt(rawUsage.totalTokens ?? rawUsage.total_tokens);
   const flatTotal = flatTotalRaw > 0 ? flatTotalRaw : flatInp + flatOut;
+  const flatCached = extractCached(rawUsage);
 
   if (flatTotal > 0 || flatInp > 0 || flatOut > 0) {
     const model = String(
@@ -649,6 +663,7 @@ export function normalizeTaskUsageStats(rawUsage, { fallbackModel = '' } = {}) {
       inputTokens: flatInp,
       outputTokens: flatOut,
       totalTokens: flatTotal,
+      ...(flatCached > 0 ? { cachedTokens: flatCached } : {}),
       ...(model ? { model } : {}),
     };
     if (rawUsage.estimated === true) out.estimated = true;
@@ -670,6 +685,7 @@ export function normalizeTaskUsageStats(rawUsage, { fallbackModel = '' } = {}) {
     const outTok = toNonNegInt(totals.outputTokens ?? totals.completion_tokens ?? totals.output_tokens);
     const totRaw = toNonNegInt(totals.totalTokens ?? totals.total_tokens);
     const totalTokens = totRaw > 0 ? totRaw : inp + outTok;
+    const nestedCached = extractCached(totals) || extractCached(rawUsage);
     const unmeteredCount = toNonNegInt(rawUsage.unmeteredExecutions ?? rawUsage.unmetered_executions);
     const model = String(
       rawUsage.model || totals.model || pickModelFromList(rawUsage.models) || fallback
@@ -679,6 +695,7 @@ export function normalizeTaskUsageStats(rawUsage, { fallbackModel = '' } = {}) {
       inputTokens: inp,
       outputTokens: outTok,
       totalTokens,
+      ...(nestedCached > 0 ? { cachedTokens: nestedCached } : {}),
       ...(model ? { model } : {}),
       ...(unmetered ? { unmetered: true } : {}),
     };

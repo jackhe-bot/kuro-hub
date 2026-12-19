@@ -345,9 +345,13 @@ test('E2E POST /messages: Model Gateway strips ```genui into meta.uiBlocks & Dem
     const msgId = sendRes.json.agentMessages[0].id;
     await sleep(140);
 
-    // Verify gateway system prompt received GEN_UI_SYSTEM_PROMPT
+    // Verify gateway system prompt received GEN_UI_SYSTEM_PROMPT (may live in trailing dynamic system msg for KV cache)
     const chatReq = gwRequests.find((r) => r.url === '/v1/chat/completions');
-    assert.ok(chatReq.body.messages[0].content.includes('[Generative UI 声明式视图规范]'));
+    const allSysContent = (chatReq.body.messages || [])
+      .filter((m) => m.role === 'system')
+      .map((m) => String(m.content || ''))
+      .join('\n\n');
+    assert.ok(allSysContent.includes('[Generative UI 声明式视图规范]'));
 
     const poll = await sendHttp(portGw, {
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
@@ -1232,8 +1236,12 @@ test('E2E POST /messages: conversational turn injects GEN_UI_INTERACTIVE_PROMPT 
     await sleep(140);
 
     const chatReq = gwRequests.find((r) => r.url === '/v1/chat/completions');
-    assert.ok(chatReq.body.messages[0].content.includes('[互动确认 UI 规范]'));
-    assert.equal(chatReq.body.messages[0].content.includes('[Generative UI 声明式视图规范]'), false);
+    const allSysContent = (chatReq.body.messages || [])
+      .filter((m) => m.role === 'system')
+      .map((m) => String(m.content || ''))
+      .join('\n\n');
+    assert.ok(allSysContent.includes('[互动确认 UI 规范]'));
+    assert.equal(allSysContent.includes('[Generative UI 声明式视图规范]'), false);
 
     const poll = await sendHttp(port, {
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,

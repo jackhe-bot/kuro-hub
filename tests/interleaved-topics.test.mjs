@@ -627,14 +627,15 @@ test('压测剧本 4：双引擎定时任务 7 条 REST 全链路入房发言验
     const cookie = await loginSession(port);
     const authHeaders = { Cookie: cookie };
 
-    // 1. GET /api/agent-chat/schedules 初始为空
+    // 1. GET /api/agent-chat/schedules 初始包含内置自动种子任务（如 Skill GitHub 源定期检查）
     const listInit = await sendHttp(port, {
       path: '/api/agent-chat/schedules',
       headers: authHeaders,
     });
     assert.equal(listInit.status, 200);
     assert.equal(listInit.json.ok, true);
-    assert.equal(listInit.json.summary.total, 0);
+    const initialLocalCount = Number(listInit.json.summary.localCount || 0);
+    assert.ok(initialLocalCount >= 0);
 
     // 2. POST /api/agent-chat/schedules 创建 targetType='room_message' 的本地 Cron 任务
     const baseMs = fromShanghaiParts(2026, 12, 4, 8, 50, 0);
@@ -659,7 +660,7 @@ test('压测剧本 4：双引擎定时任务 7 条 REST 全链路入房发言验
     assert.equal(createSched.json.ok, true);
     const schedId = createSched.json.schedule.id;
     assert.ok(schedId.startsWith('sched_'));
-    assert.equal(createSched.json.schedules.summary.localCount, 1);
+    assert.equal(createSched.json.schedules.summary.localCount, initialLocalCount + 1);
 
     // 3. POST /api/agent-chat/schedules/:id/run 立即执行并验证聊天室入房发言 + AI 回复
     const runNow = await sendHttp(port, {

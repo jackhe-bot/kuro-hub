@@ -691,10 +691,21 @@ test('evaluateAutoDivider: guards (pending approval, quote, short followup) & tr
     false
   );
 
-  // Trigger A: silence >= 30 minutes -> auto divider
+  // Guard (P1-2): anaphoric continuation follow-ups ("继续看刚才的代码") do NOT split on idle_timeout
+  assert.equal(
+    evaluateAutoDivider({
+      messages: prevMsgs,
+      newContent: '继续看刚才的代码',
+      nowMs: baseMs + 35 * 60 * 1000,
+      idleSplitMinutes: 30,
+    }).shouldSplit,
+    false
+  );
+
+  // Trigger A: silence >= 30 minutes with non-anaphoric new prompt -> auto divider
   const idleRes = evaluateAutoDivider({
     messages: prevMsgs,
-    newContent: '继续看刚才的代码',
+    newContent: '帮我检查下 Nginx 反代配置与证书状态',
     nowMs: baseMs + 35 * 60 * 1000,
     idleSplitMinutes: 30,
   });
@@ -895,7 +906,7 @@ test('Agent Chat REST API: auth, config, roles, rooms, inFlight(interrupt_merge/
     const boot = await sendHttp(port, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
     assert.equal(boot.status, 200);
     assert.equal(boot.json.ok, true);
-    assert.equal(boot.json.defaultRoomId, DEFAULT_ROOM_ID);
+    assert.equal(boot.json.defaultRoomId, ASSISTANT_ROOM_ID);
     assert.equal(boot.json.config.executionMode, 'dsh_role');
     assert.ok(boot.json.roles.length >= 8);
     assert.ok(boot.json.models.some((m) => m.isAcp === true && m.provider === 'antigravity'));
@@ -1006,7 +1017,15 @@ test('Agent Chat REST API: auth, config, roles, rooms, inFlight(interrupt_merge/
     // Wait for demo timers to finish
     await sleep(120);
 
-    // 7. Auto-divider trigger (silence >= 30min) & DELETE undo divider
+    // 7. Auto-divider trigger (explicitly configure idleSplitMinutes=30, silence >= 30min) & DELETE undo divider
+    const setIdleRes = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${roomId}`,
+      headers: authHeaders,
+      body: { idleSplitMinutes: 30 },
+    });
+    assert.equal(setIdleRes.status, 200);
+
     const m5 = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${roomId}/messages`,
@@ -1177,7 +1196,7 @@ test('Agent Chat Live DSH ACP & Team Guide integration: strict 3-key ACP POST /v
     assert.deepEqual(Object.keys(postTaskReq.body).sort(), ['prompt', 'role', 'scheduled_model', 'ttl']);
     assert.equal(postTaskReq.body.role, 'developer');
     assert.deepEqual(postTaskReq.body.scheduled_model, { model: 'antigravity/gemini-4-neon', effort: 'medium' });
-    assert.equal(postTaskReq.body.ttl, 900);
+    assert.equal(postTaskReq.body.ttl, 7200);
     assert.equal('team' in postTaskReq.body, false);
 
     // Mid-answer model & thoughtLevel switch calls DSH task-member-model and appends model_switch trace
@@ -2132,7 +2151,7 @@ test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename 
     const boot = await sendHttp(port, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
     assert.equal(boot.status, 200);
     assert.equal(boot.json.assistantRoomId, ASSISTANT_ROOM_ID);
-    assert.equal(boot.json.defaultRoomId, DEFAULT_ROOM_ID);
+    assert.equal(boot.json.defaultRoomId, ASSISTANT_ROOM_ID);
     assert.equal(boot.json.rooms[0].id, ASSISTANT_ROOM_ID);
     assert.equal(boot.json.rooms[0].kind, 'assistant');
     assert.equal(boot.json.rooms[0].origin, 'system');
@@ -2245,7 +2264,7 @@ test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename 
     assert.equal(spawnedRoom.origin, 'assistant_spawn');
     assert.equal(spawnedRoom.parentRoomId, ASSISTANT_ROOM_ID);
     assert.equal(spawnedRoom.autoEgmReview, true);
-    assert.equal(spawnedRoom.teamMode, true);
+    assert.equal(spawnedRoom.teamMode, false);
     assert.equal(spawnedRoom.name.startsWith('#'), false);
     assert.ok(spawnedRoom.runningCount >= 2, 'expected multi-role specialists immediately running in background');
 
@@ -2459,9 +2478,8 @@ test('Production unconfigured guard, direct Model Gateway /v1/chat/completions, 
     assert.equal(pveDone.meta.executionMode, 'model_gateway');
     assert.equal(pveDone.modelUsed, 'deepseek/deepseek-chat');
     assert.ok(pveDone.content.includes('真实网关回复'));
-    assert.equal(pveDone.usage.prompt_tokens, 135);
-    assert.equal(pveDone.usage.completion_tokens, 42);
-    assert.equal(pveDone.usage.total_tokens, 177);
+    assert.equal(pveDone.usage.inputTokens, 135);
+    assert.equal(pveDone.usage.outputTokens, 42);
     assert.equal(pveDone.usage.totalTokens, 177);
     assert.ok(Array.isArray(pveDone.panelCards) && pveDone.panelCards.length === 1);
     assert.equal(pveDone.panelCards[0].view, 'pve');
@@ -3345,7 +3363,7 @@ test('Model alignment (effectiveModel & same-family ACP fallback), PATCH role au
       const tid = `t-align-${taskSeq}`;
       const promptStr = String(body.prompt || '');
       const state = promptStr.includes('TRIGGER_FAIL_WITH_ERR')
-        ? { id: tid, status: 'failed', error: 'upstream rate limit 429', result: null }
+        ? { id: tid, status: 'failed', error: 'fatal schema mismatch', result: null }
         : promptStr.includes('TRIGGER_FAIL_EMPTY')
           ? { id: tid, status: 'failed', result: null }
           : { id: tid, status: 'completed', result: { answer: `收到（模型=${body.scheduled_model?.model || ''}）` } };
@@ -3511,9 +3529,9 @@ test('Model alignment (effectiveModel & same-family ACP fallback), PATCH role au
     const failErrMsg = syncedMsgsRes.json.messages.find((m) => m.id === failErrMsgId);
     assert.equal(failErrMsg.status, 'failed');
     assert.equal(failErrMsg.content.includes('正在思考与执行'), false);
-    assert.match(failErrMsg.content, /执行失败：upstream rate limit 429/);
-    assert.equal(failErrMsg.meta.error, 'upstream rate limit 429');
-    assert.equal(failErrMsg.error, 'upstream rate limit 429');
+    assert.match(failErrMsg.content, /执行失败：fatal schema mismatch/);
+    assert.equal(failErrMsg.meta.error, 'fatal schema mismatch');
+    assert.equal(failErrMsg.error, 'fatal schema mismatch');
 
     const failEmptyMsg = syncedMsgsRes.json.messages.find((m) => m.id === failEmptyMsgId);
     assert.equal(failEmptyMsg.status, 'failed');
@@ -3899,7 +3917,7 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
     const chiefBoot = bootRes.json.roles.find((r) => r.id === 'chief');
     assert.equal(chiefBoot.effectiveModel, 'antigravity/gemini-4-neon-high');
 
-    // 2) Auto-tier chief message -> 4-pool router maps L0 fast chat to valid DSH 12 catalog model (gpt-5.6-luna + effort: 'medium') -> 200 OK
+    // 2) Auto-tier chief message -> DSH ACP prefers full-tool Antigravity model (antigravity/gemini-4-neon-medium + effort: null)
     const chiefMsg = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
@@ -3908,10 +3926,10 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
     });
     assert.equal(chiefMsg.status, 201);
     assert.equal(chiefMsg.json.agentMessages[0].status, 'queued');
-    assert.equal(chiefMsg.json.agentMessages[0].modelUsed, 'gpt-5.6-luna');
+    assert.equal(chiefMsg.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-neon-medium');
     assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
-      model: 'gpt-5.6-luna',
-      effort: 'medium',
+      model: 'antigravity/gemini-4-neon-medium',
+      effort: null,
     });
     await sendHttp(port, { path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`, headers: authHeaders });
 
@@ -4069,7 +4087,7 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
     assert.equal(afterRetryMsgs.some((m) => m.id === deadFailedId), false);
     assert.equal(afterRetryMsgs.filter((m) => m.senderType === 'user').length, beforeRetryCount);
 
-    //    b) Retry a completed agent message -> keeps original completed answer & appends a new answer
+    //    b) Retry a completed agent message -> replaces superseded answer in-place with a fresh answer
     const completedAgentId = retryFailedRes.json.agentMessages[0].id;
     const retryCompletedRes = await sendHttp(port, {
       method: 'POST',
@@ -4078,10 +4096,10 @@ test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigr
       body: {},
     });
     assert.equal(retryCompletedRes.status, 200);
-    assert.equal(retryCompletedRes.json.cleanedFailedMsgId, '');
+    assert.equal(retryCompletedRes.json.cleanedFailedMsgId, completedAgentId);
     assert.equal(retryCompletedRes.json.triggerMessageId, origUserMsgId);
     const afterCompletedRetry = (await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders })).json.messages;
-    assert.equal(afterCompletedRetry.some((m) => m.id === completedAgentId), true);
+    assert.equal(afterCompletedRetry.some((m) => m.id === completedAgentId), false);
     assert.equal(afterCompletedRetry.some((m) => m.id === retryCompletedRes.json.agentMessages[0].id), true);
 
     //    c) Retry directly on a user message -> re-dispatches without duplicating the user message
