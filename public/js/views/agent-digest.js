@@ -574,7 +574,10 @@ function truncatePlainTextSegment(seg, budget) {
 }
 
 function truncateInlineSafe(text, maxLen) {
-  const normalized = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const normalized = String(text ?? '')
+    .replace(/\[([^\]\n]{1,120})\]\(file:\/\/[^)\s]+\)/gi, (_, lbl) => `\`${String(lbl || '').trim()}\``)
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!normalized) return '';
 
   const s = compactLongUrlsToMarkdown(normalized, LONG_RAW_URL_THRESHOLD);
@@ -939,7 +942,7 @@ function buildSectionItems(entries, { sectionKind, isLastSection }) {
         });
       } else {
         const parsedParent = parseKeyValueItem(entry.text);
-        const combined = parsedParent.detail
+        const combined = parsedParent.title && parsedParent.detail
           ? [parsedParent.detail, ...subPoints]
           : subPoints;
         items.push({

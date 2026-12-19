@@ -5252,7 +5252,50 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       if (!originatingUserMsg && !explicitUserPrompt) {
         originatingUserMsg = findNearestPrecedingUserMsg(pm);
       }
-      const rawUserQuestion = String(originatingUserMsg?.content || explicitUserPrompt || '').trim();
+      const stripSkillNotesForQuestion = (txt) => {
+        const s = String(txt || '');
+        if (!s.includes('[Skill ')) return s;
+        const headerRe = /(?:\r?\n){0,2}\[Skill\s+(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?:（([^）\r\n]{1,80})）|\(([^)\r\n]{1,80})\))?[：:]/g;
+        const titles = new Map();
+        let out = '';
+        let cur = 0;
+        let m;
+        while ((m = headerRe.exec(s)) !== null) {
+          if (m.index < cur) continue;
+          const cmd = String(m[1] || '').trim();
+          const title = String(m[2] || m[3] || '').trim();
+          let depth = 1;
+          let endIdx = -1;
+          for (let i = headerRe.lastIndex; i < s.length; i += 1) {
+            if (s[i] === '[') depth += 1;
+            else if (s[i] === ']') {
+              depth -= 1;
+              if (depth === 0) {
+                endIdx = i + 1;
+                break;
+              }
+            }
+          }
+          if (endIdx < 0) continue;
+          out += s.slice(cur, m.index);
+          cur = endIdx;
+          headerRe.lastIndex = endIdx;
+          if (cmd && title) titles.set(cmd.toLowerCase(), title);
+        }
+        if (cur === 0) return s;
+        out = (out + s.slice(cur)).replace(/(?:\r?\n){3,}/g, '\n\n').trim();
+        if (titles.size > 0) {
+          out = out.replace(
+            /(^|[\s(（「『“‘])(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?=$|[\s)）」』”’，。！？,;:：])/g,
+            (full, lead, cmd) => {
+              const t = titles.get(String(cmd || '').toLowerCase());
+              return t ? `${lead}${cmd}（${t}）` : full;
+            }
+          );
+        }
+        return out;
+      };
+      const rawUserQuestion = stripSkillNotesForQuestion(originatingUserMsg?.content || explicitUserPrompt || '').trim();
       const cleanUserQuestion = rawUserQuestion
         ? condenseContextForHuman(rawUserQuestion, { kind: 'user', maxLen: 220 })
         : '';

@@ -6950,8 +6950,38 @@ export function resolveRouting({
     }
   }
 
+function stripSkillPromptAppendix(rawText) {
+  const src = String(rawText || '');
+  if (!src || !src.includes('[Skill ')) return src;
+  const headerRe = /(?:\r?\n){0,2}\[Skill\s+\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24}(?:（[^）\r\n]{1,80}）|\([^)\r\n]{1,80}\))?[：:]/g;
+  let out = '';
+  let cursor = 0;
+  let match;
+  while ((match = headerRe.exec(src)) !== null) {
+    if (match.index < cursor) continue;
+    let depth = 1;
+    let endIdx = -1;
+    for (let i = headerRe.lastIndex; i < src.length; i += 1) {
+      if (src[i] === '[') depth += 1;
+      else if (src[i] === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          endIdx = i + 1;
+          break;
+        }
+      }
+    }
+    if (endIdx < 0) continue;
+    out += src.slice(cursor, match.index);
+    cursor = endIdx;
+    headerRe.lastIndex = endIdx;
+  }
+  if (cursor === 0) return src;
+  return (out + src.slice(cursor)).replace(/(?:\r?\n){3,}/g, '\n\n').trim();
+}
+
   const isMultiMemberChannel = !isAssistantRoom && !isDmRoom && availableRoles.length > 1;
-  const cleanContent = String(content || '').trim();
+  const cleanContent = stripSkillPromptAppendix(String(content || '')).trim();
 
   if (mentionIds.length > 0) {
     const primaryRoleId = mentionIds[0];
@@ -7111,7 +7141,7 @@ export function resolveRouting({
   }
 
   // Strictly score ONLY current channel members (never summon or auto-join outside roles)
-  const specialistScores = scoreSpecialistRoles(content, availableRoles);
+  const specialistScores = scoreSpecialistRoles(cleanContent, availableRoles);
   const scoreByRoleId = new Map(specialistScores.map((s) => [s.role.id, s]));
 
   // Priority 3: Continuous reply window (180s) with Break-Sticky Guard, Anti-Crosstalk & Topic Return detection
@@ -7563,7 +7593,7 @@ export function resolveRouting({
       };
     }
   }
-  const hitsComplexPattern = !isAssistantRoom && COMPLEX_TEAM_PATTERNS.some((re) => re.test(String(content || '')));
+  const hitsComplexPattern = !isAssistantRoom && COMPLEX_TEAM_PATTERNS.some((re) => re.test(cleanContent));
   const multiRoleIntent = !isAssistantRoom && specialistScores.length >= 2 && specialistScores[0].score >= 2 && specialistScores[1].score >= 2;
 
   if (

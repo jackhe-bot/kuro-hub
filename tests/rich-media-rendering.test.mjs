@@ -6,12 +6,13 @@ import path from 'node:path';
 import http from 'node:http';
 
 import { createApp } from '../server/index.mjs';
-import { DEFAULT_ROOM_ID, extractAndIngestLocalMediaFromReply } from '../server/routes/agent-chat.mjs';
+import { DEFAULT_ROOM_ID, extractAndIngestLocalMediaFromReply, resolveRouting } from '../server/routes/agent-chat.mjs';
 import { renderMermaidToSvg, renderMermaidCardHtml } from '../public/js/components/mermaid-lite.js';
 import {
   renderSplitWorkbenchRightPaneHtml,
   renderSubagentContextDrawerHtml,
 } from '../public/js/views/chief-mission-deck.js';
+import { parseStructuredReplyDigest } from '../public/js/views/agent-digest.js';
 
 function makeTinyPngBuffer() {
   return Buffer.from(
@@ -291,3 +292,81 @@ test('chief-mission-deck renders htmlPreview and media attachments in right-side
   assert.ok(drawerHtml.includes('data-test-html="1"'), 'mission drawer output tab must render HTML preview card');
   assert.ok(drawerHtml.includes('data-test-att="1"'), 'mission drawer output tab must render media attachments');
 });
+
+test('resolveRouting ignores appended [Skill ...] prompt boilerplate so /archify never triggers team_egm', () => {
+  const roles = [
+    { id: 'chief', name: '群管家', title: '总控', enabled: true },
+    { id: 'developer', name: '开发员', title: '代码开发', enabled: true },
+    { id: 'operator', name: '运维员', title: '运维监控', enabled: true },
+    { id: 'researcher', name: '调研员', title: '技术调研', enabled: true },
+  ];
+  const room = {
+    id: 'room_archify_test',
+    kind: 'channel',
+    defaultRoleId: 'researcher',
+    memberRoles: ['chief', 'developer', 'operator', 'researcher'],
+    teamMode: false,
+    autoEgmReview: false,
+  };
+  const contentWithArchifySkill = `/archify 绘制svg 流程图啊\n\n[Skill /archify（Archify 架构与流程图绘制）：绘制架构图、流程图时严格遵循 Archify 标准：\n1. 类型路由：系统组件/拓扑用 architecture，审批/运行流程用 workflow，接口调用链用 sequence。\n2. 证据优先：若图表反映真实代码或基础设施，先核对真实文件/端口/依赖，做架构诊断。]`;
+
+  const route = resolveRouting({
+    room,
+    content: contentWithArchifySkill,
+    roles,
+    messages: [],
+  });
+  assert.notEqual(route.routeMode, 'team_egm', 'appended skill prompt keywords must not trigger opaque team_egm');
+  assert.equal(route.useTeam, false);
+});
+
+test('agent-digest does not duplicate parent bullet text when sub-bullets exist and cleans file:// links', () => {
+  const md = [
+    '分支还没推上去，draft PR 也没开。',
+    '',
+    '### 结果',
+    '- 本地分支没变。`feat/samesource-hardening-v2` 有 4 个提交。',
+    '  - 基于 `8c41bad`，落后 `origin/main` 3 个提交。',
+    '',
+    '### 需要你确认',
+    '- 如果要我来开 PR，令牌需要有写权限：',
+    '  - fine-grained 令牌：`jackhe-bot/kuro-hub`',
+    '  - classic 令牌：`repo`',
+    '- 描述已写好，在 [pr-samesource-hardening.md](file:///var/lib/dsh-agy/.gemini/antigravity-cli/brain/c2207be3-fedc-4102-bec9-64d8b56d0de1/pr-samesource-hardening.md)。',
+  ].join('\n');
+
+  const digest = parseStructuredReplyDigest(md);
+  assert.ok(digest && Array.isArray(digest.sections));
+  const allItems = digest.sections.flatMap((s) => s.items || []);
+  for (const it of allItems) {
+    if (it.title && it.detail) {
+      assert.equal(
+        it.detail.startsWith(it.title),
+        false,
+        `digest detail must not repeat title: title="${it.title}" detail="${it.detail}"`
+      );
+    }
+    assert.equal(String(it.detail || '').includes('file:///'), false, 'file:// raw URI must not leak in digest');
+  }
+});
+
+test('stripSkillPromptNotes hides expanded [Skill ...] prompt and renders /cmd tag with Chinese title', async () => {
+  if (typeof globalThis.window === 'undefined') {
+    globalThis.window = { location: { hash: '' }, addEventListener() {}, removeEventListener() {} };
+  }
+  if (typeof globalThis.localStorage === 'undefined') {
+    globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  }
+  const { stripSkillPromptNotes, renderInlineMarkdown } = await import('../public/js/views/agent-chat.js');
+  const raw = `/archify 绘制svg 流程图啊\n\n[Skill /archify（Archify 架构与流程图绘制）：绘制架构图、流程图时严格遵循 Archify 标准：\n1. 类型路由：architecture / workflow\n2. 交付形态：单文件 HTML（含 [内联 SVG]）。]`;
+  const stripped = stripSkillPromptNotes(raw);
+  assert.equal(stripped.text, '/archify 绘制svg 流程图啊');
+  assert.equal(stripped.skillTitles.get('/archify'), 'Archify 架构与流程图绘制');
+
+  const inlineHtml = renderInlineMarkdown(stripped.text, { skillTitles: stripped.skillTitles });
+  assert.ok(inlineHtml.includes('class="ac-inline-label is-skill has-title"'));
+  assert.ok(inlineHtml.includes('/archify'));
+  assert.ok(inlineHtml.includes('Archify 架构与流程图绘制'));
+  assert.ok(!inlineHtml.includes('类型路由'), 'skill prompt body must not leak into rendered user bubble');
+});
+

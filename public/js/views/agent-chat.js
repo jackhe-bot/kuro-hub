@@ -5004,6 +5004,60 @@ function formatBareUrlDisplayLabel(rawUrl, maxLen = 96) {
   }
 }
 
+export function stripSkillPromptNotes(rawText) {
+  const src = String(rawText || '');
+  if (!src || !src.includes('[Skill ')) {
+    return { text: src, skills: [], skillTitles: new Map() };
+  }
+  const skills = [];
+  const skillTitles = new Map();
+  const seen = new Set();
+  const headerRe = /(?:\r?\n){0,2}\[Skill\s+(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?:（([^）\r\n]{1,80})）|\(([^)\r\n]{1,80})\))?[：:]/g;
+
+  let out = '';
+  let cursor = 0;
+  let match;
+  while ((match = headerRe.exec(src)) !== null) {
+    const startIdx = match.index;
+    if (startIdx < cursor) continue;
+    const cmd = String(match[1] || '').trim();
+    const title = String(match[2] || match[3] || '').trim();
+    const bodyStart = headerRe.lastIndex;
+    // Find matching closing ']' (tracking nested '['/']' inside the prompt body)
+    let depth = 1;
+    let endIdx = -1;
+    for (let i = bodyStart; i < src.length; i += 1) {
+      const ch = src[i];
+      if (ch === '[') depth += 1;
+      else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          endIdx = i + 1;
+          break;
+        }
+      }
+    }
+    if (endIdx < 0) continue;
+    out += src.slice(cursor, startIdx);
+    cursor = endIdx;
+    headerRe.lastIndex = endIdx;
+    if (cmd) {
+      const key = cmd.toLowerCase();
+      if (title && !skillTitles.has(key)) skillTitles.set(key, title);
+      if (!seen.has(key)) {
+        seen.add(key);
+        skills.push({ command: cmd, title });
+      }
+    }
+  }
+  if (cursor === 0) {
+    return { text: src, skills: [], skillTitles };
+  }
+  out += src.slice(cursor);
+  const cleaned = out.replace(/(?:\r?\n){3,}/g, '\n\n').trim();
+  return { text: cleaned, skills, skillTitles };
+}
+
 export function renderInlineMarkdown(
   src,
   {
@@ -5012,6 +5066,7 @@ export function renderInlineMarkdown(
     inlineAttachments = null,
     matchedInlineAttIds = null,
     usedInlineAttIndices = null,
+    skillTitles = null,
   } = {}
 ) {
   const roleLookup = Array.isArray(mdRoles) && mdRoles.length ? mdRoles : [];
@@ -5193,7 +5248,19 @@ export function renderInlineMarkdown(
     )
     .replace(
       /(^|[\s(（「『“‘])(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?=$|[\s)）」』”’，。！？,;:：])/g,
-      '$1<span class="ac-inline-label is-skill">$2</span>'
+      (full, lead, cmd) => {
+        const key = String(cmd || '').toLowerCase();
+        const title =
+          skillTitles instanceof Map
+            ? skillTitles.get(key) || ''
+            : skillTitles && typeof skillTitles === 'object'
+              ? skillTitles[key] || skillTitles[cmd] || ''
+              : '';
+        if (title) {
+          return `${lead}<span class="ac-inline-label is-skill has-title" title="${esc(`${cmd} · ${title}`)}"><span class="ac-skill-tag-cmd">${cmd}</span><span class="ac-skill-tag-sep" aria-hidden="true">·</span><span class="ac-skill-tag-title">${esc(title)}</span></span>`;
+        }
+        return `${lead}<span class="ac-inline-label is-skill">${cmd}</span>`;
+      }
     )
     .replace(
       /(^|[\s(（【\[,，。！？:：;；])#([\u4e00-\u9fa5A-Za-z0-9_-]{1,28})(?=$|[\s)）】\]，。！？,;:：])/g,
@@ -5323,6 +5390,7 @@ export function renderMarkdownLite(
     inlineAttachments = null,
     matchedInlineAttIds = null,
     usedInlineAttIndices = null,
+    skillTitles = null,
   } = {}
 ) {
   const text = String(raw || '').replace(/\r\n?/g, '\n');
@@ -5333,6 +5401,7 @@ export function renderMarkdownLite(
       inlineAttachments,
       matchedInlineAttIds,
       usedInlineAttIndices,
+      skillTitles,
     });
   const renderTableCell = (cellRaw) => {
     const brToken = '\x02MDBR\x03';
@@ -20661,17 +20730,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   : refMsg.roleName || refMsg.senderName || refMsg.roleId || ''
                 : '')) || '消息'
         ).trim();
-        const rawQExcerpt = String(
-          preferInterMetaReply
-            ? interMeta?.replyExcerpt || refMsg?.content || ''
-            : rq?.excerpt ||
-                rq?.snippet ||
-                rq?.content ||
-                interMeta?.replyExcerpt ||
-                refMsg?.content ||
-                ''
+        const rawQExcerpt = stripSkillPromptNotes(
+          String(
+            preferInterMetaReply
+              ? interMeta?.replyExcerpt || refMsg?.content || ''
+              : rq?.excerpt ||
+                  rq?.snippet ||
+                  rq?.content ||
+                  interMeta?.replyExcerpt ||
+                  refMsg?.content ||
+                  ''
+          )
         )
-          .replace(/```[\s\S]*?```/g, ' ')
+          .text.replace(/```[\s\S]*?```/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
         const qExcerpt = rawQExcerpt.length > 72 ? `${rawQExcerpt.slice(0, 71).trimEnd()}…` : rawQExcerpt;
@@ -20691,7 +20762,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               const qid = rq.id || rq.messageId || '';
               const qSender = rq.sender || rq.senderName || rq.roleName || '消息';
               const qTime = rq.time ? fmtClock(rq.time) || rq.time : rq.createdAt ? fmtClock(rq.createdAt) : '';
-              const qText = rq.excerpt || rq.snippet || rq.content || '';
+              const qText = stripSkillPromptNotes(String(rq.excerpt || rq.snippet || rq.content || '')).text;
               return `
                 <button type="button" class="ac-quote-ref" data-jump-msg="${esc(qid)}">
                   <span class="ac-quote-head">↩ 回复 ${esc(qSender)}${qTime ? ` · ${esc(qTime)}` : ''}</span>
@@ -20866,7 +20937,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ? `<span class="ac-pill">已中止</span>`
               : '';
 
-    const excerpt = String(m.content || '').replace(/\s+/g, ' ').slice(0, 80);
+    const userSkillStripped = isUser ? stripSkillPromptNotes(m.content || '') : null;
+    const cleanUserContent = isUser ? userSkillStripped.text : m.content;
+    const msgSkillTitles = (() => {
+      const map = new Map();
+      for (const sk of getCommandSkills()) {
+        if (sk?.command && sk?.title) {
+          map.set(String(sk.command).trim().toLowerCase(), String(sk.title).trim());
+        }
+      }
+      if (userSkillStripped?.skillTitles instanceof Map) {
+        for (const [k, v] of userSkillStripped.skillTitles.entries()) {
+          if (k && v) map.set(k, v);
+        }
+      }
+      return map.size > 0 ? map : null;
+    })();
+    const excerpt = String(cleanUserContent || '').replace(/\s+/g, ' ').slice(0, 80);
 
     const rawUiBlocks =
       Array.isArray(m.meta?.uiBlocks) && m.meta.uiBlocks.length > 0
@@ -20882,7 +20969,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const hasUiBlocks = !isUser && visibleUiBlocks.length > 0;
     const hasExplicitPanelCards = !hasUiBlocks && Array.isArray(m.panelCards) && m.panelCards.length > 0;
     const legacySnap = !isUser && !hasUiBlocks && !hasExplicitPanelCards ? extractLegacyPanelSnapshot(m.content || '') : null;
-    const rawDisplayContent = legacySnap ? legacySnap.cleanedContent : m.content;
+    const rawDisplayContent = legacySnap ? legacySnap.cleanedContent : cleanUserContent;
     const isErrorWithPlaceholder =
       !isUser &&
       ['error', 'failed', 'expired'].includes(m.status) &&
@@ -21545,8 +21632,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       inlineAttachments: msgAttachments,
                       matchedInlineAttIds,
                       usedInlineAttIndices,
+                      skillTitles: msgSkillTitles,
                     }
-                  : { roles, attachedMediaUrls };
+                  : { roles, attachedMediaUrls, skillTitles: msgSkillTitles };
                 if (isSchedSeedMsg) {
                   return `${compactTimelinePrefix}${renderScheduleResultSeedCardHtml(m, {
                     isExpanded: expandedLongMsgIds.has(m.id),
@@ -21633,7 +21721,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${(() => {
               const canForkHere = Boolean((inAssistant || isDmRoom(curRoom)) && !isSubagentRoom(curRoom));
               const isInFlight = !isUser && (m.status === 'running' || m.status === 'queued');
-              const copyPayload = String(m.content || '');
+              const copyPayload = String(isUser ? cleanUserContent || '' : m.content || '');
               const hasCopyable = Boolean(copyPayload.trim());
               if (isUser) {
                 return `
@@ -31775,6 +31863,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `;
 
       syncLiveElapsedTicker(activeRun);
+      hydrateHtmlPreviewCards(backdrop);
+      hydrateMermaidCards(backdrop, { toast });
 
       backdrop.querySelector('#acBtnHistClose')?.addEventListener('click', close);
       backdrop.querySelector('#acBtnHistRefresh')?.addEventListener('click', () => {
@@ -33495,7 +33585,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!msgId) return;
     const msg = messages.find((item) => item && item.id === msgId);
     if (!msg) return;
-    const rawText = String(msg.content || '');
+    const rawText = stripSkillPromptNotes(String(msg.content || '')).text;
     composerText = rawText;
 
     const rawAtts = collectMessageAttachments(msg);
@@ -33771,7 +33861,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const sk = getCommandSkills().find((x) => x.id === skillId);
     if (!sk) return;
-    const chipHtml = `<span class="ac-inline-chip is-skill" contenteditable="false" data-skill-cmd="${esc(sk.command)}" data-skill-id="${esc(sk.id)}">${esc(sk.command)}</span>`;
+    const skTitle = String(sk.title || '').trim();
+    const chipHtml = skTitle
+      ? `<span class="ac-inline-chip is-skill has-title" contenteditable="false" data-skill-cmd="${esc(sk.command)}" data-skill-id="${esc(sk.id)}" title="${esc(sk.description || skTitle)}"><span class="ac-inline-chip-cmd">${esc(sk.command)}</span><span class="ac-inline-chip-sep" aria-hidden="true">·</span><span class="ac-inline-chip-title">${esc(skTitle)}</span></span>`
+      : `<span class="ac-inline-chip is-skill" contenteditable="false" data-skill-cmd="${esc(sk.command)}" data-skill-id="${esc(sk.id)}">${esc(sk.command)}</span>`;
     if (comp) {
       insertInlineChipAtCaret(comp, chipHtml, /(^|\s)\/[^\s/]*$/);
     }
