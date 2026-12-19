@@ -305,6 +305,7 @@ const TERMINAL_STATUSES = new Set([
   'timeout',
   'executor_unavailable',
   'quota_limited',
+  'needs_reconciliation',
 ]);
 const LIFECYCLE_ONLY_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
@@ -842,11 +843,14 @@ export function diagnoseWorkerFailure(msg, step = null) {
     label = '模型额度受限';
     retryable = true;
     summary = '当前模型配额已用尽或触发限流，已支持自动切备模或手动重试';
-  } else if (status === 'executor_unavailable') {
+  } else if (status === 'executor_unavailable' || status === 'needs_reconciliation') {
     category = 'executor_unavailable';
-    label = '执行器暂不可用';
+    label = status === 'needs_reconciliation' ? '执行进程异常中断' : '执行器暂不可用';
     retryable = true;
-    summary = `执行器暂不可用或连接中断${metaParen}，可稍后自动或手动重试`;
+    summary =
+      status === 'needs_reconciliation'
+        ? `远端执行进程异常中断（needs_reconciliation）${metaParen}${partialSnippet ? `，中断前：${partialSnippet}` : '，可点击重试继续'}`
+        : `执行器暂不可用或连接中断${metaParen}，可稍后自动或手动重试`;
   } else if (/timeout|超时|timed out/i.test(rawErr)) {
     category = 'timeout';
     label = '执行超时';
@@ -932,6 +936,7 @@ const STANDALONE_DSH_FAILOVER_STATUSES = new Set([
   'quota_limited',
   'timeout',
   'executor_unavailable',
+  'needs_reconciliation',
 ]);
 
 export function collectFailedWorkerModels(failedWorkers = []) {
@@ -7505,6 +7510,59 @@ export function resolveRouting({
   // Priority 4: Steward intelligent dispatch (or Chief team + EGM auto reviewer)
   const skipTeamEgmForCasualOrShortcut =
     semanticDecision?.source === 'shortcut' || isCasualGreetingOrChitchat(cleanContent);
+  // Priority 4a: Multi-member channel with explicit naming of >= 2 distinct specialist members (without teamMode).
+  // Prefer Kuro Hub's visible multi-role collaboration workflow (steward -> specialists -> synthesis)
+  // rather than falling into legacy opaque `dsh_team` when semantic dispatch timed out or fell back.
+  if (
+    !skipTeamEgmForCasualOrShortcut &&
+    !isAssistantRoom &&
+    !isDmRoom &&
+    isMultiMemberChannel &&
+    !wantsTeam
+  ) {
+    const namedSpecialists = [];
+    const seenNamedIds = new Set();
+    const lowerClean = cleanContent.toLowerCase();
+    for (const r of availableRoles) {
+      if (!r || !r.id || r.id === 'chief') continue;
+      if (r.id === 'reviewer' && !explicitReviewerNamed) continue;
+      if (seenNamedIds.has(r.id)) continue;
+      const nameStr = String(r.name || '').trim();
+      const titleStr = String(r.title || '').trim();
+      const idStr = String(r.id || '').trim();
+      const matchedName = nameStr.length >= 2 && cleanContent.includes(nameStr);
+      const matchedTitle = titleStr.length >= 2 && cleanContent.includes(titleStr);
+      const matchedId =
+        idStr.length >= 3 &&
+        new RegExp(`(?:^|[^a-z0-9_])${idStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9_])`, 'i').test(
+          lowerClean
+        );
+      if (matchedName || matchedTitle || matchedId) {
+        seenNamedIds.add(r.id);
+        namedSpecialists.push(r);
+      }
+    }
+    if (namedSpecialists.length >= 2) {
+      const collabTargetIds = [];
+      if (roleById.has('chief')) collabTargetIds.push('chief');
+      for (const r of namedSpecialists) {
+        if (!collabTargetIds.includes(r.id)) {
+          collabTargetIds.push(r.id);
+        }
+        if (collabTargetIds.length >= 5) break;
+      }
+      return {
+        targetRoleIds: collabTargetIds,
+        primaryRoleId: collabTargetIds[0],
+        routeMode: 'steward',
+        reason: 'semantic_collab',
+        routeReason: `群管家识别多角色显式分工（${namedSpecialists.map((r) => r.name || r.id).join('、')}），派发群内协同工作流执行`,
+        replyQuote: null,
+        useTeam: false,
+        reviewMode: '',
+      };
+    }
+  }
   const hitsComplexPattern = !isAssistantRoom && COMPLEX_TEAM_PATTERNS.some((re) => re.test(String(content || '')));
   const multiRoleIntent = !isAssistantRoom && specialistScores.length >= 2 && specialistScores[0].score >= 2 && specialistScores[1].score >= 2;
 
@@ -10619,13 +10677,17 @@ const PRE_TOOL_NARRATION_VERB_PART =
   '(?:check|inspect|read|write|add|edit|update|create|modify|fix|patch|remove|delete|run|execute|test|verify|validate|pull|fetch|query|parse|search|scan|audit|review|compare|trace|diagnose|investigate|locate|list|open|dump|print|log|count|summarize|compile|draft|build|generate|look\\s+(?:at|into|for)|move\\s+on|start\\s+(?:by|with)|continue\\s+(?:with|by)|finish|wrap\\s+up)';
 const PRE_TOOL_NARRATION_GERUND_PART =
   '(?:checking|pulling|reading|inspecting|fetching|querying|parsing|running|searching|scanning|verifying|validating|reviewing|auditing|comparing|tracing|diagnosing|investigating|looking|writing|adding|updating|editing|testing|compiling|summarizing|drafting|generating|starting|continuing|moving|listing|opening)';
+const PRE_TOOL_NARRATION_CJK_SHORT_RE =
+  /^(?:.{0,80}(?:继续取证|继续排查|继续核验|继续检查|继续读取|继续验证)|(?:测试|全量对比测试|任务|命令|检查|构建).{0,40}(?:仍在后台运行|正在后台运行|正在运行)[，,]?\s*(?:跑完后|完成后)?我会汇报(?:结果)?)[。！!.]*$/;
 const PRE_TOOL_NARRATION_INTENT_RE = new RegExp(
   `^(?:` +
     `I(?:['’](?:ll|m\\s+(?:going\\s+to|now\\b|${PRE_TOOL_NARRATION_GERUND_PART}\\b))|\\s+(?:will|am\\s+(?:going\\s+to|now\\b|${PRE_TOOL_NARRATION_GERUND_PART}\\b)))` +
-    `|(?:Now|Next|First|Then|Finally)[,:]?\\s+(?:I(?:['’](?:ll|m\\b)|\\s+(?:will|am\\b))|let(?:['’]s|\\s+me)\\b|a\\s+|${PRE_TOOL_NARRATION_VERB_PART}\\b|${PRE_TOOL_NARRATION_GERUND_PART}\\b)` +
+    `|(?:Now|Next|First|Then|Finally|Meanwhile)[,:]?\\s+(?:I(?:['’](?:ll|m\\b)|\\s+(?:will|am\\b))|let(?:['’]s|\\s+me)\\b|a\\s+|${PRE_TOOL_NARRATION_VERB_PART}\\b|${PRE_TOOL_NARRATION_GERUND_PART}\\b)` +
     `|Let(?:['’]s|\\s+me)\\b` +
     `|(?:Two|One|Three|A\\s+few)\\s+more\\b` +
     `|This\\s+is\\s+a\\s+(?:retry|follow[- ]?up|read[- ]?only\\s+check)\\b` +
+    `|(?:Red|Green)\\s*(?::|confirmed\\b)` +
+    `|(?:Waiting|Ending\\s+turn|Targeted\\s+tests?\\s+pass|Same\\s+\\d+\\s+failures|Path\\s+changed|Token\\s+valid|Where\\s+does\\s+.{0,100}\\?)` +
     `|${PRE_TOOL_NARRATION_GERUND_PART}\\b` +
   `)`,
   'i'
@@ -10638,9 +10700,11 @@ export function stripPreToolNarrationPreamble(rawText = '') {
   const isNarrationChunk = (text) => {
     const t = String(text || '').trim();
     if (!t || t.length > 320) return false;
-    if (PRE_TOOL_NARRATION_CJK_RE.test(t)) return false;
     if (PRE_TOOL_NARRATION_STRUCTURE_RE.test(t)) return false;
     if (t.includes('```')) return false;
+    if (PRE_TOOL_NARRATION_CJK_RE.test(t)) {
+      return t.length <= 120 && PRE_TOOL_NARRATION_CJK_SHORT_RE.test(t);
+    }
     return PRE_TOOL_NARRATION_INTENT_RE.test(t);
   };
 
@@ -26120,7 +26184,8 @@ export async function syncLiveRoomTasks(
           const isDegradedDshStatus =
             nextStatus === 'quota_limited' ||
             nextStatus === 'timeout' ||
-            nextStatus === 'executor_unavailable';
+            nextStatus === 'executor_unavailable' ||
+            nextStatus === 'needs_reconciliation';
           if (isTerminalStatus || nextStatus === 'quota_limited') {
             liveTaskEventCache.delete(tid);
           }
@@ -26145,9 +26210,11 @@ export async function syncLiveRoomTasks(
                   ? '执行受限：当前模型配额已用尽或触发限流，请切换模型或稍后重试。'
                   : nextStatus === 'timeout' || nextStatus === 'expired'
                     ? '执行超时：远端任务响应超时或已过期，请切换模型或稍后重试。'
-                    : nextStatus === 'executor_unavailable'
-                      ? '执行失败：远端执行器暂时不可用，请检查执行节点状态或稍后重试。'
-                      : '执行失败：上游模型或执行器返回异常，请检查模型可用性或切换模型后重试。';
+                    : nextStatus === 'needs_reconciliation'
+                      ? '执行中断：远端执行进程异常退出（needs_reconciliation），请查看中断前阶段性发现或点击重试。'
+                      : nextStatus === 'executor_unavailable'
+                        ? '执行失败：远端执行器暂时不可用，请检查执行节点状态或稍后重试。'
+                        : '执行失败：上游模型或执行器返回异常，请检查模型可用性或切换模型后重试。';
               const partialSnippet = extractPartialTraceFindings(nextTraces, 600);
               nextContent = partialSnippet
                 ? `${baseErrLine}\n\n> 中断前阶段性发现（已执行 ${nextTraces.length} 步）：\n${partialSnippet
@@ -37023,7 +37090,7 @@ export async function handleAgentChatRoutes(ctx) {
                 llmCaller: semanticLlmCaller,
                 disabledIds: getDisabledModelIds(db),
                 circuitBreaker: defaultCircuitBreaker,
-                timeoutMs: Number(ctx?.config?.semanticDispatchTimeoutMs) || 4500,
+                timeoutMs: Number(ctx?.config?.semanticDispatchTimeoutMs) || 8000,
                 historySummary: semanticHistorySummary,
               })
                 .then((res) => {

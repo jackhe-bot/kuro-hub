@@ -13,6 +13,7 @@ import {
 import { ASSISTANT_ROOM_ID, DEFAULT_ROOM_ID, ensureAgentChatSchema } from './routes/agent-chat.mjs';
 import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
 import { buildDotReportPayload, formatDotReportMarkdown } from './lib/dot-report.mjs';
+import { extractGenUiFromText } from './lib/gen-ui.mjs';
 import { callHost12GmailControlPlane } from './lib/proactive-assistant.mjs';
 
 export const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
@@ -67,6 +68,11 @@ const TERMINAL_MSG_STATUSES = new Set([
   'error',
   'cancelled',
   'canceled',
+  'timeout',
+  'expired',
+  'executor_unavailable',
+  'quota_limited',
+  'needs_reconciliation',
 ]);
 const STALE_ORPHAN_RUN_MS = 2 * 60 * 60 * 1000;
 export const MAX_RUN_SUMMARY_CHARS = 64000;
@@ -3919,13 +3925,25 @@ export async function getScheduleRunDetail(
   const msgRow = row.message_id ? lookupLinkedMessageRow(db, row.message_id) : null;
   const msgContent = String(msgRow?.content || '').trim();
   const runSummary = String(run.summary || '').trim();
-  const fullContent =
+  let fullContent =
     msgContent.length > runSummary.length && run.status !== 'failed'
       ? msgContent
       : runSummary || msgContent;
 
   const parsedTraces = safeParseJson(msgRow?.traces_json, []);
   const traces = Array.isArray(parsedTraces) ? parsedTraces : [];
+
+  const parsedMeta = safeParseJson(msgRow?.meta_json, {});
+  let uiBlocks = Array.isArray(parsedMeta?.uiBlocks) ? parsedMeta.uiBlocks : [];
+  if (uiBlocks.length === 0 && fullContent) {
+    const extracted = extractGenUiFromText(fullContent);
+    if (Array.isArray(extracted?.uiBlocks) && extracted.uiBlocks.length > 0) {
+      uiBlocks = extracted.uiBlocks;
+      if (extracted.cleanedContent) {
+        fullContent = extracted.cleanedContent;
+      }
+    }
+  }
 
   return {
     engine: 'local',
@@ -3934,6 +3952,7 @@ export async function getScheduleRunDetail(
       summary: fullContent,
       answer: fullContent,
       traces,
+      uiBlocks,
       isUnattended: true,
       scheduleName: String(schedRow?.name || run.title || '').replace(/^\[定时\]\s*/, ''),
       scheduleGoal: String(schedRow?.goal || ''),

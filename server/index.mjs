@@ -426,7 +426,7 @@ export function createApp(configOverrides = {}) {
     const taskRes = await dsh.createTask({
       role: targetRole,
       prompt: enrichedDirectivePrompt,
-      ttl: 900,
+      ttl: 7200,
     });
     const dshTaskId = String(
       taskRes?.id || taskRes?.task_id || taskRes?.task?.id || taskRes?.data?.id || taskRes?.data?.task_id || ''

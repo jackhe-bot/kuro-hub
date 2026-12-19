@@ -17460,11 +17460,62 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return legacyMatch || null;
   }
 
+  function formatScheduleUiBlocksMarkdown(uiBlocks) {
+    if (!Array.isArray(uiBlocks) || uiBlocks.length === 0) return '';
+    const sections = [];
+    for (const blk of uiBlocks) {
+      if (!blk || typeof blk !== 'object') continue;
+      const bType = String(blk.type || blk.kind || '').trim().toLowerCase();
+      if (bType === 'checklist') {
+        const lines = [];
+        if (blk.title) lines.push(`#### ${String(blk.title).trim()}`);
+        if (blk.subtitle) lines.push(`> ${String(blk.subtitle).trim()}`);
+        const groups = Array.isArray(blk.groups) ? blk.groups : [];
+        for (const g of groups) {
+          if (!g || typeof g !== 'object') continue;
+          if (g.label || g.title) lines.push(`\n**${String(g.label || g.title).trim()}**`);
+          const items = Array.isArray(g.items) ? g.items : [];
+          for (const it of items) {
+            if (!it || typeof it !== 'object') continue;
+            const label = String(it.label || it.title || it.value || it.id || '').trim();
+            const desc = String(it.desc || it.description || '').trim();
+            if (label) lines.push(`- [ ] **${label}**${desc ? `：${desc}` : ''}`);
+          }
+        }
+        const flatItems = Array.isArray(blk.items) ? blk.items : [];
+        for (const it of flatItems) {
+          if (!it || typeof it !== 'object') continue;
+          const label = String(it.label || it.title || it.value || it.id || '').trim();
+          const desc = String(it.desc || it.description || '').trim();
+          if (label) lines.push(`- [ ] **${label}**${desc ? `：${desc}` : ''}`);
+        }
+        if (lines.length > 0) sections.push(lines.join('\n'));
+      } else if (bType === 'choices') {
+        const lines = [];
+        if (blk.title) lines.push(`#### ${String(blk.title).trim()}`);
+        const qs = Array.isArray(blk.questions) ? blk.questions : [];
+        for (const q of qs) {
+          if (!q || typeof q !== 'object') continue;
+          if (q.question) lines.push(`- **${String(q.question).trim()}**`);
+          const opts = Array.isArray(q.options) ? q.options : [];
+          for (const o of opts) {
+            if (!o || typeof o !== 'object') continue;
+            const lbl = String(o.label || o.value || '').trim();
+            if (lbl) lines.push(`  - ${o.recommended ? '（推荐）' : ''}${lbl}`);
+          }
+        }
+        if (lines.length > 0) sections.push(lines.join('\n'));
+      }
+    }
+    return sections.join('\n\n').trim();
+  }
+
   async function startNewSessionFromScheduleRun(
     run,
-    { scheduleItem = null, detObj = null, onBeforeJump = null } = {}
+    { scheduleItem = null, detObj = null, onBeforeJump = null, followupPrompt = '' } = {}
   ) {
     if (!run || !run.id) return false;
+    const cleanFollowupPrompt = String(followupPrompt || '').trim();
     const runId = String(run.id);
     const rEng = run.engine || scheduleItem?.engine || 'local';
     let effectiveDet = detObj;
@@ -17485,6 +17536,27 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } catch {
           effectiveDet = null;
         }
+      }
+    }
+
+    if (cleanFollowupPrompt) {
+      const existingFollowup = findFollowupRoomForScheduleRun(run, scheduleItem, effectiveDet);
+      if (existingFollowup?.id) {
+        await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(existingFollowup.id)}/messages`, {
+          content: cleanFollowupPrompt,
+          inFlightPolicy: 'auto',
+          meta: {
+            sourceKind: 'schedule_genui_submit',
+            scheduleRunId: run.id,
+          },
+        });
+        if (typeof onBeforeJump === 'function') onBeforeJump();
+        toast('已将勾选清单提交至已有跟进频道', 'ok');
+        await jumpToScheduledRoomMessage(existingFollowup.id, '', {
+          focusComposer: true,
+          roomObj: existingFollowup,
+        });
+        return true;
       }
     }
 
@@ -17527,7 +17599,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       matchedSched?.model ||
       '';
     const modelStr = shortModelName(rawModel);
-    const fullReportBody = String(
+    const baseReportBody = String(
       effectiveDet?.answer ||
         effectiveDet?.summary ||
         effectiveDet?.output ||
@@ -17539,6 +17611,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         run.failure ||
         '（本次执行未产生文本输出）'
     ).trim();
+    const uiBlocksMd = formatScheduleUiBlocksMarkdown(effectiveDet?.uiBlocks || run.uiBlocks);
+    const fullReportBody = uiBlocksMd
+      ? `${baseReportBody}\n\n### 附带交互清单 / 选项\n\n${uiBlocksMd}`
+      : baseReportBody;
     const createRes = await apiPost('/api/agent-chat/rooms', {
       name: roomTitle,
       topic: `基于定时任务「${taskName}」(${timeStr}) 无人值守执行结果展开后续讨论`,
@@ -17588,8 +17664,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     broadcastChannelsSync('agent-chat');
 
     const introSections = [
-      `以下是定时任务「**${taskName}**」的无人值守执行结果，请完整阅读并记住上下文，准备与我展开后续追问或执行进一步操作（无需重复跑原定时任务，简短确认已理解核心结论即可）：`,
+      cleanFollowupPrompt
+        ? `以下是定时任务「**${taskName}**」的无人值守执行结果，请结合报告上下文，直接处理我勾选/提交的后续指令：`
+        : `以下是定时任务「**${taskName}**」的无人值守执行结果，请完整阅读并记住上下文，准备与我展开后续追问或执行进一步操作（无需重复跑原定时任务，简短确认已理解核心结论即可）：`,
       '',
+      ...(cleanFollowupPrompt ? ['### 我提交的后续指令', cleanFollowupPrompt, ''] : []),
       `- **执行时间**：${timeStr} (Asia/Shanghai)`,
       `- **执行状态**：${stInfo.label}${run.durationMs != null ? `（耗时 ${fmtElapsed(run.durationMs) || `${run.durationMs}ms`}）` : ''}`,
       ...(modelStr ? [`- **执行模型**：${modelStr}`] : []),
@@ -31224,7 +31303,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     };
 
-    const startNewSessionFromRun = async (run, detObj) => {
+    const startNewSessionFromRun = async (run, detObj, { followupPrompt = '' } = {}) => {
       if (creatingSession || !run) return;
       creatingSession = true;
       renderHistoryModal();
@@ -31232,6 +31311,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         await startNewSessionFromScheduleRun(run, {
           scheduleItem: item,
           detObj,
+          followupPrompt,
           onBeforeJump: close,
         });
       } catch (err) {
@@ -31296,6 +31376,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const activeModelRaw =
         detObj?.actualModel || detObj?.model || activeRun?.actualModel || activeRun?.model || item.model || '';
       const activeTraces = Array.isArray(detObj?.traces) ? detObj.traces : [];
+      const activeUiBlocks = (
+        Array.isArray(detObj?.uiBlocks) && detObj.uiBlocks.length > 0
+          ? detObj.uiBlocks
+          : Array.isArray(activeRun?.uiBlocks)
+            ? activeRun.uiBlocks
+            : []
+      ).filter((b) => b && typeof b === 'object' && String(b.type || b.kind || '').trim().toLowerCase() !== 'steps');
+      const activeUiBlocksHtml = activeUiBlocks.length
+        ? renderGenUiBlocksHtml(activeUiBlocks, {
+            compact: false,
+            acted: false,
+            stale: false,
+            msgId: activeRun?.id || '',
+          })
+        : '';
       const activeGoalText = String(detObj?.scheduleGoal || item.goal || '').trim();
       const isPlaceholderRunningText =
         Boolean(activeStatus?.isRunning) &&
@@ -31498,6 +31593,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                                   : ''
                             }
                             ${
+                              activeUiBlocksHtml
+                                ? `<div class="ac-sched-hist-genui" id="acSchedHistGenUi">${activeUiBlocksHtml}</div>`
+                                : ''
+                            }
+                            ${
                               activeTraces.length > 0
                                 ? `
                                   <details class="ac-sched-hist-traces">
@@ -31579,6 +31679,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (!activeRun || !canStartSession) return;
         void startNewSessionFromRun(activeRun, detObj);
       });
+      const schedGenUiHost = backdrop.querySelector('#acSchedHistGenUi');
+      if (schedGenUiHost && activeRun && activeUiBlocks.length > 0) {
+        bindGenUiInteractions(schedGenUiHost, {
+          onNavigate: (viewId, navParams) => {
+            if (typeof ctx?.navigate === 'function') {
+              close();
+              ctx.navigate(viewId, navParams);
+            }
+          },
+          onSendPrompt: (promptText) => {
+            const cleanP = String(promptText || '').trim();
+            if (!cleanP || !activeRun) return;
+            void startNewSessionFromRun(activeRun, detObj, { followupPrompt: cleanP });
+          },
+          onCopy: (txt) => copyTextSafe(txt, '已复制到剪贴板'),
+        });
+      }
     };
 
     activeHistoryModalRedraw = renderHistoryModal;

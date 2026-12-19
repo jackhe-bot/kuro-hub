@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-15T03:43:07.370Z",
+  "generatedAt": "2026-12-19T11:37:24.624Z",
   "totalFiles": 101,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -40,7 +40,7 @@
     "/js/theme-init.js": "150076df",
     "/js/unified-select.js": "1bb348e1",
     "/js/views/agent-artifacts.js": "12816f13",
-    "/js/views/agent-chat.js": "9d95f28b",
+    "/js/views/agent-chat.js": "d63c7b4f",
     "/js/views/agent-digest.js": "0e8a9bc2",
     "/js/views/agent-schedules.js": "9f3436a6",
     "/js/views/agent-settings.js": "6bb36a69",
