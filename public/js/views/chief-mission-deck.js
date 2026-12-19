@@ -4643,6 +4643,8 @@ export function renderCollabSubagentDrillViewHtml(subagent, opts = {}) {
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
+    renderHtmlPreviewForMsg = null,
+    renderAttachmentsForMsg = null,
     extractUnifiedThinkingData = null,
     fmtClock = defaultFmtClock,
     esc = defaultEsc,
@@ -4792,14 +4794,23 @@ export function renderCollabSubagentDrillViewHtml(subagent, opts = {}) {
           `.trim();
         }
 
+        const htmlPreviewHtml =
+          typeof renderHtmlPreviewForMsg === 'function'
+            ? String(renderHtmlPreviewForMsg(m, cleanedContent) || '').trim()
+            : '';
+        const attachmentsHtml =
+          typeof renderAttachmentsForMsg === 'function'
+            ? String(renderAttachmentsForMsg(m) || '').trim()
+            : '';
+
         let outputHtml = '';
-        if (cleanedContent || genUiHtml) {
+        if (cleanedContent || genUiHtml || htmlPreviewHtml || attachmentsHtml) {
           const rendered = cleanedContent
             ? typeof renderMarkdownLite === 'function'
-              ? renderMarkdownLite(cleanedContent)
+              ? renderMarkdownLite(cleanedContent, m)
               : defaultRenderMarkdownLite(cleanedContent, safeEsc)
             : '';
-          outputHtml = `<div class="ac-rs-output">${rendered ? `<div class="ac-mc-output-md ac-msg-text">${rendered}</div>` : ''}${genUiHtml ? `<div class="ac-split-genui-wrap">${genUiHtml}</div>` : ''}</div>`;
+          outputHtml = `<div class="ac-rs-output">${rendered ? `<div class="ac-mc-output-md ac-msg-text">${rendered}</div>` : ''}${htmlPreviewHtml}${attachmentsHtml}${genUiHtml ? `<div class="ac-split-genui-wrap">${genUiHtml}</div>` : ''}</div>`;
         } else if (mIsRunning) {
           outputHtml = `<div class="ac-rs-running-live"><span class="ac-ct-live-dot" aria-hidden="true"></span><span>${safeEsc(activeToolName ? `正在执行：${activeToolName}` : '子代理正在生成回复…')}</span></div>`;
         } else {
@@ -4887,6 +4898,8 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
+    renderHtmlPreviewForMsg = null,
+    renderAttachmentsForMsg = null,
     extractUnifiedThinkingData = null,
     resolveMessageUsageTokens = null,
     fmtClock = defaultFmtClock,
@@ -4922,6 +4935,8 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       renderRoleAvatar,
       renderMarkdownLite,
       renderGenUiForMsg,
+      renderHtmlPreviewForMsg,
+      renderAttachmentsForMsg,
       extractUnifiedThinkingData,
       fmtClock: safeFmtClock,
       esc: safeEsc,
@@ -5040,7 +5055,15 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
     const cleanedContent = isRunningPlaceholderContent(rawContent) ? '' : stripLeadingEnglishPreamble(rawContent);
     const genUiHtml =
       pm && typeof renderGenUiForMsg === 'function' ? String(renderGenUiForMsg(pm) || '').trim() : '';
-    const hasOutput = Boolean(cleanedContent || genUiHtml);
+    const htmlPreviewHtml =
+      pm && typeof renderHtmlPreviewForMsg === 'function'
+        ? String(renderHtmlPreviewForMsg(pm, cleanedContent) || '').trim()
+        : '';
+    const attachmentsHtml =
+      pm && typeof renderAttachmentsForMsg === 'function'
+        ? String(renderAttachmentsForMsg(pm) || '').trim()
+        : '';
+    const hasOutput = Boolean(cleanedContent || genUiHtml || htmlPreviewHtml || attachmentsHtml);
 
     const thinkData = pm
       ? typeof extractUnifiedThinkingData === 'function'
@@ -5093,6 +5116,8 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       failure,
       cleanedContent,
       genUiHtml,
+      htmlPreviewHtml,
+      attachmentsHtml,
       hasOutput,
       thinkData,
       richToolSteps,
@@ -5194,6 +5219,8 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
         failure,
         cleanedContent,
         genUiHtml,
+        htmlPreviewHtml,
+        attachmentsHtml,
         hasOutput,
         thinkData,
         richToolSteps,
@@ -5648,10 +5675,10 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       if (hasOutput) {
         const rendered = cleanedContent
           ? typeof renderMarkdownLite === 'function'
-            ? renderMarkdownLite(cleanedContent)
+            ? renderMarkdownLite(cleanedContent, pm)
             : defaultRenderMarkdownLite(cleanedContent, safeEsc)
           : '';
-        outputHtml = `<div class="ac-rs-output">${rendered ? `<div class="ac-mc-output-md ac-msg-text">${rendered}</div>` : ''}${genUiHtml ? `<div class="ac-split-genui-wrap">${genUiHtml}</div>` : ''}</div>`;
+        outputHtml = `<div class="ac-rs-output">${rendered ? `<div class="ac-mc-output-md ac-msg-text">${rendered}</div>` : ''}${htmlPreviewHtml}${attachmentsHtml}${genUiHtml ? `<div class="ac-split-genui-wrap">${genUiHtml}</div>` : ''}</div>`;
       } else if (isTurnRunning) {
         outputHtml = `<div class="ac-rs-running-live"><span class="ac-ct-live-dot" aria-hidden="true"></span><span>${safeEsc(activeToolName ? `正在执行：${activeToolName}` : '正在生成思考结果，完成后将直接呈现在此…')}</span></div>`;
       } else if (!isFailedTurn) {
@@ -5689,7 +5716,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       } else {
         turnSummaryPreview =
           (cleanedContent ? extractLiveTurnConclusion(cleanedContent, 96) || trimCleanDisplaySnippet(cleanedContent, 96) : '') ||
-          (genUiHtml ? '已生成结构化内容，点击展开查看详情' : '本轮暂无正文输出');
+          (htmlPreviewHtml ? '已生成可视化 HTML 页面，点击展开预览' : attachmentsHtml ? '已生成图片/媒体附件，点击展开查看' : genUiHtml ? '已生成结构化内容，点击展开查看详情' : '本轮暂无正文输出');
       }
 
       const turnBodyActions = [
@@ -7051,6 +7078,8 @@ function buildNodeDetailParts(mission, node, opts = {}) {
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
+    renderHtmlPreviewForMsg = null,
+    renderAttachmentsForMsg = null,
     extractUnifiedThinkingData = null,
     resolveMessageUsageTokens = null,
     fmtClock = defaultFmtClock,
@@ -7216,16 +7245,24 @@ function buildNodeDetailParts(mission, node, opts = {}) {
       primaryMsg && typeof renderGenUiForMsg === 'function'
         ? String(renderGenUiForMsg(primaryMsg) || '').trim()
         : '';
+    const htmlPreviewHtml =
+      primaryMsg && typeof renderHtmlPreviewForMsg === 'function'
+        ? String(renderHtmlPreviewForMsg(primaryMsg, cleanedContent) || '').trim()
+        : '';
+    const attachmentsHtml =
+      primaryMsg && typeof renderAttachmentsForMsg === 'function'
+        ? String(renderAttachmentsForMsg(primaryMsg) || '').trim()
+        : '';
 
-    if (cleanedContent || genUiHtml) {
+    if (cleanedContent || genUiHtml || htmlPreviewHtml || attachmentsHtml) {
       const charCount = cleanedContent.replace(/\s+/g, '').length;
       const rendered = cleanedContent
         ? typeof renderMarkdownLite === 'function'
-          ? renderMarkdownLite(cleanedContent)
+          ? renderMarkdownLite(cleanedContent, primaryMsg)
           : defaultRenderMarkdownLite(cleanedContent, safeEsc)
         : '';
       const genUiWrapHtml = genUiHtml ? `<div class="ac-split-genui-wrap">${genUiHtml}</div>` : '';
-      const statLabel = charCount > 0 ? `约 ${charCount} 字` : '结构化组件报告';
+      const statLabel = charCount > 0 ? `约 ${charCount} 字` : htmlPreviewHtml ? '可视化页面预览' : attachmentsHtml ? '媒体/文件附件' : '结构化组件报告';
       const outputBarCopyHtml =
         mode === 'split'
           ? ''
@@ -7239,6 +7276,8 @@ function buildNodeDetailParts(mission, node, opts = {}) {
           ${outputBarCopyHtml}
         </div>
         ${rendered ? `<div class="ac-mc-output-md ac-msg-text">${rendered}</div>` : ''}
+        ${htmlPreviewHtml}
+        ${attachmentsHtml}
         ${genUiWrapHtml}
       `.trim();
     } else if (isRunning) {
@@ -7639,6 +7678,8 @@ export function renderSubagentContextDrawerHtml(mission, opts = {}) {
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
+    renderHtmlPreviewForMsg = null,
+    renderAttachmentsForMsg = null,
     extractUnifiedThinkingData = null,
     resolveMessageUsageTokens = null,
     fmtClock = defaultFmtClock,
@@ -7664,6 +7705,8 @@ export function renderSubagentContextDrawerHtml(mission, opts = {}) {
     renderRoleAvatar,
     renderMarkdownLite,
     renderGenUiForMsg,
+    renderHtmlPreviewForMsg,
+    renderAttachmentsForMsg,
     extractUnifiedThinkingData,
     resolveMessageUsageTokens,
     fmtClock,
@@ -7737,6 +7780,8 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
+    renderHtmlPreviewForMsg = null,
+    renderAttachmentsForMsg = null,
     extractUnifiedThinkingData = null,
     resolveMessageUsageTokens = null,
     fmtClock = defaultFmtClock,
@@ -7788,6 +7833,8 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
     renderRoleAvatar,
     renderMarkdownLite,
     renderGenUiForMsg,
+    renderHtmlPreviewForMsg,
+    renderAttachmentsForMsg,
     extractUnifiedThinkingData,
     resolveMessageUsageTokens,
     fmtClock,
@@ -7942,6 +7989,8 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
       renderRoleAvatar,
       renderMarkdownLite,
       renderGenUiForMsg,
+      renderHtmlPreviewForMsg,
+      renderAttachmentsForMsg,
       extractUnifiedThinkingData,
       resolveMessageUsageTokens,
       fmtClock,

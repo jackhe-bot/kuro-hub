@@ -1214,32 +1214,48 @@ export function openUniversalArtifactPreviewModal(artifact, options = {}) {
 
   async function mountHtml() {
     try {
-      const text = await ensureTextContent();
-      if (closed) return;
+      const hasLiveUrl = Boolean(previewUrl);
+      let cachedText = null;
+      const loadSourceText = async () => {
+        if (cachedText === null) cachedText = await ensureTextContent();
+        return cachedText;
+      };
+      if (!hasLiveUrl) {
+        await loadSourceText();
+        if (closed) return;
+      }
       let mode = 'sandbox';
 
       subbarEl.hidden = false;
       subbarEl.innerHTML = `
         <div class="apm-segmented" role="tablist">
-          <button type="button" class="apm-seg-btn is-active" data-mode="sandbox">沙箱预览</button>
+          <button type="button" class="apm-seg-btn is-active" data-mode="sandbox">${hasLiveUrl ? '交互预览' : '沙箱预览'}</button>
           <button type="button" class="apm-seg-btn" data-mode="source">高亮源码</button>
         </div>
-        <div class="apm-subbar-info">安全沙箱已禁用脚本执行 (sandbox=&quot;&quot;)</div>
+        <div class="apm-subbar-info">${hasLiveUrl ? '独立隔离沙箱渲染（无同源 Cookie/DOM 访问权限）' : '安全沙箱已禁用脚本执行 (sandbox=&quot;&quot;)'}</div>
       `;
 
-      const render = () => {
+      const render = async () => {
         if (mode === 'sandbox') {
           bodyEl.classList.add('is-flush');
           bodyEl.innerHTML = '';
           const iframe = document.createElement('iframe');
           iframe.className = 'apm-html-frame';
-          iframe.setAttribute('sandbox', '');
+          iframe.referrerPolicy = 'no-referrer';
           iframe.title = displayTitle;
-          iframe.srcdoc = text;
+          if (hasLiveUrl) {
+            iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups');
+            iframe.src = previewUrl;
+          } else {
+            iframe.setAttribute('sandbox', '');
+            iframe.srcdoc = cachedText || '';
+          }
           bodyEl.appendChild(iframe);
         } else {
           bodyEl.classList.remove('is-flush');
-          bodyEl.innerHTML = renderCodeViewerHtml(text, 'html');
+          const srcText = await loadSourceText();
+          if (closed || mode !== 'source') return;
+          bodyEl.innerHTML = renderCodeViewerHtml(srcText, 'html');
         }
       };
 
@@ -1247,11 +1263,13 @@ export function openUniversalArtifactPreviewModal(artifact, options = {}) {
         btn.addEventListener('click', () => {
           mode = btn.getAttribute('data-mode') || 'sandbox';
           subbarEl.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('is-active', b === btn));
-          render();
+          render().catch((err) => {
+            if (!closed && err?.name !== 'AbortError') showError('HTML 源码加载失败', err?.message);
+          });
         });
       });
 
-      render();
+      await render();
     } catch (err) {
       if (!closed && err?.name !== 'AbortError') {
         showError('HTML 加载失败', err?.message);

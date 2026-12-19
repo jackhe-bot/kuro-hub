@@ -32,6 +32,7 @@ import {
   syncFeishuFormatBarState,
 } from '../components/feishu-chat-composer.js';
 import { openUniversalArtifactPreviewModal } from '../artifact-preview-modal.js';
+import { renderMermaidCardHtml, hydrateMermaidCards } from '../components/mermaid-lite.js';
 import { executeClientAction, canAutoRunClientAction, normalizeClientAction } from '../client-action-bridge.js';
 import {
   extractActiveChiefMission,
@@ -2516,7 +2517,7 @@ function renderHtmlPreviewCardsHtml(msgId, rawMarkdown, htmlArtifacts = []) {
       const downloadUrl = item.previewUrl
         ? `${item.previewUrl}${item.previewUrl.includes('?') ? '&' : '?'}download=1`
         : '';
-      const needsLoad = Boolean(item.previewUrl && !cachedDoc);
+      const needsLoad = Boolean(item.previewUrl);
 
       return `
         <div class="ac-html-preview-card ${collapsed ? 'is-collapsed' : ''}" data-html-preview-card="${esc(key)}">
@@ -2580,6 +2581,20 @@ function openHtmlDocInNewTab(htmlDoc, title = 'HTML 预览') {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
   const shell = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title || 'HTML 预览')}</title><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff;}</style></head><body><iframe sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" style="position:fixed;inset:0;width:100%;height:100%;border:0" srcdoc="${escapedSrcdoc}"></iframe></body></html>`;
+  try {
+    const blobUrl = URL.createObjectURL(new Blob([shell], { type: 'text/html;charset=utf-8' }));
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {
+        // ignore
+      }
+    }, 60_000);
+    return;
+  } catch {
+    // Fallback if Blob URL is unavailable
+  }
   const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(shell)}`;
   window.open(dataUrl, '_blank', 'noopener,noreferrer');
 }
@@ -2657,7 +2672,7 @@ function openHtmlPreviewFullscreen(key) {
       </div>
       <div class="ac-html-fs-body">
         ${
-          !entry.htmlDoc && entry.previewUrl
+          entry.previewUrl
             ? `<div class="ac-html-loading" id="acHtmlFsLoading"><span class="ac-html-loading-spinner" aria-hidden="true"></span><span>正在加载 HTML 预览…</span></div>`
             : ''
         }
@@ -2672,20 +2687,27 @@ function openHtmlPreviewFullscreen(key) {
   `;
   document.body.appendChild(modal);
   const frame = modal.querySelector('.ac-html-fs-frame');
-  if (entry.htmlDoc) {
-    if (frame) frame.srcdoc = entry.htmlDoc;
-  } else if (entry.previewUrl) {
-    ensureHtmlPreviewDoc(entry)
-      .then((text) => {
+  if (entry.previewUrl && frame) {
+    frame.addEventListener(
+      'load',
+      () => {
         if (!modal.isConnected) return;
         modal.querySelector('#acHtmlFsLoading')?.remove();
-        if (frame) frame.srcdoc = text;
-      })
-      .catch(() => {
+      },
+      { once: true }
+    );
+    frame.addEventListener(
+      'error',
+      () => {
         if (!modal.isConnected) return;
         const l = modal.querySelector('#acHtmlFsLoading');
         if (l) l.textContent = 'HTML 预览加载失败，请重试或直接下载文件';
-      });
+      },
+      { once: true }
+    );
+    frame.src = entry.previewUrl;
+  } else if (entry.htmlDoc && frame) {
+    frame.srcdoc = entry.htmlDoc;
   }
   const close = () => {
     if (activeHtmlPreviewClose === close) activeHtmlPreviewClose = null;
@@ -2717,29 +2739,40 @@ function hydrateHtmlPreviewCards(scopeEl) {
     const entry = htmlPreviewRegistry.get(key);
     if (!entry) return;
     const card = frame.closest('[data-html-preview-card]');
-    if (entry.htmlDoc) {
+    if (entry.previewUrl) {
+      if (frame.dataset.hydratedKey !== key || frame.dataset.hydratedUrl !== entry.previewUrl) {
+        frame.dataset.hydratedKey = key;
+        frame.dataset.hydratedUrl = entry.previewUrl;
+        frame.addEventListener(
+          'load',
+          () => {
+            if (!frame.isConnected) return;
+            card?.querySelector('[data-html-loading]')?.remove();
+          },
+          { once: true }
+        );
+        frame.addEventListener(
+          'error',
+          () => {
+            if (!frame.isConnected) return;
+            const loader = card?.querySelector('[data-html-loading]');
+            if (loader) {
+              loader.textContent = 'HTML 预览加载失败，请点击「下载 HTML」或刷新重试';
+            }
+          },
+          { once: true }
+        );
+        frame.removeAttribute('srcdoc');
+        frame.src = entry.previewUrl;
+      } else {
+        card?.querySelector('[data-html-loading]')?.remove();
+      }
+    } else if (entry.htmlDoc) {
       if (frame.dataset.hydratedKey !== key) {
         frame.dataset.hydratedKey = key;
         frame.srcdoc = entry.htmlDoc;
       }
       card?.querySelector('[data-html-loading]')?.remove();
-    } else if (entry.previewUrl && frame.dataset.fetchingKey !== key) {
-      frame.dataset.fetchingKey = key;
-      ensureHtmlPreviewDoc(entry)
-        .then((text) => {
-          if (!frame.isConnected) return;
-          frame.dataset.hydratedKey = key;
-          frame.srcdoc = text;
-          card?.querySelector('[data-html-loading]')?.remove();
-        })
-        .catch(() => {
-          if (!frame.isConnected) return;
-          frame.dataset.fetchingKey = '';
-          const loader = card?.querySelector('[data-html-loading]');
-          if (loader) {
-            loader.textContent = 'HTML 预览加载失败，请点击「下载 HTML」或刷新重试';
-          }
-        });
     }
   });
 
@@ -4798,6 +4831,53 @@ function matchInlineAttachmentForToken(inlineAttachments, kind, rawName, usedInd
 
 const INLINE_ATT_TOKEN_RE = /\[(Image|Video|Audio|File):\s*([^\]\n]+?)(?:\s*·\s*(\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB)))?\]/gi;
 
+function isHtmlArtifactEntry(item) {
+  if (!item || typeof item !== 'object') return false;
+  const cat = String(item.category || '').trim().toLowerCase();
+  const mime = String(item.mimeType || '').trim().toLowerCase();
+  const ext = String(item.ext || '').trim().toLowerCase().replace(/^\.+/, '');
+  const name = String(item.filename || item.title || '').trim().toLowerCase();
+  return (
+    cat === 'html' ||
+    mime.includes('text/html') ||
+    ext === 'html' ||
+    ext === 'htm' ||
+    /\.(?:html|htm)$/i.test(name)
+  );
+}
+
+function resolveMessageHtmlArtifacts(m) {
+  if (!m || typeof m !== 'object') return [];
+  const explicit = Array.isArray(m.meta?.htmlArtifacts)
+    ? m.meta.htmlArtifacts
+    : Array.isArray(m.htmlArtifacts)
+      ? m.htmlArtifacts
+      : [];
+  const candidates = [
+    ...explicit,
+    ...(Array.isArray(m.meta?.artifacts) ? m.meta.artifacts.filter(isHtmlArtifactEntry) : []),
+    ...(Array.isArray(m.meta?.attachments) ? m.meta.attachments.filter(isHtmlArtifactEntry) : []),
+    ...(Array.isArray(m.attachments) ? m.attachments.filter(isHtmlArtifactEntry) : []),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const aid = String(item.id || item.artifactId || '').trim();
+    const dedupKey = aid || String(item.previewUrl || item.filename || '').trim();
+    if (!dedupKey || seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push({
+      ...item,
+      id: aid || item.id,
+      previewUrl:
+        item.previewUrl ||
+        (aid ? `/api/agent-chat/artifacts/${encodeURIComponent(aid)}/content` : ''),
+    });
+  }
+  return out;
+}
+
 function collectMessageAttachments(m, { excludeIds = null } = {}) {
   if (!m || typeof m !== 'object') return [];
   const raw = [
@@ -5344,6 +5424,13 @@ export function renderMarkdownLite(
     if (seg.type === 'code') {
       const lang = seg.lang || 'code';
       const body = seg.body || '';
+      if (String(lang).trim().toLowerCase() === 'mermaid') {
+        const mmdHtml = renderMermaidCardHtml(body);
+        if (mmdHtml) {
+          renderedBlocks.push({ kind: 'code', html: mmdHtml });
+          continue;
+        }
+      }
       renderedBlocks.push({
         kind: 'code',
         html: `
@@ -7457,11 +7544,67 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           `${s?.id || ''}:${s?.ownerRoleId || s?.defaultRoleId || ''}:${s?.subagentState || ''}:${Number(s?.reuseCount || 0)}:${Number(s?.runningCount || 0)}:${s?.updatedAt || ''}`
       )
       .join(',');
+    const getMsgRichMediaSig = (pm) => {
+      if (!pm || typeof pm !== 'object') return '0:0:0';
+      const ha = Array.isArray(pm.meta?.htmlArtifacts)
+        ? pm.meta.htmlArtifacts
+        : Array.isArray(pm.htmlArtifacts)
+          ? pm.htmlArtifacts
+          : [];
+      const arts = Array.isArray(pm.meta?.artifacts) ? pm.meta.artifacts : [];
+      const atts = Array.isArray(pm.meta?.attachments)
+        ? pm.meta.attachments
+        : Array.isArray(pm.attachments)
+          ? pm.attachments
+          : [];
+      const ids = [...ha, ...arts, ...atts]
+        .map((x) => String(x?.id || x?.artifactId || '').trim())
+        .filter(Boolean)
+        .join(',');
+      return `${ha.length}:${arts.length}:${atts.length}:${ids}`;
+    };
+    const renderMissionHtmlPreviewForMsg = (msg, cleanedContent = '') => {
+      if (!msg || msg.senderType === 'user') return '';
+      const st = String(msg.status || '').trim().toLowerCase();
+      if (st === 'running' || st === 'queued') return '';
+      const htmlArts = resolveMessageHtmlArtifacts(msg);
+      const rawMd = cleanedContent || String(msg.content || '');
+      if (!htmlArts.length && !rawMd) return '';
+      return renderHtmlPreviewCardsHtml(`deck:${msg.id || 'msg'}`, rawMd, htmlArts);
+    };
+    const renderMissionAttachmentsForMsg = (msg) => {
+      if (!msg) return '';
+      const htmlArts = msg.senderType === 'user' ? [] : resolveMessageHtmlArtifacts(msg);
+      const htmlIds = new Set(
+        htmlArts.map((ha) => String(ha?.id || ha?.artifactId || '').trim()).filter(Boolean)
+      );
+      const atts = collectMessageAttachments(msg, { excludeIds: htmlIds });
+      return atts.length ? renderMessageAttachmentsHtml(atts) : '';
+    };
+    const renderMissionMarkdownLite = (txt, msg = null) => {
+      let sourceMd = String(txt || '');
+      let attachedUrls = null;
+      if (msg) {
+        const htmlArts = msg.senderType === 'user' ? [] : resolveMessageHtmlArtifacts(msg);
+        const htmlIds = new Set(
+          htmlArts.map((ha) => String(ha?.id || ha?.artifactId || '').trim()).filter(Boolean)
+        );
+        const atts = collectMessageAttachments(msg, { excludeIds: htmlIds });
+        attachedUrls = collectAttachedMediaUrlSet(atts);
+        const st = String(msg.status || '').trim().toLowerCase();
+        if (msg.senderType !== 'user' && st !== 'running' && st !== 'queued') {
+          if (htmlArts.length > 0 || extractPreviewableHtmlBlocks(sourceMd).length > 0) {
+            sourceMd = stripPreviewableHtmlBlocks(sourceMd);
+          }
+        }
+      }
+      return renderMarkdownLite(sourceMd, { roles, attachedMediaUrls: attachedUrls });
+    };
     const activeSubMsgsSig = activeCollabSubagentId
       ? activeSubMsgs
           .map((m) => {
             const trLen = Array.isArray(m?.traces) ? m.traces.length : 0;
-            return `${m?.id || ''}:${m?.status || ''}:${String(m?.content || '').length}:${String(m?.thinkingText || '').length}:${String(m?.meta?.liveThought || '').length}:${trLen}:${m?.updatedAt || ''}`;
+            return `${m?.id || ''}:${m?.status || ''}:${String(m?.content || '').length}:${String(m?.thinkingText || '').length}:${String(m?.meta?.liveThought || '').length}:${trLen}:${getMsgRichMediaSig(m)}:${m?.updatedAt || ''}`;
           })
           .join(',')
       : '';
@@ -7498,8 +7641,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               retryingStepKeys: retryingMissionStepKeys,
               busyRedlineMsgIds: redlineDecideBusyMsgIds,
               renderRoleAvatar,
-              renderMarkdownLite: (txt) => renderMarkdownLite(txt, { roles }),
+              renderMarkdownLite: renderMissionMarkdownLite,
               renderGenUiForMsg: (msg) => renderGenUiBlocksForMessage(msg, { compact: false }),
+              renderHtmlPreviewForMsg: renderMissionHtmlPreviewForMsg,
+              renderAttachmentsForMsg: renderMissionAttachmentsForMsg,
               extractUnifiedThinkingData,
               resolveMessageUsageTokens,
               fmtClock,
@@ -7583,7 +7728,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           ? pm.uiBlocks.length
           : 0;
       const pmSig = pm
-        ? `${pm.id || ''}:${pm.status || ''}:${String(pm.content || '').length}:${String(pm.thinkingText || '').length}:${String(pm.meta?.liveThought || '').length}:${pm.updatedAt || ''}:${pmUsage?.totalTokens ?? ''}:${uiBlockLen}:${tracesSig}`
+        ? `${pm.id || ''}:${pm.status || ''}:${String(pm.content || '').length}:${String(pm.thinkingText || '').length}:${String(pm.meta?.liveThought || '').length}:${pm.updatedAt || ''}:${pmUsage?.totalTokens ?? ''}:${uiBlockLen}:${getMsgRichMediaSig(pm)}:${tracesSig}`
         : '';
       const peerNodesSig = (Array.isArray(node?._batchNodes) ? node._batchNodes : activeMission.nodes || [])
         .map((n) => `${n.key}:${n.status}:${String(n.handoffSummary || '').length}`)
@@ -7609,8 +7754,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           activeTab: missionDrawerTab,
           retryingStepKeys: retryingMissionStepKeys,
           renderRoleAvatar,
-          renderMarkdownLite: (txt) => renderMarkdownLite(txt, { roles }),
+          renderMarkdownLite: renderMissionMarkdownLite,
           renderGenUiForMsg: (msg) => renderGenUiBlocksForMessage(msg, { compact: false }),
+          renderHtmlPreviewForMsg: renderMissionHtmlPreviewForMsg,
+          renderAttachmentsForMsg: renderMissionAttachmentsForMsg,
           extractUnifiedThinkingData,
           resolveMessageUsageTokens,
           fmtClock,
@@ -7709,8 +7856,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             retryingStepKeys: retryingMissionStepKeys,
             busyRedlineMsgIds: redlineDecideBusyMsgIds,
             renderRoleAvatar,
-            renderMarkdownLite: (txt) => renderMarkdownLite(txt, { roles }),
+            renderMarkdownLite: renderMissionMarkdownLite,
             renderGenUiForMsg: (msg) => renderGenUiBlocksForMessage(msg, { compact: false }),
+            renderHtmlPreviewForMsg: renderMissionHtmlPreviewForMsg,
+            renderAttachmentsForMsg: renderMissionAttachmentsForMsg,
             extractUnifiedThinkingData,
             resolveMessageUsageTokens,
             fmtClock,
@@ -7745,7 +7894,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ? pm.uiBlocks.length
               : 0;
           const usageTok = isActiveRole && pm ? resolveMessageUsageTokens(pm)?.totalTokens ?? '' : '';
-          return `${n.key || ''}:${n.roleId || ''}:${n.status || ''}:${pm?.id || ''}:${pm?.status || ''}:${String(pm?.content || '').length}:${String(pm?.thinkingText || '').length}:${String(pm?.meta?.liveThought || '').length}:${pm?.updatedAt || ''}:${uiBlockLen}:${usageTok}:${tracesSig}`;
+          return `${n.key || ''}:${n.roleId || ''}:${n.status || ''}:${pm?.id || ''}:${pm?.status || ''}:${String(pm?.content || '').length}:${String(pm?.thinkingText || '').length}:${String(pm?.meta?.liveThought || '').length}:${pm?.updatedAt || ''}:${uiBlockLen}:${getMsgRichMediaSig(pm)}:${usageTok}:${tracesSig}`;
         })
         .join(';');
       liveRoleStreamSig = `${Array.isArray(messages) ? messages.length : 0}#${perNodeStats}`;
@@ -9372,14 +9521,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
-    const drawerMsgAtts = collectMessageAttachments(targetMsg);
+    const drawerHtmlArts = targetMsg.senderType === 'user' ? [] : resolveMessageHtmlArtifacts(targetMsg);
+    const drawerHtmlArtIds = new Set(
+      drawerHtmlArts.map((ha) => String(ha?.id || ha?.artifactId || '').trim()).filter(Boolean)
+    );
+    const drawerMsgAtts = collectMessageAttachments(targetMsg, { excludeIds: drawerHtmlArtIds });
     const drawerAttachedUrls = collectAttachedMediaUrlSet(drawerMsgAtts);
     const drawerAttachmentsHtml = renderMessageAttachmentsHtml(drawerMsgAtts);
+    const drawerHtmlPreviewHtml =
+      targetMsg.senderType !== 'user'
+        ? renderHtmlPreviewCardsHtml(`drawer:${targetMsg.id || 'msg'}`, targetMsg.content || '', drawerHtmlArts)
+        : '';
+    const drawerMarkdownSrc = drawerHtmlPreviewHtml
+      ? stripPreviewableHtmlBlocks(targetMsg.content || '')
+      : targetMsg.content || '';
 
     const fullOutputHtml = `
       <div class="ac-digest-drawer-sec">
         <div class="ac-digest-drawer-sec-title">完整产出</div>
-        <div class="ac-msg-text ac-digest-drawer-md">${renderMarkdownLite(targetMsg.content || '', { roles, attachedMediaUrls: drawerAttachedUrls })}</div>
+        ${drawerMarkdownSrc ? `<div class="ac-msg-text ac-digest-drawer-md">${renderMarkdownLite(drawerMarkdownSrc, { roles, attachedMediaUrls: drawerAttachedUrls })}</div>` : ''}
+        ${drawerHtmlPreviewHtml}
         ${drawerAttachmentsHtml}
       </div>
     `;
@@ -9391,6 +9552,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       contentHtml: `<div class="ac-digest-drawer-body">${thinkBlockHtml}${fullOutputHtml}</div>`,
       onMount: (bodyEl) => {
         if (!bodyEl) return;
+        hydrateHtmlPreviewCards(bodyEl);
+        hydrateMermaidCards(bodyEl, { toast });
         bodyEl.addEventListener('click', (e) => {
           const lbBtn = e.target.closest('[data-chat-lightbox-url]');
           if (lbBtn && bodyEl.contains(lbBtn)) {
@@ -9403,11 +9566,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             if (url) openChatLightbox(url, title, { downloadUrl: dlUrl, mediaKind });
             return;
           }
-          const artPrevBtn = e.target.closest('[data-inline-att-preview-art]');
+          const artPrevBtn = e.target.closest('[data-inline-att-preview-art], [data-chat-preview-artifact-id]');
           if (artPrevBtn && bodyEl.contains(artPrevBtn)) {
             e.preventDefault();
             e.stopPropagation();
-            const artId = artPrevBtn.getAttribute('data-inline-att-preview-art') || '';
+            const artId =
+              artPrevBtn.getAttribute('data-chat-preview-artifact-id') ||
+              artPrevBtn.getAttribute('data-inline-att-preview-art') ||
+              '';
             if (artId) openChatArtifactPreview(artId);
             return;
           }
@@ -12880,6 +13046,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 ${sz ? `<span class="mono ac-msg-att-sz">${esc(sz)}</span>` : ''}
               </div>
               <div class="ac-msg-att-ops">
+                <button
+                  type="button"
+                  class="ac-act-btn"
+                  data-chat-preview-artifact-id="${esc(aid)}"
+                >预览</button>
                 <a class="ac-act-btn" href="${esc(dlUrl)}" download="${esc(cleanTitle)}" style="text-decoration:none;">下载</a>
                 <button
                   type="button"
@@ -20764,13 +20935,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const effectiveThought = m.thoughtLevel || m.meta?.thoughtLevel || '';
     const switchCount = Array.isArray(m.modelSwitches) ? m.modelSwitches.length : 0;
 
-    const msgHtmlArtifacts = !isUser
-      ? Array.isArray(m.meta?.htmlArtifacts)
-        ? m.meta.htmlArtifacts
-        : Array.isArray(m.htmlArtifacts)
-          ? m.htmlArtifacts
-          : []
-      : [];
+    const msgHtmlArtifacts = !isUser ? resolveMessageHtmlArtifacts(m) : [];
     const msgHtmlArtifactIds = new Set(
       msgHtmlArtifacts.map((ha) => String(ha?.id || ha?.artifactId || '').trim()).filter(Boolean)
     );
@@ -33837,7 +34002,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
         const selectRoleBtn = e.target?.closest?.('[data-collab-select-role]');
         if (selectRoleBtn && splitHost.contains(selectRoleBtn)) {
-          if (e.target?.closest?.('[data-mc-retry-step], [data-redline-decide], [data-chat-lightbox-url]')) return;
+          if (e.target?.closest?.('[data-mc-retry-step], [data-redline-decide], [data-chat-lightbox-url], [data-chat-preview-artifact-id], [data-cite-artifact-id], .ac-html-preview-card, .ac-mermaid-card')) return;
           e.stopPropagation();
           if (selectRoleBtn.disabled) return;
           const roleId = String(selectRoleBtn.getAttribute('data-collab-select-role') || '').trim();
@@ -33872,7 +34037,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
         const switchBtn = e.target?.closest?.('[data-mc-modal-switch]');
         if (switchBtn && splitHost.contains(switchBtn)) {
-          if (e.target?.closest?.('[data-mc-retry-step], [data-redline-decide], [data-chat-lightbox-url]')) return;
+          if (e.target?.closest?.('[data-mc-retry-step], [data-redline-decide], [data-chat-lightbox-url], [data-chat-preview-artifact-id], [data-cite-artifact-id], .ac-html-preview-card, .ac-mermaid-card')) return;
           e.stopPropagation();
           if (switchBtn.disabled) return;
           const targetKey = String(switchBtn.getAttribute('data-mc-modal-switch') || '').trim();
@@ -34027,7 +34192,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         });
       };
       nodeEl.addEventListener('click', (e) => {
-        if (e.target && e.target.closest('[data-mc-retry-step], [data-redline-decide], [data-chat-lightbox-url]')) return;
+        if (e.target && e.target.closest('[data-mc-retry-step], [data-redline-decide], [data-chat-lightbox-url], [data-chat-preview-artifact-id], [data-cite-artifact-id], .ac-html-preview-card, .ac-mermaid-card')) return;
         e.stopPropagation();
         activate();
       });
@@ -34191,6 +34356,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     bindGenUiInteractions(splitHost, createGenUiInteractionHandlers());
+    hydrateHtmlPreviewCards(splitHost);
+    hydrateMermaidCards(splitHost, { toast });
 
     if (!splitHost.dataset.mcSplitDigestActionBound) {
       splitHost.dataset.mcSplitDigestActionBound = '1';
@@ -34947,6 +35114,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     bindGenUiInteractions(root, createGenUiInteractionHandlers());
+    hydrateHtmlPreviewCards(root);
+    hydrateMermaidCards(root, { toast });
   }
 
   function syncMissionDeckAndDrawerInPlace(precomputed = null) {
@@ -35635,6 +35804,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
     hydrateHtmlPreviewCards(streamEl);
+    hydrateMermaidCards(streamEl, { toast });
 
     streamEl.querySelectorAll('[data-cite-artifact-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -38719,6 +38889,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
     hydrateHtmlPreviewCards(hostEl);
+    hydrateMermaidCards(hostEl, { toast });
 
     hostEl.querySelectorAll('[data-export-art]').forEach((btn) => {
       btn.addEventListener('click', () => handleExportNote(btn.getAttribute('data-export-art')));
@@ -39517,12 +39688,28 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   };
   const onHostLightboxClick = (e) => {
-    const artBtn = e.target?.closest?.('[data-inline-att-preview-art]');
+    const artBtn = e.target?.closest?.('[data-inline-att-preview-art], [data-chat-preview-artifact-id]');
     if (artBtn && hostEl.contains(artBtn)) {
       e.preventDefault();
       e.stopPropagation();
-      const artId = artBtn.getAttribute('data-inline-att-preview-art') || '';
+      const artId =
+        artBtn.getAttribute('data-chat-preview-artifact-id') ||
+        artBtn.getAttribute('data-inline-att-preview-art') ||
+        '';
       if (artId) openChatArtifactPreview(artId);
+      return;
+    }
+    const citeBtn = e.target?.closest?.('[data-cite-artifact-id]');
+    if (citeBtn && hostEl.contains(citeBtn) && !citeBtn.closest('#acStream')) {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = citeBtn.getAttribute('data-cite-artifact-id') || '';
+      const label = citeBtn.getAttribute('data-cite-artifact-label') || '📎 附件';
+      const category = citeBtn.getAttribute('data-cite-artifact-category') || 'file';
+      if (id) {
+        insertAttachmentChipInComposer({ id, label, category });
+        toast(`已引用 ${label}`, 'info');
+      }
       return;
     }
     const btn = e.target?.closest?.('[data-chat-lightbox-url]');

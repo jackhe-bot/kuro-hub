@@ -325,7 +325,7 @@ const KURO_HUB_SYSTEM_MANIFEST =
   '- 领域指代消歧：当用户在本系统提到“订阅 / 我的订阅 / 订阅情况 / 节点 / 流量”而未指明其他服务时，默认指 **Kuro Hub 管理的 Clash/Mihomo 代理订阅与 VPS 节点**。\n' +
   '- 数据获取与安全约束：优先调用本机直连只读工具（`hub_subscriptions_list` / `hub_vps_nodes_list` / `hub_system_overview`）直接获取真实数据；严禁编造数字，严禁向用户泄露原始订阅 token/uuid/密钥。\n' +
   '- 技能中心与自身凭据铁律：严禁向用户索要 `kuro_hub_admin_token`、`homenet_admin_token` 或任何 Kuro Hub 自身管理/会话凭据去调用本系统 `/api/agent-chat/*` 内部接口；更新技能请直接调用原生内置工具 `skill_upsert`，若当前角色无写权限请整理好完整内容并通过 `capability_handoff` 交接给 `@群管家` 执行。\n' +
-  '- 工作区媒体回传：当你在工作区（如 /var/lib/dsh-agy/workspace/...）生成了截图、图片、视频或音频需要给用户验收时，直接在回复中用 Markdown 引用其绝对路径（如 ![电视截图](/var/lib/dsh-agy/workspace/tv/cur.png) 或 [演示视频](file:///var/lib/dsh-agy/workspace/demo.mp4)），Kuro Hub 会自动入库并在会话气泡内联展示图片/播放器。';
+  '- 工作区媒体与网页回传：当你在工作区（如 /var/lib/dsh-agy/workspace/...）生成了截图、图片（PNG/JPG/WebP/GIF/SVG）、视频、音频或交互式 HTML 网页（如 Archify 流程图/仪表盘）需要给用户验收时，直接在回复中用 Markdown 引用其绝对路径（如 ![电视截图](/var/lib/dsh-agy/workspace/tv/cur.png) 或 [交互流程图](file:///var/lib/dsh-agy/workspace/archify/flow.html)），或直接输出完整的 ```html / ```svg / ```mermaid 代码块；Kuro Hub 会自动入库并在对话气泡及右侧作战台直接内联渲染图片、可交互沙箱网页与流程图。';
 
 export { checkSelfAdminTokenCaptureGuard };
 
@@ -23407,12 +23407,121 @@ export const DEFAULT_HOST_MEDIA_MAP = Object.freeze([
 ]);
 
 const ALLOWED_LOCAL_MEDIA_EXTS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg',
   'mp4', 'webm', 'mov', 'm4v',
   'mp3', 'wav', 'ogg', 'm4a',
+  'html', 'htm',
 ]);
 
 const MAX_LOCAL_MEDIA_PER_MESSAGE = 8;
+const MAX_LOCAL_HTML_PER_MESSAGE = 4;
+
+function extractWorkspacePathsFromTraces(traces = [], mappings = []) {
+  if (!Array.isArray(traces) || traces.length === 0 || !Array.isArray(mappings) || mappings.length === 0) {
+    return [];
+  }
+  const found = [];
+  const seen = new Set();
+  const pathRe = /(?:file:\/\/)?(\/[a-zA-Z0-9._\-\/]+\.(?:png|jpg|jpeg|gif|webp|svg|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|html|htm))/gi;
+  for (const tr of traces) {
+    if (!tr || typeof tr !== 'object') continue;
+    const hay = [tr.detail, tr.output, tr.summary, tr.title, tr.command]
+      .filter((v) => typeof v === 'string' && v.length > 0)
+      .join('\n');
+    if (!hay) continue;
+    let m;
+    while ((m = pathRe.exec(hay)) !== null) {
+      const p = normalizeCandidateHostMediaPath(m[1]);
+      if (!p || seen.has(p)) continue;
+      if (matchHostMediaMapping(p, mappings)) {
+        seen.add(p);
+        found.push(p);
+      }
+    }
+  }
+  return found;
+}
+
+async function resolveRelativeWorkspaceFile(relOrBase, mappings, realRootCache, tracePaths = []) {
+  const cleanRel = String(relOrBase || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!cleanRel || cleanRel.includes('..') || cleanRel.includes('\0')) return null;
+  const ext = extractExtFromFilename(cleanRel);
+  if (!ext || !ALLOWED_LOCAL_MEDIA_EXTS.has(ext)) return null;
+
+  // 1) Prefer exact suffix match from tool traces (fast & accurate)
+  for (const tp of tracePaths) {
+    if (tp.endsWith(`/${cleanRel}`) || path.posix.basename(tp) === cleanRel) {
+      const matched = matchHostMediaMapping(tp, mappings);
+      if (matched) return { candidatePath: tp, ...matched };
+    }
+  }
+
+  // 2) Direct relative path under each mapped localRoot, then bounded shallow search (depth <= 3, max 400 entries)
+  for (const mapEntry of mappings) {
+    let realRoot = realRootCache.get(mapEntry.localRoot);
+    if (realRoot === undefined) {
+      try {
+        realRoot = await fs.realpath(mapEntry.localRoot);
+      } catch {
+        realRoot = '';
+      }
+      realRootCache.set(mapEntry.localRoot, realRoot);
+    }
+    if (!realRoot) continue;
+
+    if (cleanRel.includes('/')) {
+      const segs = cleanRel.split('/').filter(Boolean);
+      if (!segs.some((s) => s === '.' || s === '..')) {
+        try {
+          const direct = path.resolve(realRoot, ...segs);
+          const st = await fs.stat(direct);
+          if (st.isFile()) {
+            return { candidatePath: `${mapEntry.hostPrefix}/${cleanRel}`, entry: mapEntry, relPath: cleanRel };
+          }
+        } catch {
+          // fall through to shallow scan
+        }
+      }
+    }
+
+    const baseName = path.posix.basename(cleanRel);
+    const queue = [{ dir: realRoot, rel: '', depth: 0 }];
+    let scanned = 0;
+    let bestMatch = null;
+    let bestMtime = -1;
+    while (queue.length > 0 && scanned < 400) {
+      const cur = queue.shift();
+      let entries;
+      try {
+        entries = await fs.readdir(cur.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const ent of entries) {
+        if (scanned >= 400) break;
+        scanned += 1;
+        if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '__pycache__') continue;
+        const nextRel = cur.rel ? `${cur.rel}/${ent.name}` : ent.name;
+        const full = path.join(cur.dir, ent.name);
+        if (ent.isFile() && ent.name === baseName) {
+          try {
+            const st = await fs.stat(full);
+            if (st.isFile() && st.mtimeMs >= bestMtime) {
+              bestMtime = st.mtimeMs;
+              bestMatch = { candidatePath: `${mapEntry.hostPrefix}/${nextRel}`, entry: mapEntry, relPath: nextRel };
+            }
+          } catch {
+            // ignore stat error
+          }
+        } else if (ent.isDirectory() && cur.depth < 3) {
+          queue.push({ dir: full, rel: nextRel, depth: cur.depth + 1 });
+        }
+      }
+    }
+    if (bestMatch) return bestMatch;
+  }
+  return null;
+}
 
 export function parseHostMediaMap(raw = undefined) {
   const source = raw === undefined ? process.env.AGENT_HOST_MEDIA_MAP : raw;
@@ -23500,21 +23609,25 @@ export async function extractAndIngestLocalMediaFromReply(
     roleId = '',
     roleName = '',
     content = '',
+    traces = [],
     hostMediaMap = null,
   } = {}
 ) {
   const original = String(content || '');
   if (!db?.db || !original) {
-    return { content: original, mediaAttachments: [] };
+    return { content: original, mediaAttachments: [], htmlArtifacts: [] };
   }
   const mappings = Array.isArray(hostMediaMap) ? hostMediaMap : parseHostMediaMap();
   if (mappings.length === 0) {
-    return { content: original, mediaAttachments: [] };
+    return { content: original, mediaAttachments: [], htmlArtifacts: [] };
   }
 
-  // Fast pre-check: must contain either markdown link/image or inline backtick
-  if (!original.includes('](') && !original.includes('`')) {
-    return { content: original, mediaAttachments: [] };
+  const tracePaths = extractWorkspacePathsFromTraces(traces, mappings);
+
+  // Fast pre-check: must contain link/image, inline backtick, bare workspace path, or trace media paths
+  const hasMappedPrefix = mappings.some((m) => m.hostPrefix && original.includes(`${m.hostPrefix}/`));
+  if (!original.includes('](') && !original.includes('`') && !hasMappedPrefix && tracePaths.length === 0) {
+    return { content: original, mediaAttachments: [], htmlArtifacts: [] };
   }
 
   // Mask fenced code blocks so code examples are never treated as live media attachments
@@ -23528,6 +23641,7 @@ export async function extractAndIngestLocalMediaFromReply(
 
   const candidates = [];
   const mdLinkRanges = [];
+  const codeRanges = [];
 
   // 1 & 2) Markdown image `![alt](target)` and link `[label](target)`
   const mdRe = /(!?)\[([^\]\r\n]*)\]\(([^)\r\n]+)\)/g;
@@ -23566,7 +23680,7 @@ export async function extractAndIngestLocalMediaFromReply(
     });
   }
 
-  // 3) Inline code path `` `/path/to/file.ext` ``
+  // 3) Inline code path or relative filename `` `/path/to/file.ext` `` / `` `skill-upgrade-workflow.html` ``
   const inlineCodeRe = /(?<!`)`([^`\r\n]+)`(?!`)/g;
   let codeMatch;
   while ((codeMatch = inlineCodeRe.exec(original)) !== null) {
@@ -23574,6 +23688,7 @@ export async function extractAndIngestLocalMediaFromReply(
     if (isInsideRanges(codeMatch.index, mdLinkRanges)) continue;
     const rawTarget = String(codeMatch[1] || '').trim();
     if (!rawTarget) continue;
+    codeRanges.push([codeMatch.index, codeMatch.index + codeMatch[0].length]);
     candidates.push({
       kind: 'inline_code',
       start: codeMatch.index,
@@ -23585,8 +23700,44 @@ export async function extractAndIngestLocalMediaFromReply(
     });
   }
 
+  // 4) Bare absolute workspace paths in prose (e.g. /var/lib/dsh-agy/workspace/archify/flow.html or file:///...)
+  if (hasMappedPrefix) {
+    const bareRe = /(?:file:\/\/)?(\/[^\s"'`<>()[\]{}]+?\.(?:png|jpg|jpeg|gif|webp|svg|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|html|htm))(?=$|[\s,.;:!?，。；：！？)）\]】])/gi;
+    let bareMatch;
+    while ((bareMatch = bareRe.exec(original)) !== null) {
+      if (isInsideRanges(bareMatch.index, fencedRanges)) continue;
+      if (isInsideRanges(bareMatch.index, mdLinkRanges)) continue;
+      if (isInsideRanges(bareMatch.index, codeRanges)) continue;
+      candidates.push({
+        kind: 'bare_path',
+        start: bareMatch.index,
+        end: bareMatch.index + bareMatch[0].length,
+        isImage: false,
+        label: '',
+        rawTarget: bareMatch[0],
+        titleSuffix: '',
+      });
+    }
+  }
+
+  // 5) Trace-emitted workspace HTML/image files whose basename is mentioned in the reply
+  for (const tp of tracePaths) {
+    const bn = path.posix.basename(tp);
+    if (bn && original.includes(bn)) {
+      candidates.push({
+        kind: 'trace_ref',
+        start: original.length,
+        end: original.length,
+        isImage: false,
+        label: '',
+        rawTarget: tp,
+        titleSuffix: '',
+      });
+    }
+  }
+
   if (candidates.length === 0) {
-    return { content: original, mediaAttachments: [] };
+    return { content: original, mediaAttachments: [], htmlArtifacts: [] };
   }
 
   candidates.sort((a, b) => a.start - b.start);
@@ -23600,13 +23751,21 @@ export async function extractAndIngestLocalMediaFromReply(
   const ingestedByRealPath = new Map();
   const ingestedByDigest = new Map();
   const mediaAttachments = [];
+  const htmlArtifacts = [];
   const replacements = [];
 
   for (const cand of candidates) {
-    const candidatePath = normalizeCandidateHostMediaPath(cand.rawTarget);
+    let candidatePath = normalizeCandidateHostMediaPath(cand.rawTarget);
     if (!candidatePath) continue;
 
-    const matched = matchHostMediaMapping(candidatePath, mappings);
+    let matched = matchHostMediaMapping(candidatePath, mappings);
+    if (!matched && !candidatePath.startsWith('/') && (cand.kind === 'inline_code' || cand.kind === 'md_link' || cand.kind === 'md_image')) {
+      const resolvedRel = await resolveRelativeWorkspaceFile(candidatePath, mappings, realRootCache, tracePaths);
+      if (resolvedRel) {
+        candidatePath = resolvedRel.candidatePath;
+        matched = { entry: resolvedRel.entry, relPath: resolvedRel.relPath };
+      }
+    }
     if (!matched) continue;
 
     const { entry: mapEntry, relPath } = matched;
@@ -23693,7 +23852,7 @@ export async function extractAndIngestLocalMediaFromReply(
           continue;
         }
       }
-      if (category !== 'image' && category !== 'video' && category !== 'audio') {
+      if (category !== 'image' && category !== 'video' && category !== 'audio' && category !== 'html') {
         continue;
       }
 
@@ -23703,7 +23862,7 @@ export async function extractAndIngestLocalMediaFromReply(
         attachmentEntry = dupInMsg;
         ingestedByRealPath.set(realMapped, attachmentEntry);
       } else {
-        if (mediaAttachments.length >= MAX_LOCAL_MEDIA_PER_MESSAGE) {
+        if (category === 'html' ? htmlArtifacts.length >= MAX_LOCAL_HTML_PER_MESSAGE : mediaAttachments.length >= MAX_LOCAL_MEDIA_PER_MESSAGE) {
           continue;
         }
         const filename = path.posix.basename(candidatePath);
@@ -23714,7 +23873,15 @@ export async function extractAndIngestLocalMediaFromReply(
           cleanLabel.startsWith('/') ||
           /^file:\/\//i.test(cleanLabel) ||
           cleanLabel.includes('/');
-        const title = (!labelLooksLikePath ? cleanLabel : stem).slice(0, 120) || stem;
+        let htmlDocTitle = '';
+        if (category === 'html') {
+          const headText = buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8');
+          const tMatch = headText.match(/<title[^>]*>([\s\S]{1,120}?)<\/title>/i);
+          if (tMatch?.[1]) {
+            htmlDocTitle = tMatch[1].replace(/\s+/g, ' ').trim();
+          }
+        }
+        const title = (!labelLooksLikePath ? cleanLabel : htmlDocTitle || stem).slice(0, 120) || stem;
 
         try {
           let art = null;
@@ -23727,7 +23894,8 @@ export async function extractAndIngestLocalMediaFromReply(
             }
           }
           if (!art) {
-            const kindLabel = category === 'image' ? '图片' : category === 'video' ? '视频' : '音频';
+            const kindLabel =
+              category === 'image' ? '图片' : category === 'video' ? '视频' : category === 'audio' ? '音频' : '交互网页';
             art = await storeArtifactObject({
               db,
               ctx,
@@ -23759,7 +23927,11 @@ export async function extractAndIngestLocalMediaFromReply(
             };
             ingestedByRealPath.set(realMapped, attachmentEntry);
             ingestedByDigest.set(digest, attachmentEntry);
-            mediaAttachments.push(attachmentEntry);
+            if (category === 'html') {
+              htmlArtifacts.push(attachmentEntry);
+            } else {
+              mediaAttachments.push(attachmentEntry);
+            }
           }
         } catch {
           continue;
@@ -23785,7 +23957,7 @@ export async function extractAndIngestLocalMediaFromReply(
     }
   }
 
-  return { content: rewrittenContent, mediaAttachments };
+  return { content: rewrittenContent, mediaAttachments, htmlArtifacts };
 }
 
 export async function compactRolesInRoom({
@@ -26785,13 +26957,15 @@ export async function syncLiveRoomTasks(
             !isPlaceholderAgentContent(liveContent)
           ) {
             try {
+              const liveRoomObj = getRoomById(db, roomId);
               const liveMediaRes = await extractAndIngestLocalMediaFromReply(db, {
-                room: getRoomById(db, roomId),
+                room: liveRoomObj,
                 roomId,
                 messageId: msg.id,
                 roleId: msg.roleId,
                 roleName: effRoleName,
                 content: liveContent,
+                traces: nextTraces,
               });
               if (liveMediaRes.content !== liveContent) {
                 liveContent = liveMediaRes.content;
@@ -26801,6 +26975,29 @@ export async function syncLiveRoomTasks(
                   curLiveMeta.artifacts,
                   liveMediaRes.mediaAttachments
                 );
+              }
+              if (Array.isArray(liveMediaRes.htmlArtifacts) && liveMediaRes.htmlArtifacts.length > 0) {
+                curLiveMeta.htmlArtifacts = mergeMessageArtifacts(
+                  curLiveMeta.htmlArtifacts,
+                  liveMediaRes.htmlArtifacts
+                );
+              }
+              if (/```(?:html|htm|svg)\b/i.test(liveContent)) {
+                const extHtmlRes = await externalizeHtmlFromAgentReply(db, {
+                  room: liveRoomObj,
+                  roomId,
+                  messageId: msg.id,
+                  roleId: msg.roleId,
+                  roleName: effRoleName,
+                  content: liveContent,
+                });
+                if (extHtmlRes.htmlArtifacts.length > 0) {
+                  liveContent = extHtmlRes.content;
+                  curLiveMeta.htmlArtifacts = mergeMessageArtifacts(
+                    curLiveMeta.htmlArtifacts,
+                    extHtmlRes.htmlArtifacts
+                  );
+                }
               }
             } catch {
               // Non-fatal local media ingestion hook
@@ -30433,8 +30630,31 @@ function scheduleModelGatewayExecution(
         roleId: role.id,
         roleName: speakerName,
         content: gwFinalContent,
-      }).catch(() => ({ content: gwFinalContent, mediaAttachments: [] }));
+        traces: mergedTraces,
+      }).catch(() => ({ content: gwFinalContent, mediaAttachments: [], htmlArtifacts: [] }));
       gwFinalContent = gwMediaRes.content || gwFinalContent;
+      let gwCombinedHtmlArtifacts = mergeMessageArtifacts(
+        latestMeta?.htmlArtifacts,
+        gwMediaRes.htmlArtifacts
+      );
+      if (/```(?:html|htm|svg)\b/i.test(gwFinalContent)) {
+        try {
+          const gwExtHtml = await externalizeHtmlFromAgentReply(db, {
+            room,
+            roomId,
+            messageId,
+            roleId: role.id,
+            roleName: speakerName,
+            content: gwFinalContent,
+          });
+          if (gwExtHtml.htmlArtifacts.length > 0) {
+            gwFinalContent = gwExtHtml.content;
+            gwCombinedHtmlArtifacts = mergeMessageArtifacts(gwCombinedHtmlArtifacts, gwExtHtml.htmlArtifacts);
+          }
+        } catch {
+          // ignore inline HTML externalize error
+        }
+      }
       const gwCombinedArtifacts = mergeMessageArtifacts(
         latestMeta?.artifacts,
         autoArtifacts,
@@ -30562,6 +30782,7 @@ function scheduleModelGatewayExecution(
         ...(gwUiBlocks.length > 0 ? { uiBlocks: gwUiBlocks } : {}),
         ...(syncedTodos.length > 0 ? { todos: syncedTodos } : {}),
         ...(gwCombinedArtifacts.length > 0 ? { artifacts: gwCombinedArtifacts } : {}),
+        ...(gwCombinedHtmlArtifacts.length > 0 ? { htmlArtifacts: gwCombinedHtmlArtifacts } : {}),
         ...(finalSteering ? { steering: finalSteering } : {}),
         ...(buildWorkflowDirectiveMeta(gwWfDir) ? { workflowDirective: buildWorkflowDirectiveMeta(gwWfDir) } : {}),
       };
@@ -31064,8 +31285,30 @@ function scheduleLocalAcpExecution(
         roleId: role.id,
         roleName: role.name || role.id,
         content: acpFinalContent,
-      }).catch(() => ({ content: acpFinalContent, mediaAttachments: [] }));
+        traces: mergedTraces,
+      }).catch(() => ({ content: acpFinalContent, mediaAttachments: [], htmlArtifacts: [] }));
       acpFinalContent = acpMediaRes.content || acpFinalContent;
+      let acpCombinedHtmlArtifacts = mergeMessageArtifacts(
+        currentMeta?.htmlArtifacts,
+        acpMediaRes.htmlArtifacts
+      );
+      if (/```(?:html|htm|svg)\b/i.test(acpFinalContent)) {
+        try {
+          const acpExtHtml = await externalizeHtmlFromAgentReply(db, {
+            roomId,
+            messageId,
+            roleId: role.id,
+            roleName: role.name || role.id,
+            content: acpFinalContent,
+          });
+          if (acpExtHtml.htmlArtifacts.length > 0) {
+            acpFinalContent = acpExtHtml.content;
+            acpCombinedHtmlArtifacts = mergeMessageArtifacts(acpCombinedHtmlArtifacts, acpExtHtml.htmlArtifacts);
+          }
+        } catch {
+          // ignore inline HTML externalize error
+        }
+      }
       const acpCombinedArtifacts = mergeMessageArtifacts(
         currentMeta?.artifacts,
         autoArtifacts,
@@ -31086,6 +31329,7 @@ function scheduleLocalAcpExecution(
         ...(acpUiBlocks.length > 0 ? { uiBlocks: acpUiBlocks } : {}),
         ...(syncedTodos.length > 0 ? { todos: syncedTodos } : {}),
         ...(acpCombinedArtifacts.length > 0 ? { artifacts: acpCombinedArtifacts } : {}),
+        ...(acpCombinedHtmlArtifacts.length > 0 ? { htmlArtifacts: acpCombinedHtmlArtifacts } : {}),
         ...(buildWorkflowDirectiveMeta(acpWfDir) ? { workflowDirective: buildWorkflowDirectiveMeta(acpWfDir) } : {}),
       };
 
@@ -31883,6 +32127,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
     }
 
     let schedMediaAttachments = [];
+    let schedHtmlArtifacts = [];
     if (hasValidRoom && agentStatus === 'completed' && agentContent) {
       const schedMediaRes = await extractAndIngestLocalMediaFromReply(db, {
         room: effectiveRoom,
@@ -31891,9 +32136,29 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         roleId: roleObj.id,
         roleName: roleObj.name || roleObj.id,
         content: agentContent,
-      }).catch(() => ({ content: agentContent, mediaAttachments: [] }));
+        traces: agentTraces,
+      }).catch(() => ({ content: agentContent, mediaAttachments: [], htmlArtifacts: [] }));
       agentContent = schedMediaRes.content || agentContent;
       schedMediaAttachments = schedMediaRes.mediaAttachments || [];
+      schedHtmlArtifacts = schedMediaRes.htmlArtifacts || [];
+      if (/```(?:html|htm|svg)\b/i.test(agentContent)) {
+        try {
+          const schedExtHtml = await externalizeHtmlFromAgentReply(db, {
+            room: effectiveRoom,
+            roomId: effectiveRoomId,
+            messageId: agentMsgId,
+            roleId: roleObj.id,
+            roleName: roleObj.name || roleObj.id,
+            content: agentContent,
+          });
+          if (schedExtHtml.htmlArtifacts.length > 0) {
+            agentContent = schedExtHtml.content;
+            schedHtmlArtifacts = mergeMessageArtifacts(schedHtmlArtifacts, schedExtHtml.htmlArtifacts);
+          }
+        } catch {
+          // ignore
+        }
+      }
       summary = agentContent.slice(0, MAX_RUN_SUMMARY_CHARS);
     }
 
@@ -31929,6 +32194,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
             thoughtLevel: effort,
             unattended: true,
             ...(schedMediaAttachments.length > 0 ? { artifacts: schedMediaAttachments } : {}),
+            ...(schedHtmlArtifacts.length > 0 ? { htmlArtifacts: schedHtmlArtifacts } : {}),
           }),
           tsAgent,
           tsAgent
@@ -40255,8 +40521,12 @@ export async function handleAgentChatRoutes(ctx) {
       'Content-Disposition': buildSafeContentDisposition(artRow.filename || artRow.title || artRow.id, { download }),
       'Cache-Control': 'private, max-age=60',
     };
+    const isSvgArtifact = ext === 'svg' || String(artRow.mime_type || '').toLowerCase().startsWith('image/svg+xml');
     if (!download && isHtmlArtifact) {
+      baseHeaders['X-Frame-Options'] = 'SAMEORIGIN';
       baseHeaders['Content-Security-Policy'] = 'sandbox allow-scripts allow-forms allow-modals allow-popups';
+    } else if (!download && isSvgArtifact) {
+      baseHeaders['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
     }
     const rangeHeader = String(req.headers.range || '').trim();
     if (rangeHeader) {

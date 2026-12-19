@@ -31,7 +31,7 @@ export const HTML_CSP = [
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.loli.net https://s1.hdslb.com/bfs/static/jinkela/long/font/",
   "font-src 'self' https://fonts.gstatic.com https://gstatic.loli.net https://s1.hdslb.com/bfs/static/jinkela/long/font/ data:",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: https:",
   "media-src 'self' blob:",
   "connect-src 'self' ws: wss:",
   "frame-src 'self'",

@@ -310,6 +310,16 @@ export function detectImageMagic(buffer) {
 export function validateImageIfApplicable(buffer, declaredMime = '', ext = '') {
   const lowerMime = String(declaredMime || '').trim().toLowerCase().split(';')[0];
   const lowerExt = sanitizeExt(ext, '');
+  if (lowerMime === 'image/svg+xml' || lowerExt === 'svg') {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw makeStorageError(400, 'SVG 图片内容不能为空');
+    }
+    const head = buffer.subarray(0, Math.min(buffer.length, 4096)).toString('utf8');
+    if (head.includes('\u0000') || !/<svg\b/i.test(head)) {
+      throw makeStorageError(400, 'SVG 文件头校验失败：未检测到合法的 <svg> 根元素');
+    }
+    return { isImage: true, mimeType: 'image/svg+xml', ext: 'svg' };
+  }
   const isDeclaredImage =
     lowerMime.startsWith('image/') ||
     ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(lowerExt);
@@ -318,7 +328,7 @@ export function validateImageIfApplicable(buffer, declaredMime = '', ext = '') {
   }
   const magic = detectImageMagic(buffer);
   if (!magic) {
-    throw makeStorageError(400, '图片文件头魔数校验失败：仅支持真实 PNG / JPEG / GIF / WebP 图片');
+    throw makeStorageError(400, '图片文件头魔数校验失败：仅支持真实 PNG / JPEG / GIF / WebP / SVG 图片');
   }
   return { isImage: true, mimeType: magic.mimeType, ext: magic.ext };
 }
@@ -351,7 +361,7 @@ export function extractTextExcerpt(buffer, maxChars = MAX_TEXT_EXCERPT_CHARS) {
 export function inferArtifactCategory({ mimeType = '', ext = '', source = 'upload' } = {}) {
   const lowerMime = String(mimeType || '').trim().toLowerCase().split(';')[0];
   const lowerExt = sanitizeExt(ext, '');
-  if (lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(lowerExt)) return 'image';
+  if (lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(lowerExt)) return 'image';
   if (lowerMime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(lowerExt)) return 'video';
   if (lowerMime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(lowerExt)) return 'audio';
   if (lowerExt === 'html' || lowerExt === 'htm' || lowerMime === 'text/html') return 'html';
@@ -371,6 +381,7 @@ export function inferMimeFromExt(ext = '') {
     jpeg: 'image/jpeg',
     gif: 'image/gif',
     webp: 'image/webp',
+    svg: 'image/svg+xml',
     mp4: 'video/mp4',
     webm: 'video/webm',
     mov: 'video/quicktime',
@@ -392,6 +403,7 @@ export function inferMimeFromExt(ext = '') {
     xml: 'application/xml; charset=utf-8',
     csv: 'text/csv; charset=utf-8',
     html: 'text/html; charset=utf-8',
+    htm: 'text/html; charset=utf-8',
     css: 'text/css; charset=utf-8',
     js: 'text/javascript; charset=utf-8',
     mjs: 'text/javascript; charset=utf-8',
