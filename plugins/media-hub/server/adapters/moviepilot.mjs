@@ -12,6 +12,17 @@ const MP_TIMEOUT_MS = 8000;
 const MP_TOKEN_TTL_MS = 15 * 60 * 1000;
 const MP_TOKEN_CACHE = new Map();
 
+function redactMpError(msg, secretTokens = []) {
+  let text = redactSecretText(msg);
+  for (const rawSecret of secretTokens) {
+    const s = String(rawSecret || '').trim();
+    if (s && s.length >= 4 && text.includes(s)) {
+      text = text.split(s).join('[REDACTED]');
+    }
+  }
+  return text;
+}
+
 function parseTokenOrCreds(tokenOrCreds) {
   if (!tokenOrCreds) return { mode: 'none' };
   if (typeof tokenOrCreds === 'object') {
@@ -35,7 +46,14 @@ function parseTokenOrCreds(tokenOrCreds) {
     return { mode: 'bearer', token: raw.slice(7).trim() };
   }
   const colonIdx = raw.indexOf(':');
-  if (colonIdx > 0 && colonIdx < raw.length - 1 && !raw.includes(' ')) {
+  if (
+    colonIdx > 0 &&
+    colonIdx < raw.length - 1 &&
+    !raw.includes(' ') &&
+    !raw.includes('\n') &&
+    !raw.includes('\r') &&
+    !raw.includes('://')
+  ) {
     return {
       mode: 'creds',
       username: raw.slice(0, colonIdx),
@@ -45,31 +63,37 @@ function parseTokenOrCreds(tokenOrCreds) {
   return { mode: 'apikey', apiKey: raw };
 }
 
-async function resolveMpAuthHeaders({ baseUrl, tokenOrCreds, fetchImpl }) {
+async function resolveMpAuthHeaders({ baseUrl, tokenOrCreds, fetchImpl, forceRefresh = false }) {
   const parsed = parseTokenOrCreds(tokenOrCreds);
   if (parsed.mode === 'none') {
-    return { headers: {}, authMode: 'none' };
+    return { headers: {}, authMode: 'none', queryToken: '', secrets: [] };
   }
   if (parsed.mode === 'apikey') {
     return {
       headers: { 'X-API-KEY': parsed.apiKey },
       authMode: 'api-key',
+      queryToken: parsed.apiKey,
+      secrets: [parsed.apiKey],
     };
   }
   if (parsed.mode === 'bearer') {
     return {
       headers: { Authorization: `Bearer ${parsed.token}` },
       authMode: 'bearer',
+      queryToken: '',
+      secrets: [parsed.token],
     };
   }
 
   // username:password login -> Bearer JWT
   const cacheKey = `${baseUrl}|${parsed.username}`;
-  const cached = MP_TOKEN_CACHE.get(cacheKey);
+  const cached = !forceRefresh ? MP_TOKEN_CACHE.get(cacheKey) : null;
   if (cached && cached.expiresAt > Date.now()) {
     return {
       headers: { Authorization: `Bearer ${cached.token}` },
       authMode: 'login-jwt',
+      queryToken: '',
+      secrets: [parsed.password, cached.token],
     };
   }
 
@@ -91,7 +115,10 @@ async function resolveMpAuthHeaders({ baseUrl, tokenOrCreds, fetchImpl }) {
 
   if (!loginRes.ok || !loginRes.json?.access_token) {
     const err = new Error(
-      redactSecretText(loginRes.json?.detail || loginRes.json?.message || `MoviePilot 登录失败 (HTTP ${loginRes.status})`)
+      redactMpError(
+        loginRes.json?.detail || loginRes.json?.message || `MoviePilot 登录失败 (HTTP ${loginRes.status})`,
+        [parsed.password]
+      )
     );
     err.code = 'MP_AUTH_FAILED';
     err.statusCode = loginRes.status || 401;
@@ -106,7 +133,102 @@ async function resolveMpAuthHeaders({ baseUrl, tokenOrCreds, fetchImpl }) {
   return {
     headers: { Authorization: `Bearer ${accessToken}` },
     authMode: 'login-jwt',
+    queryToken: '',
+    secrets: [parsed.password, accessToken],
   };
+}
+
+function buildMpUrl(base, apiPath, { query = null, token = '' } = {}) {
+  const url = new URL(`${base}${apiPath}`);
+  if (query && typeof query === 'object') {
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        url.searchParams.set(k, String(v).trim());
+      }
+    }
+  }
+  if (token) {
+    url.searchParams.set('token', token);
+  }
+  return url.toString();
+}
+
+async function mpRequest({
+  base,
+  apiPath,
+  query = null,
+  method = 'GET',
+  headers = {},
+  body,
+  auth,
+  tokenOrCreds = '',
+  attachQueryToken = false,
+  retryWithQueryToken = true,
+  timeoutMs = MP_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+}) {
+  const useQueryToken = Boolean(attachQueryToken && auth?.queryToken);
+  const reqUrl = buildMpUrl(base, apiPath, {
+    query,
+    token: useQueryToken ? auth.queryToken : '',
+  });
+  const reqHeaders = {
+    Accept: 'application/json',
+    ...(auth?.headers || {}),
+    ...headers,
+  };
+
+  let res = await fetchWithTimeout(reqUrl, {
+    method,
+    headers: reqHeaders,
+    body,
+    timeoutMs,
+    allowPrivateLan: true,
+    fetchImpl,
+  });
+
+  // For static API token: if X-API-KEY header alone gets 401/403, retry once with ?token=
+  if (
+    (res.status === 401 || res.status === 403) &&
+    retryWithQueryToken &&
+    !useQueryToken &&
+    auth?.queryToken
+  ) {
+    const fallbackUrl = buildMpUrl(base, apiPath, {
+      query,
+      token: auth.queryToken,
+    });
+    res = await fetchWithTimeout(fallbackUrl, {
+      method,
+      headers: reqHeaders,
+      body,
+      timeoutMs,
+      allowPrivateLan: true,
+      fetchImpl,
+    });
+  } else if (res.status === 401 && auth?.authMode === 'login-jwt' && tokenOrCreds) {
+    // Refresh expired Bearer JWT once for username:password mode
+    const refreshed = await resolveMpAuthHeaders({
+      baseUrl: base,
+      tokenOrCreds,
+      fetchImpl,
+      forceRefresh: true,
+    });
+    res = await fetchWithTimeout(reqUrl, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...refreshed.headers,
+        ...headers,
+      },
+      body,
+      timeoutMs,
+      allowPrivateLan: true,
+      fetchImpl,
+    });
+  }
+
+  return res;
 }
 
 function detectVersionFromPayload(res) {
@@ -262,29 +384,50 @@ export async function detectMpEndpoint({
   }
 
   const startedAt = Date.now();
+  let auth = null;
   try {
-    const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
-    const probePaths = ['/api/v1/system/env', '/api/v1/system/version', '/api/v1/subscribe/'];
+    auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
+    const probeSpecs =
+      auth.authMode === 'api-key'
+        ? [
+            { path: '/api/v1/system/global', attachQueryToken: true },
+            { path: '/api/v1/system/env', attachQueryToken: false },
+            { path: '/api/v1/system/version', attachQueryToken: false },
+            { path: '/api/v1/subscribe/', attachQueryToken: false },
+          ]
+        : [
+            { path: '/api/v1/system/env', attachQueryToken: false },
+            { path: '/api/v1/system/version', attachQueryToken: false },
+            { path: '/api/v1/subscribe/', attachQueryToken: false },
+            { path: '/api/v1/system/global', attachQueryToken: false },
+          ];
+
     let lastStatus = 0;
     let lastErr = '';
+    let authFailureStatus = 0;
 
-    for (const p of probePaths) {
-      const res = await fetchWithTimeout(`${base}${p}`, {
+    for (const spec of probeSpecs) {
+      const res = await mpRequest({
+        base,
+        apiPath: spec.path,
         method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          ...auth.headers,
-        },
+        auth,
+        tokenOrCreds,
+        attachQueryToken: spec.attachQueryToken,
+        retryWithQueryToken: false,
         timeoutMs: 4000,
-        allowPrivateLan: true,
         fetchImpl,
       });
       lastStatus = res.status;
       if (res.ok) {
         const ver = detectVersionFromPayload(res);
+        const apiVersion =
+          spec.path === '/api/v1/system/global' && ver.apiVersion !== 'v1'
+            ? 'v2'
+            : ver.apiVersion;
         return {
           ok: true,
-          apiVersion: ver.apiVersion,
+          apiVersion,
           version: ver.version,
           authMode: auth.authMode,
           latencyMs: Date.now() - startedAt,
@@ -292,16 +435,22 @@ export async function detectMpEndpoint({
         };
       }
       if (res.status === 401 || res.status === 403) {
-        return {
-          ok: false,
-          apiVersion: '',
-          authMode: auth.authMode,
-          status: res.status,
-          latencyMs: Date.now() - startedAt,
-          error: `MoviePilot 认证失败 (HTTP ${res.status})`,
-        };
+        if (!authFailureStatus) authFailureStatus = res.status;
+        lastErr = res.json?.detail || res.json?.message || `HTTP ${res.status}`;
+        continue;
       }
       lastErr = res.json?.detail || res.json?.message || `HTTP ${res.status}`;
+    }
+
+    if (authFailureStatus) {
+      return {
+        ok: false,
+        apiVersion: '',
+        authMode: auth.authMode,
+        status: authFailureStatus,
+        latencyMs: Date.now() - startedAt,
+        error: `MoviePilot 认证失败 (HTTP ${authFailureStatus})`,
+      };
     }
 
     return {
@@ -309,14 +458,14 @@ export async function detectMpEndpoint({
       apiVersion: '',
       status: lastStatus,
       latencyMs: Date.now() - startedAt,
-      error: redactSecretText(lastErr || 'MoviePilot 探测失败'),
+      error: redactMpError(lastErr || 'MoviePilot 探测失败', auth.secrets),
     };
   } catch (err) {
     return {
       ok: false,
       apiVersion: '',
       latencyMs: Date.now() - startedAt,
-      error: redactSecretText(err?.message || 'MoviePilot 连接失败'),
+      error: redactMpError(err?.message || 'MoviePilot 连接失败', auth?.secrets || []),
     };
   }
 }
@@ -343,34 +492,36 @@ export async function searchMpTorrents({
 
   const safeLimit = Math.max(1, Math.min(20, Math.floor(Number(limit) || 5)));
   const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
-  const headers = { Accept: 'application/json', ...auth.headers };
 
   const mtypeLabel = String(mediaType || '').toLowerCase() === 'tv' ? '电视剧' : '电影';
   let res = null;
 
   if (tmdbId) {
-    const searchUrl = new URL(`${base}/api/v1/search/media/${encodeURIComponent(String(tmdbId).trim())}`);
-    searchUrl.searchParams.set('mtype', mtypeLabel);
+    const query = { mtype: mtypeLabel };
     if (season !== undefined && season !== null && String(season).trim() !== '') {
-      searchUrl.searchParams.set('season', String(season).trim());
+      query.season = String(season).trim();
     }
-    res = await fetchWithTimeout(searchUrl.toString(), {
+    res = await mpRequest({
+      base,
+      apiPath: `/api/v1/search/media/${encodeURIComponent(String(tmdbId).trim())}`,
+      query,
       method: 'GET',
-      headers,
+      auth,
+      tokenOrCreds,
       timeoutMs: MP_TIMEOUT_MS,
-      allowPrivateLan: true,
       fetchImpl,
     });
   }
 
   if ((!res || !res.ok || extractArrayPayload(res.json).length === 0) && keyword) {
-    const titleUrl = new URL(`${base}/api/v1/search/title`);
-    titleUrl.searchParams.set('keyword', String(keyword).trim());
-    res = await fetchWithTimeout(titleUrl.toString(), {
+    res = await mpRequest({
+      base,
+      apiPath: '/api/v1/search/title',
+      query: { keyword: String(keyword).trim() },
       method: 'GET',
-      headers,
+      auth,
+      tokenOrCreds,
       timeoutMs: MP_TIMEOUT_MS,
-      allowPrivateLan: true,
       fetchImpl,
     });
   }
@@ -381,7 +532,10 @@ export async function searchMpTorrents({
       status: res?.status || 0,
       rawItems: [],
       cleanItems: [],
-      error: redactSecretText(res?.json?.detail || res?.json?.message || `MoviePilot 搜索失败 (HTTP ${res?.status || 0})`),
+      error: redactMpError(
+        res?.json?.detail || res?.json?.message || `MoviePilot 搜索失败 (HTTP ${res?.status || 0})`,
+        auth.secrets
+      ),
     };
   }
 
@@ -428,11 +582,13 @@ export async function listMpSubscriptions({
   const base = normalizeBaseUrl(baseUrl);
   if (!base) return { ok: false, items: [], error: 'MoviePilot 地址未配置' };
   const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
-  const res = await fetchWithTimeout(`${base}/api/v1/subscribe/`, {
+  const res = await mpRequest({
+    base,
+    apiPath: '/api/v1/subscribe/',
     method: 'GET',
-    headers: { Accept: 'application/json', ...auth.headers },
+    auth,
+    tokenOrCreds,
     timeoutMs: MP_TIMEOUT_MS,
-    allowPrivateLan: true,
     fetchImpl,
   });
   if (!res.ok) {
@@ -440,7 +596,7 @@ export async function listMpSubscriptions({
       ok: false,
       status: res.status,
       items: [],
-      error: redactSecretText(res.json?.detail || res.json?.message || `HTTP ${res.status}`),
+      error: redactMpError(res.json?.detail || res.json?.message || `HTTP ${res.status}`, auth.secrets),
     };
   }
   const items = extractArrayPayload(res.json).map((sub) => ({
@@ -467,23 +623,22 @@ export async function addMpSubscription({
   const base = normalizeBaseUrl(baseUrl);
   if (!base) return { ok: false, error: 'MoviePilot 地址未配置' };
   const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
-  const res = await fetchWithTimeout(`${base}/api/v1/subscribe/`, {
+  const res = await mpRequest({
+    base,
+    apiPath: '/api/v1/subscribe/',
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...auth.headers,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload || {}),
+    auth,
+    tokenOrCreds,
     timeoutMs: MP_TIMEOUT_MS,
-    allowPrivateLan: true,
     fetchImpl,
   });
   if (!res.ok || res.json?.success === false) {
     return {
       ok: false,
       status: res.status,
-      error: redactSecretText(res.json?.message || res.json?.detail || `HTTP ${res.status}`),
+      error: redactMpError(res.json?.message || res.json?.detail || `HTTP ${res.status}`, auth.secrets),
     };
   }
   return {
@@ -506,18 +661,20 @@ export async function deleteMpSubscription({
   const id = String(subscribeId ?? '').trim();
   if (!id) return { ok: false, error: '缺少订阅 ID' };
   const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
-  const res = await fetchWithTimeout(`${base}/api/v1/subscribe/${encodeURIComponent(id)}`, {
+  const res = await mpRequest({
+    base,
+    apiPath: `/api/v1/subscribe/${encodeURIComponent(id)}`,
     method: 'DELETE',
-    headers: { Accept: 'application/json', ...auth.headers },
+    auth,
+    tokenOrCreds,
     timeoutMs: MP_TIMEOUT_MS,
-    allowPrivateLan: true,
     fetchImpl,
   });
   if (!res.ok || res.json?.success === false) {
     return {
       ok: false,
       status: res.status,
-      error: redactSecretText(res.json?.message || res.json?.detail || `HTTP ${res.status}`),
+      error: redactMpError(res.json?.message || res.json?.detail || `HTTP ${res.status}`, auth.secrets),
     };
   }
   return { ok: true, apiVersion, data: res.json?.data ?? res.json ?? {} };
@@ -545,16 +702,15 @@ export async function dispatchMpDownload({
   const endpoints = ['/api/v1/download/add', '/api/v1/download/'];
   let res = null;
   for (const ep of endpoints) {
-    res = await fetchWithTimeout(`${base}${ep}`, {
+    res = await mpRequest({
+      base,
+      apiPath: ep,
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...auth.headers,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(bodyObj),
+      auth,
+      tokenOrCreds,
       timeoutMs: MP_TIMEOUT_MS,
-      allowPrivateLan: true,
       fetchImpl,
     });
     if (res.status !== 404 && res.status !== 405) break;
@@ -564,7 +720,10 @@ export async function dispatchMpDownload({
     return {
       ok: false,
       status: res?.status || 0,
-      error: redactSecretText(res?.json?.message || res?.json?.detail || `下载推送失败 (HTTP ${res?.status || 0})`),
+      error: redactMpError(
+        res?.json?.message || res?.json?.detail || `下载推送失败 (HTTP ${res?.status || 0})`,
+        auth.secrets
+      ),
     };
   }
 
@@ -588,16 +747,20 @@ export async function searchMpMediaHistory({
   const base = normalizeBaseUrl(baseUrl);
   if (!base) return { ok: false, items: [], total: 0, error: 'MoviePilot 地址未配置' };
   const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
-  const url = new URL(`${base}/api/v1/history/transfer`);
-  if (title) url.searchParams.set('title', String(title).trim());
-  url.searchParams.set('page', String(Math.max(1, Math.floor(Number(page) || 1))));
-  url.searchParams.set('count', String(Math.max(1, Math.min(100, Math.floor(Number(count) || 20)))));
+  const query = {
+    page: String(Math.max(1, Math.floor(Number(page) || 1))),
+    count: String(Math.max(1, Math.min(100, Math.floor(Number(count) || 20)))),
+  };
+  if (title) query.title = String(title).trim();
 
-  const res = await fetchWithTimeout(url.toString(), {
+  const res = await mpRequest({
+    base,
+    apiPath: '/api/v1/history/transfer',
+    query,
     method: 'GET',
-    headers: { Accept: 'application/json', ...auth.headers },
+    auth,
+    tokenOrCreds,
     timeoutMs: MP_TIMEOUT_MS,
-    allowPrivateLan: true,
     fetchImpl,
   });
 
@@ -607,7 +770,7 @@ export async function searchMpMediaHistory({
       status: res.status,
       items: [],
       total: 0,
-      error: redactSecretText(res.json?.detail || res.json?.message || `HTTP ${res.status}`),
+      error: redactMpError(res.json?.detail || res.json?.message || `HTTP ${res.status}`, auth.secrets),
     };
   }
 

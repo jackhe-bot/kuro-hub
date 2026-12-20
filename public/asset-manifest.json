@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-20T16:39:10.033Z",
+  "generatedAt": "2026-12-20T16:48:27.029Z",
   "totalFiles": 106,
   "assets": {
     "/favicon.svg": "eab59c1b",
     "/js/anomaly-preview.js": "c1481ef7",
     "/js/api.js": "2201e3b3",
-    "/js/app.js": "f9b13e74",
+    "/js/app.js": "fab0899d",
     "/js/artifact-preview-modal.js": "19600e36",
     "/js/audit-format.js": "c8970b1e",
     "/js/client-action-bridge.js": "816c285f",

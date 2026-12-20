@@ -84,13 +84,41 @@ const GENRE_NAME_TO_ID = Object.freeze({
   war: 10752,
 });
 
+const TMDB_V4_JWT_RE =
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/;
+const TMDB_V3_HEX_KEY_RE = /\b[0-9a-f]{32}\b/i;
+
+/**
+ * Extract a clean TMDB credential from raw vault secret text (which may contain
+ * Markdown headings, fenced code blocks, labels, or newlines).
+ * Priority: TMDB v4 JWT -> 32-char hex v3 API key -> whitespace-stripped single-line fallback.
+ */
+export function extractTmdbCredential(raw) {
+  if (raw === null || raw === undefined) return '';
+  const text = String(raw);
+  if (!text.trim()) return '';
+
+  const jwtMatch = TMDB_V4_JWT_RE.exec(text);
+  if (jwtMatch && jwtMatch[0]) {
+    return jwtMatch[0];
+  }
+
+  const hexMatch = TMDB_V3_HEX_KEY_RE.exec(text);
+  if (hexMatch && hexMatch[0]) {
+    return hexMatch[0];
+  }
+
+  return text.replace(/[\r\n\s\x00-\x1f\x7f]+/g, '').trim();
+}
+
 function isTmdbV4Token(apiKey) {
   const s = String(apiKey || '').trim();
+  if (!s || !/^[\x21-\x7e]+$/.test(s)) return false;
   return s.length > 60 || s.includes('.');
 }
 
 function buildTmdbRequest(pathname, params = {}, tmdbApiKey = '') {
-  const key = String(tmdbApiKey || '').trim();
+  const key = extractTmdbCredential(tmdbApiKey);
   const url = new URL(`${TMDB_API_BASE}${pathname}`);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -233,7 +261,7 @@ export async function discoverMedia({
   baseDir = '',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  const key = String(tmdbApiKey || '').trim();
+  const key = extractTmdbCredential(tmdbApiKey);
   if (!key) {
     return {
       ok: false,
@@ -387,7 +415,7 @@ export async function discoverMedia({
  * Probe TMDB API connectivity & credential validity.
  */
 export async function probeTmdb({ tmdbApiKey = '', fetchImpl = globalThis.fetch } = {}) {
-  const key = String(tmdbApiKey || '').trim();
+  const key = extractTmdbCredential(tmdbApiKey);
   if (!key) {
     return {
       ok: false,

@@ -8,6 +8,7 @@
 import {
   ensureMediaHubSchema,
   listActiveWatchTasks,
+  MEDIA_CHAT_SCHEMA_SQL,
   MEDIA_HUB_SCHEMA_SQL,
 } from './server/store.mjs';
 import { createQbClient } from './server/adapters/qbittorrent.mjs';
@@ -39,13 +40,13 @@ async function fetchMediaHubQueueWidget(pluginCtx) {
   const cfg = readMediaHubConfig(pluginCtx);
   const secrets = resolveAllMediaSecrets(pluginCtx);
 
-  // 1. 优先展示 qBittorrent 活跃下载 / 异常任务
-  if (cfg.qbUrl && secrets.media_qb_password) {
+  // 1. 优先展示 qBittorrent 活跃下载 / 异常任务（支持局域网免密白名单）
+  if (cfg.qbUrl) {
     try {
       const qb = createQbClient({
         baseUrl: cfg.qbUrl,
         username: cfg.qbUsername || 'admin',
-        password: secrets.media_qb_password,
+        password: secrets.media_qb_password || '',
       });
       const raw = await qb.listTorrents({ filter: 'all', limit: 30 });
       const torrents =
@@ -206,6 +207,11 @@ export default {
       name: 'init_media_hub_schema',
       sql: MEDIA_HUB_SCHEMA_SQL,
     },
+    {
+      version: 2,
+      name: 'init_media_chat_sessions',
+      sql: MEDIA_CHAT_SCHEMA_SQL,
+    },
   ],
 
   defaultConfig: { ...MEDIA_HUB_DEFAULT_CONFIG },
@@ -323,7 +329,7 @@ export default {
         shortName: '影音',
         order: 40,
         aliases: ['media', 'movies', 'moviepilot', 'emby'],
-        icon: { type: 'iconhub', value: 'emby', tone: 'indigo' },
+        icon: { type: 'lucide', value: 'film', tone: 'indigo' },
         badge: { type: 'count', sourceEndpoint: '/api/media-hub/badge' },
         render: {
           mode: 'native-esm',

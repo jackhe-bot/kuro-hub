@@ -77,6 +77,7 @@ export function createQbClient({
   const base = normalizeBaseUrl(baseUrl);
   const user = String(username || 'admin').trim();
   const pass = String(password ?? '');
+  const hasPassword = pass.length > 0;
   const credHash = hashCred(pass);
   const bucketKey = `${base}|${user}`;
 
@@ -151,6 +152,10 @@ export function createQbClient({
 
   async function ensureSid() {
     assertConfigured();
+    // 支持局域网子网免密白名单：密码为空时跳过 /api/v2/auth/login，直接发业务请求
+    if (!hasPassword) {
+      return '';
+    }
     const cached = SESSION_CACHE.get(bucketKey);
     if (cached) {
       if (cached.authFailed && cached.credHash === credHash) {
@@ -168,7 +173,7 @@ export function createQbClient({
     const reqHeaders = {
       Referer: `${base}/`,
       Origin: base,
-      Cookie: sid,
+      ...(sid ? { Cookie: sid } : {}),
       ...headers,
     };
 
@@ -181,24 +186,34 @@ export function createQbClient({
       fetchImpl,
     });
 
-    if (res.status === 403 && retryOn403) {
-      // Clear stale SID and attempt a single re-login
-      const prev = SESSION_CACHE.get(bucketKey);
-      if (prev) {
-        SESSION_CACHE.set(bucketKey, { ...prev, sid: '' });
+    if (res.status === 403) {
+      if (!hasPassword) {
+        const err = new Error(
+          'qBittorrent 返回 403，当前实例未开启局域网免密白名单，需要配置 qB 密码（vault://media_qb_password）'
+        );
+        err.code = 'QB_PASSWORD_REQUIRED';
+        err.statusCode = 403;
+        throw err;
       }
-      sid = await doSingleFlightLogin();
-      res = await fetchWithTimeout(`${base}${apiPath}`, {
-        method,
-        headers: {
-          ...reqHeaders,
-          Cookie: sid,
-        },
-        body,
-        timeoutMs: QB_TIMEOUT_MS,
-        allowPrivateLan: true,
-        fetchImpl,
-      });
+      if (retryOn403) {
+        // Clear stale SID and attempt a single re-login
+        const prev = SESSION_CACHE.get(bucketKey);
+        if (prev) {
+          SESSION_CACHE.set(bucketKey, { ...prev, sid: '' });
+        }
+        sid = await doSingleFlightLogin();
+        res = await fetchWithTimeout(`${base}${apiPath}`, {
+          method,
+          headers: {
+            ...reqHeaders,
+            Cookie: sid,
+          },
+          body,
+          timeoutMs: QB_TIMEOUT_MS,
+          allowPrivateLan: true,
+          fetchImpl,
+        });
+      }
     }
 
     return res;
@@ -246,9 +261,12 @@ export function createQbClient({
       const majorMatch = /^v?(\d+)\./i.exec(version);
       const isV5 = majorMatch ? Number(majorMatch[1]) >= 5 : false;
       const prev = SESSION_CACHE.get(bucketKey);
-      if (prev) {
-        SESSION_CACHE.set(bucketKey, { ...prev, isV5 });
-      }
+      SESSION_CACHE.set(bucketKey, {
+        sid: prev?.sid || '',
+        authFailed: false,
+        credHash: prev?.credHash || credHash,
+        isV5,
+      });
 
       let apiVersion = '';
       try {
@@ -263,6 +281,7 @@ export function createQbClient({
         version,
         apiVersion,
         isV5,
+        authMode: hasPassword ? 'cookie' : 'lan-whitelist',
         latencyMs: Date.now() - startedAt,
         error: '',
       };

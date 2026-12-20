@@ -8,13 +8,23 @@
  *   - `POST /api/media-hub/vault-secret` strictly whitelists only the 6 Media Hub Vault keys.
  */
 
-import { readJsonBody, sendError, sendJson } from '../../../server/http-utils.mjs';
+import { readJsonBody, safeDecodeURIComponent, sendError, sendJson } from '../../../server/http-utils.mjs';
 import {
+  createChatSession,
+  deleteChatSession,
   ensureMediaHubSchema,
+  getChatSession,
   listActiveWatchTasks,
+  listChatMessages,
+  listChatSessions,
   recordEndpointFailure,
   recordEndpointSuccess,
+  updateChatSession,
 } from './store.mjs';
+import {
+  executeConfirmedMediaAction,
+  runMediaChatTurn,
+} from './chat-engine.mjs';
 import { handlePosterProxyRequest } from './poster-proxy.mjs';
 import {
   bytesPerSecToMbps,
@@ -868,6 +878,243 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         key,
         vaultRef: `vault://${key}`,
         bound: true,
+      });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. GET / POST /api/media-hub/chat/sessions — List / Create chat sessions
+    // -------------------------------------------------------------------------
+    if (subPath === '/chat/sessions') {
+      if (!db) {
+        sendError(res, 503, '影音中枢数据库当前不可用');
+        return true;
+      }
+      if (method === 'GET') {
+        let sessions = listChatSessions(db) || [];
+        if (sessions.length === 0) {
+          const created = createChatSession(db, { title: '默认影音会话' });
+          sessions = created ? [created] : listChatSessions(db) || [];
+        }
+        sendJson(res, 200, { ok: true, sessions });
+        return true;
+      }
+      if (method === 'POST') {
+        let body = {};
+        try {
+          body = (await readJsonBody(req)) || {};
+        } catch {
+          body = {};
+        }
+        const title = String(body?.title || '').trim().slice(0, 80) || '新影音会话';
+        const session = createChatSession(db, { title });
+        sendJson(res, 201, { ok: true, session });
+        return true;
+      }
+      sendError(res, 405, 'Method not allowed');
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. GET /api/media-hub/chat/sessions/:id/messages — Fetch session messages
+    // -------------------------------------------------------------------------
+    const sessionMessagesMatch = subPath.match(/^\/chat\/sessions\/([^/]+)\/messages$/);
+    if (sessionMessagesMatch) {
+      if (method !== 'GET') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      if (!db) {
+        sendError(res, 503, '影音中枢数据库当前不可用');
+        return true;
+      }
+      const sessionId = safeDecodeURIComponent(sessionMessagesMatch[1]).trim();
+      const session = getChatSession(db, sessionId);
+      if (!session) {
+        sendError(res, 404, `会话不存在: ${sessionId}`);
+        return true;
+      }
+      const rawMessages = listChatMessages(db, sessionId) || [];
+      const messages = rawMessages.map((m) => {
+        const blocks = Array.isArray(m?.blocks)
+          ? m.blocks
+          : Array.isArray(m?.uiBlocks)
+            ? m.uiBlocks
+            : [];
+        return {
+          ...m,
+          blocks,
+          uiBlocks: blocks,
+          toolTrace: Array.isArray(m?.toolTrace) ? m.toolTrace : [],
+          pendingConfirm: m?.pendingConfirm ?? null,
+        };
+      });
+      sendJson(res, 200, { ok: true, session, messages });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. DELETE / PATCH /api/media-hub/chat/sessions/:id — Delete / Rename session
+    // -------------------------------------------------------------------------
+    const sessionItemMatch = subPath.match(/^\/chat\/sessions\/([^/]+)$/);
+    if (sessionItemMatch) {
+      if (!db) {
+        sendError(res, 503, '影音中枢数据库当前不可用');
+        return true;
+      }
+      const sessionId = safeDecodeURIComponent(sessionItemMatch[1]).trim();
+      if (method === 'DELETE') {
+        const existing = getChatSession(db, sessionId);
+        if (!existing) {
+          sendError(res, 404, `会话不存在: ${sessionId}`);
+          return true;
+        }
+        const deleted = deleteChatSession(db, sessionId);
+        sendJson(res, 200, { ok: true, deleted: Boolean(deleted), id: sessionId });
+        return true;
+      }
+      if (method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const title = String(body?.title || '').trim().slice(0, 80);
+        if (!title) {
+          sendError(res, 400, '会话标题不能为空');
+          return true;
+        }
+        const updated = updateChatSession(db, sessionId, { title });
+        if (!updated) {
+          sendError(res, 404, `会话不存在: ${sessionId}`);
+          return true;
+        }
+        sendJson(res, 200, { ok: true, session: updated });
+        return true;
+      }
+      sendError(res, 405, 'Method not allowed');
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. POST /api/media-hub/chat/send — SSE / Sync dedicated media AI chat turn
+    // -------------------------------------------------------------------------
+    if (subPath === '/chat/send') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const message = String(body?.message || body?.content || '').trim();
+      if (!message) {
+        sendError(res, 400, '消息内容不能为空');
+        return true;
+      }
+      const sessionId = String(body?.sessionId || '').trim();
+      const acceptHeader = String(req?.headers?.accept || '').toLowerCase();
+      const wantsSse =
+        body?.stream === false
+          ? false
+          : acceptHeader.includes('text/event-stream') || body?.stream !== false;
+
+      if (!wantsSse) {
+        const turnResult = await runMediaChatTurn({
+          sessionId,
+          message,
+          pluginCtx,
+          ctx,
+          deps,
+          stream: false,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          session: turnResult.session,
+          userMessage: turnResult.userMessage,
+          assistantMessage: turnResult.assistantMessage,
+        });
+        return true;
+      }
+
+      // Standard SSE streaming response
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+
+      const writeSse = (eventName, payload) => {
+        if (res.writableEnded || res.destroyed) return;
+        try {
+          res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+        } catch {
+          // client disconnected
+        }
+      };
+
+      const ac = new AbortController();
+      const onClose = () => {
+        if (res.writableEnded) return;
+        try {
+          ac.abort();
+        } catch {
+          // ignore
+        }
+      };
+      res?.on?.('close', onClose);
+
+      try {
+        await runMediaChatTurn({
+          sessionId,
+          message,
+          pluginCtx,
+          ctx,
+          deps,
+          stream: true,
+          signal: ac.signal,
+          onEvent: (eventName, payload) => writeSse(eventName, payload),
+        });
+      } catch (err) {
+        if (!ac.signal.aborted) {
+          writeSse('error', {
+            ok: false,
+            error: scrubError(err, secretList, deps),
+            ...(err?.code ? { code: err.code } : {}),
+          });
+        }
+      } finally {
+        res?.off?.('close', onClose);
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. POST /api/media-hub/chat/confirm — Approve / Reject pending write action
+    // -------------------------------------------------------------------------
+    if (subPath === '/chat/confirm') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const sessionId = String(body?.sessionId || '').trim();
+      const messageId = String(body?.messageId || '').trim();
+      const decision = String(body?.decision || 'approve').trim().toLowerCase();
+
+      const confirmRes = await executeConfirmedMediaAction({
+        sessionId,
+        messageId,
+        decision,
+        pluginCtx,
+        deps,
+      });
+
+      sendJson(res, 200, {
+        ok: confirmRes.ok !== false,
+        decision: confirmRes.decision,
+        ...(confirmRes.cancelled ? { cancelled: true } : {}),
+        ...(confirmRes.error ? { error: confirmRes.error } : {}),
+        result: confirmRes.result,
+        receiptMessage: confirmRes.receiptMessage,
       });
       return true;
     }

@@ -6,6 +6,7 @@
  * notification tasks (with atomic deduplication), and poster disk cache LRU index.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -60,6 +61,30 @@ CREATE TABLE IF NOT EXISTS poster_cache_index (
 );
 
 CREATE INDEX IF NOT EXISTS idx_poster_lru ON poster_cache_index(last_hit_at ASC);
+`;
+
+export const MEDIA_CHAT_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS media_chat_sessions (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '新影音会话',
+  last_model TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_chat_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  blocks_json TEXT NOT NULL DEFAULT '[]',
+  tool_trace_json TEXT NOT NULL DEFAULT '[]',
+  pending_confirm_json TEXT NOT NULL DEFAULT 'null',
+  model_used TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_chat_msg_session ON media_chat_messages(session_id, created_at ASC);
 `;
 
 const CIRCUIT_FAILURE_THRESHOLD = 3;
@@ -142,6 +167,7 @@ export function ensureMediaHubSchema(sqliteDb) {
     throw new Error('ensureMediaHubSchema requires a valid sqliteDb instance');
   }
   sqliteDb.exec(MEDIA_HUB_SCHEMA_SQL);
+  sqliteDb.exec(MEDIA_CHAT_SCHEMA_SQL);
 }
 
 // ---------------------------------------------------------------------------
@@ -549,4 +575,235 @@ export function evictPosterCacheLru(
     remainingCount: Math.max(0, currentCount),
     remainingBytes: Math.max(0, currentBytes),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Media Chat Sessions & Messages
+// ---------------------------------------------------------------------------
+
+function normalizeChatSessionRow(row, { includeMessageCount = false } = {}) {
+  if (!row) return null;
+  const base = {
+    id: String(row.id || ''),
+    title: String(row.title || '新影音会话'),
+    lastModel: String(row.last_model || ''),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+  if (includeMessageCount) {
+    base.messageCount = Number(row.message_count || 0);
+  }
+  return base;
+}
+
+function normalizeChatMessageRow(row) {
+  if (!row) return null;
+  const parsedBlocks = safeJsonParse(row.blocks_json, []);
+  const parsedToolTrace = safeJsonParse(row.tool_trace_json, []);
+  const parsedPendingConfirm = safeJsonParse(row.pending_confirm_json, null);
+  return {
+    id: String(row.id || ''),
+    sessionId: String(row.session_id || ''),
+    role: String(row.role || ''),
+    content: String(row.content || ''),
+    blocks: Array.isArray(parsedBlocks) ? parsedBlocks : [],
+    toolTrace: Array.isArray(parsedToolTrace) ? parsedToolTrace : [],
+    pendingConfirm:
+      parsedPendingConfirm && typeof parsedPendingConfirm === 'object'
+        ? parsedPendingConfirm
+        : null,
+    modelUsed: String(row.model_used || ''),
+    createdAt: String(row.created_at || ''),
+  };
+}
+
+export function listChatSessions(sqliteDb, { limit = 30 } = {}) {
+  if (!sqliteDb) return [];
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 30)));
+  const rows = sqliteDb
+    .prepare(
+      `SELECT
+         s.id,
+         s.title,
+         s.last_model,
+         s.created_at,
+         s.updated_at,
+         COUNT(m.id) AS message_count
+       FROM media_chat_sessions s
+       LEFT JOIN media_chat_messages m ON m.session_id = s.id
+       GROUP BY s.id
+       ORDER BY s.updated_at DESC, s.created_at DESC
+       LIMIT ?`
+    )
+    .all(safeLimit);
+  return rows.map((row) => normalizeChatSessionRow(row, { includeMessageCount: true }));
+}
+
+export function getChatSession(sqliteDb, sessionId) {
+  const id = String(sessionId || '').trim();
+  if (!sqliteDb || !id) return null;
+  const row = sqliteDb
+    .prepare('SELECT id, title, last_model, created_at, updated_at FROM media_chat_sessions WHERE id = ?')
+    .get(id);
+  return normalizeChatSessionRow(row);
+}
+
+export function createChatSession(sqliteDb, { id, title = '新影音会话' } = {}) {
+  if (!sqliteDb) {
+    throw new Error('createChatSession requires a valid sqliteDb instance');
+  }
+  const sessionId = String(id || '').trim() || `mcs_${crypto.randomBytes(8).toString('hex')}`;
+  const cleanTitle = String(title || '').trim() || '新影音会话';
+  const nowIso = new Date().toISOString();
+
+  sqliteDb
+    .prepare(
+      `INSERT INTO media_chat_sessions (id, title, last_model, created_at, updated_at)
+       VALUES (?, ?, '', ?, ?)`
+    )
+    .run(sessionId, cleanTitle, nowIso, nowIso);
+
+  return getChatSession(sqliteDb, sessionId);
+}
+
+export function updateChatSession(sqliteDb, sessionId, { title, lastModel } = {}) {
+  const id = String(sessionId || '').trim();
+  if (!sqliteDb || !id) return null;
+  const existing = getChatSession(sqliteDb, id);
+  if (!existing) return null;
+
+  const nextTitle =
+    title !== undefined ? String(title || '').trim() || existing.title : existing.title;
+  const nextLastModel =
+    lastModel !== undefined ? String(lastModel || '').trim() : existing.lastModel;
+  const nowIso = new Date().toISOString();
+
+  sqliteDb
+    .prepare(
+      `UPDATE media_chat_sessions
+       SET title = ?, last_model = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .run(nextTitle, nextLastModel, nowIso, id);
+
+  return getChatSession(sqliteDb, id);
+}
+
+export function deleteChatSession(sqliteDb, sessionId) {
+  const id = String(sessionId || '').trim();
+  if (!sqliteDb || !id) return false;
+  sqliteDb.prepare('DELETE FROM media_chat_messages WHERE session_id = ?').run(id);
+  const res = sqliteDb.prepare('DELETE FROM media_chat_sessions WHERE id = ?').run(id);
+  return Number(res?.changes || 0) > 0;
+}
+
+export function listChatMessages(sqliteDb, sessionId, { limit = 80 } = {}) {
+  const id = String(sessionId || '').trim();
+  if (!sqliteDb || !id) return [];
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 80)));
+  const rows = sqliteDb
+    .prepare(
+      `SELECT id, session_id, role, content, blocks_json, tool_trace_json, pending_confirm_json, model_used, created_at
+       FROM (
+         SELECT rowid AS _rid, id, session_id, role, content, blocks_json, tool_trace_json, pending_confirm_json, model_used, created_at
+         FROM media_chat_messages
+         WHERE session_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?
+       )
+       ORDER BY created_at ASC, _rid ASC`
+    )
+    .all(id, safeLimit);
+  return rows.map(normalizeChatMessageRow);
+}
+
+export function appendChatMessage(
+  sqliteDb,
+  {
+    id,
+    sessionId,
+    role,
+    content = '',
+    blocks = [],
+    toolTrace = [],
+    pendingConfirm = null,
+    modelUsed = '',
+  } = {}
+) {
+  const sid = String(sessionId || '').trim();
+  const normRole = String(role || '').trim();
+  if (!sqliteDb || !sid || !normRole) {
+    throw new Error('appendChatMessage requires valid sqliteDb, sessionId and role');
+  }
+  const msgId = String(id || '').trim() || `mcm_${crypto.randomBytes(8).toString('hex')}`;
+  const cleanContent = String(content ?? '');
+  const blocksJson = JSON.stringify(Array.isArray(blocks) ? blocks : []);
+  const toolTraceJson = JSON.stringify(Array.isArray(toolTrace) ? toolTrace : []);
+  const pendingConfirmJson = JSON.stringify(
+    pendingConfirm && typeof pendingConfirm === 'object' ? pendingConfirm : null
+  );
+  const cleanModel = String(modelUsed || '').trim();
+  const nowIso = new Date().toISOString();
+
+  sqliteDb
+    .prepare(
+      `INSERT INTO media_chat_messages (
+         id, session_id, role, content, blocks_json, tool_trace_json, pending_confirm_json, model_used, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(msgId, sid, normRole, cleanContent, blocksJson, toolTraceJson, pendingConfirmJson, cleanModel, nowIso);
+
+  sqliteDb
+    .prepare(
+      `UPDATE media_chat_sessions
+       SET updated_at = ?,
+           last_model = CASE WHEN ? != '' THEN ? ELSE last_model END
+       WHERE id = ?`
+    )
+    .run(nowIso, cleanModel, cleanModel, sid);
+
+  const row = sqliteDb
+    .prepare(
+      'SELECT id, session_id, role, content, blocks_json, tool_trace_json, pending_confirm_json, model_used, created_at FROM media_chat_messages WHERE id = ?'
+    )
+    .get(msgId);
+  return normalizeChatMessageRow(row);
+}
+
+export function clearMessagePendingConfirm(sqliteDb, messageId, resultNote = '') {
+  const id = String(messageId || '').trim();
+  if (!sqliteDb || !id) return null;
+  const existing = sqliteDb
+    .prepare(
+      'SELECT id, session_id, role, content, blocks_json, tool_trace_json, pending_confirm_json, model_used, created_at FROM media_chat_messages WHERE id = ?'
+    )
+    .get(id);
+  if (!existing) return null;
+
+  const note = String(resultNote || '').trim();
+  const nextContent = note
+    ? existing.content
+      ? `${existing.content}\n\n${note}`
+      : note
+    : String(existing.content || '');
+
+  sqliteDb
+    .prepare(
+      `UPDATE media_chat_messages
+       SET pending_confirm_json = 'null', content = ?
+       WHERE id = ?`
+    )
+    .run(nextContent, id);
+
+  const nowIso = new Date().toISOString();
+  sqliteDb
+    .prepare('UPDATE media_chat_sessions SET updated_at = ? WHERE id = ?')
+    .run(nowIso, existing.session_id);
+
+  const updated = sqliteDb
+    .prepare(
+      'SELECT id, session_id, role, content, blocks_json, tool_trace_json, pending_confirm_json, model_used, created_at FROM media_chat_messages WHERE id = ?'
+    )
+    .get(id);
+  return normalizeChatMessageRow(updated);
 }
