@@ -37,6 +37,7 @@ import {
   updateChatSession,
 } from './store.mjs';
 import {
+  classifyStorageMedium,
   createDefaultMediaDeps,
   createMediaHubMcpTools,
   getPluginDbSafe,
@@ -69,12 +70,16 @@ export const MEDIA_HUB_TOOL_LABELS = Object.freeze({
 export const MEDIA_HUB_SYSTEM_PROMPT = [
   '你是「影音中枢」的专职家庭影音 AI 参谋（面向杰，直呼“杰”即可），专注帮杰一站式完成找片、口碑排雷、全屋库存盘点、MoviePilot 寻源选种、追剧订阅与 qBittorrent 队列管控。',
   '',
+  '【重要环境说明】',
+  '你当前就运行在「影音中枢」专属房间内，全部 `media__*` 原生函数工具（`media__discover_search`、`media__inventory_check`、`media__web_search`、`media__mp_torrents_search`、`media__mp_subscribe_manage`、`media__download_dispatch`、`media__qb_queue_control`、`media__endpoints_health`）均已原生挂载并可直接调用！绝不要声称“当前环境未挂载工具”或让用户手动操作；只要杰询问任何电影/剧集、库存、下载或订阅，必须立刻调用对应工具获取实时数据。',
+  '汇报全屋库存和存储位置时，请明确区分 `115 网盘`（含 OpenList 挂载）、`飞牛 NAS 本地`、`Emby`、`qBittorrent` 与 `MoviePilot` 状态。',
+  '',
   '【核心工作流规范】',
   '1. 搜片 / 推荐 / 问“哪有 / 家里有没有”时，主动并发或串联调用 `media__discover_search`、`media__inventory_check`，必要时补充 `media__web_search`（口碑/字幕/版本排雷）。下单或推荐下载前必须先核对全屋库存，避免重复下载。',
   '2. 查到影片或库存后，必须在精炼中文结论后输出规范的 ```genui JSON 块（`type: "media_cards"`）：',
   '   - `posterUrl` 必须原样填写工具返回的 `/api/media-hub/poster?...` 同源路径，严禁编造外部图片链接；',
-  '   - 填充豆瓣 / TMDB 双评分（`ratings`）、制式标签（`specs`，如 `4K UHD` / `DoVi` / `HDR10`）、全屋库存角标（`inventory`，状态值仅限 `owned_best` / `owned_upgradeable` / `downloading` / `subscribed` / `cloud_ready` / `missing`）与简短中文点评（`verdict`）；',
-  '   - 每张海报卡必须配 2~3 个可点选的 `kind: "prompt"` 操作按钮（例如「查家里哪些地方有」「搜 MP 4K 种子」「添加 MP 追剧订阅」「口碑与版本排雷」），并在按钮 `prompt` 中带上片名、年份和 TMDB ID 便于下一轮一键直达。',
+  '   - 填充豆瓣 / TMDB 双评分（`ratings`）、制式标签（`specs`，如 `4K UHD` / `DoVi` / `HDR10`）、全屋库存角标（`inventory`，清晰体现 `115 网盘` / `飞牛 NAS 本地` / `qB 下载中` 等实际介质，状态值仅限 `owned_best` / `owned_upgradeable` / `downloading` / `subscribed` / `cloud_ready` / `missing`）与简短中文点评（`verdict`）；',
+  '   - 每张海报卡必须配 2~3 个可点选的 `kind: "prompt"` 操作按钮（例如「查全屋库存」「搜 MP 种子」「添加到 MP 订阅」「口碑与版本排雷」），并在按钮 `prompt` 中带上片名、年份和 TMDB ID 便于下一轮一键直达。',
   '3. 调用 `media__mp_torrents_search` 查到 MoviePilot 种子列表后，必须输出 `type: "choices"` 或 `type: "actions"` 点选卡片列出前 3~5 个优选种子：',
   '   - 每个选项清晰标明站点名、清晰度/DoVi/HDR/FREE 标签、体积（GB）与做种数；',
   '   - 每个选项的 `prompt` 必须带入该批搜索的 `cacheSessionId` 与对应 `resultRef`（如 `mp_res_1`）及片名，让杰点一下选中种子即可触发下单确认；',
@@ -83,7 +88,7 @@ export const MEDIA_HUB_SYSTEM_PROMPT = [
   '5. 写操作门禁：当杰明确选中某个种子下单、要求添加/取消 MP 订阅，或暂停/恢复/删除 qB 任务时，直接调用对应的写工具（`media__download_dispatch` / `media__mp_subscribe_manage` / `media__qb_queue_control`）。系统会自动拦截并生成原地「✓ 确认执行 / 取消」卡片，你只需简洁说明待确认内容并提示点击下方按钮，不要重复调用同一写工具。',
   '',
   '【genui 格式参考】',
-  '- 海报卡：{"type":"media_cards","title":"检索结果","layout":"grid","items":[{"id":"tmdb-123","tmdbId":123,"mediaType":"movie","title":"片名","year":2024,"posterUrl":"/api/media-hub/poster?...","ratings":[{"source":"豆瓣","score":"8.6","tone":"ok"},{"source":"TMDB","score":"8.2","tone":"blue"}],"specs":["4K UHD","DoVi"],"inventory":[{"source":"Emby","label":"4K 已入库","state":"owned_best"}],"verdict":"一句话结论","actions":[{"label":"搜 MP 4K 种子","kind":"prompt","prompt":"用 MoviePilot 搜索《片名》(2024) [TMDB:123] 的 4K 优质种子","tone":"blue"}]}]}',
+  '- 海报卡：{"type":"media_cards","title":"检索结果","layout":"grid","items":[{"id":"tmdb-123","tmdbId":123,"mediaType":"movie","title":"片名","year":2024,"posterUrl":"/api/media-hub/poster?...","ratings":[{"source":"豆瓣","score":"8.6","tone":"ok"},{"source":"TMDB","score":"8.2","tone":"blue"}],"specs":["4K UHD","DoVi"],"inventory":[{"source":"Emby","label":"4K · 115 网盘 已入库","state":"owned_best"}],"verdict":"一句话结论","actions":[{"label":"搜 MP 种子","kind":"prompt","prompt":"用 MoviePilot 搜索《片名》(2024) [TMDB:123] 的 4K 优质种子","tone":"blue"}]}]}',
   '- 选种/决策卡：{"type":"choices","title":"选择要下载的种子","submitLabel":"确认所选种子","allowNote":false,"questions":[{"id":"torrent","question":"优先推荐 FREE 且做种充足的版本：","multi":false,"options":[{"label":"[站点] 4K DoVi · 24.5GB · 120种 (FREE)","value":"mp_res_1","description":"完整标题","recommended":true,"prompt":"请使用 media__download_dispatch(mode=mp_result, cacheSessionId=mps_xxx, resultRef=mp_res_1, title=片名) 下发下载"}]}]}',
 ].join('\n');
 
@@ -257,9 +262,46 @@ function isHealthyCandidate(cand) {
 }
 
 /**
- * Resolve the first healthy available model automatically with zero role/model config.
- * Order: resolveTarget({ slot: 'chat' }) -> resolveTarget({ slot: 'default' }) -> resolveTarget({})
- * -> fallback listProviders().
+ * Determine whether a model candidate supports native OpenAI-style function calling (`tools`).
+ * CLI / ACP bridges ignore the `tools` parameter and must be deprioritized below real tool-capable providers.
+ */
+export function isToolCapableCandidate(cand) {
+  if (!cand) return false;
+  const p = cand.provider && typeof cand.provider === 'object' ? cand.provider : {};
+  const presetId = String(p.presetId || p.preset_id || '').trim().toLowerCase();
+  const protocol = String(p.protocol || '').trim().toLowerCase();
+  const providerId = String(cand.providerId || p.id || '').trim();
+  const providerName = String(cand.providerName || p.name || '').trim();
+  const modelId = String(cand.modelId || '').trim().toLowerCase();
+  const upstreamModelId = String(cand.upstreamModelId || '').trim().toLowerCase();
+
+  if (presetId.includes('acp') || presetId.includes('cli-acp')) return false;
+  if (protocol.includes('acp')) return false;
+  if (/acp[-_\s]?bridge|cli[-_\s]?acp/i.test(`${providerId} ${providerName}`)) return false;
+  if (/^(?:antigravity|agy-acp)\//i.test(modelId) || /^(?:antigravity|agy-acp)\//i.test(upstreamModelId)) {
+    return false;
+  }
+  return true;
+}
+
+function makeResolvedTargetResult(slot, cand, candidates = [cand]) {
+  return {
+    ok: true,
+    slot,
+    providerId: cand.providerId,
+    providerName: cand.providerName,
+    modelId: cand.modelId,
+    upstreamModelId: cand.upstreamModelId,
+    target: cand,
+    candidates,
+  };
+}
+
+/**
+ * Resolve the first healthy tool-capable model automatically with zero role/model config.
+ * Order: resolveTarget({ slot: 'chat' | 'default' | 'balanced' | 'fast' | 'deep' | undefined })
+ * -> scan all enabled providers via listProviders().
+ * Strictly prioritizes healthy tool-capable providers over CLI/ACP bridges.
  */
 export function resolveAutoModelTarget(modelGateway) {
   const NO_MODEL_ERROR = '请先在模型网关启用至少一个模型';
@@ -280,10 +322,14 @@ export function resolveAutoModelTarget(modelGateway) {
   const attempts = [
     { slot: 'chat' },
     { slot: 'default' },
+    { slot: 'balanced' },
+    { slot: 'fast' },
+    { slot: 'deep' },
     {},
   ];
 
-  let fallbackHealthy = null;
+  let fallbackToolAny = null;
+  let fallbackNonToolHealthy = null;
   let fallbackAny = null;
 
   if (typeof modelGateway.resolveTarget === 'function') {
@@ -298,76 +344,73 @@ export function resolveAutoModelTarget(modelGateway) {
       if (candidates.length === 0) continue;
 
       const resolvedSlot = String(resolved?.slot || req.slot || 'balanced').trim() || 'balanced';
-      const healthy = candidates.find(isHealthyCandidate);
-      if (healthy) {
-        return {
-          ok: true,
-          slot: resolvedSlot,
-          providerId: healthy.providerId,
-          providerName: healthy.providerName,
-          modelId: healthy.modelId,
-          upstreamModelId: healthy.upstreamModelId,
-          target: healthy,
-          candidates,
-        };
+
+      // Priority 1: Healthy + tool-capable candidate (short-circuit immediately)
+      const healthyTool = candidates.find((c) => isHealthyCandidate(c) && isToolCapableCandidate(c));
+      if (healthyTool) {
+        return makeResolvedTargetResult(resolvedSlot, healthyTool, candidates);
+      }
+
+      // Track lower-priority fallbacks in case later slots / listProviders have no healthy tool-capable model
+      if (!fallbackToolAny) {
+        const enabledTool = candidates.find((c) => c.provider?.enabled !== false && isToolCapableCandidate(c));
+        if (enabledTool) {
+          fallbackToolAny = makeResolvedTargetResult(resolvedSlot, enabledTool, candidates);
+        }
+      }
+      if (!fallbackNonToolHealthy) {
+        const healthyNonTool = candidates.find((c) => isHealthyCandidate(c));
+        if (healthyNonTool) {
+          fallbackNonToolHealthy = makeResolvedTargetResult(resolvedSlot, healthyNonTool, candidates);
+        }
       }
       if (!fallbackAny) {
         const enabledCand = candidates.find((c) => c.provider?.enabled !== false) || candidates[0];
         if (enabledCand) {
-          fallbackAny = {
-            ok: true,
-            slot: resolvedSlot,
-            providerId: enabledCand.providerId,
-            providerName: enabledCand.providerName,
-            modelId: enabledCand.modelId,
-            upstreamModelId: enabledCand.upstreamModelId,
-            target: enabledCand,
-            candidates,
-          };
+          fallbackAny = makeResolvedTargetResult(resolvedSlot, enabledCand, candidates);
         }
       }
     }
   }
 
-  // Last resort: scan enabled providers directly if resolveTarget was absent or yielded nothing
+  // Scan all enabled providers directly (catches direct DeepSeek / OpenAI / Codex OAuth when slots only had ACP bridge)
   if (typeof modelGateway.listProviders === 'function') {
     try {
       const providers = modelGateway.listProviders({ includeDisabled: false, includeModels: true }) || [];
       const enabledProviders = providers.filter((p) => p && p.enabled !== false);
       for (const p of enabledProviders) {
         const models = Array.isArray(p.models) ? p.models.filter((m) => m && m.enabled !== false) : [];
-        const picked = models[0];
-        if (!picked) continue;
-        const cand = normalizeCandidateEntry({
-          provider: p,
-          providerId: p.id,
-          providerName: p.name,
-          modelId: picked.modelId || picked.id,
-          upstreamModelId: picked.upstreamModelId || picked.modelId || picked.id,
-        });
-        if (!cand) continue;
-        const resultObj = {
-          ok: true,
-          slot: 'auto',
-          providerId: cand.providerId,
-          providerName: cand.providerName,
-          modelId: cand.modelId,
-          upstreamModelId: cand.upstreamModelId,
-          target: cand,
-          candidates: [cand],
-        };
-        if (isHealthyCandidate(cand)) {
-          fallbackHealthy = resultObj;
-          break;
+        for (const picked of models) {
+          const cand = normalizeCandidateEntry({
+            provider: p,
+            providerId: p.id,
+            providerName: p.name,
+            modelId: picked.modelId || picked.id,
+            upstreamModelId: picked.upstreamModelId || picked.modelId || picked.id,
+          });
+          if (!cand) continue;
+          const resultObj = makeResolvedTargetResult('auto', cand, [cand]);
+          if (isHealthyCandidate(cand) && isToolCapableCandidate(cand)) {
+            return resultObj;
+          }
+          if (!fallbackToolAny && isToolCapableCandidate(cand)) {
+            fallbackToolAny = resultObj;
+          }
+          if (!fallbackNonToolHealthy && isHealthyCandidate(cand)) {
+            fallbackNonToolHealthy = resultObj;
+          }
+          if (!fallbackAny) {
+            fallbackAny = resultObj;
+          }
         }
-        if (!fallbackAny) fallbackAny = resultObj;
       }
     } catch {
       // ignore
     }
   }
 
-  if (fallbackHealthy) return fallbackHealthy;
+  if (fallbackToolAny) return fallbackToolAny;
+  if (fallbackNonToolHealthy) return fallbackNonToolHealthy;
   if (fallbackAny) return fallbackAny;
 
   return {
@@ -394,7 +437,7 @@ export function buildMediaHubSystemPrompt(pluginCtx = {}) {
   if (secrets.tmdb_api) connected.push('TMDB/豆瓣');
   connected.push(`WebSearch(${cfg.webSearchProvider || 'auto'})`);
   if (cfg.mpUrl && secrets.media_mp_token) connected.push('MoviePilot');
-  if (cfg.qbUrl && secrets.media_qb_password) connected.push('qBittorrent');
+  if (cfg.qbUrl) connected.push('qBittorrent');
   if (cfg.embyUrl && secrets.media_emby_api_key) connected.push('Emby');
   if (cfg.openlistUrl) connected.push('OpenList');
 
@@ -627,11 +670,35 @@ function matchInventoryForMedia(mediaItem, inventoryResults = []) {
           if (!extraSpecs.includes(sp)) extraSpecs.push(sp);
         }
         const best = has4kSpec(specs);
+        const medium =
+          em.storageMedium ||
+          (em.path ? classifyStorageMedium({ path: em.path }).medium : '');
+        const labelParts = [
+          specs.length > 0 ? specs.slice(0, 2).join(' ') : '',
+          medium || '',
+        ].filter(Boolean);
         if (!invBadges.some((b) => b.source === 'Emby')) {
           invBadges.push({
             source: 'Emby',
-            label: specs.length > 0 ? `${specs.slice(0, 2).join(' ')} 已入库` : '已入库',
+            label: labelParts.length > 0 ? `${labelParts.join(' · ')} 已入库` : '已入库',
             state: best ? 'owned_best' : 'owned_upgradeable',
+          });
+        }
+      }
+    }
+
+    for (const hist of matches.mpHistory || []) {
+      if (isMatch(hist.title)) {
+        const medium =
+          hist.storageMedium ||
+          (hist.dest || hist.destStorage
+            ? classifyStorageMedium({ path: hist.dest, destStorage: hist.destStorage }).medium
+            : '飞牛 NAS 本地');
+        if (!invBadges.some((b) => b.source === medium || (b.label && b.label.includes(medium)))) {
+          invBadges.push({
+            source: medium,
+            label: `${medium} 已入库`,
+            state: 'owned_upgradeable',
           });
         }
       }
@@ -642,7 +709,7 @@ function matchInventoryForMedia(mediaItem, inventoryResults = []) {
         if (!invBadges.some((b) => b.source === 'qB')) {
           invBadges.push({
             source: 'qB',
-            label: `下载中 ${qb.progressPct ?? 0}%`,
+            label: `qB 下载中 ${qb.progressPct ?? 0}%`,
             state: 'downloading',
           });
         }
@@ -690,36 +757,34 @@ function buildCardActionsForMedia({ title, year, tmdbId, mediaType, checkedForIt
   const tmdbTag = tmdbId ? ` [TMDB:${tmdbId}]` : '';
   const actions = [];
 
-  if (!checkedForItem) {
-    actions.push({
-      label: '查家里哪些地方有',
-      kind: 'prompt',
-      prompt: `帮我全屋盘点 Emby、MoviePilot、qB 和 OpenList 里有没有《${title}》${yearTag}${tmdbTag}`,
-      tone: 'neutral',
-    });
-  }
-
   actions.push({
-    label: hasEmby ? '搜 4K 洗版种子' : '搜 MP 4K 种子',
+    label: hasEmby ? '搜 MP 洗版种子' : '搜 MP 种子',
     kind: 'prompt',
     prompt: `用 MoviePilot 帮我搜索《${title}》${yearTag}${tmdbTag} 的 4K / 高清优质种子`,
     tone: 'blue',
   });
 
-  if (mediaType === 'tv' || actions.length < 3) {
+  if (!checkedForItem) {
     actions.push({
-      label: '添加 MP 追剧订阅',
+      label: '查全屋库存',
       kind: 'prompt',
-      prompt: `帮我在 MoviePilot 添加《${title}》${yearTag}${tmdbTag} 的${mediaType === 'movie' ? '电影' : '追剧'}订阅`,
-      tone: 'teal',
+      prompt: `帮我全屋盘点 Emby、115 网盘、飞牛 NAS 本地、MoviePilot 和 qB 里有没有《${title}》${yearTag}${tmdbTag}`,
+      tone: 'neutral',
     });
   }
 
+  actions.push({
+    label: '添加到 MP 订阅',
+    kind: 'prompt',
+    prompt: `帮我在 MoviePilot 添加《${title}》${yearTag}${tmdbTag} 的${mediaType === 'movie' ? '电影' : '追剧'}订阅`,
+    tone: 'teal',
+  });
+
   if (actions.length < 3) {
     actions.push({
-      label: '口碑与版本排雷',
+      label: '查全屋库存',
       kind: 'prompt',
-      prompt: `帮我查一下《${title}》${yearTag} 的豆瓣口碑、中文字幕与版本排雷建议`,
+      prompt: `帮我再次核对《${title}》${yearTag}${tmdbTag} 的全屋库存、存储位置与洗版建议`,
       tone: 'neutral',
     });
   }
@@ -971,12 +1036,15 @@ function normalizeStoredMessage(msg) {
       ? msg.uiBlocks
       : [];
   const toolTrace = Array.isArray(msg.toolTrace) ? msg.toolTrace : [];
+  const modelUsed = String(msg.modelUsed || msg.model || '').trim();
   return {
     ...msg,
     blocks,
     uiBlocks: blocks,
     toolTrace,
     pendingConfirm: msg.pendingConfirm ?? null,
+    modelUsed,
+    model: modelUsed,
   };
 }
 
@@ -1481,6 +1549,8 @@ export async function runMediaChatTurn({
     message: assistantMessage,
     session: latestSession,
     userMessage,
+    modelUsed: usedModel,
+    model: usedModel,
   });
 
   return {
@@ -1488,6 +1558,8 @@ export async function runMediaChatTurn({
     session: latestSession,
     userMessage,
     assistantMessage,
+    modelUsed: usedModel,
+    model: usedModel,
   };
 }
 

@@ -234,7 +234,7 @@ export default {
       required: false,
       secret: false,
       default: '',
-      description: '例如 http://192.168.1.10:8080（密码请绑定 vault://media_qb_password）。',
+      description: '例如 http://192.168.1.10:8080（若开启局域网免密白名单，密码留空即可；否则请绑定 vault://media_qb_password）。',
     },
     {
       key: 'qbUsername',
@@ -255,6 +255,24 @@ export default {
       description: '例如 http://192.168.1.10:8096（API Key 请绑定 vault://media_emby_api_key）。',
     },
     {
+      key: 'embyPublicUrl',
+      label: 'Emby 外部/观影跳转地址',
+      type: 'url',
+      required: false,
+      secret: false,
+      default: '',
+      description: '可选：用于从海报墙和影片详情直达 Emby 播放页的浏览器访问地址；留空时默认复用 embyUrl。',
+    },
+    {
+      key: 'fnosMediaUrl',
+      label: '飞牛影视观影地址',
+      type: 'url',
+      required: false,
+      secret: false,
+      default: '',
+      description: '可选：飞牛 NAS 影视入口地址（例如 http://192.168.1.10:5666/v/），用于在海报墙一键跳转播放。',
+    },
+    {
       key: 'openlistUrl',
       label: 'OpenList / AList 地址',
       type: 'url',
@@ -262,6 +280,15 @@ export default {
       secret: false,
       default: '',
       description: '可选网盘挂载服务地址（Token 请绑定 vault://media_openlist_token）。',
+    },
+    {
+      key: 'openlistPublicUrl',
+      label: 'OpenList 外链观影地址',
+      type: 'url',
+      required: false,
+      secret: false,
+      default: '',
+      description: '可选：115 网盘 / OpenList 文件浏览器跳转基址；留空时默认复用 openlistUrl。',
     },
     {
       key: 'webSearchProvider',
@@ -329,7 +356,7 @@ export default {
         shortName: '影音',
         order: 40,
         aliases: ['media', 'movies', 'moviepilot', 'emby'],
-        icon: { type: 'lucide', value: 'film', tone: 'indigo' },
+        icon: { type: 'lucide', value: 'clapperboard', tone: 'indigo' },
         badge: { type: 'count', sourceEndpoint: '/api/media-hub/badge' },
         render: {
           mode: 'native-esm',

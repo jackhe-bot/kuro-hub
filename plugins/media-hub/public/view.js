@@ -1,16 +1,24 @@
 /**
  * Kuro Hub Plugin — Media Hub (影音中枢)
- * Custom Media AI Chatroom · Apple Liquid Glass Minimalist Aesthetic
+ * 4-Tab Apple Liquid Glass Cinema Workspace
  *
- * Pure conversational media experience:
- *   - Auto model routing (no role picker, no model selector)
- *   - SSE streaming with live tool-trace telemetry
- *   - Native Gen-UI rich media poster cards, inventory badges, choices & actions
- *   - Inline high-risk / write-operation confirmation cards
- *   - Slide-over drawers for qBittorrent/MP Queue & Service/Vault Configuration
+ * Tabs (Zero Jump-Out Segmented Pill Bar):
+ *   1. AI 搜片 (`chat`, default):
+ *      - Desktop (>=1080px) 2-column split: Auto-AI Media Chatroom + Live Context Inspector Side Panel
+ *      - Side Panel switches seamlessly between Live Active Tasks (`进行中`) and clicked poster detail (`影片详情`)
+ *      - Narrow (<1080px): Chatroom + modal fallback for poster details
+ *      - Enter strictly sends messages (data-no-feishu-md + spellcheck="false" prevents Feishu MD hijack)
+ *   2. 资源海报墙 (`library`):
+ *      - Full 2:3 cinema poster wall with search, media type, storage medium (115 / NAS / Both), category strip, sort
+ *      - Click poster -> rich 影片详情 Modal; one-click Emby / 飞牛影视 jump links
+ *   3. 进行中 (`active`):
+ *      - Full-page live qBittorrent downloads + MoviePilot subscriptions + Watch queue (auto-polls every 12s)
+ *   4. 已完成 (`completed`):
+ *      - Full-page qBittorrent completed/seeding + MoviePilot transfer/organize history
+ *   + Right-side `服务接入` Drawer (Service URLs incl. Emby public & FNOS Media + Zero-Plaintext Vault)
  *
  * Strict CSP Compliance: zero inline event handlers, capture-phase image fallback,
- * strict esc()/safeUrl(), write-only Vault secrets, clean lifecycle teardown.
+ * strict esc()/safeUrl(), zero backdrop-filter, full lifecycle teardown.
  */
 
 import { apiGet, apiPost, apiPut, apiDelete } from '/js/api.js';
@@ -34,8 +42,16 @@ import {
 } from '/js/gen-ui.js';
 
 const API_BASE = '/api/media-hub';
-const QUEUE_POLL_MS = 15_000;
+const ACTIVE_POLL_MS = 12_000;
 const OVERVIEW_POLL_MS = 45_000;
+const DESKTOP_SPLIT_MIN_WIDTH = 1080;
+
+const TABS = [
+  { id: 'chat', label: 'AI 搜片' },
+  { id: 'library', label: '资源海报墙' },
+  { id: 'active', label: '进行中' },
+  { id: 'completed', label: '已完成' },
+];
 
 const STARTER_CHIPS = [
   {
@@ -46,7 +62,7 @@ const STARTER_CHIPS = [
   {
     title: '全屋片源盘点',
     prompt: '查一下《沙丘 2》家里各个地方都有什么版本',
-    tag: '4 端库存',
+    tag: '全端库存',
   },
   {
     title: '下载与追剧进度',
@@ -69,10 +85,21 @@ const ENDPOINT_DEFAULTS = [
   { id: 'websearch', name: '站外 WebSearch', iconSlug: '', defaultProto: 'L0–L2 分级检索' },
 ];
 
+const ENDPOINT_ID_ALIAS = {
+  moviepilot: 'mp',
+  mp: 'mp',
+  qbittorrent: 'qb',
+  qb: 'qb',
+  emby: 'emby',
+  openlist: 'openlist',
+  tmdb: 'tmdb',
+  websearch: 'websearch',
+};
+
 const VAULT_KEY_DEFS = [
   { key: 'tmdb_api', label: 'TMDB API 密钥', hint: '片单海报、年份与元数据消歧（支持 API Key 或 Read Access Token）' },
   { key: 'media_mp_token', label: 'MoviePilot Token', hint: '自动化追剧、订阅管理与 PT 资源寻源令牌' },
-  { key: 'media_qb_password', label: 'qBittorrent 密码', hint: '与 qB 用户名配对，用于实时传输速率与队列控制' },
+  { key: 'media_qb_password', label: 'qBittorrent 密码', hint: '与 qB 用户名配对，用于实时传输速率与队列控制（局域网免密白名单时可留空）' },
   { key: 'media_emby_api_key', label: 'Emby API Key', hint: '全屋 Emby 媒体库查重与入库盘点' },
   { key: 'media_openlist_token', label: 'OpenList 令牌', hint: '云盘 / 挂载目录片源盘点与路径核验' },
   { key: 'media_websearch_api_key', label: '站外 WebSearch Key', hint: '选用 Tavily / Brave / 自定义搜索引擎时填写' },
@@ -92,7 +119,10 @@ const DEFAULT_CONFIG = {
   qbUrl: '',
   qbUsername: '',
   embyUrl: '',
+  embyPublicUrl: '',
+  fnosMediaUrl: '',
   openlistUrl: '',
+  openlistPublicUrl: '',
   webSearchProvider: 'auto',
   searxngUrl: '',
   webSearchCustomUrl: '',
@@ -105,6 +135,26 @@ function svgFilm(size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M7 4v16"/><path d="M17 4v16"/><path d="M2 8.5h5"/><path d="M2 15.5h5"/><path d="M17 8.5h5"/><path d="M17 15.5h5"/></svg>`;
 }
 
+function svgSparkles(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>`;
+}
+
+function svgGrid(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`;
+}
+
+function svgActivity(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
+}
+
+function svgCheckCircle(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11.2 14.2 15.5 9.8"/></svg>`;
+}
+
+function svgSearch(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.5" y2="16.5"/></svg>`;
+}
+
 function svgPlus(size = 14) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 }
@@ -113,8 +163,12 @@ function svgChevronDown(size = 13) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
 }
 
-function svgDownload(size = 14) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+function svgArrowLeft(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`;
+}
+
+function svgArrowRight(size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`;
 }
 
 function svgSend(size = 15) {
@@ -185,11 +239,35 @@ function svgArrowDown(size = 14) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>`;
 }
 
+function svgBell(size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`;
+}
+
+function svgHardDrive(size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></svg>`;
+}
+
+function svgStar(size = 11) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.9 6.1 6.7.9-4.9 4.7 1.2 6.6L12 17.6 6.1 20.8l1.2-6.6-4.9-4.7 6.7-.9L12 2.5z"/></svg>`;
+}
+
+function tabIconHtml(id) {
+  if (id === 'chat') return svgSparkles(13);
+  if (id === 'library') return svgGrid(13);
+  if (id === 'active') return svgActivity(13);
+  if (id === 'completed') return svgCheckCircle(13);
+  return svgFilm(13);
+}
+
 /* ============================================================================
- * Pure Formatters & Normalization Helpers
+ * Pure Formatters & Domain Normalizers
  * ============================================================================ */
 function isAbortError(err) {
   return Boolean(err && (err.isAbort || err.name === 'AbortError'));
+}
+
+function isDesktopSplit() {
+  return typeof window !== 'undefined' && window.innerWidth >= DESKTOP_SPLIT_MIN_WIDTH;
 }
 
 function isVaultBound(bindingVal) {
@@ -209,20 +287,41 @@ function fmtSpeed(mbps) {
   return `${n.toFixed(1)} MB/s`;
 }
 
-function fmtSpeedCompact(mbps) {
-  const n = Number(mbps);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  if (n < 0.1) return `${(n * 1024).toFixed(0)}K/s`;
-  if (n >= 100) return `${n.toFixed(0)}M/s`;
-  return `${n.toFixed(1)}M/s`;
+function fmtSpeedFromBytesOrMbps(item, field = 'dl') {
+  const labelKey = field === 'dl' ? 'dlspeedLabel' : 'upspeedLabel';
+  if (item?.[labelKey]) return String(item[labelKey]);
+  const mbpsKey = field === 'dl' ? 'dlSpeedMbps' : 'upSpeedMbps';
+  if (item?.[mbpsKey] !== undefined && item?.[mbpsKey] !== null) {
+    return fmtSpeed(item[mbpsKey]);
+  }
+  const bytesKey = field === 'dl' ? 'dlspeed' : 'upspeed';
+  const bps = Number(item?.[bytesKey] || 0);
+  if (Number.isFinite(bps) && bps > 0) {
+    return fmtSpeed(bps / (1024 * 1024));
+  }
+  return '0.0 MB/s';
 }
 
 function fmtGb(gb) {
   const n = Number(gb);
   if (!Number.isFinite(n) || n < 0) return '—';
+  if (n === 0) return '0 GB';
   if (n >= 1024) return `${(n / 1024).toFixed(2)} TB`;
   if (n >= 100) return `${n.toFixed(0)} GB`;
   return `${n.toFixed(1)} GB`;
+}
+
+function fmtSizeAny(item) {
+  if (item?.sizeLabel) return String(item.sizeLabel);
+  const gb = Number(item?.sizeGb);
+  if (Number.isFinite(gb) && gb > 0) return fmtGb(gb);
+  const bytes = Number(item?.sizeBytes ?? item?.size ?? 0);
+  if (Number.isFinite(bytes) && bytes > 0) {
+    const g = bytes / (1024 ** 3);
+    if (g < 1) return `${(bytes / (1024 ** 2)).toFixed(0)} MB`;
+    return fmtGb(g);
+  }
+  return '';
 }
 
 function fmtEta(sec) {
@@ -235,6 +334,15 @@ function fmtEta(sec) {
   return `${h}h ${m}m`;
 }
 
+function fmtTimestampRelative(val) {
+  if (!val) return '';
+  if (typeof val === 'number') {
+    const ms = val > 1e12 ? val : val * 1000;
+    return fmtRelative(new Date(ms).toISOString());
+  }
+  return fmtRelative(String(val));
+}
+
 function shortModelName(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -243,23 +351,64 @@ function shortModelName(raw) {
   return tail.length > 26 ? `${tail.slice(0, 24)}…` : tail;
 }
 
+function safePosterSrc(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const s = rawUrl.trim();
+  if (s.startsWith('/api/media-hub/poster')) {
+    return safeUrl(s, { allowRelative: true });
+  }
+  return safeUrl(s, { allowRelative: false });
+}
+
 function normalizeEndpointStatus(ep) {
   const raw = String(ep?.status || '').trim().toLowerCase();
-  if (!ep?.configured && (raw === '' || raw === 'unconfigured' || raw === 'idle')) {
-    return { key: 'unconfigured', label: '未配置', dotCls: '', badgeCls: 'badge-neutral' };
-  }
-  if (raw === 'online' || raw === 'ok' || raw === 'healthy' || raw === 'connected') {
+  if (raw === 'healthy' || raw === 'online' || raw === 'ok' || raw === 'connected') {
     return { key: 'online', label: '在线', dotCls: 'is-online', badgeCls: 'badge-ok' };
   }
   if (raw === 'degraded' || raw === 'warn' || raw === 'partial') {
     return { key: 'degraded', label: '降级', dotCls: 'is-degraded', badgeCls: 'badge-warn' };
   }
-  if (raw === 'offline' || raw === 'error' || raw === 'failed' || raw === 'unreachable') {
+  if (raw === 'offline' || raw === 'error' || raw === 'failed' || raw === 'unreachable' || raw === 'unhealthy') {
     return { key: 'offline', label: '异常', dotCls: 'is-offline', badgeCls: 'badge-danger' };
+  }
+  if (raw === 'unconfigured' || raw === 'idle' || (!ep?.configured && !raw)) {
+    return { key: 'unconfigured', label: '未配置', dotCls: '', badgeCls: 'badge-neutral' };
   }
   return ep?.configured
     ? { key: 'unknown', label: '待检测', dotCls: '', badgeCls: 'badge-neutral' }
     : { key: 'unconfigured', label: '未配置', dotCls: '', badgeCls: 'badge-neutral' };
+}
+
+function normalizeEndpointShortId(rawId) {
+  const k = String(rawId || '').trim().toLowerCase();
+  return ENDPOINT_ID_ALIAS[k] || k;
+}
+
+function mergeEndpoints(rawList) {
+  const byId = new Map();
+  if (Array.isArray(rawList)) {
+    for (const item of rawList) {
+      if (item && (item.id || item.endpointId || item.endpoint)) {
+        const sid = normalizeEndpointShortId(item.id || item.endpointId || item.endpoint);
+        byId.set(sid, { ...item, id: sid });
+      }
+    }
+  }
+  return ENDPOINT_DEFAULTS.map((def) => {
+    const hit = byId.get(def.id) || {};
+    const status = hit.status || (hit.configured ? 'unknown' : 'unconfigured');
+    return {
+      id: def.id,
+      name: hit.name || def.name,
+      iconSlug: def.iconSlug,
+      configured: Boolean(hit.configured ?? (status !== 'unconfigured')),
+      status,
+      protocolVersion: hit.protocolVersion || def.defaultProto,
+      latencyMs: hit.latencyMs ?? null,
+      lastError: hit.lastError || hit.error || '',
+      missingVaultKey: hit.missingVaultKey || '',
+    };
+  });
 }
 
 function classifyTorrentState(rawState) {
@@ -271,7 +420,7 @@ function classifyTorrentState(rawState) {
     return { kind: 'paused', label: '已暂停', badgeCls: 'badge-neutral', isPaused: true };
   }
   if (s.includes('stalleddl') || s.includes('stalled') || s === 'queueddl') {
-    return { kind: 'stalled', label: '停滞', badgeCls: 'badge-warn', isPaused: false };
+    return { kind: 'stalled', label: '停滞/排队', badgeCls: 'badge-warn', isPaused: false };
   }
   if (s.includes('upload') || s.includes('seeding') || s.includes('complete')) {
     return { kind: 'seeding', label: '做种中', badgeCls: 'badge-ok', isPaused: false };
@@ -285,35 +434,87 @@ function classifyTorrentState(rawState) {
   return { kind: 'other', label: rawState ? String(rawState) : '队列中', badgeCls: 'badge-neutral', isPaused: false };
 }
 
-function mergeEndpoints(rawList) {
-  const byId = new Map();
-  if (Array.isArray(rawList)) {
-    for (const item of rawList) {
-      if (item && item.id) {
-        byId.set(String(item.id).toLowerCase(), item);
-      }
-    }
+function classifyStorageMedium(raw) {
+  const s = String(raw || '').trim();
+  const low = s.toLowerCase();
+  if (!s) return null;
+  if (low.includes('115') || low.includes('cloud115') || low.includes('cloud_115') || low.includes('网盘')) {
+    return { key: '115', label: s.includes('115') ? s : '115 网盘', cls: 'is-115' };
   }
-  return ENDPOINT_DEFAULTS.map((def) => {
-    const hit = byId.get(def.id) || {};
-    return {
-      id: def.id,
-      name: hit.name || def.name,
-      iconSlug: def.iconSlug,
-      configured: Boolean(hit.configured),
-      status: hit.status || (hit.configured ? 'unknown' : 'unconfigured'),
-      protocolVersion: hit.protocolVersion || def.defaultProto,
-      latencyMs: hit.latencyMs ?? null,
-      lastError: hit.lastError || '',
-      missingVaultKey: hit.missingVaultKey || '',
-    };
-  });
+  if (low.includes('fnos') || low.includes('nas') || low.includes('飞牛') || low.includes('local') || low.includes('本地')) {
+    return { key: 'nas', label: s.includes('飞牛') || s.includes('NAS') ? s : '飞牛 NAS 本地', cls: 'is-nas' };
+  }
+  if (low.includes('openlist') || low.includes('alist') || low.includes('云挂载')) {
+    return { key: 'openlist', label: s.includes('OpenList') ? s : 'OpenList', cls: 'is-openlist' };
+  }
+  if (low.includes('qb') || low.includes('做种') || low.includes('seed')) {
+    return { key: 'qb', label: s.includes('qB') ? s : 'qB 做种盘', cls: 'is-qb' };
+  }
+  return { key: 'other', label: s, cls: 'is-other' };
 }
 
-function buildPosterFallbackHtml(title) {
+function extractItemMediums(item) {
+  const rawList = [];
+  if (Array.isArray(item?.storageMedia)) {
+    for (const m of item.storageMedia) {
+      rawList.push(typeof m === 'object' ? m.label || m.name || m.medium || m.id : m);
+    }
+  } else if (Array.isArray(item?.mediums)) {
+    for (const m of item.mediums) {
+      rawList.push(typeof m === 'object' ? m.label || m.name || m.medium || m.id : m);
+    }
+  } else if (Array.isArray(item?.storageMediums)) {
+    for (const m of item.storageMediums) {
+      rawList.push(typeof m === 'object' ? m.label || m.name || m.medium || m.id : m);
+    }
+  } else if (item?.medium || item?.storageMedium || item?.mediumLabel) {
+    rawList.push(item.mediumLabel || item.storageMedium || item.medium);
+  } else if (Array.isArray(item?.mediumKeys)) {
+    for (const k of item.mediumKeys) rawList.push(k);
+  }
+  if (item?.has115 && !rawList.some((x) => String(x).includes('115'))) rawList.push('115 网盘');
+  if ((item?.hasLocal || item?.hasNas) && !rawList.some((x) => /nas|飞牛|本地|local|fnos/i.test(String(x)))) {
+    rawList.push('飞牛 NAS 本地');
+  }
+  const seen = new Set();
+  const out = [];
+  for (const r of rawList) {
+    const info = classifyStorageMedium(r);
+    if (!info) continue;
+    const dedup = `${info.key}:${info.label}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    out.push(info);
+  }
+  return out;
+}
+
+function renderMediumBadgesHtml(mediums) {
+  if (!Array.isArray(mediums) || !mediums.length) return '';
+  return mediums
+    .map((m) => {
+      const info = typeof m === 'string' ? classifyStorageMedium(m) : m;
+      if (!info) return '';
+      return `<span class="mh-med-badge ${esc(info.cls)}">${esc(info.label)}</span>`;
+    })
+    .filter(Boolean)
+    .join('');
+}
+
+function normalizeTransferMode(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'link' || s === 'hardlink' || s.includes('硬链')) return '硬链';
+  if (s === 'softlink' || s === 'symlink' || s.includes('软链')) return '软链';
+  if (s === 'copy' || s.includes('复制')) return '复制';
+  if (s === 'move' || s.includes('移动')) return '移动';
+  return String(raw);
+}
+
+function buildPosterFallbackHtml(title, compact = false) {
   return `
-    <div class="mh-poster-fallback" aria-hidden="true">
-      <div class="mh-poster-fallback-icon">${svgFilm(20)}</div>
+    <div class="mh-poster-fallback${compact ? ' is-compact' : ''}" aria-hidden="true">
+      <div class="mh-poster-fallback-icon">${svgFilm(compact ? 16 : 22)}</div>
       <div class="mh-poster-fallback-title">${esc(title || '暂无封面')}</div>
     </div>
   `;
@@ -326,7 +527,6 @@ function attachImageErrorFallback(rootEl) {
     if (!(img instanceof HTMLImageElement)) return;
     if (!rootEl.contains(img)) return;
 
-    // Gen-UI poster fallback (defensive mirror if outside gen-ui root)
     if (img.classList.contains('gui-media-poster-img')) {
       img.hidden = true;
       img.style.display = 'none';
@@ -340,7 +540,7 @@ function attachImageErrorFallback(rootEl) {
 
     const kind = img.getAttribute('data-mh-img');
     if (!kind) return;
-    if (kind === 'poster') {
+    if (kind === 'poster' || kind === 'poster-sm') {
       const parent = img.parentElement;
       if (!parent || parent.querySelector('.mh-poster-fallback')) {
         img.remove();
@@ -348,7 +548,9 @@ function attachImageErrorFallback(rootEl) {
       }
       const title = img.getAttribute('data-mh-title') || img.alt || '';
       img.remove();
-      parent.insertAdjacentHTML('afterbegin', buildPosterFallbackHtml(title));
+      parent.insertAdjacentHTML('afterbegin', buildPosterFallbackHtml(title, kind === 'poster-sm'));
+    } else if (kind === 'backdrop') {
+      img.remove();
     } else if (kind === 'icon') {
       const parent = img.parentElement;
       if (!parent) return;
@@ -365,7 +567,6 @@ function attachImageErrorFallback(rootEl) {
  * ============================================================================ */
 function stripTrailingIncompleteUiFence(raw) {
   const s = String(raw || '');
-  // Hide raw genui / ui-block fenced blocks or <ui_block> fragments while streaming
   let out = s.replace(/```(?:genui|ui[_-]?block|media[_-]?cards)\b[\s\S]*?(?:```|$)/gi, '');
   out = out.replace(/<ui[_-]?block\b[^>]*>[\s\S]*?(?:<\/ui[_-]?block>|$)/gi, '');
   return out;
@@ -375,7 +576,6 @@ function renderInlineMd(rawText) {
   const text = String(rawText ?? '');
   if (!text) return '';
 
-  // Tokenize inline code first so markdown syntax inside code is untouched
   const codeTokens = [];
   let work = text.replace(/`([^`\n]+)`/g, (_, code) => {
     const idx = codeTokens.length;
@@ -383,7 +583,6 @@ function renderInlineMd(rawText) {
     return `\u0000CODE${idx}\u0000`;
   });
 
-  // Tokenize markdown links [label](url)
   const linkTokens = [];
   work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
     const cleanHref = safeUrl(href);
@@ -398,16 +597,12 @@ function renderInlineMd(rawText) {
     return `\u0000LINK${idx}\u0000`;
   });
 
-  // Escape all remaining raw HTML
   work = esc(work);
-
-  // Bold, italic, strikethrough
   work = work.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
   work = work.replace(/__([^_\n]+?)__/g, '<strong>$1</strong>');
   work = work.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
   work = work.replace(/(^|[\s(（【「])\*([^*\n]+?)\*(?=$|[\s.,!?;:，。！？；：)）】」])/g, '$1<em>$2</em>');
 
-  // Restore link & inline code tokens
   work = work.replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '');
   work = work.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
 
@@ -432,7 +627,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
   const text = cleaned.replace(/\r\n?/g, '\n').trim();
   if (!text) return '';
 
-  // Extract fenced code blocks into placeholders
   const codeBlocks = [];
   const placeholderText = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)(?:```|$)/g, (_, lang, code) => {
     const idx = codeBlocks.length;
@@ -465,7 +659,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // Fenced code placeholder
     const fenceMatch = trimmed.match(/^\u0000FENCE(\d+)\u0000$/);
     if (fenceMatch) {
       htmlParts.push(codeBlocks[Number(fenceMatch[1])] || '');
@@ -473,14 +666,12 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // Horizontal rule
     if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
       htmlParts.push('<hr class="mh-md-hr" />');
       i += 1;
       continue;
     }
 
-    // Heading (# to ####)
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       const level = Math.min(4, headingMatch[1].length);
@@ -489,7 +680,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // Blockquote
     if (/^>\s?/.test(trimmed)) {
       const qLines = [];
       while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
@@ -500,7 +690,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // GFM Table
     if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
       const headers = parseTableCells(trimmed);
       i += 2;
@@ -529,7 +718,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // Unordered list
     if (/^[-*+•]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^[-*+•]\s+/.test(lines[i].trim())) {
@@ -540,7 +728,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // Ordered list
     if (/^\d+[.)]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
@@ -551,7 +738,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    // Regular paragraph (merge consecutive plain lines)
     const pLines = [trimmed];
     i += 1;
     while (i < lines.length) {
@@ -577,9 +763,6 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
   return htmlParts.join('');
 }
 
-/* ============================================================================
- * Helpers for Gen-UI Stale Policy & Confirm Arguments
- * ============================================================================ */
 function hasDecisionStyleBlocks(blocks) {
   const list = Array.isArray(blocks) ? blocks : [];
   return list.some((b) => {
@@ -640,7 +823,14 @@ export async function renderView(container, ctx = {}) {
 
   let destroyed = false;
 
-  // Chat sessions & messages state
+  // Top-level active tab: 'chat' | 'library' | 'active' | 'completed'
+  let activeTab = 'chat';
+  const initialParamTab = String(ctx?.params?.tab || '').trim().toLowerCase();
+  if (['chat', 'library', 'active', 'completed'].includes(initialParamTab)) {
+    activeTab = initialParamTab;
+  }
+
+  // ---- Chat State ----
   let sessions = [];
   let loadingSessions = true;
   let activeSessionId = null;
@@ -648,18 +838,62 @@ export async function renderView(container, ctx = {}) {
   let messages = [];
   let loadingMessages = false;
   let sessionPopoverOpen = false;
-
-  // Streaming & interaction state
   let streaming = false;
   let streamAbort = null;
-  let liveTurn = null; // { tempId, statusText, content, toolTrace: [{ tool, label, ok, summary, running }] }
+  let liveTurn = null;
   let liveRafId = null;
   let expandedTraceMsgIds = new Set();
   let actedMsgIds = new Set();
-  let confirmStateByMsgId = new Map(); // msgId -> { status: 'submitting'|'approved'|'rejected', note?: string }
+  let confirmStateByMsgId = new Map();
   let userNearBottom = true;
 
-  // Overview / Queue / Config drawer state (kept strictly off main screen)
+  // ---- Tab 1 Desktop Right Inspector State ----
+  let sidePanelMode = 'active'; // 'active' | 'detail'
+  let sideDetailState = null; // { key, loading, error, data, fallback }
+  let sideDetailAbort = null;
+
+  // ---- Modal Detail State ----
+  let modalDetailAbort = null;
+  let modalDetailUnbind = null;
+
+  // ---- Library Poster Wall State ----
+  let libraryLoaded = false;
+  let libraryLoading = false;
+  let libraryError = '';
+  let libraryItems = [];
+  let libraryTotal = 0;
+  let libraryCategories = [];
+  let libraryMediumCounts = { all: 0, '115': 0, nas: 0, both: 0 };
+  let libraryMediumParamMap = { '115': '115', nas: 'fnos_local', both: 'both' };
+  let libraryFilters = {
+    q: '',
+    type: 'all', // 'all' | 'movie' | 'tv'
+    medium: 'all', // 'all' | '115' | 'nas' | 'both'
+    category: 'all',
+    sort: 'latest', // 'latest' | 'rating' | 'title'
+  };
+  let librarySearchTimer = null;
+  let libraryAbort = null;
+
+  // ---- Tasks (Active + Completed) State ----
+  let tasksLoaded = false;
+  let tasksLoading = false;
+  let tasksError = '';
+  let activeTorrents = [];
+  let activeSubscriptions = [];
+  let watchTasks = [];
+  let completedTorrents = [];
+  let completedHistory = [];
+  let activeTorrentFilter = 'all'; // 'all' | 'downloading' | 'paused' | 'error'
+  let completedSubFilter = 'all'; // 'all' | 'qb' | 'mp'
+  let completedQuery = '';
+  let busyHashes = new Set();
+  let busySubIds = new Set();
+  let togglingAltSpeed = false;
+  let tasksAbort = null;
+  let tasksPollTimer = null;
+
+  // ---- Overview & Service Config Drawer State ----
   let overviewLoaded = false;
   let configuredAny = true;
   let configData = { ...DEFAULT_CONFIG };
@@ -677,20 +911,10 @@ export async function renderView(container, ctx = {}) {
     freeDiskGb: 0,
     altSpeedEnabled: false,
   };
-  let subscriptions = [];
 
-  // Active drawer state ('queue' | 'config' | null)
   let activeDrawerKind = null;
   let activeDrawerBodyEl = null;
   let drawerFallbackUnbind = null;
-  let queueFilter = 'all';
-  let queueLoading = false;
-  let queueError = '';
-  let queueItems = [];
-  let queueMpUrl = '';
-  let queueQbUrl = '';
-  let busyHashes = new Set();
-  let togglingAltSpeed = false;
   let savingConfig = false;
   let testingEndpoints = new Set();
 
@@ -698,8 +922,6 @@ export async function renderView(container, ctx = {}) {
   let overviewAbort = null;
   let sessionsAbort = null;
   let messagesAbort = null;
-  let queueAbort = null;
-  let queuePollTimer = null;
   let overviewPollTimer = null;
 
   function abortSafe(ctrl) {
@@ -712,55 +934,80 @@ export async function renderView(container, ctx = {}) {
   }
 
   /* ==========================================================================
-   * Mount Persistent Full-Height Chatroom Skeleton
+   * Mount Persistent 4-Tab Workspace Skeleton
    * ========================================================================== */
   container.innerHTML = `
-    <div class="mh-chat-shell" id="mhChatShell">
+    <div class="mh-workspace" id="mhWorkspace">
       <header class="mh-topbar" id="mhTopbar"></header>
-      <main class="mh-stream-viewport" id="mhStreamViewport" aria-live="polite">
-        <div class="mh-stream-inner" id="mhStreamInner"></div>
-        <button type="button" class="mh-scroll-bottom-btn" id="mhScrollBottomBtn" hidden aria-label="回到底部">
-          ${svgArrowDown(14)}
-          <span>最新消息</span>
-        </button>
-      </main>
-      <footer class="mh-composer-wrap" id="mhComposerWrap">
-        <div class="mh-composer-inner">
-          <div class="mh-composer-box" id="mhComposerBox">
-            <textarea
-              id="mhComposerInput"
-              class="mh-composer-input"
-              rows="1"
-              placeholder="输入想看的片名、风格，或查家里哪里有片源…"
-              aria-label="发送给影音中枢 AI"
-            ></textarea>
-            <div class="mh-composer-actions">
-              <button type="button" class="mh-send-btn" id="mhSendBtn" aria-label="发送消息" title="发送 (Enter)">
-                ${svgSend(15)}
+
+      <div class="mh-tab-stage" id="mhTabStage">
+        <!-- TAB 1: AI 搜片 (2-column split on desktop >= 1080px) -->
+        <section class="mh-pane mh-pane-chat" id="mhPaneChat" data-pane="chat">
+          <div class="mh-chat-main">
+            <main class="mh-stream-viewport" id="mhStreamViewport" aria-live="polite">
+              <div class="mh-stream-inner" id="mhStreamInner"></div>
+              <button type="button" class="mh-scroll-bottom-btn" id="mhScrollBottomBtn" hidden aria-label="回到底部">
+                ${svgArrowDown(14)}
+                <span>最新消息</span>
               </button>
-            </div>
+            </main>
+            <footer class="mh-composer-wrap" id="mhComposerWrap">
+              <div class="mh-composer-inner">
+                <div class="mh-composer-box" id="mhComposerBox">
+                  <textarea
+                    id="mhComposerInput"
+                    class="mh-composer-input"
+                    rows="1"
+                    data-no-feishu-md
+                    spellcheck="false"
+                    placeholder="输入想看的片名、风格，或查家里哪里有片源…"
+                    aria-label="发送给影音中枢 AI"
+                  ></textarea>
+                  <div class="mh-composer-actions">
+                    <button type="button" class="mh-send-btn" id="mhSendBtn" aria-label="发送消息" title="发送 (Enter)">
+                      ${svgSend(15)}
+                    </button>
+                  </div>
+                </div>
+                <div class="mh-composer-foot">
+                  <span>Enter 发送 · Shift+Enter 换行</span>
+                  <span>Auto 自动模型调度 · 点击海报可在右侧查看详情</span>
+                </div>
+              </div>
+            </footer>
           </div>
-          <div class="mh-composer-foot">
-            <span>Enter 发送 · Shift+Enter 换行</span>
-            <span>Auto 自动模型调度 · 写入/下载前先经确认</span>
-          </div>
-        </div>
-      </footer>
+          <aside class="mh-chat-side" id="mhChatSide" aria-label="实时任务与影片详情侧栏"></aside>
+        </section>
+
+        <!-- TAB 2: 资源海报墙 -->
+        <section class="mh-pane mh-pane-scroll" id="mhPaneLibrary" data-pane="library" hidden></section>
+
+        <!-- TAB 3: 进行中 -->
+        <section class="mh-pane mh-pane-scroll" id="mhPaneActive" data-pane="active" hidden></section>
+
+        <!-- TAB 4: 已完成 -->
+        <section class="mh-pane mh-pane-scroll" id="mhPaneCompleted" data-pane="completed" hidden></section>
+      </div>
     </div>
   `;
 
-  const shellEl = container.querySelector('#mhChatShell');
+  const shellEl = container.querySelector('#mhWorkspace');
   const topbarEl = container.querySelector('#mhTopbar');
+  const paneChatEl = container.querySelector('#mhPaneChat');
+  const paneLibraryEl = container.querySelector('#mhPaneLibrary');
+  const paneActiveEl = container.querySelector('#mhPaneActive');
+  const paneCompletedEl = container.querySelector('#mhPaneCompleted');
   const viewportEl = container.querySelector('#mhStreamViewport');
   const streamEl = container.querySelector('#mhStreamInner');
   const scrollBottomBtn = container.querySelector('#mhScrollBottomBtn');
   const composerInput = container.querySelector('#mhComposerInput');
   const sendBtn = container.querySelector('#mhSendBtn');
+  const chatSideEl = container.querySelector('#mhChatSide');
 
   const unbindHostImageErrors = attachImageErrorFallback(container);
 
   /* ==========================================================================
-   * Scroll & Composer Helpers
+   * Scroll, Composer & Tab Switching Helpers
    * ========================================================================== */
   function isViewportNearBottom() {
     if (!viewportEl) return true;
@@ -817,14 +1064,89 @@ export async function renderView(container, ctx = {}) {
     }
   }
 
+  function handleOpenFnosHint(title) {
+    const clean = String(title || '').trim();
+    if (clean) {
+      copyText(clean, `已复制片名《${clean}》，可在飞牛影视中直接粘贴搜索`);
+    }
+  }
+
+  function syncTabPanes() {
+    if (paneChatEl) paneChatEl.hidden = activeTab !== 'chat';
+    if (paneLibraryEl) paneLibraryEl.hidden = activeTab !== 'library';
+    if (paneActiveEl) paneActiveEl.hidden = activeTab !== 'active';
+    if (paneCompletedEl) paneCompletedEl.hidden = activeTab !== 'completed';
+  }
+
+  function stopTasksPolling() {
+    if (tasksPollTimer) {
+      clearInterval(tasksPollTimer);
+      tasksPollTimer = null;
+    }
+  }
+
+  function syncTasksPolling() {
+    const needsPoll = activeTab === 'active' || (activeTab === 'chat' && isDesktopSplit());
+    if (!needsPoll) {
+      stopTasksPolling();
+      return;
+    }
+    if (tasksPollTimer) return;
+    tasksPollTimer = setInterval(() => {
+      if (destroyed || document.hidden) return;
+      if (document.querySelector('#modalHost .modal-backdrop:not(.closing)')) return;
+      if (activeTab === 'active' || (activeTab === 'chat' && isDesktopSplit() && sidePanelMode === 'active')) {
+        loadTasks({ silent: true });
+      }
+    }, ACTIVE_POLL_MS);
+  }
+
+  function switchTab(nextTab, { forceReload = false } = {}) {
+    const valid = ['chat', 'library', 'active', 'completed'].includes(nextTab) ? nextTab : 'chat';
+    if (sessionPopoverOpen) sessionPopoverOpen = false;
+    activeTab = valid;
+    syncTabPanes();
+    renderTopbar();
+    syncTasksPolling();
+
+    if (valid === 'library') {
+      if (!libraryLoaded || forceReload) {
+        renderLibraryPane();
+        loadLibrary({ refresh: forceReload });
+      } else {
+        renderLibraryPane();
+      }
+    } else if (valid === 'active') {
+      renderActivePane();
+      if (!tasksLoaded || forceReload) {
+        loadTasks({ silent: false });
+      } else {
+        loadTasks({ silent: true });
+      }
+    } else if (valid === 'completed') {
+      renderCompletedPane();
+      if (!tasksLoaded || forceReload) {
+        loadTasks({ silent: false });
+      } else {
+        loadTasks({ silent: true });
+      }
+    } else if (valid === 'chat') {
+      renderChatSidePanel();
+      if (isDesktopSplit() && !tasksLoaded) {
+        loadTasks({ silent: true });
+      }
+    }
+  }
+
   /* ==========================================================================
-   * Topbar Renderer
+   * Topbar Renderer (Apple Segmented Pill Bar + Context Actions)
    * ========================================================================== */
   function getActiveModelHint() {
     if (activeSessionMeta?.lastModel) return activeSessionMeta.lastModel;
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i]?.role === 'assistant' && messages[i]?.modelUsed) {
-        return messages[i].modelUsed;
+      const m = messages[i];
+      if (m?.role === 'assistant' && (m.modelUsed || m.model)) {
+        return m.modelUsed || m.model;
       }
     }
     return '';
@@ -855,18 +1177,37 @@ export async function renderView(container, ctx = {}) {
     const serviceDotCls =
       online > 0 ? (hasIssue ? 'is-warn' : 'is-online') : hasIssue ? 'is-danger' : '';
 
-    const activeDl = Number(qbSummary.activeCount) || 0;
+    const activeDl = Math.max(Number(qbSummary.activeCount) || 0, activeTorrents.length);
     const issueDl = (Number(qbSummary.errorCount) || 0) + (Number(qbSummary.stalledCount) || 0);
-    const speedCompact = fmtSpeedCompact(qbSummary.dlSpeedMbps);
-    let queueBadgeHtml = '';
-    if (issueDl > 0) {
-      queueBadgeHtml = `<span class="mh-pill-badge is-warn">${activeDl > 0 ? `${activeDl} · ` : ''}${issueDl}异常</span>`;
-    } else if (activeDl > 0 || speedCompact) {
-      const parts = [];
-      if (activeDl > 0) parts.push(String(activeDl));
-      if (speedCompact) parts.push(speedCompact);
-      queueBadgeHtml = `<span class="mh-pill-badge is-accent">${esc(parts.join(' · '))}</span>`;
-    }
+    const subCount = activeSubscriptions.length;
+    const activeBadgeCount = activeDl + subCount;
+    const completedTotal = completedTorrents.length + completedHistory.length;
+
+    const tabsHtml = TABS.map((t) => {
+      const isActive = activeTab === t.id;
+      let countBadge = '';
+      if (t.id === 'library' && libraryTotal > 0) {
+        countBadge = `<span class="mh-seg-badge">${libraryTotal}</span>`;
+      } else if (t.id === 'active' && (activeBadgeCount > 0 || issueDl > 0)) {
+        countBadge = `<span class="mh-seg-badge${issueDl > 0 ? ' is-warn' : ' is-accent'}">${activeBadgeCount || issueDl}</span>`;
+      } else if (t.id === 'completed' && completedTotal > 0) {
+        countBadge = `<span class="mh-seg-badge">${completedTotal}</span>`;
+      }
+      return `
+        <button
+          type="button"
+          class="mh-seg-tab${isActive ? ' is-active' : ''}"
+          role="tab"
+          aria-selected="${isActive ? 'true' : 'false'}"
+          data-mh-action="switch-tab"
+          data-tab="${t.id}"
+        >
+          ${tabIconHtml(t.id)}
+          <span>${esc(t.label)}</span>
+          ${countBadge}
+        </button>
+      `;
+    }).join('');
 
     const sessionListHtml = sessions.length
       ? sessions
@@ -888,6 +1229,37 @@ export async function renderView(container, ctx = {}) {
           .join('')
       : `<div class="mh-session-empty">${loadingSessions ? '正在读取历史会话…' : '暂无历史影音会话'}</div>`;
 
+    const chatControlsHtml =
+      activeTab === 'chat'
+        ? `
+          <div class="mh-session-wrap">
+            <button
+              type="button"
+              class="mh-top-pill mh-session-trigger${sessionPopoverOpen ? ' is-open' : ''}"
+              data-mh-action="toggle-sessions"
+              aria-expanded="${sessionPopoverOpen ? 'true' : 'false'}"
+              title="切换历史影音会话"
+            >
+              ${svgHistory(13)}
+              <span class="mh-session-trigger-label">${esc(activeTitle)}</span>
+              ${svgChevronDown(12)}
+            </button>
+            <div class="mh-session-popover${sessionPopoverOpen ? ' is-open' : ''}" role="menu">
+              <div class="mh-session-pop-head">
+                <span>影音会话（${sessions.length}）</span>
+                <button type="button" class="mh-link-btn" data-mh-action="new-session">${svgPlus(12)}<span>新建</span></button>
+              </div>
+              <div class="mh-session-pop-list">${sessionListHtml}</div>
+            </div>
+          </div>
+
+          <button type="button" class="mh-top-pill mh-new-chat-btn" data-mh-action="new-session" title="开启新的影音对话">
+            ${svgPlus(13)}
+            <span>新会话</span>
+          </button>
+        `
+        : '';
+
     topbarEl.innerHTML = `
       <div class="mh-topbar-left">
         <div class="mh-brand-icon">${svgFilm(17)}</div>
@@ -899,40 +1271,13 @@ export async function renderView(container, ctx = {}) {
         </span>
       </div>
 
+      <nav class="mh-tab-bar" role="tablist" aria-label="影音中枢导航">
+        ${tabsHtml}
+      </nav>
+
       <div class="mh-topbar-right">
-        <div class="mh-session-wrap">
-          <button
-            type="button"
-            class="mh-top-pill mh-session-trigger${sessionPopoverOpen ? ' is-open' : ''}"
-            data-mh-action="toggle-sessions"
-            aria-expanded="${sessionPopoverOpen ? 'true' : 'false'}"
-            title="切换历史影音会话"
-          >
-            ${svgHistory(13)}
-            <span class="mh-session-trigger-label">${esc(activeTitle)}</span>
-            ${svgChevronDown(12)}
-          </button>
-          <div class="mh-session-popover${sessionPopoverOpen ? ' is-open' : ''}" role="menu">
-            <div class="mh-session-pop-head">
-              <span>影音会话（${sessions.length}）</span>
-              <button type="button" class="mh-link-btn" data-mh-action="new-session">${svgPlus(12)}<span>新建</span></button>
-            </div>
-            <div class="mh-session-pop-list">${sessionListHtml}</div>
-          </div>
-        </div>
-
-        <button type="button" class="mh-top-pill mh-new-chat-btn" data-mh-action="new-session" title="开启新的影音对话">
-          ${svgPlus(13)}
-          <span>新会话</span>
-        </button>
-
-        <button type="button" class="mh-top-pill${activeDrawerKind === 'queue' ? ' is-active' : ''}" data-mh-action="open-queue-drawer" title="查看 qBittorrent 队列与 MoviePilot 追剧订阅">
-          ${svgDownload(13)}
-          <span>下载队列</span>
-          ${queueBadgeHtml}
-        </button>
-
-        <button type="button" class="mh-top-pill${activeDrawerKind === 'config' ? ' is-active' : ''}" data-mh-action="open-config-drawer" title="配置 MoviePilot / qBittorrent / Emby / OpenList 与 Vault 密钥">
+        ${chatControlsHtml}
+        <button type="button" class="mh-top-pill${activeDrawerKind === 'config' ? ' is-active' : ''}" data-mh-action="open-config-drawer" title="配置 MoviePilot / qBittorrent / Emby / 飞牛影视 / OpenList 与 Vault 密钥">
           <span class="mh-status-dot ${serviceDotCls}" aria-hidden="true"></span>
           <span>服务接入</span>
           <span class="mh-pill-badge">${online}/${total}</span>
@@ -942,7 +1287,683 @@ export async function renderView(container, ctx = {}) {
   }
 
   /* ==========================================================================
-   * Tool Trace, Confirmation Card & Message Stream Renderers
+   * Shared Rich 「影片详情」 Renderer (Used in BOTH Modal & Desktop Side Panel)
+   * ========================================================================== */
+  function normalizeDetailPayload(raw, fallback = {}) {
+    const src = raw?.detail || raw?.item || raw || {};
+    const title = String(src.title || src.name || fallback.title || '未知影片').trim();
+    const originalTitle = String(src.originalTitle || src.original_title || fallback.originalTitle || '').trim();
+    const year = String(src.year || fallback.year || '').trim();
+    const mediaType = String(src.mediaType || src.media_type || src.type || fallback.mediaType || '').toLowerCase();
+    const runtimeMin = Number(src.runtimeMin ?? src.runtimeMinutes ?? src.runtime ?? 0);
+    const rating = Number(src.rating ?? src.tmdbRating ?? src.voteAverage ?? fallback.rating ?? 0);
+    const doubanRating = Number(src.doubanRating ?? 0);
+    const genres = (Array.isArray(src.genres) ? src.genres : Array.isArray(fallback.genres) ? fallback.genres : [])
+      .map((g) => (typeof g === 'object' ? g.name || g.label : String(g || '')))
+      .filter(Boolean);
+    const directors = Array.isArray(src.directors)
+      ? src.directors
+      : src.director
+        ? [src.director]
+        : [];
+    const cast = (Array.isArray(src.cast) ? src.cast : Array.isArray(src.actors) ? src.actors : [])
+      .map((c) => (typeof c === 'object' ? c.name || c.title : String(c || '')))
+      .filter(Boolean)
+      .slice(0, 8);
+    const overview = String(src.overview || src.summary || src.plot || fallback.overview || '').trim();
+    const posterUrl = safePosterSrc(src.posterUrl || src.poster || fallback.posterUrl || '');
+    const backdropUrl = safePosterSrc(src.backdropUrl || src.backdrop || '');
+
+    // Storage copies / locations
+    const rawCopies =
+      (Array.isArray(src.copies) && src.copies) ||
+      (Array.isArray(src.locations) && src.locations) ||
+      (Array.isArray(src.files) && src.files) ||
+      (Array.isArray(src.storageLocations) && src.storageLocations) ||
+      (Array.isArray(src.mediaSources) && src.mediaSources) ||
+      [];
+
+    const copies = rawCopies.map((c) => {
+      const medInfo = classifyStorageMedium(
+        c.mediumLabel || c.storageMedium || c.medium || c.source || '飞牛 NAS 本地'
+      );
+      const specs = Array.isArray(c.specs)
+        ? c.specs.filter(Boolean)
+        : [c.resolution, c.hdr, c.audio, c.videoCodec].filter(Boolean);
+      return {
+        medium: medInfo,
+        specs,
+        size: fmtSizeAny(c),
+        path: String(c.path || c.filePath || c.savePath || c.containerPath || '').trim(),
+        label: String(c.label || c.name || '').trim(),
+        openlistWatchUrl: safeUrl(c.openlistWatchUrl || c.watchUrl || c.externalUrl || '', { allowRelative: false }),
+      };
+    });
+
+    // In-flight / subscription status
+    const inFlightRaw =
+      (Array.isArray(src.inFlight) && src.inFlight) ||
+      (Array.isArray(src.activeDownloads) && src.activeDownloads) ||
+      (Array.isArray(src.qbMatches) && src.qbMatches) ||
+      [];
+    const subsRaw =
+      (Array.isArray(src.subscriptions) && src.subscriptions) ||
+      (Array.isArray(src.mpSubscriptions) && src.mpSubscriptions) ||
+      (src.mpSubscription && typeof src.mpSubscription === 'object' ? [src.mpSubscription] : []);
+
+    const embyWatchUrl = safeUrl(src.embyWatchUrl || fallback.embyWatchUrl || '', { allowRelative: false });
+    const fnosWatchUrl = safeUrl(src.fnosWatchUrl || fallback.fnosWatchUrl || '', { allowRelative: false });
+    const openlistWatchUrl = safeUrl(src.openlistWatchUrl || fallback.openlistWatchUrl || '', { allowRelative: false });
+    const tmdbId = String(src.tmdbId || src.tmdb_id || fallback.tmdbId || '').trim();
+    const embyId = String(src.embyId || src.id || fallback.embyId || '').trim();
+    const fallbackMediums = extractItemMediums(src).length ? extractItemMediums(src) : extractItemMediums(fallback);
+    const fallbackSpecs = Array.isArray(src.specs) && src.specs.length
+      ? src.specs
+      : Array.isArray(fallback.specs)
+        ? fallback.specs
+        : [];
+
+    return {
+      title,
+      originalTitle,
+      year,
+      mediaType,
+      runtimeMin: Number.isFinite(runtimeMin) && runtimeMin > 0 ? Math.round(runtimeMin) : 0,
+      rating: Number.isFinite(rating) && rating > 0 ? rating : 0,
+      doubanRating: Number.isFinite(doubanRating) && doubanRating > 0 ? doubanRating : 0,
+      genres,
+      directors: directors.map((d) => (typeof d === 'object' ? d.name : String(d || ''))).filter(Boolean),
+      cast,
+      overview,
+      posterUrl,
+      backdropUrl,
+      copies,
+      inFlight: inFlightRaw,
+      subscriptions: subsRaw,
+      embyWatchUrl,
+      fnosWatchUrl,
+      openlistWatchUrl,
+      tmdbId,
+      embyId,
+      fallbackMediums,
+      fallbackSpecs,
+    };
+  }
+
+  function renderMediaDetailHtml(detailState, { inPanel = false } = {}) {
+    if (!detailState) {
+      return `<div class="mh-empty-state"><div class="mh-empty-title">点击对话中的海报卡片查看影片详情</div></div>`;
+    }
+    const { loading, error, data, fallback } = detailState;
+    const d = normalizeDetailPayload(data, fallback || {});
+    const typeLabel = d.mediaType === 'tv' || d.mediaType === 'series' ? '剧集' : d.mediaType === 'movie' ? '电影' : '';
+
+    const metaParts = [];
+    if (d.year) metaParts.push(d.year);
+    if (typeLabel) metaParts.push(typeLabel);
+    if (d.runtimeMin > 0) metaParts.push(`${d.runtimeMin} 分钟`);
+
+    const ratingsHtml = [];
+    if (d.rating > 0) {
+      ratingsHtml.push(`<span class="mh-detail-rating is-tmdb">${svgStar(11)}<span>TMDB ${d.rating.toFixed(1)}</span></span>`);
+    }
+    if (d.doubanRating > 0) {
+      ratingsHtml.push(`<span class="mh-detail-rating is-douban">${svgStar(11)}<span>豆瓣 ${d.doubanRating.toFixed(1)}</span></span>`);
+    }
+
+    const posterHtml = d.posterUrl
+      ? `<img src="${esc(d.posterUrl)}" alt="${esc(d.title)}" data-mh-img="poster" data-mh-title="${esc(d.title)}" loading="lazy" decoding="async" />`
+      : buildPosterFallbackHtml(d.title, inPanel);
+
+    const copiesHtml = d.copies.length
+      ? d.copies
+          .map(
+            (cp, idx) => `
+              <div class="mh-copy-row">
+                <div class="mh-copy-top">
+                  <div class="mh-copy-badges">
+                    ${cp.medium ? `<span class="mh-med-badge ${esc(cp.medium.cls)}">${esc(cp.medium.label)}</span>` : ''}
+                    ${cp.specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                    ${cp.size ? `<span class="mh-copy-size mono">${esc(cp.size)}</span>` : ''}
+                  </div>
+                  <div class="mh-copy-ops">
+                    ${
+                      cp.openlistWatchUrl
+                        ? `<a class="mh-mini-btn is-openlist" href="${esc(cp.openlistWatchUrl)}" target="_blank" rel="noopener noreferrer" title="打开 OpenList 115 外链">
+                            ${svgExternal(11)}<span>打开外链</span>
+                          </a>`
+                        : ''
+                    }
+                    ${
+                      cp.path
+                        ? `<button type="button" class="mh-mini-btn" data-detail-action="copy-path" data-path="${esc(cp.path)}" title="复制路径">
+                            ${svgCopy(11)}<span>复制</span>
+                          </button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+                ${cp.path ? `<div class="mh-copy-path mono" title="${esc(cp.path)}">${esc(cp.path)}</div>` : cp.label ? `<div class="mh-copy-path">${esc(cp.label)}</div>` : ''}
+              </div>
+            `
+          )
+          .join('')
+      : d.fallbackMediums.length
+        ? `
+          <div class="mh-copy-row">
+            <div class="mh-copy-top">
+              <div class="mh-copy-badges">
+                ${renderMediumBadgesHtml(d.fallbackMediums)}
+                ${d.fallbackSpecs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+              </div>
+            </div>
+            <div class="mh-copy-empty-hint">${loading ? '正在查询详细路径…' : '暂无更细粒度的文件路径信息'}</div>
+          </div>
+        `
+        : `<div class="mh-detail-muted">${loading ? '正在检索全屋 115 / NAS / qB 片源路径…' : '本地与网盘暂未匹配到入库副本'}</div>`;
+
+    const statusCards = [];
+    for (const dl of d.inFlight) {
+      const pct = Math.min(100, Math.max(0, Number(dl.progressPct ?? Math.round((Number(dl.progress) || 0) * 100))));
+      statusCards.push(`
+        <div class="mh-inflight-row">
+          <span class="badge badge-accent">下载中 ${pct}%</span>
+          <span class="mh-inflight-title" title="${esc(dl.name || dl.title || '')}">${esc(dl.name || dl.title || '进行中任务')}</span>
+          ${dl.dlspeedLabel || dl.dlSpeedMbps ? `<span class="mh-inflight-meta mono">↓ ${esc(fmtSpeedFromBytesOrMbps(dl, 'dl'))}</span>` : ''}
+        </div>
+      `);
+    }
+    for (const sub of d.subscriptions) {
+      statusCards.push(`
+        <div class="mh-inflight-row">
+          <span class="badge badge-indigo">追剧订阅</span>
+          <span class="mh-inflight-title">${esc(sub.name || sub.title || d.title)}</span>
+          ${sub.state || sub.progressText ? `<span class="mh-inflight-meta">${esc(sub.progressText || sub.state)}</span>` : ''}
+        </div>
+      `);
+    }
+
+    const askPrompt = `帮我查一下《${d.title}》有没有更高画质的 4K/DoVi 资源`;
+
+    return `
+      <div class="mh-detail-root${inPanel ? ' is-panel' : ' is-modal'}">
+        <div class="mh-detail-hero">
+          ${
+            d.backdropUrl
+              ? `<img class="mh-detail-backdrop" src="${esc(d.backdropUrl)}" alt="" data-mh-img="backdrop" loading="lazy" decoding="async" />`
+              : ''
+          }
+          <div class="mh-detail-hero-scrim" aria-hidden="true"></div>
+          <div class="mh-detail-hero-inner">
+            <div class="mh-detail-poster">${posterHtml}</div>
+            <div class="mh-detail-head">
+              <h3 class="mh-detail-title">${esc(d.title)}</h3>
+              ${d.originalTitle && d.originalTitle !== d.title ? `<div class="mh-detail-orig">${esc(d.originalTitle)}</div>` : ''}
+              ${metaParts.length ? `<div class="mh-detail-meta">${esc(metaParts.join(' · '))}</div>` : ''}
+              ${ratingsHtml.length ? `<div class="mh-detail-ratings">${ratingsHtml.join('')}</div>` : ''}
+              ${
+                d.genres.length
+                  ? `<div class="mh-detail-genres">${d.genres
+                      .slice(0, 5)
+                      .map((g) => `<span class="mh-genre-pill">${esc(g)}</span>`)
+                      .join('')}</div>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
+        ${loading ? `<div class="mh-detail-loading-bar">${svgRefresh(12, true)}<span>正在同步 TMDB 元数据与全屋路径…</span></div>` : ''}
+        ${
+          error && !loading
+            ? `<div class="mh-detail-warn">${esc(error)}</div>`
+            : ''
+        }
+
+        <div class="mh-detail-body">
+          ${
+            d.directors.length || d.cast.length
+              ? `
+                <div class="mh-detail-credits">
+                  ${
+                    d.directors.length
+                      ? `<div class="mh-credit-row"><span class="mh-credit-lbl">导演</span><span class="mh-credit-val">${esc(d.directors.join(' / '))}</span></div>`
+                      : ''
+                  }
+                  ${
+                    d.cast.length
+                      ? `<div class="mh-credit-row"><span class="mh-credit-lbl">主演</span><span class="mh-credit-val">${esc(d.cast.join(' · '))}</span></div>`
+                      : ''
+                  }
+                </div>
+              `
+              : ''
+          }
+
+          <div class="mh-detail-section">
+            <div class="mh-detail-sec-title">剧情简介</div>
+            <p class="mh-detail-overview">${esc(d.overview || (loading ? '正在加载剧情简介…' : '暂无中文剧情简介'))}</p>
+          </div>
+
+          <div class="mh-detail-section">
+            <div class="mh-detail-sec-title">存储介质与文件路径</div>
+            <div class="mh-copy-list">${copiesHtml}</div>
+          </div>
+
+          ${
+            statusCards.length
+              ? `
+                <div class="mh-detail-section">
+                  <div class="mh-detail-sec-title">在途 / 订阅状态</div>
+                  <div class="mh-inflight-list">${statusCards.join('')}</div>
+                </div>
+              `
+              : ''
+          }
+        </div>
+
+        <div class="mh-detail-foot">
+          ${
+            d.embyWatchUrl
+              ? `<a class="btn btn-primary btn-sm mh-detail-btn" href="${esc(d.embyWatchUrl)}" target="_blank" rel="noopener noreferrer">
+                  ${svgPlay(12)}<span>在 Emby 播放</span>
+                </a>`
+              : ''
+          }
+          ${
+            d.fnosWatchUrl
+              ? `<a class="btn btn-tonal btn-sm mh-detail-btn" href="${esc(d.fnosWatchUrl)}" target="_blank" rel="noopener noreferrer" data-detail-action="fnos-open" data-title="${esc(d.title)}">
+                  ${svgExternal(12)}<span>打开飞牛影视</span>
+                </a>`
+              : ''
+          }
+          ${
+            d.openlistWatchUrl
+              ? `<a class="btn btn-tonal btn-sm mh-detail-btn is-openlist" href="${esc(d.openlistWatchUrl)}" target="_blank" rel="noopener noreferrer" title="通过 OpenList 打开 115 网盘外链">
+                  ${svgExternal(12)}<span>OpenList 115 外链</span>
+                </a>`
+              : ''
+          }
+          <button type="button" class="btn ${d.embyWatchUrl ? 'btn-tonal' : 'btn-primary'} btn-sm mh-detail-btn" data-detail-action="ask-ai" data-prompt="${esc(askPrompt)}">
+            ${svgSparkles(12)}<span>问 AI 搜片 / 洗版</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildMediaDetailQuery({ embyId = '', tmdbId = '', title = '', mediaType = '' } = {}) {
+    const qs = new URLSearchParams();
+    if (embyId) qs.set('embyId', String(embyId));
+    if (tmdbId) qs.set('tmdbId', String(tmdbId));
+    if (title) qs.set('title', String(title));
+    if (mediaType && mediaType !== 'other' && mediaType !== 'unknown') qs.set('mediaType', String(mediaType));
+    return qs.toString();
+  }
+
+  function handleDetailInteraction(e, { closeIfModal = null } = {}) {
+    const actEl = e.target?.closest?.('[data-detail-action]');
+    if (!actEl) return false;
+    const act = actEl.getAttribute('data-detail-action');
+    if (act === 'copy-path') {
+      const p = actEl.getAttribute('data-path') || '';
+      if (p) copyText(p, '文件路径已复制');
+      return true;
+    }
+    if (act === 'fnos-open') {
+      handleOpenFnosHint(actEl.getAttribute('data-title') || '');
+      return false; // allow default anchor navigation
+    }
+    if (act === 'ask-ai') {
+      const prompt = actEl.getAttribute('data-prompt') || '';
+      if (typeof closeIfModal === 'function') closeIfModal();
+      if (activeTab !== 'chat') switchTab('chat');
+      if (prompt) {
+        if (streaming) {
+          fillComposer(prompt);
+          toast('当前正在生成回复，已帮你填入输入框', 'info');
+        } else {
+          sendChatMessage(prompt);
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function openMediaDetailModal({ embyId = '', tmdbId = '', title = '', mediaType = '', fallbackItem = null } = {}) {
+    abortSafe(modalDetailAbort);
+    modalDetailAbort = new AbortController();
+    const signal = modalDetailAbort.signal;
+
+    const state = {
+      loading: true,
+      error: '',
+      data: null,
+      fallback: fallbackItem || { embyId, tmdbId, title, mediaType },
+    };
+
+    const modalTitle = String(title || fallbackItem?.title || '影片详情').trim();
+    let mountedBody = null;
+
+    openModal({
+      title: modalTitle,
+      subtitle: '全屋片源详情 · 存储路径与一键观看调度',
+      width: 680,
+      contentHtml: renderMediaDetailHtml(state, { inPanel: false }),
+      onMount(bodyEl, { close }) {
+        mountedBody = bodyEl;
+        if (typeof modalDetailUnbind === 'function') modalDetailUnbind();
+        modalDetailUnbind = attachImageErrorFallback(bodyEl);
+        bodyEl.addEventListener('click', (ev) => {
+          handleDetailInteraction(ev, { closeIfModal: close });
+        });
+      },
+    });
+
+    const queryStr = buildMediaDetailQuery({ embyId, tmdbId, title, mediaType });
+    if (!queryStr) {
+      state.loading = false;
+      if (mountedBody && document.body.contains(mountedBody)) {
+        mountedBody.innerHTML = renderMediaDetailHtml(state, { inPanel: false });
+      }
+      return;
+    }
+
+    try {
+      const res = await apiGet(`${API_BASE}/media-detail?${queryStr}`, { signal });
+      if (destroyed || signal.aborted) return;
+      state.data = res;
+      state.loading = false;
+      if (mountedBody && document.body.contains(mountedBody)) {
+        mountedBody.innerHTML = renderMediaDetailHtml(state, { inPanel: false });
+      }
+    } catch (err) {
+      if (isAbortError(err) || destroyed) return;
+      state.loading = false;
+      state.error = err?.message || '未能拉取更多详情，已展示本地摘要';
+      if (mountedBody && document.body.contains(mountedBody)) {
+        mountedBody.innerHTML = renderMediaDetailHtml(state, { inPanel: false });
+      }
+    }
+  }
+
+  async function inspectMediaInChatSidePanel({ embyId = '', tmdbId = '', title = '', mediaType = '', fallbackItem = null } = {}) {
+    if (!isDesktopSplit()) {
+      openMediaDetailModal({ embyId, tmdbId, title, mediaType, fallbackItem });
+      return;
+    }
+
+    abortSafe(sideDetailAbort);
+    sideDetailAbort = new AbortController();
+    const signal = sideDetailAbort.signal;
+
+    sidePanelMode = 'detail';
+    sideDetailState = {
+      key: `${tmdbId || embyId || title}`,
+      loading: true,
+      error: '',
+      data: null,
+      fallback: fallbackItem || { embyId, tmdbId, title, mediaType },
+    };
+    renderChatSidePanel();
+
+    const queryStr = buildMediaDetailQuery({ embyId, tmdbId, title, mediaType });
+    if (!queryStr) {
+      sideDetailState.loading = false;
+      renderChatSidePanel();
+      return;
+    }
+
+    try {
+      const res = await apiGet(`${API_BASE}/media-detail?${queryStr}`, { signal });
+      if (destroyed || signal.aborted) return;
+      if (sideDetailState) {
+        sideDetailState.data = res;
+        sideDetailState.loading = false;
+        renderChatSidePanel();
+      }
+    } catch (err) {
+      if (isAbortError(err) || destroyed) return;
+      if (sideDetailState) {
+        sideDetailState.loading = false;
+        sideDetailState.error = err?.message || '未能拉取更多详情，已展示卡片摘要';
+        renderChatSidePanel();
+      }
+    }
+  }
+
+  function extractCardFallbackInfo(cardEl) {
+    if (!cardEl) return null;
+    const title = cardEl.querySelector('.gui-media-title')?.textContent?.trim() || '';
+    const origText = cardEl.querySelector('.gui-media-orig')?.textContent?.trim() || '';
+    const yearMatch = origText.match(/\b(19|20)\d{2}\b/);
+    const year = yearMatch ? yearMatch[0] : '';
+    const tmdbId = cardEl.getAttribute('data-tmdb-id') || '';
+    const rawMediaId = cardEl.getAttribute('data-media-id') || '';
+    const embyId = rawMediaId && !rawMediaId.startsWith('tmdb-') && !rawMediaId.startsWith('media-') ? rawMediaId : '';
+    const typeChip = cardEl.querySelector('.gui-media-type-chip')?.textContent?.trim() || '';
+    const mediaType = typeChip.includes('剧') || typeChip.includes('番') ? 'tv' : typeChip.includes('影') ? 'movie' : '';
+    const posterUrl = cardEl.querySelector('.gui-media-poster-img')?.getAttribute('src') || '';
+    const specs = Array.from(cardEl.querySelectorAll('.gui-media-spec-pill'))
+      .map((el) => el.textContent?.trim())
+      .filter(Boolean);
+    const overview = cardEl.querySelector('.gui-media-verdict')?.textContent?.trim() || '';
+    let rating = 0;
+    const ratingScoreEl = cardEl.querySelector('.gui-media-rating-score');
+    if (ratingScoreEl) {
+      const parsed = parseFloat(ratingScoreEl.textContent || '');
+      if (Number.isFinite(parsed) && parsed > 0) rating = parsed;
+    }
+    const invBadges = Array.from(cardEl.querySelectorAll('.gui-media-inv-badge'))
+      .map((el) => el.textContent?.trim())
+      .filter(Boolean);
+
+    return {
+      embyId,
+      tmdbId,
+      title,
+      mediaType,
+      fallbackItem: {
+        embyId,
+        tmdbId,
+        title,
+        year,
+        mediaType,
+        posterUrl,
+        specs,
+        overview,
+        rating,
+        mediums: invBadges,
+      },
+    };
+  }
+
+  /* ==========================================================================
+   * Tab 1 Right Inspector Side Panel (Active Tasks <-> Selected Poster Detail)
+   * ========================================================================== */
+  function renderChatSidePanel() {
+    if (destroyed || !chatSideEl) return;
+
+    const dlCount = activeTorrents.length;
+    const subCount = activeSubscriptions.length;
+    const totalActive = dlCount + subCount;
+
+    const headerHtml = `
+      <div class="mh-side-head">
+        ${
+          sidePanelMode === 'detail'
+            ? `
+              <button type="button" class="mh-side-back-btn" data-mh-action="side-mode" data-mode="active">
+                ${svgArrowLeft(13)}
+                <span>返回进行中</span>
+              </button>
+              <span class="mh-side-head-tag">影片详情</span>
+            `
+            : `
+              <div class="mh-side-seg">
+                <button type="button" class="mh-side-seg-btn is-active" data-mh-action="side-mode" data-mode="active">
+                  <span>进行中</span>
+                  ${totalActive > 0 ? `<span class="mh-side-count">${totalActive}</span>` : ''}
+                </button>
+                <button type="button" class="mh-side-seg-btn" data-mh-action="side-mode" data-mode="detail" ${sideDetailState ? '' : 'disabled title="点击左侧海报卡片后可在此查看详情"'}>
+                  <span>影片详情</span>
+                </button>
+              </div>
+              <div class="mh-side-head-ops">
+                <button type="button" class="mh-icon-btn-sm" data-mh-action="refresh-tasks" title="刷新实时任务">
+                  ${svgRefresh(12, tasksLoading)}
+                </button>
+                <button type="button" class="mh-link-btn" data-mh-action="switch-tab" data-tab="active" title="打开完整进行中页面">
+                  <span>全部</span>${svgArrowRight(11)}
+                </button>
+              </div>
+            `
+        }
+      </div>
+    `;
+
+    if (sidePanelMode === 'detail') {
+      chatSideEl.innerHTML = `
+        ${headerHtml}
+        <div class="mh-side-body">
+          ${renderMediaDetailHtml(sideDetailState, { inPanel: true })}
+        </div>
+      `;
+      return;
+    }
+
+    // State A: Active Tasks Live Sidebar
+    const dlHtml = activeTorrents.length
+      ? activeTorrents
+          .slice(0, 6)
+          .map((t, idx) => {
+            const st = classifyTorrentState(t.state);
+            const pct = Math.min(100, Math.max(0, Number(t.progressPct ?? Math.round((Number(t.progress) || 0) * 100))));
+            const hash = String(t.fullHash || t.hash || t.hash8 || '');
+            const isBusy = busyHashes.has(hash);
+            return `
+              <div class="mh-side-task-card">
+                <div class="mh-side-task-top">
+                  <div class="mh-side-task-title" title="${esc(t.name)}">${esc(t.name || hash)}</div>
+                  <button
+                    type="button"
+                    class="mh-icon-btn-sm"
+                    data-mh-action="toggle-active-torrent"
+                    data-hash="${esc(hash)}"
+                    title="${st.isPaused ? '恢复下载' : '暂停下载'}"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    ${isBusy ? svgRefresh(11, true) : st.isPaused ? svgPlay(11) : svgPause(11)}
+                  </button>
+                </div>
+                <div class="mh-torrent-bar-wrap">
+                  <div class="mh-torrent-bar">
+                    <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
+                  </div>
+                  <span class="mh-torrent-pct mono">${pct}%</span>
+                </div>
+                <div class="mh-side-task-meta mono">
+                  <span>↓ ${esc(fmtSpeedFromBytesOrMbps(t, 'dl'))}</span>
+                  ${t.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(t.eta))}</span>` : `<span>${esc(st.label)}</span>`}
+                  <span>${esc(fmtSizeAny(t))}</span>
+                </div>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div class="mh-side-empty">${tasksLoading ? '正在同步 qB 队列…' : configData.qbUrl ? '当前没有正在下载的任务' : '尚未接入 qBittorrent'}</div>`;
+
+    const subsHtml = activeSubscriptions.length
+      ? activeSubscriptions
+          .slice(0, 6)
+          .map((sub, idx) => {
+            const poster = safePosterSrc(sub.posterUrl || sub.poster || '');
+            const subTitle = sub.name || sub.title || `订阅 #${sub.id}`;
+            const epText = formatSubEpisodeBadge(sub);
+            return `
+              <button
+                type="button"
+                class="mh-side-sub-item"
+                data-mh-action="inspect-sub"
+                data-idx="${idx}"
+                title="点击查看《${esc(subTitle)}》详情"
+              >
+                <div class="mh-side-sub-poster">
+                  ${
+                    poster
+                      ? `<img src="${esc(poster)}" alt="${esc(subTitle)}" data-mh-img="poster-sm" data-mh-title="${esc(subTitle)}" loading="lazy" decoding="async" />`
+                      : buildPosterFallbackHtml(subTitle, true)
+                  }
+                </div>
+                <div class="mh-side-sub-info">
+                  <div class="mh-side-sub-title">${esc(subTitle)}</div>
+                  <div class="mh-side-sub-meta">
+                    ${sub.year ? `<span>${esc(sub.year)}</span>` : ''}
+                    ${epText ? `<span class="mh-side-sub-badge">${esc(epText)}</span>` : ''}
+                  </div>
+                </div>
+              </button>
+            `;
+          })
+          .join('')
+      : `<div class="mh-side-empty">${tasksLoading ? '正在同步 MP 订阅…' : '暂无进行中的追剧订阅'}</div>`;
+
+    chatSideEl.innerHTML = `
+      ${headerHtml}
+      <div class="mh-side-body">
+        <div class="mh-side-telemetry">
+          <div class="mh-side-tel-cell">
+            <span class="mh-side-tel-lbl">下载</span>
+            <strong class="mh-side-tel-val mono">↓ ${esc(fmtSpeed(qbSummary.dlSpeedMbps))}</strong>
+          </div>
+          <div class="mh-side-tel-cell">
+            <span class="mh-side-tel-lbl">上传</span>
+            <strong class="mh-side-tel-val mono">↑ ${esc(fmtSpeed(qbSummary.upSpeedMbps))}</strong>
+          </div>
+          <div class="mh-side-tel-cell">
+            <span class="mh-side-tel-lbl">剩余盘</span>
+            <strong class="mh-side-tel-val mono">${esc(fmtGb(qbSummary.freeDiskGb))}</strong>
+          </div>
+        </div>
+
+        <div class="mh-side-section">
+          <div class="mh-side-sec-head">
+            <span>下载任务（${dlCount}）</span>
+            ${dlCount > 6 ? `<button type="button" class="mh-link-btn" data-mh-action="switch-tab" data-tab="active">+${dlCount - 6} 更多</button>` : ''}
+          </div>
+          <div class="mh-side-task-list">${dlHtml}</div>
+        </div>
+
+        <div class="mh-side-section">
+          <div class="mh-side-sec-head">
+            <span>追剧 / 洗版订阅（${subCount}）</span>
+            ${subCount > 6 ? `<button type="button" class="mh-link-btn" data-mh-action="switch-tab" data-tab="active">+${subCount - 6} 更多</button>` : ''}
+          </div>
+          <div class="mh-side-sub-list">${subsHtml}</div>
+        </div>
+
+        ${
+          watchTasks.length
+            ? `
+              <div class="mh-side-watch-pill">
+                ${svgBell(12)}
+                <span>${watchTasks.length} 个任务已开启完成提醒（通知管家收件箱）</span>
+              </div>
+            `
+            : ''
+        }
+
+        <div class="mh-side-tip">
+          ${svgSparkles(12)}
+          <span>点击左侧对话中的任意海报，即可在此处展开影片简介、存储路径与一键播放</span>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ==========================================================================
+   * Tab 1: Tool Trace, Confirmation Card & Message Stream Renderers
    * ========================================================================== */
   function renderToolTraceHtml(toolTrace, { msgId = '', isLive = false, statusText = '' } = {}) {
     const list = Array.isArray(toolTrace) ? toolTrace : [];
@@ -1105,7 +2126,7 @@ export async function renderView(container, ctx = {}) {
         ? `
           <div class="mh-setup-hint-bar">
             <span class="mh-setup-hint-dot" aria-hidden="true"></span>
-            <span class="mh-setup-hint-text">可点右上角「服务接入」绑定 MP/Emby/qB，当前已支持 TMDB 搜片</span>
+            <span class="mh-setup-hint-text">可点右上角「服务接入」绑定 MP/Emby/qB/飞牛影视，当前已支持 TMDB 搜片</span>
             <button type="button" class="mh-setup-hint-btn" data-mh-action="open-config-drawer">去接入</button>
           </div>
         `
@@ -1127,7 +2148,7 @@ export async function renderView(container, ctx = {}) {
       <div class="mh-welcome">
         <div class="mh-welcome-emblem">${svgFilm(26)}</div>
         <h2 class="mh-welcome-title">想看什么电影，或者查家里哪有片源？</h2>
-        <p class="mh-welcome-sub">直接对话即可联动 TMDB、豆瓣与全屋 Emby / OpenList / qBittorrent / MoviePilot，支持海报点选与安全下单。</p>
+        <p class="mh-welcome-sub">直接对话即可联动 TMDB、豆瓣与全屋 Emby / OpenList / qBittorrent / MoviePilot，支持海报点选详情与安全下单。</p>
         ${unconfiguredBanner}
         <div class="mh-starter-grid">${chipsHtml}</div>
       </div>
@@ -1147,7 +2168,11 @@ export async function renderView(container, ctx = {}) {
       `;
     }
 
-    const blocks = Array.isArray(msg.blocks) ? msg.blocks : [];
+    const blocks = Array.isArray(msg.blocks)
+      ? msg.blocks
+      : Array.isArray(msg.uiBlocks)
+        ? msg.uiBlocks
+        : [];
     const hasFollowingUser = messages.slice(idx + 1).some((m) => m.role === 'user');
     const isDecision = hasDecisionStyleBlocks(blocks);
     const blocksHtml = blocks.length
@@ -1160,9 +2185,9 @@ export async function renderView(container, ctx = {}) {
       : '';
 
     const mdHtml = renderMarkdownSafe(msg.content || '', { streaming: false });
-    const traceHtml = renderToolTraceHtml(msg.toolTrace, { msgId, isLive: false });
+    const traceHtml = renderToolTraceHtml(Array.isArray(msg.toolTrace) ? msg.toolTrace : [], { msgId, isLive: false });
     const confirmHtml = renderPendingConfirmHtml(msg);
-    const modelShort = shortModelName(msg.modelUsed);
+    const modelShort = shortModelName(msg.modelUsed || msg.model || '');
 
     return `
       <article class="mh-msg is-assistant${msg.isError ? ' is-error' : ''}" data-msg-id="${esc(msgId)}">
@@ -1253,6 +2278,1063 @@ export async function renderView(container, ctx = {}) {
   }
 
   /* ==========================================================================
+   * Tab 2: 资源海报墙 (Library Poster Wall)
+   * ========================================================================== */
+  function parseMediumCountsFromResponse(rawCounts, items = []) {
+    const c = rawCounts && typeof rawCounts === 'object' ? rawCounts : {};
+    // Remember exact key conventions returned by backend if any
+    if ('cloud115' in c) libraryMediumParamMap['115'] = 'cloud115';
+    else if ('cloud_115' in c) libraryMediumParamMap['115'] = 'cloud_115';
+    else libraryMediumParamMap['115'] = '115';
+
+    if ('fnos_local' in c) libraryMediumParamMap.nas = 'fnos_local';
+    else if ('local' in c) libraryMediumParamMap.nas = 'local';
+    else if ('fnos' in c) libraryMediumParamMap.nas = 'fnos';
+    else if ('nas' in c) libraryMediumParamMap.nas = 'nas';
+
+    const count115 = Number(c['115'] ?? c.cloud115 ?? c.cloud_115 ?? c.cloud ?? 0) || 0;
+    const countNas = Number(c.fnos_local ?? c.local ?? c.nas ?? c.fnos ?? 0) || 0;
+    const countBoth = Number(c.both ?? 0) || 0;
+    const countAll = Number(c.all ?? c.total ?? items.length) || items.length;
+    return { all: countAll, '115': count115, nas: countNas, both: countBoth };
+  }
+
+  async function loadLibrary({ refresh = false } = {}) {
+    if (destroyed) return;
+    abortSafe(libraryAbort);
+    libraryAbort = new AbortController();
+
+    libraryLoading = true;
+    libraryError = '';
+    if (activeTab === 'library') renderLibraryPane();
+
+    try {
+      const qs = new URLSearchParams();
+      if (libraryFilters.category && libraryFilters.category !== 'all') {
+        qs.set('category', libraryFilters.category);
+      }
+      if (libraryFilters.type && libraryFilters.type !== 'all') {
+        qs.set('type', libraryFilters.type);
+      }
+      if (libraryFilters.medium && libraryFilters.medium !== 'all') {
+        const mapped = libraryMediumParamMap[libraryFilters.medium] || libraryFilters.medium;
+        qs.set('medium', mapped);
+      }
+      if (libraryFilters.q.trim()) {
+        qs.set('q', libraryFilters.q.trim());
+      }
+      if (libraryFilters.sort) {
+        qs.set('sort', libraryFilters.sort);
+      }
+      if (refresh) {
+        qs.set('refresh', '1');
+      }
+
+      const data = await apiGet(`${API_BASE}/library?${qs.toString()}`, { signal: libraryAbort.signal });
+      if (destroyed) return;
+
+      libraryLoaded = true;
+      libraryItems = Array.isArray(data?.items)
+        ? data.items
+        : Array.isArray(data?.library)
+          ? data.library
+          : [];
+      libraryTotal = Number(data?.total ?? data?.totalCount ?? libraryItems.length) || libraryItems.length;
+
+      if (Array.isArray(data?.categories)) {
+        libraryCategories = data.categories
+          .map((cat) =>
+            typeof cat === 'string'
+              ? { id: cat, label: cat, count: null }
+              : {
+                  id: String(cat.id ?? cat.name ?? cat.value ?? ''),
+                  label: String(cat.label ?? cat.name ?? cat.id ?? ''),
+                  count: cat.count ?? null,
+                }
+          )
+          .filter((cat) => cat.id && cat.label && cat.id !== 'all' && cat.label !== '全部');
+      }
+      if (data?.mediumCounts) {
+        libraryMediumCounts = parseMediumCountsFromResponse(data.mediumCounts, libraryItems);
+      } else if (libraryFilters.medium === 'all' && !libraryFilters.q && libraryFilters.category === 'all' && libraryFilters.type === 'all') {
+        libraryMediumCounts = parseMediumCountsFromResponse({}, libraryItems);
+      }
+      libraryError = '';
+      renderTopbar();
+    } catch (err) {
+      if (isAbortError(err) || destroyed) return;
+      libraryError = err?.message || '读取资源海报墙失败';
+    } finally {
+      if (!destroyed) {
+        libraryLoading = false;
+        if (activeTab === 'library') renderLibraryPane();
+      }
+    }
+  }
+
+  function renderLibraryPane() {
+    if (destroyed || !paneLibraryEl) return;
+
+    // Preserve search input focus & cursor if user is typing
+    const activeEl = document.activeElement;
+    const keepSearchFocus = activeEl && activeEl.id === 'mhLibSearchInput';
+    const selStart = keepSearchFocus ? activeEl.selectionStart : null;
+    const selEnd = keepSearchFocus ? activeEl.selectionEnd : null;
+
+    const typePills = [
+      { id: 'all', label: '全部' },
+      { id: 'movie', label: '电影' },
+      { id: 'tv', label: '剧集' },
+    ]
+      .map(
+        (p) => `
+          <button type="button" class="mh-pill-opt${libraryFilters.type === p.id ? ' is-active' : ''}" data-mh-action="lib-type" data-val="${p.id}">
+            ${esc(p.label)}
+          </button>
+        `
+      )
+      .join('');
+
+    const mediumPills = [
+      { id: 'all', label: '全部介质', count: libraryMediumCounts.all, tone: '' },
+      { id: '115', label: '115 网盘', count: libraryMediumCounts['115'], tone: 'is-115' },
+      { id: 'nas', label: '飞牛 NAS 本地', count: libraryMediumCounts.nas, tone: 'is-nas' },
+      { id: 'both', label: '双端都有', count: libraryMediumCounts.both, tone: 'is-both' },
+    ]
+      .map(
+        (m) => `
+          <button type="button" class="mh-med-filter-pill ${m.tone}${libraryFilters.medium === m.id ? ' is-active' : ''}" data-mh-action="lib-medium" data-val="${m.id}">
+            <span>${esc(m.label)}</span>
+            ${m.count > 0 || m.id === 'all' ? `<span class="mh-med-filter-cnt mono">${m.count}</span>` : ''}
+          </button>
+        `
+      )
+      .join('');
+
+    const categoryPillsHtml = [
+      `<button type="button" class="mh-cat-pill${libraryFilters.category === 'all' ? ' is-active' : ''}" data-mh-action="lib-category" data-val="all">全部</button>`,
+      ...libraryCategories.map(
+        (c) => `
+          <button type="button" class="mh-cat-pill${libraryFilters.category === c.id ? ' is-active' : ''}" data-mh-action="lib-category" data-val="${esc(c.id)}">
+            <span>${esc(c.label)}</span>
+            ${c.count !== null && c.count !== undefined ? `<span class="mh-cat-cnt mono">${c.count}</span>` : ''}
+          </button>
+        `
+      ),
+    ].join('');
+
+    let gridContentHtml = '';
+    if (libraryLoading && !libraryItems.length) {
+      const skels = Array.from({ length: 12 }, () => `
+        <div class="mh-poster-card is-skel">
+          <div class="mh-poster-frame mh-skel-shimmer"></div>
+          <div class="mh-poster-info">
+            <div class="mh-skel-line" style="width:76%;height:13px;"></div>
+            <div class="mh-skel-line" style="width:52%;height:11px;"></div>
+          </div>
+        </div>
+      `).join('');
+      gridContentHtml = `<div class="mh-poster-grid">${skels}</div>`;
+    } else if (libraryError) {
+      gridContentHtml = `
+        <div class="mh-empty-panel is-err">
+          <div class="mh-empty-title">${esc(libraryError)}</div>
+          <div class="mh-empty-actions">
+            <button type="button" class="btn btn-tonal btn-sm" data-mh-action="lib-refresh">重试</button>
+            <button type="button" class="btn btn-primary btn-sm" data-mh-action="open-config-drawer">检查服务接入</button>
+          </div>
+        </div>
+      `;
+    } else if (!libraryItems.length) {
+      const hasFilters =
+        libraryFilters.q.trim() ||
+        libraryFilters.type !== 'all' ||
+        libraryFilters.medium !== 'all' ||
+        libraryFilters.category !== 'all';
+      gridContentHtml = `
+        <div class="mh-empty-panel">
+          <div class="mh-empty-icon">${svgFilm(24)}</div>
+          <div class="mh-empty-title">${hasFilters ? '当前筛选条件下暂无匹配影片' : '海报墙暂无已入库影片'}</div>
+          <div class="mh-empty-sub">${
+            hasFilters
+              ? '可以放宽介质、分类或搜索关键词再试一次。'
+              : '请确认已在右上角「服务接入」中配置 Emby 或 OpenList 媒体库，并点击刷新同步。'
+          }</div>
+          <div class="mh-empty-actions">
+            ${
+              hasFilters
+                ? `<button type="button" class="btn btn-tonal btn-sm" data-mh-action="lib-reset-filters">重置全部筛选</button>`
+                : `<button type="button" class="btn btn-primary btn-sm" data-mh-action="open-config-drawer">前往服务接入</button>`
+            }
+          </div>
+        </div>
+      `;
+    } else {
+      const cardsHtml = libraryItems
+        .map((item, idx) => {
+          const title = String(item.title || item.name || '未命名影片').trim();
+          const poster = safePosterSrc(item.posterUrl || item.poster || '');
+          const rating = Number(item.rating ?? item.tmdbRating ?? 0);
+          const bestSpec = String(item.resolution || item.bestSpec || (Array.isArray(item.specs) ? item.specs[0] : '') || '').trim();
+          const mediums = extractItemMediums(item);
+          const subParts = [item.category, item.year].filter(Boolean);
+          const embyWatch = safeUrl(item.embyWatchUrl || '', { allowRelative: false });
+          const fnosWatch = safeUrl(item.fnosWatchUrl || '', { allowRelative: false });
+          const openlistWatch = safeUrl(item.openlistWatchUrl || '', { allowRelative: false });
+
+          return `
+            <article class="mh-poster-card" data-mh-action="lib-open-detail" data-idx="${idx}" tabindex="0" role="button" aria-label="查看《${esc(title)}》详情">
+              <div class="mh-poster-frame">
+                ${
+                  poster
+                    ? `<img class="mh-poster-img" src="${esc(poster)}" alt="${esc(title)}" data-mh-img="poster" data-mh-title="${esc(title)}" loading="lazy" decoding="async" />`
+                    : buildPosterFallbackHtml(title)
+                }
+                ${rating > 0 ? `<span class="mh-poster-rating mono">★ ${rating.toFixed(1)}</span>` : ''}
+                ${bestSpec ? `<span class="mh-poster-spec">${esc(bestSpec)}</span>` : ''}
+              </div>
+              <div class="mh-poster-info">
+                <h4 class="mh-poster-title" title="${esc(title)}">${esc(title)}</h4>
+                ${subParts.length ? `<div class="mh-poster-sub">${esc(subParts.join(' · '))}</div>` : ''}
+                ${mediums.length ? `<div class="mh-poster-mediums">${renderMediumBadgesHtml(mediums)}</div>` : ''}
+                ${
+                  embyWatch || fnosWatch || openlistWatch
+                    ? `
+                      <div class="mh-poster-foot">
+                        ${
+                          embyWatch
+                            ? `<a class="mh-watch-chip is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="在 Emby 中直接播放">
+                                ${svgPlay(10)}<span>Emby</span>
+                              </a>`
+                            : ''
+                        }
+                        ${
+                          fnosWatch
+                            ? `<a class="mh-watch-chip is-fnos" href="${esc(fnosWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" data-mh-action="fnos-jump" data-title="${esc(title)}" title="打开飞牛影视并复制片名">
+                                ${svgExternal(10)}<span>飞牛</span>
+                              </a>`
+                            : ''
+                        }
+                        ${
+                          openlistWatch
+                            ? `<a class="mh-watch-chip is-openlist" href="${esc(openlistWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="打开 OpenList 115 外链">
+                                ${svgExternal(10)}<span>OpenList</span>
+                              </a>`
+                            : ''
+                        }
+                      </div>
+                    `
+                    : ''
+                }
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+      gridContentHtml = `<div class="mh-poster-grid">${cardsHtml}</div>`;
+    }
+
+    paneLibraryEl.innerHTML = `
+      <div class="mh-page-inner">
+        <div class="mh-lib-toolbar">
+          <div class="mh-lib-bar-row">
+            <div class="mh-search-wrap">
+              <span class="mh-search-ico">${svgSearch(14)}</span>
+              <input
+                type="search"
+                id="mhLibSearchInput"
+                class="mh-search-input"
+                value="${esc(libraryFilters.q)}"
+                placeholder="搜索片名、原名、类型或标签…"
+                aria-label="搜索海报墙"
+              />
+            </div>
+
+            <div class="mh-pill-group" role="group" aria-label="媒体类型筛选">${typePills}</div>
+
+            <div class="mh-lib-bar-right">
+              <select class="mh-select" id="mhLibSortSelect" aria-label="排序方式">
+                <option value="latest"${libraryFilters.sort === 'latest' || libraryFilters.sort === 'recent' ? ' selected' : ''}>最新入库</option>
+                <option value="rating"${libraryFilters.sort === 'rating' ? ' selected' : ''}>评分最高</option>
+                <option value="title"${libraryFilters.sort === 'title' ? ' selected' : ''}>片名 A-Z</option>
+              </select>
+              <button type="button" class="mh-tool-btn" data-mh-action="lib-refresh" ${libraryLoading ? 'disabled' : ''}>
+                ${svgRefresh(13, libraryLoading)}
+                <span>刷新</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mh-lib-bar-row is-mediums">
+            <div class="mh-med-filter-group" role="group" aria-label="存储介质筛选">
+              ${mediumPills}
+            </div>
+            <span class="mh-lib-count-note">共 <strong class="mono">${libraryItems.length}</strong> 部展示${libraryTotal > libraryItems.length ? ` / 总计 ${libraryTotal}` : ''}</span>
+          </div>
+
+          ${
+            libraryCategories.length
+              ? `<div class="mh-cat-strip" role="group" aria-label="影片分类筛选">${categoryPillsHtml}</div>`
+              : ''
+          }
+        </div>
+
+        ${gridContentHtml}
+      </div>
+    `;
+
+    if (keepSearchFocus) {
+      const nextInput = paneLibraryEl.querySelector('#mhLibSearchInput');
+      if (nextInput) {
+        nextInput.focus();
+        try {
+          if (selStart !== null && selEnd !== null) nextInput.setSelectionRange(selStart, selEnd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /* ==========================================================================
+   * Tab 3 & Tab 4 Shared Loader: GET /api/media-hub/tasks
+   * ========================================================================== */
+  function formatSubEpisodeBadge(sub) {
+    if (sub?.progressText) return String(sub.progressText);
+    const total = Number(sub?.totalEpisode ?? sub?.total_episode ?? 0);
+    const lack = Number(sub?.lackEpisode ?? sub?.lack_episode ?? -1);
+    if (total > 0 && lack >= 0) {
+      return `共 ${total} 集 · 缺 ${lack} 集`;
+    }
+    if (total > 0) return `共 ${total} 集`;
+    if (sub?.state) return String(sub.state);
+    return '监控中';
+  }
+
+  async function loadTasks({ silent = false } = {}) {
+    if (destroyed) return;
+    abortSafe(tasksAbort);
+    tasksAbort = new AbortController();
+
+    if (!silent) {
+      tasksLoading = true;
+      tasksError = '';
+      if (activeTab === 'active') renderActivePane();
+      if (activeTab === 'completed') renderCompletedPane();
+      if (activeTab === 'chat') renderChatSidePanel();
+    }
+
+    try {
+      const data = await apiGet(`${API_BASE}/tasks`, { signal: tasksAbort.signal });
+      if (destroyed) return;
+
+      tasksLoaded = true;
+      const summary = data?.summary || data?.qbSummary || data?.active?.summary || null;
+      if (summary && typeof summary === 'object') {
+        qbSummary = {
+          ...qbSummary,
+          configured: Boolean(summary.configured ?? data?.configured ?? qbSummary.configured),
+          online: Boolean(summary.online ?? qbSummary.online),
+          dlSpeedMbps: Number(summary.dlSpeedMbps ?? qbSummary.dlSpeedMbps) || 0,
+          upSpeedMbps: Number(summary.upSpeedMbps ?? qbSummary.upSpeedMbps) || 0,
+          activeCount: Number(summary.activeCount ?? summary.downloadingCount ?? qbSummary.activeCount) || 0,
+          stalledCount: Number(summary.stalledCount ?? qbSummary.stalledCount) || 0,
+          errorCount: Number(summary.errorCount ?? qbSummary.errorCount) || 0,
+          freeDiskGb: Number(summary.freeDiskGb ?? qbSummary.freeDiskGb) || 0,
+          altSpeedEnabled: Boolean(summary.altSpeedEnabled ?? qbSummary.altSpeedEnabled),
+        };
+      }
+
+      const activeBlock = data?.active && typeof data.active === 'object' ? data.active : {};
+      activeTorrents =
+        (Array.isArray(activeBlock.qbActive) && activeBlock.qbActive) ||
+        (Array.isArray(activeBlock.torrents) && activeBlock.torrents) ||
+        (Array.isArray(activeBlock.qbTorrents) && activeBlock.qbTorrents) ||
+        (Array.isArray(activeBlock.qb) && activeBlock.qb) ||
+        (Array.isArray(activeBlock.downloads) && activeBlock.downloads) ||
+        [];
+      activeSubscriptions =
+        (Array.isArray(activeBlock.mpSubscriptions) && activeBlock.mpSubscriptions) ||
+        (Array.isArray(activeBlock.subscriptions) && activeBlock.subscriptions) ||
+        (Array.isArray(data?.subscriptions) && data.subscriptions) ||
+        [];
+      watchTasks =
+        (Array.isArray(activeBlock.watchTasks) && activeBlock.watchTasks) ||
+        (Array.isArray(data?.watchTasks) && data.watchTasks) ||
+        [];
+
+      const completedBlock = data?.completed && typeof data.completed === 'object' ? data.completed : {};
+      completedTorrents =
+        (Array.isArray(completedBlock.qbCompleted) && completedBlock.qbCompleted) ||
+        (Array.isArray(completedBlock.torrents) && completedBlock.torrents) ||
+        (Array.isArray(completedBlock.qbTorrents) && completedBlock.qbTorrents) ||
+        (Array.isArray(completedBlock.qb) && completedBlock.qb) ||
+        (Array.isArray(completedBlock.seeding) && completedBlock.seeding) ||
+        [];
+      completedHistory =
+        (Array.isArray(completedBlock.mpHistory) && completedBlock.mpHistory) ||
+        (Array.isArray(completedBlock.history) && completedBlock.history) ||
+        (Array.isArray(completedBlock.transfers) && completedBlock.transfers) ||
+        [];
+
+      tasksError = '';
+      renderTopbar();
+    } catch (err) {
+      if (isAbortError(err) || destroyed) return;
+      tasksError = err?.message || '读取任务队列失败';
+    } finally {
+      if (!destroyed) {
+        tasksLoading = false;
+        if (activeTab === 'active') renderActivePane();
+        if (activeTab === 'completed') renderCompletedPane();
+        if (activeTab === 'chat') renderChatSidePanel();
+      }
+    }
+  }
+
+  /* ==========================================================================
+   * Tab 3: 进行中 (Active Downloads + Subscriptions + Watch Queue)
+   * ========================================================================== */
+  function filterActiveTorrentsList(list) {
+    if (activeTorrentFilter === 'all') return list;
+    return list.filter((t) => {
+      const st = classifyTorrentState(t.state);
+      if (activeTorrentFilter === 'downloading') return st.kind === 'downloading' || st.kind === 'checking' || st.kind === 'stalled';
+      if (activeTorrentFilter === 'paused') return st.isPaused;
+      if (activeTorrentFilter === 'error') return st.kind === 'error' || st.kind === 'stalled';
+      return true;
+    });
+  }
+
+  function renderActivePane() {
+    if (destroyed || !paneActiveEl) return;
+
+    const filteredTorrents = filterActiveTorrentsList(activeTorrents);
+    const safeQb = safeUrl(configData.qbUrl);
+    const safeMp = safeUrl(configData.mpUrl);
+
+    const filterBtnsHtml = [
+      { id: 'all', label: `全部进行中 (${activeTorrents.length})` },
+      { id: 'downloading', label: '下载中' },
+      { id: 'paused', label: '暂停' },
+      { id: 'error', label: '异常' },
+    ]
+      .map(
+        (f) => `
+          <button type="button" class="mh-chip${activeTorrentFilter === f.id ? ' is-active' : ''}" data-mh-action="active-filter" data-val="${f.id}">
+            ${esc(f.label)}
+          </button>
+        `
+      )
+      .join('');
+
+    let torrentsHtml = '';
+    if (tasksLoading && !tasksLoaded) {
+      torrentsHtml = `<div class="mh-empty-panel"><div class="mh-empty-sub">正在读取 qBittorrent 实时任务…</div></div>`;
+    } else if (tasksError && !activeTorrents.length) {
+      torrentsHtml = `
+        <div class="mh-empty-panel is-err">
+          <div class="mh-empty-title">${esc(tasksError)}</div>
+          <button type="button" class="btn btn-tonal btn-sm" data-mh-action="refresh-tasks">重试</button>
+        </div>
+      `;
+    } else if (!filteredTorrents.length) {
+      torrentsHtml = `<div class="mh-empty-inline">${configData.qbUrl ? '当前筛选条件下暂无进行中的 qB 任务' : '尚未在「服务接入」中配置 qBittorrent'}</div>`;
+    } else {
+      torrentsHtml = filteredTorrents
+        .map((t) => {
+          const st = classifyTorrentState(t.state);
+          const pct = Math.min(100, Math.max(0, Number(t.progressPct ?? Math.round((Number(t.progress) || 0) * 100))));
+          const hash = String(t.fullHash || t.hash || t.hash8 || '');
+          const isBusy = busyHashes.has(hash);
+          const specs = Array.isArray(t.specs) ? t.specs.filter(Boolean) : [];
+          const mediums = extractItemMediums(t);
+          const seeds = t.numSeeds ?? t.seeds ?? t.num_seeds;
+
+          return `
+            <article class="mh-task-card">
+              <div class="mh-task-head">
+                <div class="mh-task-title-wrap">
+                  <div class="mh-task-title" title="${esc(t.name)}">${esc(t.name || hash)}</div>
+                  <div class="mh-task-tags">
+                    <span class="badge ${st.badgeCls}">${esc(st.label)}</span>
+                    ${renderMediumBadgesHtml(mediums)}
+                    ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                  </div>
+                </div>
+                <div class="mh-task-ops">
+                  <button
+                    type="button"
+                    class="mh-mini-btn"
+                    data-mh-action="toggle-active-torrent"
+                    data-hash="${esc(hash)}"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    ${isBusy ? svgRefresh(12, true) : st.isPaused ? svgPlay(12) : svgPause(12)}
+                    <span>${st.isPaused ? '恢复' : '暂停'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mh-mini-btn"
+                    data-mh-action="remove-torrent"
+                    data-hash="${esc(hash)}"
+                    data-name="${esc(t.name || hash)}"
+                    data-delete-files="0"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    <span>移除</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mh-mini-btn is-danger"
+                    data-mh-action="remove-torrent"
+                    data-hash="${esc(hash)}"
+                    data-name="${esc(t.name || hash)}"
+                    data-delete-files="1"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    ${svgTrash(12)}
+                    <span>连文件删除</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="mh-torrent-bar-wrap">
+                <div class="mh-torrent-bar is-lg">
+                  <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
+                </div>
+                <span class="mh-torrent-pct mono">${pct}%</span>
+              </div>
+
+              <div class="mh-task-metrics mono">
+                <span>↓ ${esc(fmtSpeedFromBytesOrMbps(t, 'dl'))} · ↑ ${esc(fmtSpeedFromBytesOrMbps(t, 'up'))}</span>
+                ${t.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(t.eta))}</span>` : ''}
+                ${seeds !== undefined && seeds !== null ? `<span>做种 ${esc(seeds)}</span>` : ''}
+                ${fmtSizeAny(t) ? `<span>${esc(fmtSizeAny(t))}</span>` : ''}
+                ${t.savePath ? `<span class="mh-task-path" title="${esc(t.savePath)}">${esc(t.savePath)}</span>` : ''}
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+    }
+
+    const subsHtml = activeSubscriptions.length
+      ? activeSubscriptions
+          .map((sub, idx) => {
+            const subId = String(sub.id ?? '');
+            const isBusy = busySubIds.has(subId);
+            const title = sub.name || sub.title || `订阅 #${subId}`;
+            const poster = safePosterSrc(sub.posterUrl || sub.poster || '');
+            const typeLabel =
+              String(sub.type || sub.mediaType || '').toLowerCase().includes('tv') || String(sub.type || '').includes('剧')
+                ? '剧集'
+                : '电影';
+            const epText = formatSubEpisodeBadge(sub);
+            const filterTag = sub.quality || sub.resolution || sub.filter || sub.bestVersion ? (sub.quality || sub.resolution || sub.filter || '洗版') : '';
+
+            return `
+              <article class="mh-sub-card">
+                <div class="mh-sub-poster" data-mh-action="inspect-sub" data-idx="${idx}" role="button" tabindex="0">
+                  ${
+                    poster
+                      ? `<img src="${esc(poster)}" alt="${esc(title)}" data-mh-img="poster-sm" data-mh-title="${esc(title)}" loading="lazy" decoding="async" />`
+                      : buildPosterFallbackHtml(title, true)
+                  }
+                </div>
+                <div class="mh-sub-body">
+                  <div class="mh-sub-card-head">
+                    <h4 class="mh-sub-card-title" title="${esc(title)}">${esc(title)}</h4>
+                    <span class="badge badge-neutral">${esc(typeLabel)}</span>
+                  </div>
+                  <div class="mh-sub-card-tags">
+                    ${sub.year ? `<span class="mh-meta-chip">${esc(sub.year)}</span>` : ''}
+                    ${sub.season !== undefined && sub.season !== null && sub.season !== '' ? `<span class="mh-meta-chip">S${esc(sub.season)}</span>` : ''}
+                    <span class="badge badge-indigo">${esc(epText)}</span>
+                    ${filterTag ? `<span class="mh-spec-tag">${esc(filterTag)}</span>` : ''}
+                  </div>
+                  <div class="mh-sub-card-foot">
+                    <button type="button" class="mh-mini-btn" data-mh-action="inspect-sub" data-idx="${idx}">
+                      <span>查看详情</span>
+                    </button>
+                    <button type="button" class="mh-mini-btn is-danger" data-mh-action="cancel-sub" data-idx="${idx}" ${isBusy ? 'disabled' : ''}>
+                      ${isBusy ? svgRefresh(11, true) : svgX(11)}
+                      <span>取消订阅</span>
+                    </button>
+                  </div>
+                </div>
+              </article>
+            `;
+          })
+          .join('')
+      : `<div class="mh-empty-inline">${configData.mpUrl ? '暂无进行中的 MoviePilot 追剧或洗版订阅' : '尚未在「服务接入」中配置 MoviePilot'}</div>`;
+
+    const watchHtml = watchTasks.length
+      ? `
+        <div class="mh-watch-grid">
+          ${watchTasks
+            .map(
+              (w) => `
+                <div class="mh-watch-badge-card">
+                  <span class="mh-watch-ico">${svgBell(13)}</span>
+                  <div class="mh-watch-info">
+                    <div class="mh-watch-title">${esc(w.title || w.name || w.torrentHash || '监控任务')}</div>
+                    <div class="mh-watch-sub">${esc(w.currentState || w.status || '监控中')} · 下载完成后将自动通知管家收件箱</div>
+                  </div>
+                </div>
+              `
+            )
+            .join('')}
+        </div>
+      `
+      : `<div class="mh-empty-inline">暂无正在等待完成提醒的任务（通过 AI 下单的任务会自动加入提醒队列，下载完成后自动通知管家收件箱）</div>`;
+
+    paneActiveEl.innerHTML = `
+      <div class="mh-page-inner">
+        <div class="mh-telemetry-strip">
+          <div class="mh-tel-kpis">
+            <div class="mh-tel-kpi">
+              <span class="mh-tel-lbl">下载速度</span>
+              <strong class="mh-tel-val is-accent mono">↓ ${esc(fmtSpeed(qbSummary.dlSpeedMbps))}</strong>
+            </div>
+            <div class="mh-tel-kpi">
+              <span class="mh-tel-lbl">上传速度</span>
+              <strong class="mh-tel-val mono">↑ ${esc(fmtSpeed(qbSummary.upSpeedMbps))}</strong>
+            </div>
+            <div class="mh-tel-kpi">
+              <span class="mh-tel-lbl">活跃下载</span>
+              <strong class="mh-tel-val mono">${activeTorrents.length}</strong>
+            </div>
+            <div class="mh-tel-kpi">
+              <span class="mh-tel-lbl">追剧订阅</span>
+              <strong class="mh-tel-val mono">${activeSubscriptions.length}</strong>
+            </div>
+            <div class="mh-tel-kpi">
+              <span class="mh-tel-lbl">剩余磁盘</span>
+              <strong class="mh-tel-val mono">${esc(fmtGb(qbSummary.freeDiskGb))}</strong>
+            </div>
+          </div>
+
+          <div class="mh-tel-ops">
+            <button type="button" class="mh-tool-btn${qbSummary.altSpeedEnabled ? ' is-warn' : ''}" data-mh-action="toggle-alt-speed" ${togglingAltSpeed ? 'disabled' : ''}>
+              ${svgGauge(13)}
+              <span>${qbSummary.altSpeedEnabled ? '限速中' : '限速模式'}</span>
+            </button>
+            <button type="button" class="mh-tool-btn" data-mh-action="refresh-tasks" ${tasksLoading ? 'disabled' : ''}>
+              ${svgRefresh(13, tasksLoading)}
+              <span>刷新</span>
+            </button>
+          </div>
+        </div>
+
+        <section class="mh-section-block">
+          <div class="mh-section-head">
+            <div class="mh-section-title-group">
+              <h3 class="mh-section-title">qBittorrent 正在下载 / 排队 / 暂停 / 异常任务</h3>
+              <div class="mh-chips">${filterBtnsHtml}</div>
+            </div>
+            <div class="mh-ext-links">
+              ${safeQb ? `<a class="mh-ext-link" href="${esc(safeQb)}" target="_blank" rel="noopener noreferrer">qB 后台 ${svgExternal(11)}</a>` : ''}
+              ${safeMp ? `<a class="mh-ext-link" href="${esc(safeMp)}" target="_blank" rel="noopener noreferrer">MP 后台 ${svgExternal(11)}</a>` : ''}
+            </div>
+          </div>
+          <div class="mh-task-list">${torrentsHtml}</div>
+        </section>
+
+        <section class="mh-section-block">
+          <div class="mh-section-head">
+            <h3 class="mh-section-title">MoviePilot 进行中追剧 / 洗版订阅（${activeSubscriptions.length}）</h3>
+          </div>
+          <div class="mh-sub-grid">${subsHtml}</div>
+        </section>
+
+        <section class="mh-section-block">
+          <div class="mh-section-head">
+            <h3 class="mh-section-title">收件箱完成提醒监控队列（${watchTasks.length}）</h3>
+            <span class="mh-sec-sub">下载完成后将自动通知管家收件箱</span>
+          </div>
+          ${watchHtml}
+        </section>
+      </div>
+    `;
+  }
+
+  /* ==========================================================================
+   * Tab 4: 已完成 (qB Completed/Seeding + MP Transfer/Organize History)
+   * ========================================================================== */
+  function renderCompletedPane() {
+    if (destroyed || !paneCompletedEl) return;
+
+    const activeEl = document.activeElement;
+    const keepFocus = activeEl && activeEl.id === 'mhCompSearchInput';
+    const selStart = keepFocus ? activeEl.selectionStart : null;
+    const selEnd = keepFocus ? activeEl.selectionEnd : null;
+
+    const qLow = completedQuery.trim().toLowerCase();
+    const matchQ = (str) => !qLow || String(str || '').toLowerCase().includes(qLow);
+
+    const filteredQb = completedTorrents.filter(
+      (t) => matchQ(t.name) || matchQ(t.savePath) || matchQ(t.category) || matchQ(t.tags)
+    );
+    const filteredMp = completedHistory.filter(
+      (h) => matchQ(h.title || h.name) || matchQ(h.dest || h.destPath || h.targetPath) || matchQ(h.category)
+    );
+
+    const subFilterHtml = [
+      { id: 'all', label: `全部完成 (${filteredQb.length + filteredMp.length})` },
+      { id: 'qb', label: `qB 已完成做种 (${filteredQb.length})` },
+      { id: 'mp', label: `MP 整理入库记录 (${filteredMp.length})` },
+    ]
+      .map(
+        (f) => `
+          <button type="button" class="mh-pill-opt${completedSubFilter === f.id ? ' is-active' : ''}" data-mh-action="comp-filter" data-val="${f.id}">
+            ${esc(f.label)}
+          </button>
+        `
+      )
+      .join('');
+
+    const showQb = completedSubFilter === 'all' || completedSubFilter === 'qb';
+    const showMp = completedSubFilter === 'all' || completedSubFilter === 'mp';
+
+    const qbSectionHtml = showQb
+      ? `
+        <section class="mh-section-block">
+          <div class="mh-section-head">
+            <h3 class="mh-section-title">qBittorrent 已完成 / 做种中（${filteredQb.length}）</h3>
+          </div>
+          ${
+            filteredQb.length
+              ? `
+                <div class="mh-task-list">
+                  ${filteredQb
+                    .map((t) => {
+                      const hash = String(t.fullHash || t.hash || t.hash8 || '');
+                      const isBusy = busyHashes.has(hash);
+                      const specs = Array.isArray(t.specs) ? t.specs.filter(Boolean) : [];
+                      const mediums = extractItemMediums(t);
+                      const ratio = Number(t.ratio ?? 0);
+                      const doneTime = fmtTimestampRelative(t.completionOn ?? t.completion_on ?? t.completedAt ?? t.addedOn);
+                      return `
+                        <article class="mh-task-card is-completed">
+                          <div class="mh-task-head">
+                            <div class="mh-task-title-wrap">
+                              <div class="mh-task-title" title="${esc(t.name)}">${esc(t.name || hash)}</div>
+                              <div class="mh-task-tags">
+                                <span class="badge badge-ok">已完成做种</span>
+                                ${renderMediumBadgesHtml(mediums)}
+                                ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                              </div>
+                            </div>
+                            <div class="mh-task-ops">
+                              ${
+                                t.savePath
+                                  ? `<button type="button" class="mh-mini-btn" data-mh-action="copy-text" data-text="${esc(t.savePath)}" title="复制保存路径">
+                                      ${svgCopy(11)}<span>路径</span>
+                                    </button>`
+                                  : ''
+                              }
+                              <button
+                                type="button"
+                                class="mh-mini-btn"
+                                data-mh-action="remove-torrent"
+                                data-hash="${esc(hash)}"
+                                data-name="${esc(t.name || hash)}"
+                                data-delete-files="0"
+                                ${isBusy ? 'disabled' : ''}
+                              >
+                                <span>移除种子</span>
+                              </button>
+                              <button
+                                type="button"
+                                class="mh-mini-btn is-danger"
+                                data-mh-action="remove-torrent"
+                                data-hash="${esc(hash)}"
+                                data-name="${esc(t.name || hash)}"
+                                data-delete-files="1"
+                                ${isBusy ? 'disabled' : ''}
+                              >
+                                ${svgTrash(12)}
+                                <span>连文件删除</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div class="mh-task-metrics mono">
+                            ${fmtSizeAny(t) ? `<span>体积 ${esc(fmtSizeAny(t))}</span>` : ''}
+                            <span>分享率 ${Number.isFinite(ratio) ? ratio.toFixed(2) : '0.00'}</span>
+                            <span>↑ ${esc(fmtSpeedFromBytesOrMbps(t, 'up'))}</span>
+                            ${doneTime ? `<span>完成于 ${esc(doneTime)}</span>` : ''}
+                            ${t.savePath ? `<span class="mh-task-path" title="${esc(t.savePath)}">${esc(t.savePath)}</span>` : ''}
+                          </div>
+                        </article>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              `
+              : `<div class="mh-empty-inline">${tasksLoading ? '正在读取 qB 已完成记录…' : '暂无匹配的 qB 已完成做种任务'}</div>`
+          }
+        </section>
+      `
+      : '';
+
+    const mpSectionHtml = showMp
+      ? `
+        <section class="mh-section-block">
+          <div class="mh-section-head">
+            <h3 class="mh-section-title">MoviePilot 整理入库历史（${filteredMp.length}）</h3>
+          </div>
+          ${
+            filteredMp.length
+              ? `
+                <div class="mh-history-list">
+                  ${filteredMp
+                    .map((h, idx) => {
+                      const title = String(h.title || h.name || '未知影片').trim();
+                      const poster = safePosterSrc(h.posterUrl || h.poster || '');
+                      const specs = Array.isArray(h.specs) ? h.specs.filter(Boolean) : [];
+                      const modeLabel = normalizeTransferMode(h.mode || h.transferMode);
+                      const mediums = extractItemMediums(h);
+                      const ok = h.status !== false && String(h.status || '').toLowerCase() !== 'failed' && String(h.status || '').toLowerCase() !== 'error';
+                      const dateText = h.date ? String(h.date) : fmtTimestampRelative(h.createdAt || h.updatedAt);
+                      const embyWatch = safeUrl(h.embyWatchUrl || '', { allowRelative: false });
+                      const fnosWatch = safeUrl(h.fnosWatchUrl || '', { allowRelative: false });
+                      const openlistWatch = safeUrl(h.openlistWatchUrl || '', { allowRelative: false });
+
+                      return `
+                        <article class="mh-history-row">
+                          <div class="mh-history-poster" data-mh-action="inspect-history" data-idx="${idx}" role="button" tabindex="0">
+                            ${
+                              poster
+                                ? `<img src="${esc(poster)}" alt="${esc(title)}" data-mh-img="poster-sm" data-mh-title="${esc(title)}" loading="lazy" decoding="async" />`
+                                : buildPosterFallbackHtml(title, true)
+                            }
+                          </div>
+                          <div class="mh-history-body">
+                            <div class="mh-history-top">
+                              <div class="mh-history-title-group">
+                                <h4 class="mh-history-title">${esc(title)}</h4>
+                                ${h.year ? `<span class="mh-meta-chip">${esc(h.year)}</span>` : ''}
+                                ${h.seasons || h.episodes ? `<span class="mh-meta-chip">${esc([h.seasons, h.episodes].filter(Boolean).join(' '))}</span>` : ''}
+                              </div>
+                              <div class="mh-history-badges">
+                                <span class="badge ${ok ? 'badge-ok' : 'badge-danger'}">${ok ? '入库成功' : '失败'}</span>
+                                ${modeLabel ? `<span class="mh-meta-chip">${esc(modeLabel)}</span>` : ''}
+                                ${renderMediumBadgesHtml(mediums)}
+                              </div>
+                            </div>
+                            <div class="mh-history-mid">
+                              ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                              ${dateText ? `<span class="mh-history-date mono">${esc(dateText)}</span>` : ''}
+                              ${h.dest || h.destPath || h.targetPath ? `<span class="mh-task-path mono" title="${esc(h.dest || h.destPath || h.targetPath)}">${esc(h.dest || h.destPath || h.targetPath)}</span>` : ''}
+                            </div>
+                          </div>
+                          <div class="mh-history-ops">
+                            <button type="button" class="mh-mini-btn" data-mh-action="inspect-history" data-idx="${idx}">
+                              <span>详情</span>
+                            </button>
+                            ${
+                              embyWatch
+                                ? `<a class="mh-mini-btn is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer">
+                                    ${svgPlay(11)}<span>Emby 观看</span>
+                                  </a>`
+                                : ''
+                            }
+                            ${
+                              fnosWatch
+                                ? `<a class="mh-mini-btn" href="${esc(fnosWatch)}" target="_blank" rel="noopener noreferrer" data-mh-action="fnos-jump" data-title="${esc(title)}">
+                                    ${svgExternal(11)}<span>飞牛影视</span>
+                                  </a>`
+                                : ''
+                            }
+                            ${
+                              openlistWatch
+                                ? `<a class="mh-mini-btn is-openlist" href="${esc(openlistWatch)}" target="_blank" rel="noopener noreferrer" title="打开 OpenList 115 外链">
+                                    ${svgExternal(11)}<span>OpenList</span>
+                                  </a>`
+                                : ''
+                            }
+                          </div>
+                        </article>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              `
+              : `<div class="mh-empty-inline">${tasksLoading ? '正在读取 MP 入库记录…' : '暂无匹配的 MoviePilot 整理入库历史'}</div>`
+          }
+        </section>
+      `
+      : '';
+
+    paneCompletedEl.innerHTML = `
+      <div class="mh-page-inner">
+        <div class="mh-comp-toolbar">
+          <div class="mh-pill-group" role="group" aria-label="已完成类型筛选">${subFilterHtml}</div>
+          <div class="mh-comp-toolbar-right">
+            <div class="mh-search-wrap is-compact">
+              <span class="mh-search-ico">${svgSearch(14)}</span>
+              <input
+                type="search"
+                id="mhCompSearchInput"
+                class="mh-search-input"
+                value="${esc(completedQuery)}"
+                placeholder="筛选已完成片名或路径…"
+                aria-label="筛选已完成记录"
+              />
+            </div>
+            <button type="button" class="mh-tool-btn" data-mh-action="refresh-tasks" ${tasksLoading ? 'disabled' : ''}>
+              ${svgRefresh(13, tasksLoading)}
+              <span>刷新</span>
+            </button>
+          </div>
+        </div>
+        ${qbSectionHtml}
+        ${mpSectionHtml}
+      </div>
+    `;
+
+    if (keepFocus) {
+      const nextInput = paneCompletedEl.querySelector('#mhCompSearchInput');
+      if (nextInput) {
+        nextInput.focus();
+        try {
+          if (selStart !== null && selEnd !== null) nextInput.setSelectionRange(selStart, selEnd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /* ==========================================================================
+   * Task Action Handlers (qB Control & MP Subscription Cancel)
+   * ========================================================================== */
+  async function handleTorrentToggleByHash(hash) {
+    const cleanHash = String(hash || '').trim();
+    if (!cleanHash || busyHashes.has(cleanHash)) return;
+    const item = activeTorrents.find((t) => String(t.fullHash || t.hash || t.hash8) === cleanHash);
+    const st = classifyTorrentState(item?.state);
+    const action = st.isPaused ? 'resume' : 'pause';
+
+    busyHashes.add(cleanHash);
+    if (activeTab === 'active') renderActivePane();
+    if (activeTab === 'chat') renderChatSidePanel();
+
+    try {
+      await apiPost(`${API_BASE}/qb/control`, { action, hashes: [cleanHash] });
+      if (destroyed) return;
+      toast(action === 'pause' ? '已暂停任务' : '已恢复任务', 'ok');
+      await loadTasks({ silent: true });
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '队列操作失败', 'danger');
+    } finally {
+      busyHashes.delete(cleanHash);
+      if (!destroyed) {
+        if (activeTab === 'active') renderActivePane();
+        if (activeTab === 'chat') renderChatSidePanel();
+      }
+    }
+  }
+
+  async function handleRemoveTorrent(hash, name, deleteFiles = false) {
+    const cleanHash = String(hash || '').trim();
+    if (!cleanHash || busyHashes.has(cleanHash)) return;
+
+    const ok = await confirmAction({
+      title: deleteFiles ? '删除任务并清理本地文件' : '移除 qBittorrent 种子任务',
+      message: deleteFiles
+        ? `高危操作：确认永久删除《${name || cleanHash}》的任务记录以及磁盘上的全部本地文件吗？删除后不可恢复！`
+        : `确认从 qBittorrent 移除《${name || cleanHash}》的种子任务吗？（保留磁盘本地文件）`,
+      confirmLabel: deleteFiles ? '永久删除任务与文件' : '确认移除',
+      danger: Boolean(deleteFiles),
+    });
+    if (!ok || destroyed) return;
+
+    busyHashes.add(cleanHash);
+    if (activeTab === 'active') renderActivePane();
+    if (activeTab === 'completed') renderCompletedPane();
+
+    try {
+      await apiPost(`${API_BASE}/qb/control`, {
+        action: 'delete',
+        hashes: [cleanHash],
+        deleteFiles: Boolean(deleteFiles),
+      });
+      if (destroyed) return;
+      toast(deleteFiles ? '已删除任务及本地文件' : '已移除种子任务', 'ok');
+      await loadTasks({ silent: true });
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '删除任务失败', 'danger');
+    } finally {
+      busyHashes.delete(cleanHash);
+      if (!destroyed) {
+        if (activeTab === 'active') renderActivePane();
+        if (activeTab === 'completed') renderCompletedPane();
+      }
+    }
+  }
+
+  async function handleToggleAltSpeed() {
+    if (togglingAltSpeed) return;
+    togglingAltSpeed = true;
+    if (activeTab === 'active') renderActivePane();
+    try {
+      const res = await apiPost(`${API_BASE}/qb/control`, { action: 'toggle_alt_speed' });
+      if (destroyed) return;
+      qbSummary.altSpeedEnabled =
+        res?.altSpeedEnabled !== undefined ? Boolean(res.altSpeedEnabled) : !qbSummary.altSpeedEnabled;
+      toast(qbSummary.altSpeedEnabled ? '已开启 qB 备用限速' : '已关闭 qB 备用限速', 'ok');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '切换限速模式失败', 'danger');
+    } finally {
+      togglingAltSpeed = false;
+      if (!destroyed && activeTab === 'active') renderActivePane();
+    }
+  }
+
+  async function handleCancelSubscription(sub) {
+    if (!sub?.id) return;
+    const subId = String(sub.id);
+    if (busySubIds.has(subId)) return;
+
+    const title = sub.name || sub.title || subId;
+    const ok = await confirmAction({
+      title: '取消 MoviePilot 追剧订阅',
+      message: `确认取消《${title}》的追剧订阅吗？已入库的本地媒体文件不受影响。`,
+      confirmLabel: '确认取消订阅',
+      danger: true,
+    });
+    if (!ok || destroyed) return;
+
+    busySubIds.add(subId);
+    if (activeTab === 'active') renderActivePane();
+
+    try {
+      try {
+        await apiDelete(`${API_BASE}/mp/subscriptions/${encodeURIComponent(subId)}`);
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 405) {
+          await apiPost(`${API_BASE}/mp/subscribe/delete`, { subscribeId: sub.id });
+        } else {
+          throw err;
+        }
+      }
+      if (destroyed) return;
+      activeSubscriptions = activeSubscriptions.filter((it) => String(it.id) !== subId);
+      toast(`已取消《${title}》订阅`, 'ok');
+      renderTopbar();
+      if (activeTab === 'active') renderActivePane();
+      if (activeTab === 'chat') renderChatSidePanel();
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '取消订阅失败', 'danger');
+    } finally {
+      busySubIds.delete(subId);
+      if (!destroyed && activeTab === 'active') renderActivePane();
+    }
+  }
+
+  /* ==========================================================================
    * Gen-UI Interactions Binding (100% In-Page Conversational Loop)
    * ========================================================================== */
   function handleInPageNavOrDrawer(targetView, params = {}) {
@@ -1262,9 +3344,17 @@ export async function renderView(container, ctx = {}) {
       raw === 'media-hub:queue' ||
       raw === 'media-hub?tab=queue' ||
       raw === 'queue' ||
-      (raw === 'media-hub' && (tab === 'queue' || tab === 'downloads' || tab === 'qb'))
+      (raw === 'media-hub' && (tab === 'queue' || tab === 'downloads' || tab === 'qb' || tab === 'active'))
     ) {
-      openQueueDrawer();
+      switchTab('active');
+      return true;
+    }
+    if (raw === 'media-hub?tab=library' || (raw === 'media-hub' && tab === 'library')) {
+      switchTab('library');
+      return true;
+    }
+    if (raw === 'media-hub?tab=completed' || (raw === 'media-hub' && tab === 'completed')) {
+      switchTab('completed');
       return true;
     }
     if (
@@ -1311,11 +3401,28 @@ export async function renderView(container, ctx = {}) {
       const actionId = String(payload.actionId || '').toLowerCase();
       const params = payload.params && typeof payload.params === 'object' ? payload.params : {};
 
+      if (actionId === 'media.detail' || actionId === 'media.inspect') {
+        inspectMediaInChatSidePanel({
+          embyId: params.embyId || '',
+          tmdbId: params.tmdbId || '',
+          title: params.title || payload.label || '',
+          mediaType: params.mediaType || '',
+        });
+        return;
+      }
       if (params.view === 'media-hub' || actionId.startsWith('media.')) {
         if (handleInPageNavOrDrawer(params.view || 'media-hub', params)) return;
       }
-      if (params.tab === 'queue' || params.tab === 'downloads') {
-        openQueueDrawer();
+      if (params.tab === 'queue' || params.tab === 'downloads' || params.tab === 'active') {
+        switchTab('active');
+        return;
+      }
+      if (params.tab === 'library') {
+        switchTab('library');
+        return;
+      }
+      if (params.tab === 'completed') {
+        switchTab('completed');
         return;
       }
       if (params.tab === 'config' || params.tab === 'settings' || params.tab === 'health') {
@@ -1364,7 +3471,6 @@ export async function renderView(container, ctx = {}) {
       }
     } catch (err) {
       if (isAbortError(err) || destroyed) return;
-      // Silent graceful fallback to welcome state on initial load
       sessions = sessions || [];
     } finally {
       if (!destroyed) {
@@ -1523,7 +3629,6 @@ export async function renderView(container, ctx = {}) {
     const label = String(payload?.label || tool);
     const ok = payload?.ok !== false;
     const summary = String(payload?.summary || '');
-    // Match last running entry of same tool
     let matched = null;
     for (let i = liveTurn.toolTrace.length - 1; i >= 0; i--) {
       if (liveTurn.toolTrace[i].running && liveTurn.toolTrace[i].tool === tool) {
@@ -1549,7 +3654,6 @@ export async function renderView(container, ctx = {}) {
     const text = String(rawText ?? '').trim();
     if (!text) return;
 
-    // Ensure session exists before sending
     let sid = activeSessionId;
     if (!sid) {
       const created = await createNewSession({ silent: true });
@@ -1557,21 +3661,19 @@ export async function renderView(container, ctx = {}) {
       sid = created?.id || null;
     }
 
-    // Clear composer if triggered from composer
     if (composerInput && composerInput.value.trim() === text) {
       composerInput.value = '';
       resizeComposer();
     }
 
     const tempUserId = `tmp-u-${Date.now()}`;
-    const optimisticUserMsg = {
+    messages.push({
       id: tempUserId,
       sessionId: sid,
       role: 'user',
       content: text,
       createdAt: new Date().toISOString(),
-    };
-    messages.push(optimisticUserMsg);
+    });
 
     streaming = true;
     liveTurn = {
@@ -1594,7 +3696,6 @@ export async function renderView(container, ctx = {}) {
         activeSessionMeta = payload.session;
         upsertSessionInList(payload.session);
       }
-      // Replace optimistic user message with server userMessage if provided
       const uIdx = messages.findIndex((m) => m.id === tempUserId);
       if (payload?.userMessage) {
         if (uIdx >= 0) messages[uIdx] = payload.userMessage;
@@ -1607,10 +3708,10 @@ export async function renderView(container, ctx = {}) {
       renderTopbar();
       renderStream({ autoScroll: true });
 
-      // Refresh live overview badges silently if tools touched media services
       const trace = payload?.assistantMessage?.toolTrace;
       if (Array.isArray(trace) && trace.length > 0) {
         loadOverview({ silent: true });
+        loadTasks({ silent: true });
       }
     };
 
@@ -1653,7 +3754,6 @@ export async function renderView(container, ctx = {}) {
         throw new Error(errMsg);
       }
 
-      // Non-SSE JSON fallback
       if (ct.includes('application/json')) {
         const json = await res.json();
         if (destroyed) return;
@@ -1664,7 +3764,6 @@ export async function renderView(container, ctx = {}) {
         return;
       }
 
-      // SSE Stream Consumption
       if (!res.body || typeof res.body.getReader !== 'function') {
         throw new Error('浏览器不支持流式响应读取');
       }
@@ -1714,8 +3813,7 @@ export async function renderView(container, ctx = {}) {
         } else if (eventName === 'final') {
           commitFinalPayload(payload);
         } else if (eventName === 'error') {
-          const msg = String(payload?.error || '生成回复时发生错误');
-          throw new Error(msg);
+          throw new Error(String(payload?.error || '生成回复时发生错误'));
         }
       };
 
@@ -1743,7 +3841,6 @@ export async function renderView(container, ctx = {}) {
         }
       }
 
-      // If stream ended cleanly without an explicit final frame
       if (!receivedFinal && liveTurn) {
         const fallbackContent = liveTurn.content.trim();
         const fallbackTrace = liveTurn.toolTrace.map((t) => ({ ...t, running: false }));
@@ -1863,7 +3960,7 @@ export async function renderView(container, ctx = {}) {
       renderStream({ autoScroll: true });
       if (decision === 'approve') {
         loadOverview({ silent: true });
-        if (activeDrawerKind === 'queue') loadQueue({ silent: true });
+        loadTasks({ silent: true });
       }
     } catch (err) {
       if (destroyed) return;
@@ -1874,7 +3971,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   /* ==========================================================================
-   * Overview / Queue / Config Background Loaders & Drawers
+   * Overview & Right-Side `服务接入` Drawer (Config & Zero-Plaintext Vault)
    * ========================================================================== */
   async function loadOverview({ silent = false } = {}) {
     if (destroyed) return;
@@ -1895,9 +3992,10 @@ export async function renderView(container, ctx = {}) {
         formDraft = { ...configData };
       }
       vaultBindings = data?.vaultBindings && typeof data.vaultBindings === 'object' ? data.vaultBindings : {};
-      endpoints = mergeEndpoints(data?.endpoints);
+      endpoints = mergeEndpoints(data?.endpoints || data?.health);
       if (data?.qbSummary && typeof data.qbSummary === 'object') {
         qbSummary = {
+          ...qbSummary,
           configured: Boolean(data.qbSummary.configured),
           online: Boolean(data.qbSummary.online),
           dlSpeedMbps: Number(data.qbSummary.dlSpeedMbps) || 0,
@@ -1909,16 +4007,19 @@ export async function renderView(container, ctx = {}) {
           altSpeedEnabled: Boolean(data.qbSummary.altSpeedEnabled),
         };
       }
-      subscriptions = Array.isArray(data?.subscriptions) ? data.subscriptions : [];
-      queueMpUrl = queueMpUrl || configData.mpUrl || '';
-      queueQbUrl = queueQbUrl || configData.qbUrl || '';
+      if (!tasksLoaded && Array.isArray(data?.subscriptions)) {
+        activeSubscriptions = data.subscriptions;
+      }
+      if (!tasksLoaded && Array.isArray(data?.watchTasks)) {
+        watchTasks = data.watchTasks;
+      }
 
       renderTopbar();
       if (!messages.length && !liveTurn && !loadingMessages) {
         renderStream();
       }
+      if (activeTab === 'chat' && sidePanelMode === 'active') renderChatSidePanel();
       if (activeDrawerKind === 'config') renderConfigDrawerBody();
-      if (activeDrawerKind === 'queue') renderQueueDrawerBody();
     } catch (err) {
       if (isAbortError(err) || destroyed) return;
       if (!silent) {
@@ -1927,77 +4028,7 @@ export async function renderView(container, ctx = {}) {
     }
   }
 
-  function stopQueuePolling() {
-    if (queuePollTimer) {
-      clearInterval(queuePollTimer);
-      queuePollTimer = null;
-    }
-  }
-
-  function startQueuePolling() {
-    stopQueuePolling();
-    queuePollTimer = setInterval(() => {
-      if (destroyed || activeDrawerKind !== 'queue' || !activeDrawerBodyEl || !document.body.contains(activeDrawerBodyEl)) {
-        stopQueuePolling();
-        return;
-      }
-      if (document.hidden) return;
-      if (document.querySelector('#modalHost .modal-backdrop:not(.closing)')) return;
-      loadQueue({ silent: true });
-    }, QUEUE_POLL_MS);
-  }
-
-  async function loadQueue({ silent = false } = {}) {
-    if (destroyed) return;
-    abortSafe(queueAbort);
-    queueAbort = new AbortController();
-
-    if (!silent) {
-      queueLoading = true;
-      queueError = '';
-      renderQueueDrawerBody();
-    }
-
-    try {
-      const qs = new URLSearchParams();
-      qs.set('filter', queueFilter);
-      const data = await apiGet(`${API_BASE}/qb/queue?${qs.toString()}`, {
-        signal: queueAbort.signal,
-      });
-      if (destroyed) return;
-
-      if (data?.summary && typeof data.summary === 'object') {
-        qbSummary = {
-          ...qbSummary,
-          configured: Boolean(data.configured ?? qbSummary.configured),
-          dlSpeedMbps: Number(data.summary.dlSpeedMbps ?? qbSummary.dlSpeedMbps) || 0,
-          upSpeedMbps: Number(data.summary.upSpeedMbps ?? qbSummary.upSpeedMbps) || 0,
-          activeCount: Number(data.summary.activeCount ?? qbSummary.activeCount) || 0,
-          stalledCount: Number(data.summary.stalledCount ?? qbSummary.stalledCount) || 0,
-          errorCount: Number(data.summary.errorCount ?? qbSummary.errorCount) || 0,
-          freeDiskGb: Number(data.summary.freeDiskGb ?? qbSummary.freeDiskGb) || 0,
-          altSpeedEnabled: Boolean(data.summary.altSpeedEnabled ?? qbSummary.altSpeedEnabled),
-        };
-      }
-      queueItems = Array.isArray(data?.items) ? data.items : [];
-      queueMpUrl = String(data?.mpUrl || configData.mpUrl || '');
-      queueQbUrl = String(data?.qbUrl || configData.qbUrl || '');
-      queueError = '';
-      renderTopbar();
-    } catch (err) {
-      if (isAbortError(err) || destroyed) return;
-      queueError = err?.message || '读取 qBittorrent 传输队列失败';
-    } finally {
-      if (!destroyed) {
-        queueLoading = false;
-        renderQueueDrawerBody();
-      }
-    }
-  }
-
   function cleanupActiveDrawer() {
-    stopQueuePolling();
-    abortSafe(queueAbort);
     if (typeof drawerFallbackUnbind === 'function') {
       drawerFallbackUnbind();
       drawerFallbackUnbind = null;
@@ -2005,297 +4036,6 @@ export async function renderView(container, ctx = {}) {
     activeDrawerKind = null;
     activeDrawerBodyEl = null;
     renderTopbar();
-  }
-
-  /* ---- Queue Drawer (qBittorrent + MoviePilot Subscriptions) ---- */
-  function renderQueueDrawerBody() {
-    if (destroyed || activeDrawerKind !== 'queue' || !activeDrawerBodyEl) return;
-    if (!document.body.contains(activeDrawerBodyEl)) {
-      cleanupActiveDrawer();
-      return;
-    }
-
-    const safeQb = safeUrl(queueQbUrl || configData.qbUrl);
-    const safeMp = safeUrl(queueMpUrl || configData.mpUrl);
-
-    const filterBtns = [
-      { id: 'all', label: '全部' },
-      { id: 'downloading', label: '下载中' },
-      { id: 'stalled', label: '停滞' },
-      { id: 'error', label: '异常' },
-      { id: 'paused', label: '已暂停' },
-    ]
-      .map(
-        (f) => `
-          <button type="button" class="mh-chip${queueFilter === f.id ? ' is-active' : ''}" data-qd-action="filter" data-filter="${f.id}">
-            ${esc(f.label)}
-          </button>
-        `
-      )
-      .join('');
-
-    let torrentsHtml = '';
-    if (queueLoading && !queueItems.length) {
-      torrentsHtml = `<div class="mh-drawer-empty">正在读取 qBittorrent 队列…</div>`;
-    } else if (queueError) {
-      torrentsHtml = `
-        <div class="mh-drawer-empty is-err">
-          <div>${esc(queueError)}</div>
-          <button type="button" class="btn btn-tonal btn-sm" data-qd-action="refresh">重试</button>
-        </div>
-      `;
-    } else if (!configData.qbUrl) {
-      torrentsHtml = `
-        <div class="mh-drawer-empty">
-          <div>尚未配置 qBittorrent 服务地址</div>
-          <button type="button" class="btn btn-primary btn-sm" data-qd-action="goto-config">前往服务接入</button>
-        </div>
-      `;
-    } else if (!queueItems.length) {
-      torrentsHtml = `<div class="mh-drawer-empty">当前筛选条件下暂无传输任务</div>`;
-    } else {
-      torrentsHtml = queueItems
-        .map((it, idx) => {
-          const st = classifyTorrentState(it.state);
-          const pct = Math.min(100, Math.max(0, Number(it.progressPct ?? Math.round((Number(it.progress) || 0) * 100))));
-          const hash = String(it.fullHash || it.hash || it.hash8 || '');
-          const isBusy = busyHashes.has(hash);
-          return `
-            <div class="mh-torrent-card">
-              <div class="mh-torrent-head">
-                <div class="mh-torrent-name" title="${esc(it.name)}">${esc(it.name || hash)}</div>
-                <span class="badge ${st.badgeCls}">${esc(st.label)}</span>
-              </div>
-              <div class="mh-torrent-bar-wrap">
-                <div class="mh-torrent-bar">
-                  <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
-                </div>
-                <span class="mh-torrent-pct mono">${pct}%</span>
-              </div>
-              <div class="mh-torrent-foot">
-                <div class="mh-torrent-metrics mono">
-                  <span>↓ ${esc(fmtSpeed(it.dlSpeedMbps))}</span>
-                  <span>↑ ${esc(fmtSpeed(it.upSpeedMbps))}</span>
-                  <span>${esc(it.sizeLabel || fmtGb(it.sizeGb))}</span>
-                  ${it.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(it.eta))}</span>` : ''}
-                </div>
-                <div class="mh-torrent-ops">
-                  <button
-                    type="button"
-                    class="mh-icon-btn"
-                    data-qd-action="toggle-torrent"
-                    data-idx="${idx}"
-                    title="${st.isPaused ? '恢复下载' : '暂停下载'}"
-                    ${isBusy ? 'disabled' : ''}
-                  >
-                    ${isBusy ? svgRefresh(13, true) : st.isPaused ? svgPlay(13) : svgPause(13)}
-                  </button>
-                  <button
-                    type="button"
-                    class="mh-icon-btn is-danger"
-                    data-qd-action="delete-torrent"
-                    data-idx="${idx}"
-                    title="删除任务"
-                    ${isBusy ? 'disabled' : ''}
-                  >
-                    ${svgTrash(13)}
-                  </button>
-                </div>
-              </div>
-            </div>
-          `;
-        })
-        .join('');
-    }
-
-    const subsHtml = subscriptions.length
-      ? subscriptions
-          .map(
-            (sub, idx) => `
-              <div class="mh-sub-row">
-                <div class="mh-sub-info">
-                  <div class="mh-sub-title">${esc(sub.name || sub.title || `订阅 #${sub.id}`)}</div>
-                  <div class="mh-sub-meta">
-                    ${sub.year ? `<span>${esc(sub.year)}</span>` : ''}
-                    ${sub.season !== undefined && sub.season !== null && sub.season !== '' ? `<span>S${esc(sub.season)}</span>` : ''}
-                    ${sub.state ? `<span class="badge badge-indigo">${esc(sub.state)}</span>` : ''}
-                  </div>
-                </div>
-                <button type="button" class="btn btn-ghost btn-sm text-danger" data-qd-action="cancel-sub" data-idx="${idx}">
-                  取消订阅
-                </button>
-              </div>
-            `
-          )
-          .join('')
-      : `<div class="mh-drawer-empty">暂无 MoviePilot 追剧订阅</div>`;
-
-    activeDrawerBodyEl.innerHTML = `
-      <div class="mh-drawer-stack">
-        <div class="mh-qb-kpi-grid">
-          <div class="mh-qb-kpi">
-            <span class="mh-qb-kpi-lbl">实时下载</span>
-            <strong class="mh-qb-kpi-val mono">${esc(fmtSpeed(qbSummary.dlSpeedMbps))}</strong>
-          </div>
-          <div class="mh-qb-kpi">
-            <span class="mh-qb-kpi-lbl">实时上传</span>
-            <strong class="mh-qb-kpi-val mono">${esc(fmtSpeed(qbSummary.upSpeedMbps))}</strong>
-          </div>
-          <div class="mh-qb-kpi">
-            <span class="mh-qb-kpi-lbl">活跃 / 异常</span>
-            <strong class="mh-qb-kpi-val mono">${qbSummary.activeCount} / ${(qbSummary.errorCount || 0) + (qbSummary.stalledCount || 0)}</strong>
-          </div>
-          <div class="mh-qb-kpi">
-            <span class="mh-qb-kpi-lbl">剩余磁盘</span>
-            <strong class="mh-qb-kpi-val mono">${esc(fmtGb(qbSummary.freeDiskGb))}</strong>
-          </div>
-        </div>
-
-        <div class="mh-drawer-toolbar">
-          <div class="mh-chips">${filterBtns}</div>
-          <div class="mh-drawer-toolbar-right">
-            <button type="button" class="mh-mini-btn${qbSummary.altSpeedEnabled ? ' is-warn' : ''}" data-qd-action="toggle-alt-speed" ${togglingAltSpeed ? 'disabled' : ''}>
-              ${svgGauge(12)}<span>${qbSummary.altSpeedEnabled ? '已限速' : '备用限速'}</span>
-            </button>
-            <button type="button" class="mh-mini-btn" data-qd-action="refresh" title="刷新队列">
-              ${svgRefresh(12, queueLoading)}
-            </button>
-          </div>
-        </div>
-
-        <div class="mh-drawer-section">
-          <div class="mh-drawer-sec-head">
-            <span>qBittorrent 传输任务（${queueItems.length}）</span>
-            <div class="mh-ext-links">
-              ${safeQb ? `<a class="mh-ext-link" href="${esc(safeQb)}" target="_blank" rel="noopener noreferrer">qB 后台 ${svgExternal(11)}</a>` : ''}
-              ${safeMp ? `<a class="mh-ext-link" href="${esc(safeMp)}" target="_blank" rel="noopener noreferrer">MP 后台 ${svgExternal(11)}</a>` : ''}
-            </div>
-          </div>
-          <div class="mh-torrent-list">${torrentsHtml}</div>
-        </div>
-
-        <div class="mh-drawer-section">
-          <div class="mh-drawer-sec-head">
-            <span>MoviePilot 追剧订阅（${subscriptions.length}）</span>
-          </div>
-          <div class="mh-sub-list">${subsHtml}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  async function handleTorrentToggle(item) {
-    const hash = String(item?.fullHash || item?.hash || item?.hash8 || '').trim();
-    if (!hash || busyHashes.has(hash)) return;
-    const st = classifyTorrentState(item?.state);
-    const action = st.isPaused ? 'resume' : 'pause';
-
-    busyHashes.add(hash);
-    renderQueueDrawerBody();
-    try {
-      await apiPost(`${API_BASE}/qb/control`, { action, hashes: [hash] });
-      if (destroyed) return;
-      toast(action === 'pause' ? '已暂停任务' : '已恢复任务', 'ok');
-      await loadQueue({ silent: true });
-    } catch (err) {
-      if (!destroyed) toast(err?.message || '队列操作失败', 'danger');
-    } finally {
-      busyHashes.delete(hash);
-      if (!destroyed) renderQueueDrawerBody();
-    }
-  }
-
-  function openDeleteTorrentModal(item) {
-    const hash = String(item?.fullHash || item?.hash || item?.hash8 || '').trim();
-    if (!hash) return;
-    const name = item?.name || hash;
-
-    openModal({
-      title: '删除传输任务',
-      subtitle: '请确认是否同时清理磁盘上的本地文件',
-      width: 440,
-      contentHtml: `
-        <div class="mh-modal-desc">
-          即将从 qBittorrent 移除任务：<strong>${esc(name)}</strong>
-        </div>
-        <label class="mh-danger-check" for="mhDeleteFilesChk">
-          <input type="checkbox" id="mhDeleteFilesChk" />
-          <div>
-            <div class="mh-danger-check-title">同时删除本地文件（高危 · 不可恢复）</div>
-            <div class="mh-danger-check-sub">勾选后将永久清理磁盘数据；仅移除任务记录请保持未勾选。</div>
-          </div>
-        </label>
-        <div class="mh-modal-foot">
-          <button type="button" class="btn btn-tonal" id="mhDelCancelBtn">取消</button>
-          <button type="button" class="btn btn-danger" id="mhDelConfirmBtn">确认删除</button>
-        </div>
-      `,
-      onMount(bodyEl, { close }) {
-        bodyEl.querySelector('#mhDelCancelBtn')?.addEventListener('click', () => close());
-        const confirmBtn = bodyEl.querySelector('#mhDelConfirmBtn');
-        const chk = bodyEl.querySelector('#mhDeleteFilesChk');
-        confirmBtn?.addEventListener('click', async () => {
-          const deleteFiles = Boolean(chk?.checked);
-          confirmBtn.disabled = true;
-          confirmBtn.textContent = '删除中…';
-          try {
-            await apiPost(`${API_BASE}/qb/control`, {
-              action: 'delete',
-              hashes: [hash],
-              deleteFiles,
-            });
-            close();
-            if (!destroyed) {
-              toast(deleteFiles ? '已删除任务及本地文件' : '已移除传输任务', 'ok');
-              await loadQueue({ silent: true });
-            }
-          } catch (err) {
-            confirmBtn.disabled = false;
-            confirmBtn.textContent = '确认删除';
-            if (!destroyed) toast(err?.message || '删除任务失败', 'danger');
-          }
-        });
-      },
-    });
-  }
-
-  async function handleToggleAltSpeed() {
-    if (togglingAltSpeed) return;
-    togglingAltSpeed = true;
-    renderQueueDrawerBody();
-    try {
-      const res = await apiPost(`${API_BASE}/qb/control`, { action: 'toggle_alt_speed' });
-      if (destroyed) return;
-      qbSummary.altSpeedEnabled =
-        res?.altSpeedEnabled !== undefined ? Boolean(res.altSpeedEnabled) : !qbSummary.altSpeedEnabled;
-      toast(qbSummary.altSpeedEnabled ? '已开启 qB 备用限速' : '已关闭 qB 备用限速', 'ok');
-    } catch (err) {
-      if (!destroyed) toast(err?.message || '切换限速模式失败', 'danger');
-    } finally {
-      togglingAltSpeed = false;
-      if (!destroyed) renderQueueDrawerBody();
-    }
-  }
-
-  async function handleCancelSubscription(sub) {
-    if (!sub?.id) return;
-    const ok = await confirmAction({
-      title: '取消 MoviePilot 追剧订阅',
-      message: `确认取消《${sub.name || sub.title || sub.id}》的追剧订阅吗？已入库的本地媒体文件不受影响。`,
-      confirmLabel: '确认取消订阅',
-      danger: true,
-    });
-    if (!ok || destroyed) return;
-
-    try {
-      await apiPost(`${API_BASE}/mp/subscribe/delete`, { subscribeId: sub.id });
-      if (destroyed) return;
-      subscriptions = subscriptions.filter((it) => String(it.id) !== String(sub.id));
-      toast(`已取消《${sub.name || sub.title || '订阅'}》`, 'ok');
-      renderQueueDrawerBody();
-    } catch (err) {
-      if (!destroyed) toast(err?.message || '取消订阅失败', 'danger');
-    }
   }
 
   function bindDrawerCloseWatcher(bodyEl) {
@@ -2313,60 +4053,6 @@ export async function renderView(container, ctx = {}) {
     });
   }
 
-  function openQueueDrawer() {
-    sessionPopoverOpen = false;
-    stopQueuePolling();
-    activeDrawerKind = 'queue';
-    renderTopbar();
-
-    openDrawer({
-      title: '下载队列与追剧订阅',
-      subtitle: '实时同步 qBittorrent 传输任务与 MoviePilot 追剧列表',
-      width: 560,
-      contentHtml: '<div class="mh-drawer-empty">正在读取队列…</div>',
-      onMount(bodyEl) {
-        activeDrawerBodyEl = bodyEl;
-        bindDrawerCloseWatcher(bodyEl);
-        if (typeof drawerFallbackUnbind === 'function') drawerFallbackUnbind();
-        drawerFallbackUnbind = attachImageErrorFallback(bodyEl);
-
-        bodyEl.addEventListener('click', (e) => {
-          const btn = e.target?.closest?.('[data-qd-action]');
-          if (!btn || !bodyEl.contains(btn)) return;
-          const act = btn.getAttribute('data-qd-action');
-          if (act === 'filter') {
-            const f = btn.getAttribute('data-filter') || 'all';
-            if (queueFilter !== f) {
-              queueFilter = f;
-              loadQueue({ silent: false });
-            }
-          } else if (act === 'refresh') {
-            loadQueue({ silent: false });
-            loadOverview({ silent: true });
-          } else if (act === 'toggle-alt-speed') {
-            handleToggleAltSpeed();
-          } else if (act === 'toggle-torrent') {
-            const idx = Number(btn.getAttribute('data-idx'));
-            handleTorrentToggle(queueItems[idx]);
-          } else if (act === 'delete-torrent') {
-            const idx = Number(btn.getAttribute('data-idx'));
-            openDeleteTorrentModal(queueItems[idx]);
-          } else if (act === 'cancel-sub') {
-            const idx = Number(btn.getAttribute('data-idx'));
-            handleCancelSubscription(subscriptions[idx]);
-          } else if (act === 'goto-config') {
-            openConfigDrawer();
-          }
-        });
-
-        renderQueueDrawerBody();
-        loadQueue({ silent: false });
-        startQueuePolling();
-      },
-    });
-  }
-
-  /* ---- Service & Vault Configuration Drawer ---- */
   function renderConfigDrawerBody() {
     if (destroyed || activeDrawerKind !== 'config' || !activeDrawerBodyEl) return;
     if (!document.body.contains(activeDrawerBodyEl)) {
@@ -2396,7 +4082,13 @@ export async function renderView(container, ctx = {}) {
               <span class="badge ${st.badgeCls}">${esc(st.label)}</span>
             </div>
             <div class="mh-ep-foot">
-              <span class="mh-ep-lat mono">${ep.latencyMs !== null && ep.latencyMs !== undefined ? esc(fmtLatency(ep.latencyMs)) : ep.lastError ? esc(ep.lastError.slice(0, 42)) : '未探测'}</span>
+              <span class="mh-ep-lat mono" title="${esc(ep.lastError || '')}">${
+                ep.latencyMs !== null && ep.latencyMs !== undefined
+                  ? esc(fmtLatency(ep.latencyMs))
+                  : ep.lastError
+                    ? esc(ep.lastError.slice(0, 42))
+                    : '未探测'
+              }</span>
               <button type="button" class="mh-mini-btn" data-cd-action="test-ep" data-endpoint-id="${esc(ep.id)}" ${testing ? 'disabled' : ''}>
                 ${svgRefresh(11, testing)}<span>${testing ? '探测中' : '测试'}</span>
               </button>
@@ -2445,7 +4137,7 @@ export async function renderView(container, ctx = {}) {
 
         <form class="mh-drawer-section mh-cfg-form" id="mhConfigForm">
           <div class="mh-drawer-sec-head">
-            <span>内网服务地址与检索层级</span>
+            <span>服务地址与播放跳转配置</span>
           </div>
 
           <div class="mh-field-grid">
@@ -2454,8 +4146,16 @@ export async function renderView(container, ctx = {}) {
               <input class="mh-input" type="url" name="mpUrl" value="${esc(formDraft.mpUrl)}" placeholder="http://192.168.1.10:3000" />
             </label>
             <label class="mh-field">
-              <span class="mh-field-lbl">Emby 地址</span>
+              <span class="mh-field-lbl">Emby 内网地址</span>
               <input class="mh-input" type="url" name="embyUrl" value="${esc(formDraft.embyUrl)}" placeholder="http://192.168.1.10:8096" />
+            </label>
+            <label class="mh-field is-full">
+              <span class="mh-field-lbl">Emby 外网/跳转播放地址（可选，留空用 Emby 内网地址）</span>
+              <input class="mh-input" type="url" name="embyPublicUrl" value="${esc(formDraft.embyPublicUrl)}" placeholder="https://emby.example.com" />
+            </label>
+            <label class="mh-field is-full">
+              <span class="mh-field-lbl">飞牛影视地址（用于一键跳转观看）</span>
+              <input class="mh-input" type="url" name="fnosMediaUrl" value="${esc(formDraft.fnosMediaUrl)}" placeholder="http://192.168.1.10:5666/v/" />
             </label>
             <label class="mh-field">
               <span class="mh-field-lbl">qBittorrent WebUI 地址</span>
@@ -2466,8 +4166,12 @@ export async function renderView(container, ctx = {}) {
               <input class="mh-input" type="text" name="qbUsername" value="${esc(formDraft.qbUsername)}" placeholder="admin" />
             </label>
             <label class="mh-field is-full">
-              <span class="mh-field-lbl">OpenList / AList 地址（可选）</span>
+              <span class="mh-field-lbl">OpenList / AList 内网地址（可选）</span>
               <input class="mh-input" type="url" name="openlistUrl" value="${esc(formDraft.openlistUrl)}" placeholder="http://192.168.1.10:5244" />
+            </label>
+            <label class="mh-field is-full">
+              <span class="mh-field-lbl">OpenList 外网/跳转地址（115 外链，留空用内网地址）</span>
+              <input class="mh-input" type="url" name="openlistPublicUrl" value="${esc(formDraft.openlistPublicUrl)}" placeholder="https://alist.example.com" />
             </label>
             <label class="mh-field is-full">
               <span class="mh-field-lbl">站外 WebSearch 检索策略（L0 / L1）</span>
@@ -2520,7 +4224,10 @@ export async function renderView(container, ctx = {}) {
       qbUrl: String(fd.get('qbUrl') ?? formDraft.qbUrl ?? '').trim(),
       qbUsername: String(fd.get('qbUsername') ?? formDraft.qbUsername ?? '').trim(),
       embyUrl: String(fd.get('embyUrl') ?? formDraft.embyUrl ?? '').trim(),
+      embyPublicUrl: String(fd.get('embyPublicUrl') ?? formDraft.embyPublicUrl ?? '').trim(),
+      fnosMediaUrl: String(fd.get('fnosMediaUrl') ?? formDraft.fnosMediaUrl ?? '').trim(),
       openlistUrl: String(fd.get('openlistUrl') ?? formDraft.openlistUrl ?? '').trim(),
+      openlistPublicUrl: String(fd.get('openlistPublicUrl') ?? formDraft.openlistPublicUrl ?? '').trim(),
       webSearchProvider: String(fd.get('webSearchProvider') ?? formDraft.webSearchProvider ?? 'auto').trim(),
       searxngUrl: String(fd.get('searxngUrl') ?? formDraft.searxngUrl ?? '').trim(),
       webSearchCustomUrl: String(fd.get('webSearchCustomUrl') ?? formDraft.webSearchCustomUrl ?? '').trim(),
@@ -2545,7 +4252,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   async function handleTestEndpoint(endpointId = 'all') {
-    const id = String(endpointId || 'all').toLowerCase();
+    const id = normalizeEndpointShortId(endpointId || 'all') || 'all';
     if (testingEndpoints.has(id)) return;
     testingEndpoints.add(id);
     renderConfigDrawerBody();
@@ -2553,13 +4260,21 @@ export async function renderView(container, ctx = {}) {
     try {
       const res = await apiPost(`${API_BASE}/config/test`, { endpointId: id });
       if (destroyed) return;
-      if (Array.isArray(res?.endpoints)) {
+      const incoming =
+        (Array.isArray(res?.endpoints) && res.endpoints) ||
+        (Array.isArray(res?.results) && res.results) ||
+        (res?.endpoint ? [res.endpoint] : null);
+
+      if (incoming) {
         if (id === 'all') {
-          endpoints = mergeEndpoints(res.endpoints);
+          endpoints = mergeEndpoints(incoming);
         } else {
-          const map = new Map(endpoints.map((e) => [e.id, e]));
-          for (const ep of res.endpoints) {
-            if (ep?.id) map.set(String(ep.id).toLowerCase(), { ...(map.get(String(ep.id).toLowerCase()) || {}), ...ep });
+          const map = new Map(endpoints.map((e) => [normalizeEndpointShortId(e.id), e]));
+          for (const ep of incoming) {
+            const sid = normalizeEndpointShortId(ep?.id || ep?.endpointId || ep?.endpoint);
+            if (sid) {
+              map.set(sid, { ...(map.get(sid) || {}), ...ep, id: sid });
+            }
           }
           endpoints = mergeEndpoints([...map.values()]);
         }
@@ -2663,14 +4378,13 @@ export async function renderView(container, ctx = {}) {
 
   function openConfigDrawer() {
     sessionPopoverOpen = false;
-    stopQueuePolling();
     formDraft = { ...configData };
     activeDrawerKind = 'config';
     renderTopbar();
 
     openDrawer({
       title: '服务接入与密钥托管',
-      subtitle: '配置 MoviePilot / qBittorrent / Emby / OpenList 内网地址与零明文 Vault 凭据',
+      subtitle: '配置 MoviePilot / qBittorrent / Emby / 飞牛影视 / OpenList 与零明文 Vault 凭据',
       width: 580,
       contentHtml: '',
       onMount(bodyEl) {
@@ -2722,15 +4436,19 @@ export async function renderView(container, ctx = {}) {
   }
 
   /* ==========================================================================
-   * Event Listeners (Zero Inline Handlers)
+   * Delegated Event Listeners (Strict CSP: Zero Inline Handlers)
    * ========================================================================== */
   const onShellClick = (e) => {
     if (destroyed) return;
 
-    // Close session popover if clicked outside its wrap
     if (sessionPopoverOpen && !e.target?.closest?.('.mh-session-wrap')) {
       sessionPopoverOpen = false;
       renderTopbar();
+    }
+
+    // Detail action inside Tab 1 right side panel
+    if (chatSideEl && chatSideEl.contains(e.target)) {
+      if (handleDetailInteraction(e)) return;
     }
 
     // Copy fenced code block button
@@ -2741,25 +4459,24 @@ export async function renderView(container, ctx = {}) {
       return;
     }
 
-    // Direct poster card click -> trigger primary prompt action or inspect in-page
-    const posterHit = e.target?.closest?.('.gui-media-poster');
-    if (posterHit && streamEl.contains(posterHit) && !e.target?.closest?.('button, a')) {
-      const card = posterHit.closest('.gui-media-card');
-      const block = card?.closest('.gui-block');
-      if (card && block && !block.classList.contains('is-acted')) {
-        const primaryBtn =
-          card.querySelector('.gui-media-actions button.is-primary:not(:disabled)') ||
-          card.querySelector('.gui-media-actions button[data-genui-action="prompt"]:not(:disabled)');
-        if (primaryBtn) {
-          primaryBtn.click();
-          return;
-        }
-        const title = card.querySelector('.gui-media-title')?.textContent?.trim();
-        if (title && !streaming) {
-          sendChatMessage(`帮我详细看看《${title}》的评分、全屋库存和可用片源`);
-          return;
-        }
+    // Click poster / title on Gen-UI media_cards -> inspect in desktop right panel (or modal on narrow)
+    const posterOrTitleHit = e.target?.closest?.('.gui-media-poster, .gui-media-title, .gui-media-head');
+    if (posterOrTitleHit && streamEl.contains(posterOrTitleHit) && !e.target?.closest?.('button, a')) {
+      const card = posterOrTitleHit.closest('.gui-media-card');
+      const info = extractCardFallbackInfo(card);
+      if (info && (info.tmdbId || info.embyId || info.title)) {
+        inspectMediaInChatSidePanel(info);
+        return;
       }
+    }
+
+    // Prevent poster card body click when clicking external quick watch links inside card
+    const stopCardEl = e.target?.closest?.('[data-stop-card="1"]');
+    if (stopCardEl && shellEl.contains(stopCardEl)) {
+      if (stopCardEl.getAttribute('data-mh-action') === 'fnos-jump') {
+        handleOpenFnosHint(stopCardEl.getAttribute('data-title') || '');
+      }
+      return;
     }
 
     const actionEl = e.target?.closest?.('[data-mh-action]');
@@ -2767,6 +4484,16 @@ export async function renderView(container, ctx = {}) {
 
     const act = actionEl.getAttribute('data-mh-action');
     switch (act) {
+      case 'switch-tab':
+        switchTab(actionEl.getAttribute('data-tab') || 'chat');
+        break;
+      case 'side-mode': {
+        const mode = actionEl.getAttribute('data-mode') || 'active';
+        if (mode === 'detail' && !sideDetailState) break;
+        sidePanelMode = mode;
+        renderChatSidePanel();
+        break;
+      }
       case 'toggle-sessions':
         sessionPopoverOpen = !sessionPopoverOpen;
         renderTopbar();
@@ -2780,9 +4507,6 @@ export async function renderView(container, ctx = {}) {
       case 'delete-session':
         e.stopPropagation();
         deleteSessionById(actionEl.getAttribute('data-session-id'));
-        break;
-      case 'open-queue-drawer':
-        openQueueDrawer();
         break;
       case 'open-config-drawer':
         openConfigDrawer();
@@ -2814,8 +4538,182 @@ export async function renderView(container, ctx = {}) {
         if (found?.content) copyText(found.content, '已复制回复文本');
         break;
       }
+      case 'copy-text': {
+        const txt = actionEl.getAttribute('data-text') || '';
+        if (txt) copyText(txt, '已复制到剪贴板');
+        break;
+      }
+      case 'fnos-jump':
+        handleOpenFnosHint(actionEl.getAttribute('data-title') || '');
+        break;
+
+      // ---- Library Actions ----
+      case 'lib-type': {
+        const val = actionEl.getAttribute('data-val') || 'all';
+        if (libraryFilters.type !== val) {
+          libraryFilters.type = val;
+          loadLibrary();
+        }
+        break;
+      }
+      case 'lib-medium': {
+        const val = actionEl.getAttribute('data-val') || 'all';
+        if (libraryFilters.medium !== val) {
+          libraryFilters.medium = val;
+          loadLibrary();
+        }
+        break;
+      }
+      case 'lib-category': {
+        const val = actionEl.getAttribute('data-val') || 'all';
+        if (libraryFilters.category !== val) {
+          libraryFilters.category = val;
+          loadLibrary();
+        }
+        break;
+      }
+      case 'lib-refresh':
+        loadLibrary({ refresh: true });
+        break;
+      case 'lib-reset-filters':
+        libraryFilters = { q: '', type: 'all', medium: 'all', category: 'all', sort: 'latest' };
+        loadLibrary();
+        break;
+      case 'lib-open-detail': {
+        const idx = Number(actionEl.getAttribute('data-idx'));
+        const item = libraryItems[idx];
+        if (item) {
+          openMediaDetailModal({
+            embyId: item.embyId || item.id || '',
+            tmdbId: item.tmdbId || item.tmdb_id || '',
+            title: item.title || item.name || '',
+            mediaType: item.mediaType || item.type || '',
+            fallbackItem: item,
+          });
+        }
+        break;
+      }
+
+      // ---- Active & Completed Tasks Actions ----
+      case 'refresh-tasks':
+        loadTasks({ silent: false });
+        break;
+      case 'active-filter': {
+        const val = actionEl.getAttribute('data-val') || 'all';
+        if (activeTorrentFilter !== val) {
+          activeTorrentFilter = val;
+          renderActivePane();
+        }
+        break;
+      }
+      case 'comp-filter': {
+        const val = actionEl.getAttribute('data-val') || 'all';
+        if (completedSubFilter !== val) {
+          completedSubFilter = val;
+          renderCompletedPane();
+        }
+        break;
+      }
+      case 'toggle-alt-speed':
+        handleToggleAltSpeed();
+        break;
+      case 'toggle-active-torrent':
+        handleTorrentToggleByHash(actionEl.getAttribute('data-hash') || '');
+        break;
+      case 'remove-torrent':
+        handleRemoveTorrent(
+          actionEl.getAttribute('data-hash') || '',
+          actionEl.getAttribute('data-name') || '',
+          actionEl.getAttribute('data-delete-files') === '1'
+        );
+        break;
+      case 'cancel-sub': {
+        const idx = Number(actionEl.getAttribute('data-idx'));
+        handleCancelSubscription(activeSubscriptions[idx]);
+        break;
+      }
+      case 'inspect-sub': {
+        const idx = Number(actionEl.getAttribute('data-idx'));
+        const sub = activeSubscriptions[idx];
+        if (!sub) break;
+        const payload = {
+          tmdbId: sub.tmdbId || sub.tmdbid || sub.tmdb_id || '',
+          title: sub.name || sub.title || '',
+          mediaType: String(sub.type || sub.mediaType || '').toLowerCase().includes('tv') || String(sub.type || '').includes('剧') ? 'tv' : 'movie',
+          fallbackItem: {
+            title: sub.name || sub.title || '',
+            year: sub.year || '',
+            posterUrl: sub.posterUrl || sub.poster || '',
+            tmdbId: sub.tmdbId || sub.tmdbid || '',
+          },
+        };
+        if (activeTab === 'chat' && isDesktopSplit()) {
+          inspectMediaInChatSidePanel(payload);
+        } else {
+          openMediaDetailModal(payload);
+        }
+        break;
+      }
+      case 'inspect-history': {
+        const idx = Number(actionEl.getAttribute('data-idx'));
+        const qLow = completedQuery.trim().toLowerCase();
+        const filteredMp = completedHistory.filter(
+          (h) =>
+            !qLow ||
+            String(h.title || h.name || '').toLowerCase().includes(qLow) ||
+            String(h.dest || h.destPath || h.targetPath || '').toLowerCase().includes(qLow) ||
+            String(h.category || '').toLowerCase().includes(qLow)
+        );
+        const h = filteredMp[idx];
+        if (h) {
+          openMediaDetailModal({
+            embyId: h.embyId || '',
+            tmdbId: h.tmdbId || h.tmdbid || h.tmdb_id || '',
+            title: h.title || h.name || '',
+            mediaType: h.mediaType || h.type || '',
+            fallbackItem: h,
+          });
+        }
+        break;
+      }
       default:
         break;
+    }
+  };
+
+  const onShellKeydown = (e) => {
+    if (destroyed) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      const card = e.target?.closest?.('.mh-poster-card[data-mh-action="lib-open-detail"]');
+      if (card && shellEl.contains(card) && e.target === card) {
+        e.preventDefault();
+        card.click();
+      }
+    }
+  };
+
+  const onShellInput = (e) => {
+    if (destroyed) return;
+    const t = e.target;
+    if (t?.id === 'mhLibSearchInput') {
+      libraryFilters.q = t.value;
+      if (librarySearchTimer) clearTimeout(librarySearchTimer);
+      librarySearchTimer = setTimeout(() => {
+        librarySearchTimer = null;
+        if (!destroyed) loadLibrary();
+      }, 280);
+    } else if (t?.id === 'mhCompSearchInput') {
+      completedQuery = t.value;
+      renderCompletedPane();
+    }
+  };
+
+  const onShellChange = (e) => {
+    if (destroyed) return;
+    const t = e.target;
+    if (t?.id === 'mhLibSortSelect') {
+      libraryFilters.sort = t.value || 'recent';
+      loadLibrary();
     }
   };
 
@@ -2840,6 +4738,11 @@ export async function renderView(container, ctx = {}) {
     }
   };
 
+  const onWindowResize = () => {
+    if (destroyed) return;
+    syncTasksPolling();
+  };
+
   const onViewportScroll = () => {
     if (destroyed || !viewportEl) return;
     userNearBottom = isViewportNearBottom();
@@ -2857,8 +4760,17 @@ export async function renderView(container, ctx = {}) {
     syncComposerControls();
   };
 
+  // MANDATORY ENTER-TO-SEND FIX (guards IME composition + modifier keys)
   const onComposerKeydown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.isComposing &&
+      e.keyCode !== 229
+    ) {
       e.preventDefault();
       if (!streaming && composerInput?.value.trim()) {
         sendChatMessage(composerInput.value);
@@ -2877,31 +4789,41 @@ export async function renderView(container, ctx = {}) {
   };
 
   shellEl.addEventListener('click', onShellClick);
+  shellEl.addEventListener('keydown', onShellKeydown);
+  shellEl.addEventListener('input', onShellInput);
+  shellEl.addEventListener('change', onShellChange);
   document.addEventListener('click', onDocumentClick);
   window.addEventListener('keydown', onDocumentKeydown);
+  window.addEventListener('resize', onWindowResize);
   viewportEl.addEventListener('scroll', onViewportScroll, { passive: true });
   scrollBottomBtn.addEventListener('click', onScrollBottomClick);
   composerInput.addEventListener('input', onComposerInput);
   composerInput.addEventListener('keydown', onComposerKeydown);
   sendBtn.addEventListener('click', onSendBtnClick);
 
-  // Initial render & parallel hydration
+  // Initial render & hydration
+  syncTabPanes();
   renderTopbar();
   renderStream();
+  renderChatSidePanel();
   syncComposerControls();
+  syncTasksPolling();
 
   const initialDraft = String(ctx?.params?.draftText || ctx?.draftText || '').trim();
   if (initialDraft) {
     fillComposer(initialDraft);
   }
 
-  // Hydrate sessions + overview in parallel
-  await Promise.allSettled([
+  const initialHydrate = [
     loadSessions({ selectFirstIfNone: true }),
     loadOverview({ silent: true }),
-  ]);
+    loadTasks({ silent: true }),
+  ];
+  if (activeTab === 'library') {
+    initialHydrate.push(loadLibrary());
+  }
+  await Promise.allSettled(initialHydrate);
 
-  // Subtle background overview poll for live topbar queue/service badges
   overviewPollTimer = setInterval(() => {
     if (destroyed || document.hidden) return;
     loadOverview({ silent: true });
@@ -2911,10 +4833,14 @@ export async function renderView(container, ctx = {}) {
     if (destroyed) return;
     destroyed = true;
 
-    stopQueuePolling();
+    stopTasksPolling();
     if (overviewPollTimer) {
       clearInterval(overviewPollTimer);
       overviewPollTimer = null;
+    }
+    if (librarySearchTimer) {
+      clearTimeout(librarySearchTimer);
+      librarySearchTimer = null;
     }
     if (liveRafId !== null) {
       cancelAnimationFrame(liveRafId);
@@ -2925,11 +4851,18 @@ export async function renderView(container, ctx = {}) {
     abortSafe(overviewAbort);
     abortSafe(sessionsAbort);
     abortSafe(messagesAbort);
-    abortSafe(queueAbort);
+    abortSafe(libraryAbort);
+    abortSafe(tasksAbort);
+    abortSafe(sideDetailAbort);
+    abortSafe(modalDetailAbort);
 
     shellEl.removeEventListener('click', onShellClick);
+    shellEl.removeEventListener('keydown', onShellKeydown);
+    shellEl.removeEventListener('input', onShellInput);
+    shellEl.removeEventListener('change', onShellChange);
     document.removeEventListener('click', onDocumentClick);
     window.removeEventListener('keydown', onDocumentKeydown);
+    window.removeEventListener('resize', onWindowResize);
     viewportEl.removeEventListener('scroll', onViewportScroll);
     scrollBottomBtn.removeEventListener('click', onScrollBottomClick);
     composerInput.removeEventListener('input', onComposerInput);
@@ -2941,6 +4874,10 @@ export async function renderView(container, ctx = {}) {
     if (typeof drawerFallbackUnbind === 'function') {
       drawerFallbackUnbind();
       drawerFallbackUnbind = null;
+    }
+    if (typeof modalDetailUnbind === 'function') {
+      modalDetailUnbind();
+      modalDetailUnbind = null;
     }
     if (activeDrawerKind) {
       closeDrawer(true);

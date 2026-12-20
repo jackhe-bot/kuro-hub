@@ -412,6 +412,115 @@ export async function discoverMedia({
 }
 
 /**
+ * Fetch detailed TMDB metadata & credits for a movie or TV series.
+ */
+export async function getTmdbMediaDetail({
+  tmdbId = '',
+  mediaType = 'movie',
+  tmdbApiKey = '',
+  baseDir = '',
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const cleanId = String(tmdbId || '').trim();
+  if (!cleanId || !/^\d+$/.test(cleanId)) {
+    return { ok: false, error: '无效的 TMDB ID' };
+  }
+  const key = extractTmdbCredential(tmdbApiKey);
+  if (!key) {
+    return {
+      ok: false,
+      missingSecrets: ['tmdb_api'],
+      error: '尚未配置 TMDB API 密钥（vault://tmdb_api）',
+    };
+  }
+
+  const normType = String(mediaType || 'movie').trim().toLowerCase() === 'tv' ? 'tv' : 'movie';
+  const reqSpec = buildTmdbRequest(
+    `/${normType}/${encodeURIComponent(cleanId)}`,
+    { language: 'zh-CN', append_to_response: 'credits,external_ids' },
+    key
+  );
+
+  try {
+    const res = await fetchWithTimeout(reqSpec.url, {
+      method: 'GET',
+      headers: reqSpec.headers,
+      timeoutMs: TMDB_TIMEOUT_MS,
+      allowPrivateLan: false,
+      fetchImpl,
+    });
+    if (!res.ok || !res.json) {
+      return {
+        ok: false,
+        status: res.status,
+        error: redactSecretText(res.json?.status_message || `TMDB HTTP ${res.status}`),
+      };
+    }
+
+    const d = res.json;
+    const releaseDate = String(d.release_date || d.first_air_date || '').trim();
+    const year = extractYear(releaseDate);
+    const runtimeMinutes =
+      normType === 'tv'
+        ? Number(Array.isArray(d.episode_run_time) && d.episode_run_time[0] ? d.episode_run_time[0] : 0)
+        : Number(d.runtime || 0);
+
+    const genres = Array.isArray(d.genres)
+      ? d.genres.map((g) => String(g?.name || '').trim()).filter(Boolean)
+      : [];
+
+    const crew = Array.isArray(d.credits?.crew) ? d.credits.crew : [];
+    const directorsFromCrew = crew
+      .filter((c) => String(c?.job || '').toLowerCase() === 'director' && c?.name)
+      .map((c) => String(c.name).trim());
+    const creatorsFromTv = Array.isArray(d.created_by)
+      ? d.created_by.map((c) => String(c?.name || '').trim()).filter(Boolean)
+      : [];
+    const directors = [...new Set([...directorsFromCrew, ...creatorsFromTv])].slice(0, 4);
+
+    const rawCast = Array.isArray(d.credits?.cast) ? d.credits.cast : [];
+    const cast = rawCast
+      .map((c) => String(c?.name || '').trim())
+      .filter(Boolean)
+      .slice(0, 10);
+    const castDetails = rawCast
+      .filter((c) => c?.name)
+      .slice(0, 10)
+      .map((c) => ({
+        name: String(c.name).trim(),
+        character: String(c.character || '').trim(),
+      }));
+
+    return {
+      ok: true,
+      tmdbId: cleanId,
+      mediaType: normType,
+      title: String(d.title || d.name || '').trim(),
+      originalTitle: String(d.original_title || d.original_name || '').trim(),
+      year,
+      releaseDate,
+      rating: typeof d.vote_average === 'number' ? Number(d.vote_average.toFixed(1)) : 0,
+      runtimeMinutes: Number.isFinite(runtimeMinutes) && runtimeMinutes > 0 ? Math.round(runtimeMinutes) : 0,
+      genres,
+      overview: String(d.overview || '').trim(),
+      directors,
+      cast,
+      castDetails,
+      posterUrl: signTmdbPoster(d.poster_path, baseDir, 'w500'),
+      backdropUrl: signTmdbPoster(d.backdrop_path, baseDir, 'w780'),
+      imdbId: String(d.imdb_id || d.external_ids?.imdb_id || '').trim(),
+      numberOfSeasons: Number(d.number_of_seasons || 0),
+      numberOfEpisodes: Number(d.number_of_episodes || 0),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: redactSecretText(err?.message || 'TMDB 详情获取失败'),
+    };
+  }
+}
+
+/**
  * Probe TMDB API connectivity & credential validity.
  */
 export async function probeTmdb({ tmdbApiKey = '', fetchImpl = globalThis.fetch } = {}) {

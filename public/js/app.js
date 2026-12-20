@@ -703,7 +703,7 @@ function getEffectiveWorkNav(state = store.get()) {
 
       const label = bv?.label || item.label || bv?.shortLabel || viewKey;
       const iconHtml =
-        bv?.icon && (bv.icon.type === 'emoji' || bv.icon.type === 'url' || bv.icon.type === 'iconhub')
+        bv?.icon && (bv.icon.type === 'lucide' || bv.icon.type === 'emoji' || bv.icon.type === 'url' || bv.icon.type === 'iconhub')
           ? renderDynamicPluginIconHtml(bv.icon, item.icon || GENERIC_PLUGIN_ICON_SVG)
           : item.icon || GENERIC_PLUGIN_ICON_SVG;
 
@@ -866,7 +866,7 @@ function getEffectiveWorkNav(state = store.get()) {
       const effectiveZone = bv?.zone || 'panel-group';
       const label = bv?.label || item.label;
       const iconHtml =
-        bv?.icon && (bv.icon.type === 'emoji' || bv.icon.type === 'url' || bv.icon.type === 'iconhub')
+        bv?.icon && (bv.icon.type === 'lucide' || bv.icon.type === 'emoji' || bv.icon.type === 'url' || bv.icon.type === 'iconhub')
           ? renderDynamicPluginIconHtml(bv.icon, item.icon)
           : item.icon;
       const order = Number.isFinite(Number(bv?.order)) ? Number(bv.order) : (idx + 1) * 10;

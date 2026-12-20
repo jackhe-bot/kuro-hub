@@ -88,7 +88,7 @@ export const VALID_SETTINGS_UI_TABS = Object.freeze([
 ]);
 const SETTINGS_UI_TAB_SET = new Set(VALID_SETTINGS_UI_TABS);
 
-export const VALID_ICON_TYPES = Object.freeze(['builtin', 'iconhub', 'url', 'emoji']);
+export const VALID_ICON_TYPES = Object.freeze(['builtin', 'lucide', 'iconhub', 'url', 'emoji']);
 const ICON_TYPE_SET = new Set(VALID_ICON_TYPES);
 
 export const VALID_WIDGET_SLOTS = Object.freeze([

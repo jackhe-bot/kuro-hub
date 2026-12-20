@@ -604,11 +604,17 @@ export async function listMpSubscriptions({
     name: String(sub?.name || '').trim(),
     year: String(sub?.year || '').trim(),
     type: String(sub?.type || '').trim(),
+    mediaType: /剧|tv|series/i.test(String(sub?.type || '')) ? 'tv' : 'movie',
     tmdbId: String(sub?.tmdbid ?? sub?.tmdb_id ?? '').trim(),
     season: sub?.season ?? null,
     state: String(sub?.state || '').trim(),
     totalEpisode: Number(sub?.total_episode || 0),
     lackEpisode: Number(sub?.lack_episode || 0),
+    poster: String(sub?.poster || '').trim(),
+    backdrop: String(sub?.backdrop || '').trim(),
+    date: String(sub?.date || '').trim(),
+    quality: String(sub?.quality || '').trim(),
+    description: String(sub?.description || '').trim().slice(0, 140),
   }));
   return { ok: true, apiVersion, items };
 }
@@ -735,13 +741,45 @@ export async function dispatchMpDownload({
   };
 }
 
-export async function searchMpMediaHistory({
+function sanitizeMpPath(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return redactSecretText(s)
+    .replace(/\?[^#\s]*$/g, '')
+    .replace(/([?&](?:sign|token|passkey|authkey|apikey|api_key|secret|key)=)[^&#\s"'<>]+/gi, '')
+    .trim();
+}
+
+function normalizeTransferHistoryItem(item) {
+  const rawType = String(item?.type || '').trim();
+  const mediaType = /剧|tv|series/i.test(rawType) ? 'tv' : 'movie';
+  return {
+    id: item?.id ?? '',
+    title: String(item?.title || '').trim(),
+    year: String(item?.year || '').trim(),
+    mediaType,
+    type: rawType,
+    tmdbId: String(item?.tmdbid ?? item?.tmdb_id ?? '').trim(),
+    mode: String(item?.mode || '').trim(),
+    status: item?.status !== false,
+    src: sanitizeMpPath(item?.src || ''),
+    dest: sanitizeMpPath(item?.dest || ''),
+    srcStorage: String(item?.src_storage || item?.srcStorage || '').trim(),
+    destStorage: String(item?.dest_storage || item?.destStorage || '').trim(),
+    date: String(item?.date || '').trim(),
+    image: String(item?.image || '').trim(),
+    seasons: String(item?.seasons || '').trim(),
+    episodes: String(item?.episodes || '').trim(),
+  };
+}
+
+export async function listMpTransferHistory({
   baseUrl = '',
   tokenOrCreds = '',
   apiVersion = 'v2',
-  title = '',
   page = 1,
-  count = 20,
+  count = 80,
+  title = '',
   fetchImpl = globalThis.fetch,
 } = {}) {
   const base = normalizeBaseUrl(baseUrl);
@@ -749,7 +787,7 @@ export async function searchMpMediaHistory({
   const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
   const query = {
     page: String(Math.max(1, Math.floor(Number(page) || 1))),
-    count: String(Math.max(1, Math.min(100, Math.floor(Number(count) || 20)))),
+    count: String(Math.max(1, Math.min(200, Math.floor(Number(count) || 80)))),
   };
   if (title) query.title = String(title).trim();
 
@@ -774,22 +812,31 @@ export async function searchMpMediaHistory({
     };
   }
 
-  const list = extractArrayPayload(res.json).map((item) => ({
-    id: item?.id ?? '',
-    title: String(item?.title || '').trim(),
-    year: String(item?.year || '').trim(),
-    type: String(item?.type || '').trim(),
-    tmdbId: String(item?.tmdbid ?? item?.tmdb_id ?? '').trim(),
-    status: Boolean(item?.status),
-    mode: String(item?.mode || '').trim(),
-    dest: redactSecretText(String(item?.dest || '').trim()),
-    date: String(item?.date || '').trim(),
-  }));
-
+  const list = extractArrayPayload(res.json).map(normalizeTransferHistoryItem);
   return {
     ok: true,
     apiVersion,
     total: Number(res.json?.data?.total ?? res.json?.total ?? list.length),
     items: list,
   };
+}
+
+export async function searchMpMediaHistory({
+  baseUrl = '',
+  tokenOrCreds = '',
+  apiVersion = 'v2',
+  title = '',
+  page = 1,
+  count = 20,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  return listMpTransferHistory({
+    baseUrl,
+    tokenOrCreds,
+    apiVersion,
+    title,
+    page,
+    count,
+    fetchImpl,
+  });
 }

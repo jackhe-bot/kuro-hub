@@ -18,11 +18,14 @@ import {
   upsertWatchTask,
 } from './store.mjs';
 import {
+  classifyStorageMedium,
   createDefaultMediaDeps,
+  extractQualitySpecsFromText,
   formatBytes,
   getPluginDbSafe,
   readMediaHubConfig,
   resolveAllMediaSecrets,
+  sanitizeMediaPath,
 } from './mcp-tools.mjs';
 
 export const DEFAULT_STALLED_THRESHOLD_MS = 45 * 60 * 1000;
@@ -221,7 +224,7 @@ export async function runMediaDownloadWatcher(pluginCtx, rawDeps = {}) {
   const secrets = resolveAllMediaSecrets(pluginCtx);
   const secretList = Object.values(secrets).filter(Boolean);
 
-  if (!cfg.qbUrl || !secrets.media_qb_password) {
+  if (!cfg.qbUrl) {
     return { ...summary, skipped: true, reason: 'qb_unconfigured' };
   }
 
@@ -234,14 +237,14 @@ export async function runMediaDownloadWatcher(pluginCtx, rawDeps = {}) {
     // ignore circuit read error
   }
 
-  // 1. Fetch current qBittorrent torrents
+  // 1. Fetch current qBittorrent torrents (password is optional for LAN subnet whitelist)
   let torrents = [];
   const qbStarted = Date.now();
   try {
     const qbClient = deps.createQbClient({
       baseUrl: cfg.qbUrl,
       username: cfg.qbUsername || 'admin',
-      password: secrets.media_qb_password,
+      password: secrets.media_qb_password || '',
       fetchImpl: deps.fetchImpl,
     });
     const rawRes = await qbClient.listTorrents({ filter: 'all', limit: 200 });
@@ -303,24 +306,52 @@ export async function runMediaDownloadWatcher(pluginCtx, rawDeps = {}) {
     if (h) trackedHashes.add(h);
   }
 
-  // 3. Auto-adopt active MoviePilot-tagged/categorized torrents not yet in download_watch_tasks
+  // 3. Auto-adopt ALL active/downloading/queued torrents (and MP-tagged error torrents) not yet tracked.
+  //    Already-completed torrents with NO existing watch task are NEVER adopted so historical completions never spam!
+  const allExistingKeys = new Set([...trackedKeys, ...trackedHashes]);
+  try {
+    const existingRows = db
+      .prepare('SELECT task_key, meta_json FROM download_watch_tasks')
+      .all();
+    for (const r of existingRows) {
+      const k = String(r?.task_key || '').trim().toLowerCase();
+      if (k) allExistingKeys.add(k);
+      try {
+        const m = JSON.parse(String(r?.meta_json || '{}'));
+        const th = String(m?.torrentHash || m?.infohash || '').trim().toLowerCase();
+        if (th) allExistingKeys.add(th);
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   for (const t of torrents) {
     const h = String(t?.hash || '').trim().toLowerCase();
-    if (!h || trackedHashes.has(h) || trackedKeys.has(h)) continue;
+    if (!h || allExistingKeys.has(h)) continue;
     if (isTorrentCompleted(t)) continue;
-    if (!isMpTaggedOrCategorized(t)) continue;
+    const isErr = isTorrentError(t);
+    const mpTagged = isMpTaggedOrCategorized(t);
+    if (isErr && !mpTagged) continue;
     try {
       const safeName = scrubSafe(t.name || h, secretList, deps).slice(0, 120);
+      const cleanSavePath = sanitizeMediaPath(t.savePath || t.save_path || '');
       upsertWatchTask(db, {
         taskKey: h,
         title: safeName,
-        channel: 'moviepilot',
+        channel: mpTagged ? 'moviepilot' : 'qb_auto',
         currentState: 'downloading',
         meta: {
+          source: mpTagged ? 'moviepilot' : 'qb_auto',
+          infohash: h,
           torrentHash: h,
           progress: Number(t.progress) || 0,
+          ...(cleanSavePath ? { savePath: cleanSavePath } : {}),
         },
       });
+      allExistingKeys.add(h);
       trackedHashes.add(h);
       trackedKeys.add(h);
       summary.adoptedTorrents += 1;
@@ -373,32 +404,45 @@ export async function runMediaDownloadWatcher(pluginCtx, rawDeps = {}) {
       // Case A: Completed
       if (isTorrentCompleted(torrent)) {
         const embyCheck = await quickCheckEmbyReady({ cfg, secrets, title, tmdbId, baseDir, deps });
+        const cleanSavePath = sanitizeMediaPath(torrent.savePath || torrent.save_path || task?.meta?.savePath || '');
+        const storage = classifyStorageMedium({ savePath: cleanSavePath, path: cleanSavePath });
+        const specs = extractQualitySpecsFromText(`${torrent.name || ''} ${title}`);
+        const specsLabel = specs.length > 0 ? specs.slice(0, 3).join(' · ') : '';
+
         updateWatchTaskState(db, taskKey, {
-          currentState: 'completed',
+          currentState: embyCheck.ready ? 'library_ready' : 'completed',
           stalledSince: '',
           meta: {
             torrentHash: hash,
+            infohash: hash,
             progress: 1,
             embyReady: embyCheck.ready,
             embyItemId: embyCheck.itemId,
+            storageMedium: storage.medium,
+            specs,
+            ...(cleanSavePath ? { savePath: cleanSavePath } : {}),
             lastError: '',
           },
         });
         summary.completedCount += 1;
 
-        const firstNotify = markWatchTaskNotified(db, taskKey, 'completed');
+        const alreadyNotifiedDone =
+          task?.lastNotifiedState === 'completed' || task?.lastNotifiedState === 'library_ready';
+        const firstNotify = !alreadyNotifiedDone && markWatchTaskNotified(db, taskKey, 'completed');
         if (firstNotify) {
+          const detailTags = [sizeStr, specsLabel, storage.medium].filter(Boolean).join(' · ');
           const event = {
-            id: `media_done_${taskKey.slice(0, 24)}`,
+            id: `media_done_${(hash || taskKey).slice(0, 24)}`,
             pluginId: 'media-hub',
             sourceId: 'media-hub',
             label: '影音中枢 · 下载完成',
             triggerMode: 'event',
-            dedupeKey: `media-hub:completed:${taskKey}`,
-            title: embyCheck.ready ? `影视已下载并入库：${title}` : `影视下载完成：${title}`,
+            dedupeKey: `media_hub:done:${hash || taskKey}`,
+            actionView: 'media-hub',
+            title: embyCheck.ready ? `影片已下载并入库：${title}` : `影片下载完成：${title}`,
             summary: embyCheck.ready
-              ? `「${title}」（${sizeStr}）已完成下载并在 Emby 媒体库就绪，现在即可播放。`
-              : `「${title}」（${sizeStr}）已完成下载，正等待 MoviePilot/Emby 刮削整理入库。`,
+              ? `「${title}」（${detailTags}）已完成下载并在 Emby 媒体库就绪，现在即可前往观影。`
+              : `「${title}」（${detailTags}）已完成下载，正等待 MoviePilot/Emby 刮削整理入库。`,
             score: 82,
             defaultAutonomy: 'notify',
             payload: {
@@ -407,8 +451,12 @@ export async function runMediaDownloadWatcher(pluginCtx, rawDeps = {}) {
               torrentHash: hash,
               title,
               tmdbId,
+              size: sizeStr,
+              specs,
+              storageMedium: storage.medium,
               embyReady: embyCheck.ready,
               embyItemId: embyCheck.itemId,
+              actionView: 'media-hub',
             },
             receivedAt: nowIso,
           };

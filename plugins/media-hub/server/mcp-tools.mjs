@@ -29,7 +29,7 @@ import {
 } from './store.mjs';
 import { signPosterUrl } from './poster-proxy.mjs';
 import { normalizeBaseUrl, redactSecretText } from './adapters/http-client.mjs';
-import { discoverMedia, probeTmdb } from './adapters/tmdb-douban.mjs';
+import { discoverMedia, getTmdbMediaDetail, probeTmdb } from './adapters/tmdb-douban.mjs';
 import { probeWebSearch, searchMediaWeb } from './adapters/web-search.mjs';
 import {
   addMpSubscription,
@@ -37,11 +37,19 @@ import {
   detectMpEndpoint,
   dispatchMpDownload,
   listMpSubscriptions,
+  listMpTransferHistory,
   searchMpMediaHistory,
   searchMpTorrents,
 } from './adapters/moviepilot.mjs';
 import { createQbClient } from './adapters/qbittorrent.mjs';
-import { listEmbyRecent, probeEmby, searchEmbyItems } from './adapters/emby.mjs';
+import {
+  getEmbyItemDetail,
+  listEmbyLibraryItems,
+  listEmbyRecent,
+  listEmbyVirtualFolders,
+  probeEmby,
+  searchEmbyItems,
+} from './adapters/emby.mjs';
 import { probeOpenList, searchOpenList } from './adapters/openlist.mjs';
 
 export const MEDIA_HUB_DEFAULT_CONFIG = Object.freeze({
@@ -49,7 +57,10 @@ export const MEDIA_HUB_DEFAULT_CONFIG = Object.freeze({
   qbUrl: '',
   qbUsername: 'admin',
   embyUrl: '',
+  embyPublicUrl: '',
+  fnosMediaUrl: '',
   openlistUrl: '',
+  openlistPublicUrl: '',
   webSearchProvider: 'auto',
   searxngUrl: '',
   webSearchCustomUrl: '',
@@ -81,10 +92,10 @@ export const VAULT_SECRET_SPECS = Object.freeze([
   },
   {
     key: 'media_qb_password',
-    label: 'qBittorrent 密码',
+    label: 'qBittorrent 密码（局域网免密可选）',
     category: 'password',
     endpoint: 'qb',
-    description: 'qBittorrent WebUI 登录密码（配合 qbUsername 使用）。',
+    description: 'qBittorrent WebUI 登录密码（配合 qbUsername 使用；若 qB 已开启局域网子网免密白名单则可留空）。',
   },
   {
     key: 'media_emby_api_key',
@@ -321,9 +332,213 @@ export function bytesPerSecToMbps(bytesPerSec) {
   return Number((n / (1024 * 1024)).toFixed(2));
 }
 
+export function sanitizeMediaPath(rawPath = '') {
+  let s = String(rawPath || '').trim();
+  if (!s) return '';
+  s = redactSecretText(s);
+  s = s.replace(/\?[^#\s]*$/g, '');
+  s = s.replace(/([?&](?:sign|token|passkey|authkey|apikey|api_key|secret|key)=)[^&#\s"'<>]+/gi, '');
+  s = s.replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1[REDACTED]:[REDACTED]@');
+  return s.trim();
+}
+
+export function classifyStorageMedium({
+  path = '',
+  mediaSourcePath = '',
+  destStorage = '',
+  savePath = '',
+} = {}) {
+  const cleanPath = String(path || '');
+  const combined = [cleanPath, mediaSourcePath, destStorage, savePath]
+    .filter(Boolean)
+    .join(' ');
+  const destNorm = String(destStorage || '').trim().toLowerCase();
+
+  if (
+    /\/115\b|115影视|115网盘/i.test(combined) ||
+    (/\.strm$/i.test(cleanPath) && /115/i.test(combined))
+  ) {
+    return { medium: '115 网盘', mediumKey: '115' };
+  }
+  if (/\/media\/媒体库|\/vol\d+|\/fnos/i.test(combined) || destNorm === 'local') {
+    return { medium: '飞牛 NAS 本地', mediumKey: 'fnos_local' };
+  }
+  if (/:5244\/d\//i.test(combined) || destNorm === 'openlist' || destNorm === 'alist') {
+    return { medium: 'OpenList 挂载', mediumKey: 'openlist' };
+  }
+  return { medium: 'NAS 本地盘', mediumKey: 'fnos_local' };
+}
+
+function encodeOpenListPathSegments(rawPath = '') {
+  const clean = sanitizeMediaPath(rawPath).replace(/\\/g, '/');
+  if (!clean) return '';
+  const parts = clean
+    .split('/')
+    .filter((seg) => seg !== '' && seg !== '.' && seg !== '..')
+    .map((seg) => {
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        decoded = seg;
+      }
+      return encodeURIComponent(decoded);
+    });
+  return parts.length > 0 ? `/${parts.join('/')}` : '';
+}
+
+/**
+ * Build a clean OpenList Web UI watch/browse URL for 115 Cloud / OpenList items.
+ * NEVER includes `?sign=` or token query parameters.
+ */
+export function buildOpenListWatchUrl({
+  openlistBaseUrl = '',
+  path = '',
+  mediaSourcePath = '',
+  openlistPath = '',
+} = {}) {
+  const base = normalizeBaseUrl(openlistBaseUrl);
+  if (!base) return '';
+
+  // 1. Direct OpenList `/d/...` URL in Emby MediaSources[].Path (exact real file on OpenList)
+  const rawMs = String(mediaSourcePath || '').trim();
+  if (/^https?:\/\//i.test(rawMs)) {
+    try {
+      const parsed = new URL(rawMs);
+      const p = parsed.pathname || '';
+      const dIdx = p.indexOf('/d/');
+      if (dIdx >= 0) {
+        const afterD = p.slice(dIdx + 2); // keeps leading '/'
+        const encoded = encodeOpenListPathSegments(afterD);
+        if (encoded) return `${base}${encoded}`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Explicit OpenList search hit path
+  const rawOl = sanitizeMediaPath(openlistPath);
+  if (rawOl) {
+    const encoded = encodeOpenListPathSegments(rawOl);
+    if (encoded) return `${base}${encoded}`;
+  }
+
+  // 3. Emby `/media/115/...` mount path -> `/115影视/...`
+  const cleanPath = sanitizeMediaPath(path).replace(/\\/g, '/');
+  if (!cleanPath) return '';
+
+  const media115Match = cleanPath.match(/^\/media\/115(\/.*)$/i);
+  if (media115Match && media115Match[1]) {
+    let rel = media115Match[1];
+    // `.strm` files live in Emby's STRM tree, not on 115 itself -> link to containing folder on OpenList
+    if (/\.strm$/i.test(rel)) {
+      const lastSlash = rel.lastIndexOf('/');
+      rel = lastSlash > 0 ? rel.slice(0, lastSlash) : '';
+    }
+    const encoded = encodeOpenListPathSegments(`/115影视${rel}`);
+    if (encoded) return `${base}${encoded}`;
+  }
+
+  if (/^\/115(?:影视|网盘)(?:\/|$)/i.test(cleanPath)) {
+    let rel = cleanPath;
+    if (/\.strm$/i.test(rel)) {
+      const lastSlash = rel.lastIndexOf('/');
+      rel = lastSlash > 0 ? rel.slice(0, lastSlash) : rel;
+    }
+    const encoded = encodeOpenListPathSegments(rel);
+    if (encoded) return `${base}${encoded}`;
+  }
+
+  return '';
+}
+
+export function extractQualitySpecsFromText(text = '', existingSpecs = []) {
+  const out = [];
+  const pushUnique = (val) => {
+    const clean = String(val || '').trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  for (const sp of Array.isArray(existingSpecs) ? existingSpecs : []) {
+    pushUnique(sp);
+  }
+  const s = String(text || '');
+  if (!s) return out;
+
+  const hasRes = out.some((x) => /^(?:4K|2160p|1080p|720p)$/i.test(x));
+  if (!hasRes) {
+    if (/(?:\b|[_.\-\s[])(?:2160p|4k|uhd)(?:\b|[_.\-\s\]])/i.test(s)) pushUnique('4K');
+    else if (/(?:\b|[_.\-\s[])1080[pi](?:\b|[_.\-\s\]])/i.test(s)) pushUnique('1080p');
+    else if (/(?:\b|[_.\-\s[])720p(?:\b|[_.\-\s\]])/i.test(s)) pushUnique('720p');
+  }
+  if (/\bremux\b/i.test(s)) pushUnique('REMUX');
+  if (/\b(?:dovi|dolby[\s.-]*vision|dv)\b|杜比视界/i.test(s)) pushUnique('DoVi');
+  if (/\bhdr10\+/i.test(s)) pushUnique('HDR10+');
+  else if (/\bhdr10\b/i.test(s)) pushUnique('HDR10');
+  else if (/\bhdr\b/i.test(s) && !out.some((x) => /hdr/i.test(x))) pushUnique('HDR');
+
+  if (/\batmos\b|全景声/i.test(s)) {
+    if (!out.some((x) => /atmos/i.test(x))) {
+      pushUnique(/\btruehd\b/i.test(s) ? 'TrueHD Atmos' : 'Atmos');
+    }
+  } else if (/\btruehd\b/i.test(s) && !out.some((x) => /truehd/i.test(x))) {
+    pushUnique('TrueHD');
+  } else if (/\bdts-?hd[\s.-]*ma\b/i.test(s)) {
+    pushUnique('DTS-HD MA');
+  }
+
+  if (/中字|简繁|简体|繁体|中英|双语|\bchs\b|\bcht\b/i.test(s)) pushUnique('中字');
+  return out.slice(0, 6);
+}
+
+export function signImagePosterUrl(rawImage = '', baseDir = '', size = 'w500') {
+  const raw = String(rawImage || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/api/media-hub/poster?')) return raw;
+
+  try {
+    // Full TMDB URL: https://image.tmdb.org/t/p/original/abc.jpg or .../w500/abc.jpg
+    const tmdbUrlMatch = raw.match(/image\.tmdb\.org\/t\/p\/(?:w\d+|original)\/([A-Za-z0-9._-]+)/i);
+    if (tmdbUrlMatch && tmdbUrlMatch[1]) {
+      return signPosterUrl({
+        baseDir,
+        sourceKind: 'tmdb',
+        target: `${size}/${tmdbUrlMatch[1]}`,
+      });
+    }
+
+    // Relative TMDB poster_path: /abc123.jpg
+    const tmdbRelMatch = raw.match(/^\/?([A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i);
+    if (tmdbRelMatch && tmdbRelMatch[1]) {
+      return signPosterUrl({
+        baseDir,
+        sourceKind: 'tmdb',
+        target: `${size}/${tmdbRelMatch[1]}`,
+      });
+    }
+
+    // Douban image URL
+    if (/^https?:\/\/img[1-9]\.doubanio\.com\//i.test(raw)) {
+      const parsed = new URL(raw);
+      const target = `${parsed.hostname}${parsed.pathname}`;
+      if (/^img([1-9])\.doubanio\.com\/[A-Za-z0-9/_.-]+$/.test(target)) {
+        return signPosterUrl({
+          baseDir,
+          sourceKind: 'douban',
+          target,
+        });
+      }
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 export function createDefaultMediaDeps(overrides = {}) {
   return {
     discoverMedia,
+    getTmdbMediaDetail,
     probeTmdb,
     searchMediaWeb,
     probeWebSearch,
@@ -333,11 +548,15 @@ export function createDefaultMediaDeps(overrides = {}) {
     addMpSubscription,
     deleteMpSubscription,
     dispatchMpDownload,
+    listMpTransferHistory,
     searchMpMediaHistory,
     createQbClient,
     probeEmby,
     searchEmbyItems,
     listEmbyRecent,
+    listEmbyVirtualFolders,
+    listEmbyLibraryItems,
+    getEmbyItemDetail,
     probeOpenList,
     searchOpenList,
     signPosterUrl,
@@ -651,16 +870,25 @@ export async function runInventoryCheck(pluginCtx, params = {}, rawDeps = {}) {
         if (res && res.ok === false) {
           throw new Error(res.error || 'Emby 检索失败');
         }
-        const items = extractList(res).slice(0, 5).map((it) => ({
-          id: String(it.id || it.Id || ''),
-          title: scrubText(it.title || it.name || it.Name || '', secretList, deps).slice(0, 80),
-          mediaType: String(it.mediaType || it.type || it.Type || ''),
-          year: it.year || it.ProductionYear || '',
-          tmdbId: String(it.tmdbId || it.ProviderIds?.Tmdb || ''),
-          specs: Array.isArray(it.specs) ? it.specs : [],
-          sizeGb: Number(it.sizeGb || 0),
-          posterUrl: String(it.posterUrl || ''),
-        }));
+        const items = extractList(res).slice(0, 5).map((it) => {
+          const cleanPath = sanitizeMediaPath(it.path || '');
+          const cleanMediaPath = sanitizeMediaPath(it.mediaSourcePath || '');
+          const cls = cleanPath || cleanMediaPath
+            ? classifyStorageMedium({ path: cleanPath, mediaSourcePath: cleanMediaPath })
+            : null;
+          return {
+            id: String(it.id || it.Id || ''),
+            title: scrubText(it.title || it.name || it.Name || '', secretList, deps).slice(0, 80),
+            mediaType: String(it.mediaType || it.type || it.Type || ''),
+            year: it.year || it.ProductionYear || '',
+            tmdbId: String(it.tmdbId || it.ProviderIds?.Tmdb || ''),
+            specs: Array.isArray(it.specs) ? it.specs : [],
+            sizeGb: Number(it.sizeGb || 0),
+            posterUrl: String(it.posterUrl || ''),
+            ...(cls ? { storageMedium: cls.medium, mediumKey: cls.mediumKey } : {}),
+            ...(cleanPath ? { path: cleanPath.slice(0, 120) } : {}),
+          };
+        });
         matches.emby = items;
         const latencyMs = Date.now() - started;
         safeRecordSuccess(db, 'emby', { latencyMs });
@@ -732,12 +960,20 @@ export async function runInventoryCheck(pluginCtx, params = {}, rawDeps = {}) {
               return matchKeyword(`${h.title || ''} ${h.dest || ''}`, query);
             })
             .slice(0, 5)
-            .map((h) => ({
-              title: scrubText(h.title || '', secretList, deps).slice(0, 80),
-              year: String(h.year || ''),
-              status: h.status === false ? 'failed' : 'recorded',
-              date: String(h.date || '').slice(0, 20),
-            }));
+            .map((h) => {
+              const cleanDest = sanitizeMediaPath(h.dest || '');
+              const cls = cleanDest || h.destStorage
+                ? classifyStorageMedium({ path: cleanDest, destStorage: h.destStorage })
+                : null;
+              return {
+                title: scrubText(h.title || '', secretList, deps).slice(0, 80),
+                year: String(h.year || ''),
+                status: h.status === false ? 'failed' : 'recorded',
+                date: String(h.date || '').slice(0, 20),
+                ...(cls ? { storageMedium: cls.medium, mediumKey: cls.mediumKey } : {}),
+                ...(cleanDest ? { dest: cleanDest.slice(0, 120) } : {}),
+              };
+            });
 
           return {
             subs: filteredSubs,
@@ -760,11 +996,11 @@ export async function runInventoryCheck(pluginCtx, params = {}, rawDeps = {}) {
     });
   }
 
-  // 3. qBittorrent (in-flight queue)
-  if (!cfg.qbUrl || !secrets.media_qb_password) {
+  // 3. qBittorrent (in-flight queue; supports LAN passwordless whitelist when password is empty)
+  if (!cfg.qbUrl) {
     sourcesStatus.qbittorrent = {
       status: 'unconfigured',
-      missingVaultKeys: !secrets.media_qb_password ? ['vault://media_qb_password'] : [],
+      missingVaultKeys: [],
     };
   } else if (safeIsCircuitOpen(db, 'qbittorrent')) {
     sourcesStatus.qbittorrent = { status: 'circuit_open', skipped: true };
@@ -777,7 +1013,7 @@ export async function runInventoryCheck(pluginCtx, params = {}, rawDeps = {}) {
           const client = deps.createQbClient({
             baseUrl: cfg.qbUrl,
             username: cfg.qbUsername || 'admin',
-            password: secrets.media_qb_password,
+            password: secrets.media_qb_password || '',
             fetchImpl: deps.fetchImpl,
           });
           const res = await client.listTorrents({ filter: 'all', limit: 100 });
@@ -1065,8 +1301,8 @@ export async function runEndpointsHealth(pluginCtx, options = {}, rawDeps = {}) 
     }
 
     if (ep === 'qbittorrent') {
-      const configured = Boolean(cfg.qbUrl && secrets.media_qb_password);
-      const missing = !secrets.media_qb_password ? ['vault://media_qb_password'] : [];
+      const configured = Boolean(cfg.qbUrl);
+      const missing = [];
       const base = buildBase(configured, missing, cfg.qbUrl);
       if (!probeLive || !configured) return base;
       const started = Date.now();
@@ -1074,7 +1310,7 @@ export async function runEndpointsHealth(pluginCtx, options = {}, rawDeps = {}) 
         const client = deps.createQbClient({
           baseUrl: cfg.qbUrl,
           username: cfg.qbUsername || 'admin',
-          password: secrets.media_qb_password,
+          password: secrets.media_qb_password || '',
           fetchImpl: deps.fetchImpl,
         });
         const info = await withTimeout(() => client.probe(), timeoutMs, 'qBittorrent');
@@ -1876,8 +2112,8 @@ export function createMediaHubMcpTools(defaultPluginCtx = null, rawDeps = {}) {
         }
 
         // mode === 'raw_magnet_to_qb'
-        if (!cfg.qbUrl || !secrets.media_qb_password) {
-          throw makeHttpError(400, 'qBittorrent 尚未完整配置，无法直推磁力链接', 'QB_UNCONFIGURED');
+        if (!cfg.qbUrl) {
+          throw makeHttpError(400, 'qBittorrent 地址尚未配置，无法直推磁力链接', 'QB_UNCONFIGURED');
         }
         const magnet = String(args.magnet || '').trim();
         if (!magnet || !/^magnet:\?xt=/i.test(magnet)) {
@@ -1888,7 +2124,7 @@ export function createMediaHubMcpTools(defaultPluginCtx = null, rawDeps = {}) {
         const client = deps.createQbClient({
           baseUrl: cfg.qbUrl,
           username: cfg.qbUsername || 'admin',
-          password: secrets.media_qb_password,
+          password: secrets.media_qb_password || '',
           fetchImpl: deps.fetchImpl,
         });
 
@@ -2003,14 +2239,14 @@ export function createMediaHubMcpTools(defaultPluginCtx = null, rawDeps = {}) {
         if (action !== 'list') {
           assertWriteRole(callCtx, `控制 qBittorrent 队列 (${action})`);
         }
-        if (!cfg.qbUrl || !secrets.media_qb_password) {
-          throw makeHttpError(400, 'qBittorrent 尚未完整配置：请先配置 qbUrl 并绑定 vault://media_qb_password', 'QB_UNCONFIGURED');
+        if (!cfg.qbUrl) {
+          throw makeHttpError(400, 'qBittorrent 地址尚未配置：请先配置 qbUrl', 'QB_UNCONFIGURED');
         }
 
         const client = deps.createQbClient({
           baseUrl: cfg.qbUrl,
           username: cfg.qbUsername || 'admin',
-          password: secrets.media_qb_password,
+          password: secrets.media_qb_password || '',
           fetchImpl: deps.fetchImpl,
         });
 
