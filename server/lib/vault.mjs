@@ -54,6 +54,74 @@ function normalizeRiskLevel(raw) {
   return VALID_RISK_LEVELS.has(s) ? s : 'low';
 }
 
+const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+export function normalizeSshAuthType(raw) {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (!s) return '';
+  if (s === 'password' || s === 'passwd' || s === 'pwd' || s === 'user_pass' || s === 'account') {
+    return 'password';
+  }
+  if (s === 'private_key' || s === 'key' || s === 'ssh_key' || s === 'pem' || s === 'keypair') {
+    return 'private_key';
+  }
+  return '';
+}
+
+export function normalizeSshPort(raw, fallback = 22) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number.parseInt(String(raw).trim(), 10);
+  if (!Number.isFinite(n) || n < 1 || n > 65535) return fallback;
+  return n;
+}
+
+function parseJsonSafe(str, fallback = {}) {
+  if (!str || typeof str !== 'string') return fallback;
+  try {
+    const parsed = JSON.parse(str);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizePemPrivateKey(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!cleaned) return '';
+  return `${cleaned}\n`;
+}
+
+function unpackStoredSecret(plaintext, category = '', metadataObj = null) {
+  if (typeof plaintext === 'string' && plaintext.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(plaintext);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.__kuroVaultType === 'ssh_private_key' &&
+        typeof parsed.privateKey === 'string'
+      ) {
+        return {
+          value: parsed.privateKey,
+          passphrase: typeof parsed.passphrase === 'string' ? parsed.passphrase : '',
+        };
+      }
+    } catch {
+      // Not a wrapped JSON payload; return as raw plaintext
+    }
+  }
+  void category;
+  void metadataObj;
+  return {
+    value: typeof plaintext === 'string' ? plaintext : String(plaintext ?? ''),
+    passphrase: '',
+  };
+}
+
 function parseMasterKeyMaterial(raw) {
   if (Buffer.isBuffer(raw)) {
     if (raw.length === 32) return raw;
@@ -97,6 +165,7 @@ export function ensureVaultSchema(db) {
       category TEXT NOT NULL DEFAULT 'other',
       description TEXT NOT NULL DEFAULT '',
       target_host TEXT NOT NULL DEFAULT '',
+      metadata_json TEXT NOT NULL DEFAULT '',
       ciphertext TEXT NOT NULL,
       iv TEXT NOT NULL,
       auth_tag TEXT NOT NULL,
@@ -134,6 +203,7 @@ export function ensureVaultSchema(db) {
       label TEXT NOT NULL DEFAULT '',
       category TEXT NOT NULL DEFAULT 'other',
       target_host TEXT NOT NULL DEFAULT '',
+      extra_json TEXT NOT NULL DEFAULT '',
       reason TEXT NOT NULL DEFAULT '',
       requested_by_role TEXT NOT NULL DEFAULT 'guardian',
       risk_level TEXT NOT NULL DEFAULT 'low',
@@ -145,6 +215,24 @@ export function ensureVaultSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_vault_requests_room_status
       ON vault_secret_requests(room_id, status, created_at DESC);
   `);
+
+  try {
+    const secretCols = db.db.prepare('PRAGMA table_info(vault_secrets)').all();
+    if (Array.isArray(secretCols) && !secretCols.some((c) => c.name === 'metadata_json')) {
+      db.db.exec("ALTER TABLE vault_secrets ADD COLUMN metadata_json TEXT NOT NULL DEFAULT ''");
+    }
+  } catch {
+    // ignore if column already exists or pragma unsupported
+  }
+
+  try {
+    const reqCols = db.db.prepare('PRAGMA table_info(vault_secret_requests)').all();
+    if (Array.isArray(reqCols) && !reqCols.some((c) => c.name === 'extra_json')) {
+      db.db.exec("ALTER TABLE vault_secret_requests ADD COLUMN extra_json TEXT NOT NULL DEFAULT ''");
+    }
+  } catch {
+    // ignore if column already exists or pragma unsupported
+  }
 
   initializedVaultDbs.add(db.db);
 }
@@ -272,14 +360,27 @@ export function normalizeSecretKey(raw = '') {
 
 function mapSecretMeta(row) {
   if (!row) return null;
+  const category = row.category || 'other';
+  const meta = parseJsonSafe(row.metadata_json, {});
+  const explicitAuth = normalizeSshAuthType(meta.authType);
+  const sshMeta =
+    category === 'ssh' || explicitAuth
+      ? {
+          authType: explicitAuth || 'password',
+          username: String(meta.username || '').trim(),
+          port: normalizeSshPort(meta.port, 22),
+          hasPassphrase: Boolean(meta.hasPassphrase),
+        }
+      : null;
   return {
     id: row.id,
     keyName: row.key_name,
     vaultRef: `vault://${row.key_name}`,
     label: row.label || '',
-    category: row.category || 'other',
+    category,
     description: row.description || '',
     targetHost: row.target_host || '',
+    sshMeta,
     maskedPreview: row.masked_preview || '••••••',
     valueLength: Number(row.value_length || 0),
     source: row.source || 'manual',
@@ -304,8 +405,22 @@ function mapAuditRow(row) {
   };
 }
 
-function mapRequestRow(row) {
+function mapSecretRequest(row) {
   if (!row) return null;
+  const category = row.category || 'other';
+  const extra = parseJsonSafe(row.extra_json, {});
+  const authType = normalizeSshAuthType(extra.authType);
+  const username = String(extra.username || '').trim();
+  const hasPort = extra.port !== undefined && extra.port !== null && extra.port !== '';
+  const port = hasPort ? normalizeSshPort(extra.port, 22) : category === 'ssh' ? 22 : null;
+  const sshMeta =
+    category === 'ssh'
+      ? {
+          authType: authType || '',
+          username,
+          port: normalizeSshPort(port, 22),
+        }
+      : null;
   return {
     id: row.id,
     roomId: row.room_id,
@@ -316,8 +431,12 @@ function mapRequestRow(row) {
     secretKey: row.secret_key,
     vaultRef: `vault://${row.secret_key}`,
     label: row.label || '',
-    category: row.category || 'other',
+    category,
     targetHost: row.target_host || '',
+    authType,
+    username,
+    port,
+    ...(sshMeta ? { sshMeta } : {}),
     reason: row.reason || '',
     requestedByRole: row.requested_by_role || 'guardian',
     riskLevel: row.risk_level || 'low',
@@ -326,6 +445,8 @@ function mapRequestRow(row) {
     resolvedAt: row.resolved_at || '',
   };
 }
+
+const mapRequestRow = mapSecretRequest;
 
 function secureWipeAndUnlink(filePath) {
   if (!filePath) return;
@@ -352,9 +473,13 @@ function secureWipeAndUnlink(filePath) {
   }
 }
 
+function formatShellEnvLine(name, value) {
+  const singleEscaped = String(value ?? '').replace(/'/g, "'\\''");
+  return `${name}='${singleEscaped}'\n`;
+}
+
 function formatShellEnvValue(value) {
-  const singleEscaped = String(value).replace(/'/g, "'\\''");
-  return `KURO_SECRET_VALUE='${singleEscaped}'\n`;
+  return formatShellEnvLine('KURO_SECRET_VALUE', value);
 }
 
 function inferCategoryFromHint(keyHint = '', value = '') {
@@ -521,7 +646,7 @@ export function createVaultManager({ config = {}, db } = {}) {
       /^(?:1|true|yes|on)$/i.test(String(process.env.VAULT_LEASE_GROUP_READABLE || '').trim())
   );
 
-  /** @type {Map<string, { leaseId: string, keyName: string, rawFilePath: string, envFilePath: string, expiresAt: string, timer: any }>} */
+  /** @type {Map<string, { leaseId: string, keyName: string, rawFilePath: string, envFilePath: string, passphraseFilePath?: string, expiresAt: string, timer: any }>} */
   const activeLeases = new Map();
 
   /** @type {Set<(payload: any) => any>} */
@@ -578,6 +703,9 @@ export function createVaultManager({ config = {}, db } = {}) {
     }
     secureWipeAndUnlink(entry.rawFilePath);
     secureWipeAndUnlink(entry.envFilePath);
+    if (entry.passphraseFilePath) {
+      secureWipeAndUnlink(entry.passphraseFilePath);
+    }
     return true;
   }
 
@@ -591,14 +719,23 @@ export function createVaultManager({ config = {}, db } = {}) {
 
   function syncRedactor() {
     const rows = db.db
-      .prepare('SELECT ciphertext, iv, auth_tag FROM vault_secrets')
+      .prepare('SELECT category, metadata_json, ciphertext, iv, auth_tag FROM vault_secrets')
       .all();
     const plaintexts = [];
     for (const row of rows) {
       try {
         const pt = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
-        if (typeof pt === 'string' && pt.length >= 8) {
-          plaintexts.push(pt);
+        const metaObj = parseJsonSafe(row.metadata_json, {});
+        const unpacked = unpackStoredSecret(pt, row.category, metaObj);
+        if (typeof unpacked.value === 'string' && unpacked.value.length >= 8) {
+          plaintexts.push(unpacked.value);
+          const trimmed = unpacked.value.trim();
+          if (trimmed && trimmed !== unpacked.value && trimmed.length >= 8) {
+            plaintexts.push(trimmed);
+          }
+        }
+        if (typeof unpacked.passphrase === 'string' && unpacked.passphrase.length >= 8) {
+          plaintexts.push(unpacked.passphrase);
         }
       } catch {
         // Skip rows encrypted with a different key rather than crashing startup
@@ -611,7 +748,7 @@ export function createVaultManager({ config = {}, db } = {}) {
   function listSecrets({ category = '', search = '' } = {}) {
     const rows = db.db
       .prepare(
-        `SELECT id, key_name, label, category, description, target_host,
+        `SELECT id, key_name, label, category, description, target_host, metadata_json,
                 masked_preview, value_length, source, created_by,
                 last_used_at, created_at, updated_at
          FROM vault_secrets
@@ -630,7 +767,8 @@ export function createVaultManager({ config = {}, db } = {}) {
           s.keyName.toLowerCase().includes(q) ||
           s.label.toLowerCase().includes(q) ||
           s.description.toLowerCase().includes(q) ||
-          s.targetHost.toLowerCase().includes(q)
+          s.targetHost.toLowerCase().includes(q) ||
+          String(s.sshMeta?.username || '').toLowerCase().includes(q)
       );
     }
     return list;
@@ -641,7 +779,7 @@ export function createVaultManager({ config = {}, db } = {}) {
     if (!norm) return null;
     const row = db.db
       .prepare(
-        `SELECT id, key_name, label, category, description, target_host,
+        `SELECT id, key_name, label, category, description, target_host, metadata_json,
                 masked_preview, value_length, source, created_by,
                 last_used_at, created_at, updated_at
          FROM vault_secrets WHERE key_name = ? LIMIT 1`
@@ -657,6 +795,13 @@ export function createVaultManager({ config = {}, db } = {}) {
     category = 'other',
     description = '',
     targetHost = '',
+    authType,
+    username,
+    port,
+    password,
+    privateKey,
+    passphrase,
+    sshMeta,
     source = 'manual',
     actorRole = 'user',
     roomId = '',
@@ -666,12 +811,11 @@ export function createVaultManager({ config = {}, db } = {}) {
     if (!normKey) {
       throw makeHttpError(400, '密钥键名 keyName 不能为空且需包含有效字符（a-z, 0-9, _, ., -）');
     }
-    if (typeof value !== 'string' || value.length === 0) {
-      throw makeHttpError(400, '密钥明文 value 不能为空');
-    }
-    if (value.length > MAX_SECRET_VALUE_LENGTH) {
-      throw makeHttpError(400, `密钥长度不能超过 ${MAX_SECRET_VALUE_LENGTH} 字符`);
-    }
+
+    const existing = db.db
+      .prepare('SELECT id, category, metadata_json FROM vault_secrets WHERE key_name = ? LIMIT 1')
+      .get(normKey);
+    const existingMeta = existing ? parseJsonSafe(existing.metadata_json, {}) : {};
 
     const cleanLabel = String(label ?? '').trim().slice(0, 120) || normKey;
     const cleanCategory = normalizeCategory(category);
@@ -680,20 +824,95 @@ export function createVaultManager({ config = {}, db } = {}) {
     const cleanSource = String(source || 'manual').trim().slice(0, 40) || 'manual';
     const cleanCreator = String(createdBy || actorRole || 'user').trim().slice(0, 64) || 'user';
 
-    const { ciphertext, iv, authTag } = encryptSecretValue(value, masterKey);
-    const maskedPreview = buildMaskedPreview(value);
-    const valueLength = value.length;
-    const ts = nowIso();
+    let rawSecret = '';
+    let effectivePassphrase = '';
+    let plaintextToEncrypt = '';
+    let metadataJson = '';
 
-    const existing = db.db
-      .prepare('SELECT id FROM vault_secrets WHERE key_name = ? LIMIT 1')
-      .get(normKey);
+    if (cleanCategory === 'ssh') {
+      const explicitAuth = normalizeSshAuthType(authType ?? sshMeta?.authType);
+      let effectiveAuthType = explicitAuth;
+      if (!effectiveAuthType) {
+        if (
+          (typeof privateKey === 'string' && privateKey.trim().length > 0) ||
+          (typeof value === 'string' && PEM_PRIVATE_KEY_RE.test(value))
+        ) {
+          effectiveAuthType = 'private_key';
+        } else if (typeof password === 'string' && password.length > 0) {
+          effectiveAuthType = 'password';
+        } else {
+          effectiveAuthType = normalizeSshAuthType(existingMeta?.authType) || 'password';
+        }
+      }
+
+      if (effectiveAuthType === 'private_key') {
+        const candidateKey = privateKey !== undefined ? privateKey : value;
+        rawSecret = normalizePemPrivateKey(typeof candidateKey === 'string' ? candidateKey : '');
+      } else {
+        const candidatePass = password !== undefined ? password : value;
+        rawSecret = typeof candidatePass === 'string' ? candidatePass : '';
+      }
+
+      if (typeof rawSecret !== 'string' || rawSecret.length === 0) {
+        throw makeHttpError(
+          400,
+          effectiveAuthType === 'private_key'
+            ? 'SSH 私钥内容不能为空'
+            : '密钥明文 value 不能为空'
+        );
+      }
+      if (rawSecret.length > MAX_SECRET_VALUE_LENGTH) {
+        throw makeHttpError(400, `密钥长度不能超过 ${MAX_SECRET_VALUE_LENGTH} 字符`);
+      }
+
+      if (effectiveAuthType === 'private_key' && typeof passphrase === 'string' && passphrase.length > 0) {
+        if (passphrase.length > MAX_SECRET_VALUE_LENGTH) {
+          throw makeHttpError(400, `私钥口令长度不能超过 ${MAX_SECRET_VALUE_LENGTH} 字符`);
+        }
+        effectivePassphrase = passphrase;
+      }
+
+      plaintextToEncrypt =
+        effectiveAuthType === 'private_key' && effectivePassphrase
+          ? JSON.stringify({
+              __kuroVaultType: 'ssh_private_key',
+              privateKey: rawSecret,
+              passphrase: effectivePassphrase,
+            })
+          : rawSecret;
+
+      const resolvedUsername = String(username ?? sshMeta?.username ?? existingMeta?.username ?? '')
+        .trim()
+        .slice(0, 120);
+      const resolvedPort = normalizeSshPort(port ?? sshMeta?.port ?? existingMeta?.port, 22);
+      metadataJson = JSON.stringify({
+        authType: effectiveAuthType,
+        username: resolvedUsername,
+        port: resolvedPort,
+        hasPassphrase: Boolean(effectivePassphrase),
+      });
+    } else {
+      rawSecret = typeof value === 'string' ? value : '';
+      if (typeof rawSecret !== 'string' || rawSecret.length === 0) {
+        throw makeHttpError(400, '密钥明文 value 不能为空');
+      }
+      if (rawSecret.length > MAX_SECRET_VALUE_LENGTH) {
+        throw makeHttpError(400, `密钥长度不能超过 ${MAX_SECRET_VALUE_LENGTH} 字符`);
+      }
+      plaintextToEncrypt = rawSecret;
+      metadataJson = '';
+    }
+
+    const { ciphertext, iv, authTag } = encryptSecretValue(plaintextToEncrypt, masterKey);
+    const maskedPreview = buildMaskedPreview(rawSecret);
+    const valueLength = rawSecret.length;
+    const ts = nowIso();
 
     if (existing) {
       db.db
         .prepare(
           `UPDATE vault_secrets
-           SET label = ?, category = ?, description = ?, target_host = ?,
+           SET label = ?, category = ?, description = ?, target_host = ?, metadata_json = ?,
                ciphertext = ?, iv = ?, auth_tag = ?, masked_preview = ?,
                value_length = ?, source = ?, updated_at = ?
            WHERE key_name = ?`
@@ -703,6 +922,7 @@ export function createVaultManager({ config = {}, db } = {}) {
           cleanCategory,
           cleanDescription,
           cleanTargetHost,
+          metadataJson,
           ciphertext,
           iv,
           authTag,
@@ -717,10 +937,10 @@ export function createVaultManager({ config = {}, db } = {}) {
       db.db
         .prepare(
           `INSERT INTO vault_secrets (
-            id, key_name, label, category, description, target_host,
+            id, key_name, label, category, description, target_host, metadata_json,
             ciphertext, iv, auth_tag, masked_preview, value_length,
             source, created_by, last_used_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`
         )
         .run(
           id,
@@ -729,6 +949,7 @@ export function createVaultManager({ config = {}, db } = {}) {
           cleanCategory,
           cleanDescription,
           cleanTargetHost,
+          metadataJson,
           ciphertext,
           iv,
           authTag,
@@ -785,7 +1006,9 @@ export function createVaultManager({ config = {}, db } = {}) {
     if (!row) {
       throw makeHttpError(404, `密钥不存在: ${normKey}`);
     }
-    const value = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+    const rawPlaintext = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+    const metaObj = parseJsonSafe(row.metadata_json, {});
+    const unpacked = unpackStoredSecret(rawPlaintext, row.category, metaObj);
     const ts = nowIso();
     db.db
       .prepare('UPDATE vault_secrets SET last_used_at = ? WHERE key_name = ?')
@@ -800,7 +1023,8 @@ export function createVaultManager({ config = {}, db } = {}) {
     });
     return {
       ...mapSecretMeta({ ...row, last_used_at: ts }),
-      value,
+      value: unpacked.value,
+      ...(unpacked.passphrase ? { passphrase: unpacked.passphrase } : {}),
     };
   }
 
@@ -819,7 +1043,20 @@ export function createVaultManager({ config = {}, db } = {}) {
       throw makeHttpError(404, `密钥不存在: ${normKey}`);
     }
 
-    const plaintext = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+    const rawPlaintext = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+    const mappedMeta = mapSecretMeta(row);
+    const sshMeta = mappedMeta?.sshMeta || null;
+    const unpacked = unpackStoredSecret(rawPlaintext, row.category, sshMeta);
+    let leasedRawValue = unpacked.value;
+    if (
+      row.category === 'ssh' &&
+      sshMeta?.authType === 'private_key' &&
+      leasedRawValue &&
+      !leasedRawValue.endsWith('\n')
+    ) {
+      leasedRawValue = `${leasedRawValue}\n`;
+    }
+
     const effectiveTtlMs =
       ttlMs !== undefined && Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
         ? Math.min(300_000, Math.max(50, Math.round(Number(ttlMs))))
@@ -846,11 +1083,36 @@ export function createVaultManager({ config = {}, db } = {}) {
     const exposedRawFilePath = path.join(leaseHostDir, rawFileName);
     const exposedEnvFilePath = path.join(leaseHostDir, envFileName);
 
-    fs.writeFileSync(rawFilePath, plaintext, { encoding: 'utf8', mode: fileMode });
-    fs.writeFileSync(envFilePath, formatShellEnvValue(plaintext), { encoding: 'utf8', mode: fileMode });
+    let passphraseFilePath = '';
+    let exposedPassFilePath = '';
+    if (unpacked.passphrase) {
+      const passFileName = `lease_${leaseId}.pass`;
+      passphraseFilePath = path.join(leaseDir, passFileName);
+      exposedPassFilePath = path.join(leaseHostDir, passFileName);
+    }
+
+    const envLines = [formatShellEnvValue(leasedRawValue)];
+    if (row.category === 'ssh' && sshMeta) {
+      envLines.push(formatShellEnvLine('KURO_SSH_AUTH_TYPE', sshMeta.authType || 'password'));
+      envLines.push(formatShellEnvLine('KURO_SSH_HOST', row.target_host || ''));
+      envLines.push(formatShellEnvLine('KURO_SSH_PORT', String(normalizeSshPort(sshMeta.port, 22))));
+      envLines.push(formatShellEnvLine('KURO_SSH_USER', sshMeta.username || ''));
+      if (exposedPassFilePath) {
+        envLines.push(formatShellEnvLine('KURO_SSH_PASSPHRASE_FILE', exposedPassFilePath));
+      }
+    }
+
+    fs.writeFileSync(rawFilePath, leasedRawValue, { encoding: 'utf8', mode: fileMode });
+    fs.writeFileSync(envFilePath, envLines.join(''), { encoding: 'utf8', mode: fileMode });
+    if (passphraseFilePath) {
+      fs.writeFileSync(passphraseFilePath, unpacked.passphrase, { encoding: 'utf8', mode: fileMode });
+    }
     try {
       fs.chmodSync(rawFilePath, fileMode);
       fs.chmodSync(envFilePath, fileMode);
+      if (passphraseFilePath) {
+        fs.chmodSync(passphraseFilePath, fileMode);
+      }
     } catch {
       // ignore on non-POSIX
     }
@@ -866,6 +1128,7 @@ export function createVaultManager({ config = {}, db } = {}) {
       keyName: normKey,
       rawFilePath,
       envFilePath,
+      ...(passphraseFilePath ? { passphraseFilePath } : {}),
       expiresAt,
       timer,
     });
@@ -886,14 +1149,33 @@ export function createVaultManager({ config = {}, db } = {}) {
         : `签发一次性零明文租约 lease=${leaseId}, ttl=${effectiveTtlSec}s`,
     });
 
+    let usageHint = `仅限后端命令通过 SECRET=$(cat "${exposedRawFilePath}") 或 source "${exposedEnvFilePath}" 读取并立即使用，严禁 echo/打印到聊天或日志；租约文件将在 ${effectiveTtlSec} 秒后自动覆写销毁。`;
+    if (row.category === 'ssh' && sshMeta) {
+      const port = normalizeSshPort(sshMeta.port, 22);
+      const userPlaceholder = sshMeta.username || '<user>';
+      const hostPlaceholder = row.target_host || '<host>';
+      if (sshMeta.authType === 'password') {
+        usageHint = `SSH 账号密码零明文租约：请执行 sshpass -f "${exposedRawFilePath}" ssh -o StrictHostKeyChecking=accept-new -p ${port} ${userPlaceholder}@${hostPlaceholder} '<cmd>'（或先 source "${exposedEnvFilePath}" 获取连接变量）；严禁使用 sshpass -p 在命令行传递明文密码，也严禁打印或回显密码到聊天/日志；租约文件将在 ${effectiveTtlSec} 秒后自动覆写销毁。`;
+      } else if (sshMeta.authType === 'private_key') {
+        const passHint = exposedPassFilePath
+          ? `（私钥已设置保护口令，口令租约文件路径：${exposedPassFilePath}，请配合 SSH_ASKPASS 零明文读取，严禁打印口令）`
+          : '';
+        usageHint = `SSH 私钥零明文租约：请执行 ssh -i "${exposedRawFilePath}" -o StrictHostKeyChecking=accept-new -p ${port} ${userPlaceholder}@${hostPlaceholder} '<cmd>'${passHint}（或先 source "${exposedEnvFilePath}" 获取连接变量）；严禁打印或回显私钥内容到聊天/日志；租约文件将在 ${effectiveTtlSec} 秒后自动覆写销毁。`;
+      }
+    }
+
     return {
       leaseId,
       rawFilePath: exposedRawFilePath,
       envFilePath: exposedEnvFilePath,
+      ...(exposedPassFilePath ? { passphraseFilePath: exposedPassFilePath } : {}),
       keyName: normKey,
+      category: row.category || 'other',
+      targetHost: row.target_host || '',
+      ...(sshMeta ? { sshMeta } : {}),
       expiresAt,
       ttlSec: effectiveTtlSec,
-      usageHint: `仅限后端命令通过 SECRET=$(cat "${exposedRawFilePath}") 或 source "${exposedEnvFilePath}" 读取并立即使用，严禁 echo/打印到聊天或日志；租约文件将在 ${effectiveTtlSec} 秒后自动覆写销毁。`,
+      usageHint,
     };
   }
 
@@ -906,7 +1188,7 @@ export function createVaultManager({ config = {}, db } = {}) {
       if (fs.existsSync(leaseDir)) {
         const files = fs.readdirSync(leaseDir);
         for (const f of files) {
-          if (!/^lease_[a-f0-9]+\.(?:raw|env)$/i.test(f)) continue;
+          if (!/^lease_[a-f0-9]+\.(?:raw|env|pass)$/i.test(f)) continue;
           secureWipeAndUnlink(path.join(leaseDir, f));
           cleaned += 1;
         }
@@ -943,7 +1225,9 @@ export function createVaultManager({ config = {}, db } = {}) {
       throw makeHttpError(404, `密钥不存在: ${normKey}`);
     }
 
-    const plaintext = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+    const rawPlaintext = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+    const unpacked = unpackStoredSecret(rawPlaintext, row.category, parseJsonSafe(row.metadata_json, {}));
+    const plaintext = unpacked.value;
     const placeholder = `{{vault:${normKey}}}`;
     let injectedViaPlaceholder = false;
 
@@ -1063,6 +1347,10 @@ export function createVaultManager({ config = {}, db } = {}) {
     label = '',
     category = 'other',
     targetHost = '',
+    authType,
+    username,
+    port,
+    sshMeta,
     reason = '',
     requestedByRole = 'guardian',
     riskLevel = 'low',
@@ -1085,13 +1373,29 @@ export function createVaultManager({ config = {}, db } = {}) {
     const cleanRole = String(requestedByRole || 'guardian').trim().slice(0, 64) || 'guardian';
     const cleanRisk = normalizeRiskLevel(riskLevel);
 
+    const cleanAuthType = normalizeSshAuthType(authType ?? sshMeta?.authType);
+    const cleanUsername = String(username ?? sshMeta?.username ?? '').trim().slice(0, 120);
+    const hasExplicitPort =
+      (port !== undefined && port !== null && port !== '') ||
+      (sshMeta?.port !== undefined && sshMeta?.port !== null && sshMeta?.port !== '');
+    const cleanPort = hasExplicitPort
+      ? normalizeSshPort(port ?? sshMeta?.port, 22)
+      : cleanCategory === 'ssh'
+        ? 22
+        : undefined;
+    const extraObj = {};
+    if (cleanAuthType) extraObj.authType = cleanAuthType;
+    if (cleanUsername) extraObj.username = cleanUsername;
+    if (cleanPort !== undefined) extraObj.port = cleanPort;
+    const extraJson = Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : '';
+
     db.db
       .prepare(
         `INSERT INTO vault_secret_requests (
           id, room_id, batch_id, step_id, plan_msg_id, prompt_msg_id,
-          secret_key, label, category, target_host, reason,
+          secret_key, label, category, target_host, extra_json, reason,
           requested_by_role, risk_level, status, created_at, resolved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '')`
       )
       .run(
         id,
@@ -1104,6 +1408,7 @@ export function createVaultManager({ config = {}, db } = {}) {
         cleanLabel,
         cleanCategory,
         cleanTargetHost,
+        extraJson,
         cleanReason,
         cleanRole,
         cleanRisk,
@@ -1181,7 +1486,21 @@ export function createVaultManager({ config = {}, db } = {}) {
 
   function fulfillSecretRequest(
     requestId,
-    { value, label, category, description, targetHost, actorRole = 'user' } = {}
+    {
+      value,
+      label,
+      category,
+      description,
+      targetHost,
+      authType,
+      username,
+      port,
+      password,
+      privateKey,
+      passphrase,
+      sshMeta,
+      actorRole = 'user',
+    } = {}
   ) {
     const reqObj = getSecretRequest(requestId);
     if (!reqObj) {
@@ -1190,26 +1509,67 @@ export function createVaultManager({ config = {}, db } = {}) {
     if (reqObj.status !== 'pending') {
       throw makeHttpError(409, `该密钥采集请求已结束（当前状态: ${reqObj.status}）`);
     }
-    if (typeof value !== 'string' || value.length === 0) {
+    const effectiveCategory = normalizeCategory(
+      category !== undefined && String(category).trim() ? category : reqObj.category || 'other'
+    );
+    const hasSecretInput =
+      (typeof value === 'string' && value.length > 0) ||
+      (effectiveCategory === 'ssh' &&
+        ((typeof password === 'string' && password.length > 0) ||
+          (typeof privateKey === 'string' && privateKey.trim().length > 0)));
+    if (!hasSecretInput) {
       throw makeHttpError(400, '提交的密钥内容 value 不能为空');
     }
+
+    const effectiveTargetHost =
+      targetHost !== undefined ? String(targetHost).trim().slice(0, 200) : reqObj.targetHost || '';
+    const resolvedAuthType =
+      authType !== undefined ? authType : sshMeta?.authType !== undefined ? sshMeta.authType : reqObj.authType;
+    const resolvedUsername =
+      username !== undefined ? username : sshMeta?.username !== undefined ? sshMeta.username : reqObj.username;
+    const resolvedPort =
+      port !== undefined ? port : sshMeta?.port !== undefined ? sshMeta.port : reqObj.port;
 
     const secretMeta = upsertSecret({
       keyName: reqObj.secretKey,
       value,
       label: label !== undefined && String(label).trim() ? label : reqObj.label || reqObj.secretKey,
-      category: category !== undefined && String(category).trim() ? category : reqObj.category || 'other',
+      category: effectiveCategory,
       description: description !== undefined ? description : reqObj.reason || '',
-      targetHost: targetHost !== undefined ? targetHost : reqObj.targetHost || '',
+      targetHost: effectiveTargetHost,
+      authType: resolvedAuthType,
+      username: resolvedUsername,
+      port: resolvedPort,
+      password,
+      privateKey,
+      passphrase,
+      sshMeta,
       source: 'chat_card',
       actorRole,
       roomId: reqObj.roomId,
     });
 
+    let updatedExtraJson = '';
+    if (secretMeta?.sshMeta) {
+      updatedExtraJson = JSON.stringify({
+        authType: secretMeta.sshMeta.authType,
+        username: secretMeta.sshMeta.username || '',
+        port: normalizeSshPort(secretMeta.sshMeta.port, 22),
+      });
+    } else {
+      const preservedExtra = {};
+      if (reqObj.authType) preservedExtra.authType = reqObj.authType;
+      if (reqObj.username) preservedExtra.username = reqObj.username;
+      if (reqObj.port) preservedExtra.port = normalizeSshPort(reqObj.port, 22);
+      updatedExtraJson = Object.keys(preservedExtra).length > 0 ? JSON.stringify(preservedExtra) : '';
+    }
+
     const ts = nowIso();
     db.db
-      .prepare("UPDATE vault_secret_requests SET status = 'fulfilled', resolved_at = ? WHERE id = ?")
-      .run(ts, reqObj.id);
+      .prepare(
+        "UPDATE vault_secret_requests SET status = 'fulfilled', target_host = ?, extra_json = ?, resolved_at = ? WHERE id = ?"
+      )
+      .run(effectiveTargetHost, updatedExtraJson, ts, reqObj.id);
 
     addAuditLog({
       secretKey: reqObj.secretKey,
@@ -1327,20 +1687,29 @@ export function createVaultManager({ config = {}, db } = {}) {
 
           // Mandatory read-back decrypt verification (100% exact match) before deleting source note
           const storedRow = db.db
-            .prepare('SELECT ciphertext, iv, auth_tag FROM vault_secrets WHERE key_name = ? LIMIT 1')
+            .prepare('SELECT category, metadata_json, ciphertext, iv, auth_tag FROM vault_secrets WHERE key_name = ? LIMIT 1')
             .get(meta.keyName);
           if (!storedRow) {
             verifiedAll = false;
             verifyFailureReason = `回读校验失败：未找到已写入条目 ${meta.keyName}`;
             break;
           }
-          const roundTrip = decryptSecretValue(
+          const roundTripRaw = decryptSecretValue(
             storedRow.ciphertext,
             storedRow.iv,
             storedRow.auth_tag,
             masterKey
           );
-          if (roundTrip !== entry.value) {
+          const roundTripUnpacked = unpackStoredSecret(
+            roundTripRaw,
+            storedRow.category,
+            parseJsonSafe(storedRow.metadata_json, {})
+          );
+          const expectedStoredValue =
+            meta.category === 'ssh' && meta.sshMeta?.authType === 'private_key'
+              ? normalizePemPrivateKey(entry.value)
+              : entry.value;
+          if (roundTripUnpacked.value !== expectedStoredValue) {
             verifiedAll = false;
             verifyFailureReason = `回读解密校验不匹配：${meta.keyName}`;
             break;
@@ -1451,11 +1820,12 @@ export function createVaultManager({ config = {}, db } = {}) {
     const normKey = normalizeSecretKey(rawKey);
     if (!normKey) return '';
     const row = db.db
-      .prepare('SELECT ciphertext, iv, auth_tag FROM vault_secrets WHERE key_name = ? LIMIT 1')
+      .prepare('SELECT category, metadata_json, ciphertext, iv, auth_tag FROM vault_secrets WHERE key_name = ? LIMIT 1')
       .get(normKey);
     if (!row) return '';
     try {
-      return decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+      const rawPt = decryptSecretValue(row.ciphertext, row.iv, row.auth_tag, masterKey);
+      return unpackStoredSecret(rawPt, row.category, parseJsonSafe(row.metadata_json, {})).value;
     } catch {
       return '';
     }

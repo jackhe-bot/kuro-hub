@@ -10,7 +10,7 @@ ENV NODE_ENV=production \
 ARG APK_MIRROR=""
 
 RUN if [ -n "$APK_MIRROR" ]; then sed -i "s|https://dl-cdn.alpinelinux.org|${APK_MIRROR}|g" /etc/apk/repositories; fi \
-    && apk add --no-cache openssh-client samba-client \
+    && apk add --no-cache openssh-client sshpass samba-client \
     && mkdir -p /app/data \
     && chown -R node:node /app
 

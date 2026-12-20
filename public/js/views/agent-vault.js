@@ -72,6 +72,30 @@ function normalizeCategory(raw) {
   return 'other';
 }
 
+function formatSshMetaChip(secret) {
+  if (!secret || normalizeCategory(secret.category) !== 'ssh') return '';
+  const meta = secret.sshMeta && typeof secret.sshMeta === 'object' ? secret.sshMeta : null;
+  if (!meta) return '';
+  const authType = String(meta.authType || '').trim().toLowerCase() === 'private_key' ? 'private_key' : 'password';
+  const authLabel = authType === 'private_key' ? 'SSH 私钥' : '账号密码';
+  const user = String(meta.username || '').trim();
+  const host = String(secret.targetHost || meta.host || '').trim();
+  const portNum = Number(meta.port);
+  const port = Number.isFinite(portNum) && portNum > 0 && portNum <= 65535 ? Math.floor(portNum) : 22;
+  let target = '';
+  if (user && host) {
+    target = `${user}@${host}:${port}`;
+  } else if (user) {
+    target = port !== 22 ? `${user}:${port}` : user;
+  } else if (host) {
+    target = `${host}:${port}`;
+  }
+  const parts = [authLabel];
+  if (target) parts.push(target);
+  if (authType === 'private_key' && meta.hasPassphrase) parts.push('+口令');
+  return parts.join(' · ');
+}
+
 function getSourceMeta(raw) {
   const v = String(raw || '').trim().toLowerCase();
   if (v.includes('chat') || v.includes('request') || v.includes('capture') || v.includes('dialog')) {
@@ -168,7 +192,7 @@ export async function renderView(hostEl) {
   let auditSearchQuery = '';
   let auditActionFilter = 'all';
 
-  // keyName -> { value, expiresAt } (never persisted, auto-wiped at 15s and on unmount)
+  // keyName -> { value, passphrase, expiresAt } (never persisted, auto-wiped at 15s and on unmount)
   const revealedMap = new Map();
   const revealingKeys = new Set();
   const deletingKeys = new Set();
@@ -177,7 +201,10 @@ export async function renderView(hostEl) {
   function wipeRevealedKey(keyName, { rerender = true } = {}) {
     if (!revealedMap.has(keyName)) return;
     const entry = revealedMap.get(keyName);
-    if (entry) entry.value = '';
+    if (entry) {
+      entry.value = '';
+      entry.passphrase = '';
+    }
     revealedMap.delete(keyName);
     if (revealedMap.size === 0 && revealTickTimer) {
       clearInterval(revealTickTimer);
@@ -190,7 +217,10 @@ export async function renderView(hostEl) {
 
   function wipeAllRevealed() {
     for (const entry of revealedMap.values()) {
-      if (entry) entry.value = '';
+      if (entry) {
+        entry.value = '';
+        entry.passphrase = '';
+      }
     }
     revealedMap.clear();
     if (revealTickTimer) {
@@ -212,6 +242,7 @@ export async function renderView(hostEl) {
         const remainMs = entry.expiresAt - now;
         if (remainMs <= 0) {
           entry.value = '';
+          entry.passphrase = '';
           revealedMap.delete(k);
           expiredAny = true;
         } else {
@@ -291,12 +322,19 @@ export async function renderView(hostEl) {
           : typeof res?.secret?.value === 'string'
             ? res.secret.value
             : '';
+      const passphrase =
+        typeof res?.passphrase === 'string'
+          ? res.passphrase
+          : typeof res?.secret?.passphrase === 'string'
+            ? res.secret.passphrase
+            : '';
       if (!plain) {
         toast('未获取到密钥明文内容', 'warn');
         return;
       }
       revealedMap.set(keyName, {
         value: plain,
+        passphrase,
         expiresAt: Date.now() + REVEAL_TTL_MS,
       });
       ensureRevealTicker();
@@ -338,9 +376,179 @@ export async function renderView(hostEl) {
   function openSecretModal(existing = null) {
     const isEdit = Boolean(existing && existing.keyName);
     const initCat = normalizeCategory(existing?.category || 'api_key');
-    let useMultiline = initCat === 'ssh';
+    let currentCat = initCat;
+    let sshAuthType = existing?.sshMeta?.authType === 'private_key' ? 'private_key' : 'password';
+    let useMultiline = false;
     let showPlain = false;
     let submitting = false;
+
+    let draftHost = String(existing?.targetHost || existing?.sshMeta?.host || '').trim();
+    const initPortNum = Number(existing?.sshMeta?.port);
+    let draftPort = Number.isFinite(initPortNum) && initPortNum > 0 && initPortNum <= 65535 ? Math.floor(initPortNum) : 22;
+    let draftUser = String(existing?.sshMeta?.username || '').trim();
+
+    const renderCredentialSectionHtml = () => {
+      if (currentCat === 'ssh') {
+        const isKeyMode = sshAuthType === 'private_key';
+        return `
+          <div class="ac-vault-ssh-panel">
+            <div class="ac-vault-ssh-mode-bar" role="tablist" aria-label="SSH 登录方式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${!isKeyMode ? 'true' : 'false'}"
+                class="ac-vault-ssh-mode-btn ${!isKeyMode ? 'is-active' : ''}"
+                data-vault-modal-ssh-mode="password"
+              >账号密码登录</button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${isKeyMode ? 'true' : 'false'}"
+                class="ac-vault-ssh-mode-btn ${isKeyMode ? 'is-active' : ''}"
+                data-vault-modal-ssh-mode="private_key"
+              >SSH 私钥登录</button>
+            </div>
+
+            <div class="ac-vault-ssh-conn-grid">
+              <label class="ac-vault-ssh-field">
+                <span>主机地址</span>
+                <input
+                  type="text"
+                  class="ac-input mono"
+                  id="acVaultFieldHost"
+                  value="${esc(draftHost)}"
+                  placeholder="例如：192.168.31.100"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="ac-vault-ssh-field">
+                <span>端口</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="65535"
+                  class="ac-input mono"
+                  id="acVaultFieldPort"
+                  value="${esc(String(draftPort || 22))}"
+                  placeholder="22"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="ac-vault-ssh-field">
+                <span>用户名 <span class="ac-vault-req-star">*</span></span>
+                <input
+                  type="text"
+                  class="ac-input mono"
+                  id="acVaultFieldUser"
+                  value="${esc(draftUser)}"
+                  placeholder="例如：root / admin"
+                  spellcheck="false"
+                  autocomplete="off"
+                  required
+                />
+              </label>
+            </div>
+
+            <div class="ac-vault-field">
+              <div class="ac-vault-label-row">
+                <label class="ac-vault-label" for="acVaultFieldValue">
+                  ${isKeyMode ? (isEdit ? '新 SSH 私钥' : 'SSH 私钥') : isEdit ? '新 SSH 登录密码' : 'SSH 登录密码'} <span class="ac-vault-req-star">*</span>
+                </label>
+                ${
+                  isKeyMode
+                    ? ''
+                    : `<div class="ac-vault-val-tools">
+                        <button type="button" class="ac-vault-mini-link" id="acVaultToggleEye">${showPlain ? '隐藏明文' : '显示明文'}</button>
+                      </div>`
+                }
+              </div>
+              <div id="acVaultValueWrap">
+                ${
+                  isKeyMode
+                    ? `<textarea
+                        class="ac-input mono ac-vault-textarea ac-vault-req-textarea"
+                        id="acVaultFieldValue"
+                        rows="5"
+                        placeholder="粘贴完整 SSH 私钥（-----BEGIN ... PRIVATE KEY-----）"
+                        spellcheck="false"
+                        autocapitalize="off"
+                        autocorrect="off"
+                        autocomplete="off"
+                        required
+                      ></textarea>`
+                    : `<input
+                        type="${showPlain ? 'text' : 'password'}"
+                        class="ac-input mono"
+                        id="acVaultFieldValue"
+                        placeholder="${isEdit ? '输入新的 SSH 登录密码以更新加密值' : '输入 SSH 登录密码'}"
+                        autocomplete="new-password"
+                        spellcheck="false"
+                        autocapitalize="off"
+                        autocorrect="off"
+                        required
+                      />`
+                }
+              </div>
+            </div>
+
+            ${
+              isKeyMode
+                ? `<label class="ac-vault-ssh-field">
+                    <span>私钥口令 Passphrase（可选）</span>
+                    <input
+                      type="password"
+                      class="ac-input mono"
+                      id="acVaultFieldPassphrase"
+                      placeholder="如私钥设置了口令可填写，无口令留空"
+                      autocomplete="new-password"
+                      spellcheck="false"
+                      autocapitalize="off"
+                      autocorrect="off"
+                    />
+                  </label>`
+                : ''
+            }
+          </div>
+        `;
+      }
+
+      return `
+        <div class="ac-vault-field">
+          <div class="ac-vault-label-row">
+            <label class="ac-vault-label" for="acVaultFieldValue">
+              ${isEdit ? '新密钥值' : '密钥值'} <span class="ac-vault-req-star">*</span>
+            </label>
+            <div class="ac-vault-val-tools">
+              <button type="button" class="ac-vault-mini-link" id="acVaultToggleMultiline">${useMultiline ? '单行密文框' : '多行模式'}</button>
+              <button type="button" class="ac-vault-mini-link" id="acVaultToggleEye" ${useMultiline ? 'style="display:none;"' : ''}>${showPlain ? '隐藏明文' : '显示明文'}</button>
+            </div>
+          </div>
+          <div id="acVaultValueWrap">
+            ${
+              useMultiline
+                ? `<textarea class="ac-input mono ac-vault-textarea" id="acVaultFieldValue" rows="4" placeholder="粘贴多行凭据内容…" spellcheck="false" autocomplete="off" required></textarea>`
+                : `<input type="${showPlain ? 'text' : 'password'}" class="ac-input mono" id="acVaultFieldValue" placeholder="${
+                    isEdit ? '输入新的密钥明文以更新加密值' : '输入或粘贴敏感凭据明文'
+                  }" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" required />`
+            }
+          </div>
+        </div>
+
+        <div class="ac-vault-field">
+          <label class="ac-vault-label" for="acVaultFieldHost">目标主机 / 作用域（可选）</label>
+          <input
+            type="text"
+            class="ac-input mono"
+            id="acVaultFieldHost"
+            value="${esc(draftHost)}"
+            placeholder="例如：api.openai.com / 192.168.1.12 / github.com"
+            spellcheck="false"
+            autocomplete="off"
+          />
+        </div>
+      `;
+    };
 
     const modalHtml = `
       <form class="ac-vault-modal-form" id="acVaultModalForm" autocomplete="off">
@@ -394,38 +602,8 @@ export async function renderView(hostEl) {
           </div>
         </div>
 
-        <div class="ac-vault-field">
-          <div class="ac-vault-label-row">
-            <label class="ac-vault-label" for="acVaultFieldValue">
-              ${isEdit ? '新密钥值' : '密钥值'} <span class="ac-vault-req-star">*</span>
-            </label>
-            <div class="ac-vault-val-tools">
-              <button type="button" class="ac-vault-mini-link" id="acVaultToggleMultiline">${useMultiline ? '单行密文框' : '多行私钥模式'}</button>
-              <button type="button" class="ac-vault-mini-link" id="acVaultToggleEye" ${useMultiline ? 'style="display:none;"' : ''}>显示明文</button>
-            </div>
-          </div>
-          <div id="acVaultValueWrap">
-            ${
-              useMultiline
-                ? `<textarea class="ac-input mono ac-vault-textarea" id="acVaultFieldValue" rows="4" placeholder="粘贴完整 SSH 私钥或多行凭据内容…" spellcheck="false" autocomplete="off" required></textarea>`
-                : `<input type="password" class="ac-input mono" id="acVaultFieldValue" placeholder="${
-                    isEdit ? '输入新的密钥明文以更新加密值' : '输入或粘贴敏感凭据明文'
-                  }" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" required />`
-            }
-          </div>
-        </div>
-
-        <div class="ac-vault-field">
-          <label class="ac-vault-label" for="acVaultFieldHost">目标主机 / 作用域（可选）</label>
-          <input
-            type="text"
-            class="ac-input mono"
-            id="acVaultFieldHost"
-            value="${esc(existing?.targetHost || '')}"
-            placeholder="例如：api.openai.com / 192.168.1.12 / github.com"
-            spellcheck="false"
-            autocomplete="off"
-          />
+        <div id="acVaultCredentialSection">
+          ${renderCredentialSectionHtml()}
         </div>
 
         <div class="ac-vault-field">
@@ -460,36 +638,74 @@ export async function renderView(hostEl) {
         const keyInput = bodyEl.querySelector('#acVaultFieldKey');
         const keyPreview = bodyEl.querySelector('#acVaultKeyPreview');
         const catSelect = bodyEl.querySelector('#acVaultFieldCategory');
-        const valWrap = bodyEl.querySelector('#acVaultValueWrap');
-        const toggleMultiBtn = bodyEl.querySelector('#acVaultToggleMultiline');
-        const toggleEyeBtn = bodyEl.querySelector('#acVaultToggleEye');
+        const credSection = bodyEl.querySelector('#acVaultCredentialSection');
         const cancelBtn = bodyEl.querySelector('#acVaultModalCancel');
         const submitBtn = bodyEl.querySelector('#acVaultModalSubmit');
 
         const getValueEl = () => bodyEl.querySelector('#acVaultFieldValue');
+        const getPassphraseEl = () => bodyEl.querySelector('#acVaultFieldPassphrase');
 
-        const rebuildValueField = () => {
-          const curVal = getValueEl()?.value || '';
-          if (useMultiline) {
-            valWrap.innerHTML = `<textarea class="ac-input mono ac-vault-textarea" id="acVaultFieldValue" rows="4" placeholder="粘贴完整 SSH 私钥或多行凭据内容…" spellcheck="false" autocomplete="off" required></textarea>`;
-            if (toggleEyeBtn) toggleEyeBtn.style.display = 'none';
-            if (toggleMultiBtn) toggleMultiBtn.textContent = '单行密文框';
-          } else {
-            valWrap.innerHTML = `<input type="${showPlain ? 'text' : 'password'}" class="ac-input mono" id="acVaultFieldValue" placeholder="${
-              isEdit ? '输入新的密钥明文以更新加密值' : '输入或粘贴敏感凭据明文'
-            }" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" required />`;
-            if (toggleEyeBtn) {
-              toggleEyeBtn.style.display = '';
-              toggleEyeBtn.textContent = showPlain ? '隐藏明文' : '显示明文';
-            }
-            if (toggleMultiBtn) toggleMultiBtn.textContent = '多行私钥模式';
+        const snapshotSharedDrafts = () => {
+          const hostEl = bodyEl.querySelector('#acVaultFieldHost');
+          const portEl = bodyEl.querySelector('#acVaultFieldPort');
+          const userEl = bodyEl.querySelector('#acVaultFieldUser');
+          if (hostEl) draftHost = String(hostEl.value || '').trim();
+          if (portEl) {
+            const p = Number(portEl.value);
+            draftPort = Number.isFinite(p) && p >= 1 && p <= 65535 ? Math.floor(p) : 22;
           }
+          if (userEl) draftUser = String(userEl.value || '').trim();
+        };
+
+        const bindCredentialSectionControls = () => {
+          credSection?.querySelectorAll('[data-vault-modal-ssh-mode]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const nextMode = btn.getAttribute('data-vault-modal-ssh-mode') === 'private_key' ? 'private_key' : 'password';
+              if (nextMode === sshAuthType) return;
+              snapshotSharedDrafts();
+              const prevValEl = getValueEl();
+              const prevPassEl = getPassphraseEl();
+              if (prevValEl) prevValEl.value = '';
+              if (prevPassEl) prevPassEl.value = '';
+              sshAuthType = nextMode;
+              showPlain = false;
+              rebuildCredentialSection({ preserveValue: false, focusValue: true });
+            });
+          });
+
+          const toggleMultiBtn = credSection?.querySelector('#acVaultToggleMultiline');
+          toggleMultiBtn?.addEventListener('click', () => {
+            snapshotSharedDrafts();
+            useMultiline = !useMultiline;
+            rebuildCredentialSection({ preserveValue: true, focusValue: true });
+          });
+
+          const toggleEyeBtn = credSection?.querySelector('#acVaultToggleEye');
+          toggleEyeBtn?.addEventListener('click', () => {
+            showPlain = !showPlain;
+            const el = getValueEl();
+            if (el && el.tagName === 'INPUT') {
+              el.type = showPlain ? 'text' : 'password';
+            }
+            toggleEyeBtn.textContent = showPlain ? '隐藏明文' : '显示明文';
+          });
+        };
+
+        const rebuildCredentialSection = ({ preserveValue = false, focusValue = false } = {}) => {
+          if (!credSection) return;
+          const prevVal = preserveValue ? String(getValueEl()?.value || '') : '';
+          credSection.innerHTML = renderCredentialSectionHtml();
+          bindCredentialSectionControls();
           const nextEl = getValueEl();
-          if (nextEl) {
-            nextEl.value = curVal;
+          if (nextEl && preserveValue && prevVal) {
+            nextEl.value = prevVal;
+          }
+          if (focusValue && nextEl) {
             nextEl.focus();
           }
         };
+
+        bindCredentialSectionControls();
 
         keyInput?.addEventListener('input', () => {
           const clean = String(keyInput.value || '').trim();
@@ -497,29 +713,33 @@ export async function renderView(hostEl) {
         });
 
         catSelect?.addEventListener('change', () => {
-          if (catSelect.value === 'ssh' && !useMultiline) {
-            useMultiline = true;
-            rebuildValueField();
+          const nextCat = normalizeCategory(catSelect.value || 'other');
+          if (nextCat === currentCat) return;
+          snapshotSharedDrafts();
+          const wasSsh = currentCat === 'ssh';
+          const enteringSsh = nextCat === 'ssh';
+          const prevVal = String(getValueEl()?.value || '');
+          const prevPassEl = getPassphraseEl();
+          if (prevPassEl) prevPassEl.value = '';
+          currentCat = nextCat;
+          if (enteringSsh || wasSsh) {
+            showPlain = false;
+            rebuildCredentialSection({
+              preserveValue: !enteringSsh || sshAuthType === 'password',
+              focusValue: false,
+            });
+            if (prevVal && (!enteringSsh || sshAuthType === 'password')) {
+              const nextEl = getValueEl();
+              if (nextEl && !nextEl.value) nextEl.value = prevVal;
+            }
           }
-        });
-
-        toggleMultiBtn?.addEventListener('click', () => {
-          useMultiline = !useMultiline;
-          rebuildValueField();
-        });
-
-        toggleEyeBtn?.addEventListener('click', () => {
-          showPlain = !showPlain;
-          const el = getValueEl();
-          if (el && el.tagName === 'INPUT') {
-            el.type = showPlain ? 'text' : 'password';
-          }
-          toggleEyeBtn.textContent = showPlain ? '隐藏明文' : '显示明文';
         });
 
         cancelBtn?.addEventListener('click', () => {
           const el = getValueEl();
+          const passEl = getPassphraseEl();
           if (el) el.value = '';
+          if (passEl) passEl.value = '';
           close();
         });
 
@@ -528,9 +748,9 @@ export async function renderView(hostEl) {
           if (submitting) return;
           const keyName = String(keyInput?.value || '').trim();
           const valEl = getValueEl();
-          const secretValue = String(valEl?.value || '').trim();
+          const passEl = getPassphraseEl();
           const label = String(bodyEl.querySelector('#acVaultFieldLabel')?.value || '').trim();
-          const category = String(catSelect?.value || 'other').trim();
+          const category = normalizeCategory(catSelect?.value || 'other');
           const targetHost = String(bodyEl.querySelector('#acVaultFieldHost')?.value || '').trim();
           const description = String(bodyEl.querySelector('#acVaultFieldDesc')?.value || '').trim();
 
@@ -544,10 +764,58 @@ export async function renderView(hostEl) {
             keyInput?.focus();
             return;
           }
-          if (!secretValue) {
-            toast('请输入密钥值', 'warn');
-            valEl?.focus();
-            return;
+
+          let payload;
+          if (category === 'ssh') {
+            const userEl = bodyEl.querySelector('#acVaultFieldUser');
+            const portEl = bodyEl.querySelector('#acVaultFieldPort');
+            const username = String(userEl?.value || '').trim();
+            const portParsed = Number(portEl?.value);
+            const port = Number.isFinite(portParsed) && portParsed >= 1 && portParsed <= 65535 ? Math.floor(portParsed) : 22;
+            const rawInput = String(valEl?.value || '');
+            const secretValue = sshAuthType === 'private_key' ? rawInput.trim() : rawInput;
+            const passphrase = sshAuthType === 'private_key' ? String(passEl?.value || '') : '';
+
+            if (!username) {
+              toast('请输入 SSH 登录用户名', 'warn');
+              userEl?.focus();
+              return;
+            }
+            if (!secretValue) {
+              toast(sshAuthType === 'private_key' ? '请粘贴 SSH 私钥内容' : '请输入 SSH 登录密码', 'warn');
+              valEl?.focus();
+              return;
+            }
+
+            payload = {
+              keyName,
+              label: label || keyName,
+              category: 'ssh',
+              description,
+              targetHost,
+              authType: sshAuthType,
+              username,
+              port,
+              value: secretValue,
+              ...(sshAuthType === 'password'
+                ? { password: secretValue }
+                : { privateKey: secretValue, ...(passphrase ? { passphrase } : {}) }),
+            };
+          } else {
+            const secretValue = String(valEl?.value || '').trim();
+            if (!secretValue) {
+              toast('请输入密钥值', 'warn');
+              valEl?.focus();
+              return;
+            }
+            payload = {
+              keyName,
+              value: secretValue,
+              label: label || keyName,
+              category,
+              description,
+              targetHost,
+            };
           }
 
           submitting = true;
@@ -556,15 +824,9 @@ export async function renderView(hostEl) {
             submitBtn.innerHTML = `<span>加密写入中…</span>`;
           }
           try {
-            await apiPost('/api/vault/secrets', {
-              keyName,
-              value: secretValue,
-              label: label || keyName,
-              category,
-              description,
-              targetHost,
-            });
+            await apiPost('/api/vault/secrets', payload);
             if (valEl) valEl.value = '';
+            if (passEl) passEl.value = '';
             wipeRevealedKey(keyName, { rerender: false });
             close();
             toast(isEdit ? `密钥 vault://${keyName} 已加密更新` : `密钥 vault://${keyName} 已安全入库`, 'ok');
@@ -576,6 +838,11 @@ export async function renderView(hostEl) {
               submitBtn.disabled = false;
               submitBtn.innerHTML = `${VAULT_ICONS.lock}<span>${isEdit ? '加密更新密钥' : '加密存入密钥库'}</span>`;
             }
+          } finally {
+            payload.value = '';
+            if ('password' in payload) payload.password = '';
+            if ('privateKey' in payload) payload.privateKey = '';
+            if ('passphrase' in payload) payload.passphrase = '';
           }
         });
 
@@ -599,6 +866,8 @@ export async function renderView(hostEl) {
         s.label,
         s.category,
         s.targetHost,
+        s.sshMeta?.username,
+        s.sshMeta?.authType,
         s.description,
         s.source,
       ]
@@ -743,6 +1012,7 @@ export async function renderView(hostEl) {
         const isDeleting = deletingKeys.has(keyName);
         const maskedText = s.maskedPreview || '••••••••';
         const lenHint = Number(s.valueLength) > 0 ? `${Number(s.valueLength)} 字符` : '';
+        const sshChipText = normCat === 'ssh' && s.sshMeta ? formatSshMetaChip(s) : '';
 
         return `
           <article class="ac-vault-card ${revealed ? 'is-revealed' : ''}" data-vault-card="${esc(keyName)}">
@@ -765,9 +1035,11 @@ export async function renderView(hostEl) {
                     <span class="ac-vault-ref-copy" aria-hidden="true">${VAULT_ICONS.copy}</span>
                   </button>
                   ${
-                    s.targetHost
-                      ? `<span class="ac-vault-host-chip mono" title="目标主机 / 作用域">${VAULT_ICONS.server}<span>${esc(s.targetHost)}</span></span>`
-                      : ''
+                    sshChipText
+                      ? `<span class="ac-vault-ssh-chip mono" title="SSH 连接与认证信息">${VAULT_ICONS.server}<span>${esc(sshChipText)}</span></span>`
+                      : s.targetHost
+                        ? `<span class="ac-vault-host-chip mono" title="目标主机 / 作用域">${VAULT_ICONS.server}<span>${esc(s.targetHost)}</span></span>`
+                        : ''
                   }
                 </div>
               </div>
@@ -825,6 +1097,25 @@ export async function renderView(hostEl) {
                         <span>复制明文</span>
                       </button>
                     </div>
+                    ${
+                      revealed.passphrase
+                        ? `
+                          <div class="ac-vault-reveal-body">
+                            <span class="ac-vault-mask-label">私钥口令</span>
+                            <code class="ac-vault-reveal-val mono">${esc(revealed.passphrase)}</code>
+                            <button
+                              type="button"
+                              class="ac-btn subtle sm"
+                              data-vault-copy-passphrase="${esc(keyName)}"
+                              title="复制私钥口令"
+                            >
+                              ${VAULT_ICONS.copy}
+                              <span>复制口令</span>
+                            </button>
+                          </div>
+                        `
+                        : ''
+                    }
                   </div>
                 `
                 : `
@@ -1050,6 +1341,18 @@ export async function renderView(hostEl) {
           return;
         }
         copyText(entry.value, '已复制密钥明文，请注意剪贴板安全');
+      });
+    });
+
+    hostEl.querySelectorAll('[data-vault-copy-passphrase]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const keyName = btn.getAttribute('data-vault-copy-passphrase') || '';
+        const entry = revealedMap.get(keyName);
+        if (!entry || !entry.passphrase) {
+          toast('临时明文已过期清除，请重新点击查看', 'warn');
+          return;
+        }
+        copyText(entry.passphrase, '已复制私钥口令，请注意剪贴板安全');
       });
     });
 

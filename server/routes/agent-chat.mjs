@@ -443,6 +443,8 @@ export function buildSensitiveCredentialIronLawPrompt({
     '3. 安全守卫凭据托管与阅后即焚采集：安全守卫 (guardian)（及单聊主助理）优先调用 homenet MCP 的 `vault_list_keys` 核对密钥库是否已有对应 `vault://<key>`——已存在则调用 `vault_issue_lease` 签发 60s 短效后端租约（严禁回复明文）；若缺失则在回复末尾输出唯一一行结构化指令：',
     '   [[SECRET_REQUEST:{"secretKey":"规范键名","mode":"create","label":"凭据中文名","category":"api_key|password|token|ssh|other","targetHost":"目标主机或服务","reason":"用途说明","riskLevel":"low"}]]',
     '   系统将向本人弹出一次性安全输入卡，提交后自动加密入库并续跑，切勿让用户手动粘贴明文。',
+    '   - 远程主机 SSH 凭据专项规范（`category: "ssh"`）：安全采集卡原生同时支持 **「账号 + 密码」登录** 与 **「SSH 私钥」登录**（内置主机、端口、用户名输入框与认证方式切换开关）。**严禁只索要 SSH 私钥，也严禁让用户把用户名/密码写在备注或说明里！**只需发出一张 `[[SECRET_REQUEST:{"secretKey":"...","mode":"create","label":"...","category":"ssh","targetHost":"<主机/IP>","username":"<可选用户名>","port":22,"authType":"password|private_key","reason":"...","riskLevel":"low"}]]` 卡片即可（`targetHost`/`username`/`port`/`authType` 均为可选预填项）。',
+    '   - 使用已签发的 SSH 租约：调用 `vault_issue_lease` 后根据返回的 `sshMeta.authType` 执行零明文连接——当 `sshMeta.authType === "password"` 时执行 `sshpass -f "<rawFilePath>" ssh -o StrictHostKeyChecking=accept-new -p <port> <username>@<host> ...`（严禁使用 `sshpass -p <明文>`）；当 `sshMeta.authType === "private_key"` 时执行 `ssh -i "<rawFilePath>" -o StrictHostKeyChecking=accept-new -p <port> <username>@<host> ...`（若有 `passphraseFilePath` 则配合 `SSH_ASKPASS` 零明文读取）。',
     '4. 失效凭据更新与删除提醒：若使用密钥库已有凭据 `vault://<key>` 执行时返回鉴权失败（401/403/密码错误/Token 失效/过期/签名无效），严禁死循环重试，必须立即说明失效现象并输出 [[SECRET_REQUEST:{"secretKey":"<key>","mode":"update","label":"凭据中文名","reason":"原凭据鉴权失败（具体现象），请更新新密钥或直接删除该失效密钥"}]]，由安全守卫弹出「更新 / 删除」提醒卡让本人一键处理。',
     '5. 严禁采集 Kuro Hub 自身管理凭据：内置角色严禁通过 [[SECRET_REQUEST:...]] 或 `vault_request_secret` 索要 `kuro_hub_admin_token`、`homenet_admin_token` 或任何 Kuro Hub 自身管理员/会话 Token 去调用本系统的 `/api/...` 接口；请直接使用原生内置工具（例如 `skill_upsert` 更新技能），若当前角色缺少写权限请输出 [[HANDOFF_REQUEST:{"kind":"capability_handoff","targetRole":"chief","requiredCapability":"skill_write","reason":"简明说明待写入动作"}]] 交接给 `@群管家` 执行。'
   );
@@ -10560,6 +10562,40 @@ export function parseAndStripWorkflowDirectives(rawText = '') {
     const rawMode = String(item.mode || item.action || '').trim().toLowerCase();
     const mode =
       rawMode === 'update' || rawMode === 'refresh' || rawMode === 'rotate' ? 'update' : 'create';
+    const rawAuthType = String(item.authType ?? item.auth_type ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    let authType = '';
+    if (
+      rawAuthType === 'password' ||
+      rawAuthType === 'passwd' ||
+      rawAuthType === 'pwd' ||
+      rawAuthType === 'user_pass' ||
+      rawAuthType === 'account'
+    ) {
+      authType = 'password';
+    } else if (
+      rawAuthType === 'private_key' ||
+      rawAuthType === 'key' ||
+      rawAuthType === 'ssh_key' ||
+      rawAuthType === 'pem' ||
+      rawAuthType === 'keypair'
+    ) {
+      authType = 'private_key';
+    }
+    const username = redactSecrets(String(item.username ?? item.user ?? ''))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const rawPort = item.port;
+    let port = undefined;
+    if (rawPort !== undefined && rawPort !== null && rawPort !== '') {
+      const parsedPort = Number.parseInt(String(rawPort).trim(), 10);
+      if (Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+        port = parsedPort;
+      }
+    }
     secretRequest = {
       secretKey,
       mode,
@@ -10572,6 +10608,9 @@ export function parseAndStripWorkflowDirectives(rawText = '') {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 120),
+      ...(authType ? { authType } : {}),
+      ...(username ? { username } : {}),
+      ...(port !== undefined ? { port } : {}),
       reason: redactSecrets(String(item.reason || item.description || item.note || ''))
         .replace(/\s+/g, ' ')
         .trim()
@@ -14321,6 +14360,38 @@ function buildSafeSecretRequestMeta(reqObj = {}, fallback = {}, ts = nowIso()) {
   const rawMode = String(reqObj.mode || fallback.mode || '').trim().toLowerCase();
   const mode =
     rawMode === 'update' || rawMode === 'refresh' || rawMode === 'rotate' ? 'update' : 'create';
+  const category = String(reqObj.category || fallback.category || 'other').trim().toLowerCase() || 'other';
+  const rawAuthType = String(
+    reqObj.authType ?? reqObj.sshMeta?.authType ?? fallback.authType ?? fallback.sshMeta?.authType ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  const authType =
+    rawAuthType === 'password' || rawAuthType === 'private_key' ? rawAuthType : '';
+  const username = redactSecrets(
+    String(reqObj.username ?? reqObj.sshMeta?.username ?? fallback.username ?? fallback.sshMeta?.username ?? '')
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const rawPort = reqObj.port ?? reqObj.sshMeta?.port ?? fallback.port ?? fallback.sshMeta?.port;
+  let port = null;
+  if (rawPort !== undefined && rawPort !== null && rawPort !== '') {
+    const parsedPort = Number.parseInt(String(rawPort).trim(), 10);
+    if (Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+      port = parsedPort;
+    }
+  } else if (category === 'ssh') {
+    port = 22;
+  }
+  const sshMeta =
+    category === 'ssh'
+      ? {
+          authType,
+          username,
+          port: port || 22,
+        }
+      : null;
   return {
     id: String(reqObj.id || fallback.id || '').trim(),
     secretKey,
@@ -14329,11 +14400,15 @@ function buildSafeSecretRequestMeta(reqObj = {}, fallback = {}, ts = nowIso()) {
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 120),
-    category: String(reqObj.category || fallback.category || 'other').trim().toLowerCase() || 'other',
+    category,
     targetHost: redactSecrets(String(reqObj.targetHost || fallback.targetHost || ''))
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 120),
+    ...(authType ? { authType } : {}),
+    ...(username ? { username } : {}),
+    ...(port !== null ? { port } : {}),
+    ...(sshMeta ? { sshMeta } : {}),
     reason: redactSecrets(String(reqObj.reason || fallback.reason || ''))
       .replace(/\s+/g, ' ')
       .trim()
@@ -14412,6 +14487,9 @@ async function attachStandaloneSecretRequestIfNeeded({
     label: secretRequest.label || secretRequest.secretKey,
     category: secretRequest.category || 'other',
     targetHost: secretRequest.targetHost || '',
+    ...(secretRequest.authType ? { authType: secretRequest.authType } : {}),
+    ...(secretRequest.username ? { username: secretRequest.username } : {}),
+    ...(secretRequest.port !== undefined ? { port: secretRequest.port } : {}),
     reason: secretRequest.reason || '',
     requestedByRole: String(roleId || 'chief').trim() || 'chief',
     riskLevel: secretRequest.riskLevel === 'high' ? 'high' : 'low',
@@ -14550,6 +14628,7 @@ export async function handleVaultSecretResolved(
                 category: String(secretMeta.category || request.category || 'other').trim(),
                 targetHost: redactSecrets(String(secretMeta.targetHost || request.targetHost || '')).trim(),
                 maskedPreview: String(secretMeta.maskedPreview || '').trim(),
+                ...(secretMeta.sshMeta ? { sshMeta: secretMeta.sshMeta } : {}),
               }
             : null,
           messageId: promptMsgId,
@@ -14663,7 +14742,27 @@ export async function handleVaultSecretResolved(
       if (!roleById.has(br.id)) roleById.set(br.id, br);
     }
 
-    const readyNote = `凭据 vault://${secretKey}（${label || secretKey}）已安全加密入库，可通过 homenet MCP 的 vault_issue_lease 零明文读取。`;
+    const effectiveCategory = String(secretMeta?.category || request?.category || 'other')
+      .trim()
+      .toLowerCase();
+    const effectiveSshMeta =
+      effectiveCategory === 'ssh' ? secretMeta?.sshMeta || request?.sshMeta || null : null;
+    const sshAuthType = effectiveSshMeta?.authType || request?.authType || 'password';
+    const sshAuthLabel = sshAuthType === 'private_key' ? 'SSH私钥' : '账号密码';
+    const sshHost = redactSecrets(String(secretMeta?.targetHost || request?.targetHost || '')).trim();
+    const sshPort = Number(effectiveSshMeta?.port || request?.port || 22) || 22;
+    const sshUser = redactSecrets(String(effectiveSshMeta?.username || request?.username || '')).trim();
+    const sshConnectionSummary =
+      effectiveCategory === 'ssh'
+        ? `SSH 连接信息（非敏感元数据）：登录方式=${sshAuthLabel}（${sshAuthType}），目标主机=${sshHost || '待确认'}，端口=${sshPort}，用户名=${sshUser || '待确认'}${effectiveSshMeta?.hasPassphrase ? '，私钥含口令保护' : ''}。`
+        : '';
+
+    const readyNote = [
+      `凭据 vault://${secretKey}（${label || secretKey}）已安全加密入库，可通过 homenet MCP 的 vault_issue_lease 零明文读取。`,
+      sshConnectionSummary,
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     const resumeCas = mutateWorkflowOnPlanMessage(db, planMsgId, (workflow) => {
       if (workflow.status !== 'awaiting_secret_input') {
@@ -14765,7 +14864,12 @@ export async function handleVaultSecretResolved(
           stepId: resumeStepId,
           title: resumeTitle,
           roles: [resumeRoleId],
-          goal: `凭据 vault://${secretKey}（${label || secretKey}）已安全加密入库，请直接调用 homenet MCP 的 vault_issue_lease 签发 60s 短效租约零明文完成原目标：${pausedStep.goal}`,
+          goal: [
+            `凭据 vault://${secretKey}（${label || secretKey}）已安全加密入库，请直接调用 homenet MCP 的 vault_issue_lease 签发 60s 短效租约零明文完成原目标：${pausedStep.goal}`,
+            sshConnectionSummary,
+          ]
+            .filter(Boolean)
+            .join('\n'),
           boundary: pausedStep.boundary || '仅使用 vault_issue_lease 零明文完成原任务，严禁输出明文凭据',
           ...(usesDag ? { dependsOn: [pausedStep.stepId] } : {}),
           status: 'todo',
@@ -14971,10 +15075,31 @@ export async function handleVaultSecretResolved(
   const targetRoleId = roleById.has(preferredRole) ? preferredRole : room.defaultRoleId || 'chief';
   const existingMessages = getRoomMessages(db, roomId);
   const replyQuote = promptMsgObj ? buildMessageReplyQuote(promptMsgObj) : null;
+  const standaloneCategory = String(secretMeta?.category || request?.category || 'other')
+    .trim()
+    .toLowerCase();
+  const standaloneSshMeta =
+    standaloneCategory === 'ssh' ? secretMeta?.sshMeta || request?.sshMeta || null : null;
+  const standaloneSshSummaryLine = (() => {
+    if (standaloneCategory !== 'ssh') return '';
+    const authType = standaloneSshMeta?.authType || request?.authType || 'password';
+    const authLabel = authType === 'private_key' ? 'SSH私钥' : '账号密码';
+    const host = redactSecrets(String(secretMeta?.targetHost || request?.targetHost || '')).trim();
+    const port = Number(standaloneSshMeta?.port || request?.port || 22) || 22;
+    const user = redactSecrets(String(standaloneSshMeta?.username || request?.username || '')).trim();
+    const connectGuide =
+      authType === 'private_key'
+        ? '请使用 `ssh -i "<rawFilePath>" -o StrictHostKeyChecking=accept-new -p <port> <username>@<host>` 连接'
+        : '请使用 `sshpass -f "<rawFilePath>" ssh -o StrictHostKeyChecking=accept-new -p <port> <username>@<host>` 零明文连接（严禁 `sshpass -p`）';
+    return `SSH 连接参数：登录方式=${authLabel}（${authType}），目标主机=${host || '待确认'}，端口=${port}，用户名=${user || '待确认'}${standaloneSshMeta?.hasPassphrase ? '（私钥含口令）' : ''}；${connectGuide}。`;
+  })();
   const resumePrompt = [
     `[系统通知 · 安全守卫凭据已就绪] 用户已完成安全采集，凭据 \`vault://${secretKey}\`（${label || secretKey}）已加密存入密钥库。`,
+    standaloneSshSummaryLine,
     `请直接调用 homenet MCP 的 \`vault_issue_lease\`（keyName="${secretKey}"）签发 60s 短效后端租约继续完成刚才未完事项；严禁在任何回复、日志或消息中输出明文凭据。`,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const dispatchRes = await dispatchRoleMessagesInRoom({
     db,
@@ -15972,6 +16097,9 @@ export async function advanceSequentialWorkflow({
           label: secretRequest.label || secretRequest.secretKey,
           category: secretRequest.category || 'other',
           targetHost: secretRequest.targetHost || '',
+          ...(secretRequest.authType ? { authType: secretRequest.authType } : {}),
+          ...(secretRequest.username ? { username: secretRequest.username } : {}),
+          ...(secretRequest.port !== undefined ? { port: secretRequest.port } : {}),
           reason: secretRequest.reason || '',
           riskLevel: secretRequest.riskLevel === 'high' ? 'high' : 'low',
           requestedByRole: requesterRoleId,
@@ -15990,6 +16118,9 @@ export async function advanceSequentialWorkflow({
           label: pendingSecretMeta.label,
           category: pendingSecretMeta.category,
           targetHost: pendingSecretMeta.targetHost,
+          ...(pendingSecretMeta.authType ? { authType: pendingSecretMeta.authType } : {}),
+          ...(pendingSecretMeta.username ? { username: pendingSecretMeta.username } : {}),
+          ...(pendingSecretMeta.port !== undefined ? { port: pendingSecretMeta.port } : {}),
           reason: pendingSecretMeta.reason,
           riskLevel: pendingSecretMeta.riskLevel,
           requestedByRole: requesterRoleId,
@@ -16813,6 +16944,9 @@ export async function advanceSequentialWorkflow({
         label: sr.label,
         category: sr.category,
         targetHost: sr.targetHost,
+        ...(sr.authType ? { authType: sr.authType } : {}),
+        ...(sr.username ? { username: sr.username } : {}),
+        ...(sr.port !== undefined ? { port: sr.port } : {}),
         reason: sr.reason,
         requestedByRole: sr.requestedByRole,
         riskLevel: sr.riskLevel,

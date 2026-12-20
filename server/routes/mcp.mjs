@@ -3435,7 +3435,7 @@ const MCP_TOOLS = [
     scope: 'read',
     domain: 'vault',
     description:
-      '只读列出 Kuro Hub 加密密钥库中所有现役密钥的元数据（vault://<key_name>、label、category、target_host、description、masked_preview），绝不返回明文。',
+      '只读列出 Kuro Hub 加密密钥库中所有现役密钥的元数据（vault://<key_name>、label、category、target_host、sshMeta、description、masked_preview），绝不返回明文。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3472,6 +3472,7 @@ const MCP_TOOLS = [
           description: s.description,
           maskedPreview: s.maskedPreview,
           masked_preview: s.maskedPreview,
+          ...(s.sshMeta ? { sshMeta: s.sshMeta } : {}),
           lastUsedAt: s.lastUsedAt,
         })),
       };
@@ -3482,7 +3483,7 @@ const MCP_TOOLS = [
     scope: 'vault_lease',
     domain: 'vault',
     description:
-      '为密钥库中已存在的 key_name 签发 60 秒一次性后端临时密钥文件路径（rawFilePath / envFilePath），严禁将密钥内容打印回聊天或日志；到期后后端自动零字节覆写销毁。',
+      '为密钥库中已存在的 key_name 签发 60 秒一次性后端临时密钥文件路径（rawFilePath / envFilePath，SSH 凭据还会返回 sshMeta、targetHost、可选 passphraseFilePath 与零明文 SSH/sshpass 用法指引），严禁将密钥内容打印回聊天或日志；到期后后端自动零字节覆写销毁。',
     inputSchema: {
       type: 'object',
       required: ['key_name'],
@@ -3510,6 +3511,10 @@ const MCP_TOOLS = [
       return {
         ok: true,
         ...lease,
+        category: lease.category || 'other',
+        targetHost: lease.targetHost || '',
+        ...(lease.sshMeta ? { sshMeta: lease.sshMeta } : {}),
+        ...(lease.passphraseFilePath ? { passphraseFilePath: lease.passphraseFilePath } : {}),
       };
     },
   },
@@ -3518,7 +3523,7 @@ const MCP_TOOLS = [
     scope: 'write',
     domain: 'vault',
     description:
-      '当密钥库中缺失某敏感凭据时，向聊天室发起一次性安全守卫采集卡请求（用户通过加密表单提交并直接存入密钥库，全程不经聊天明文）。',
+      '当密钥库中缺失某敏感凭据时，向聊天室发起一次性安全守卫采集卡请求（用户通过加密表单提交并直接存入密钥库，全程不经聊天明文）。当 category="ssh" 时，采集卡原生支持用户自由切换「账号密码登录」或「SSH 私钥登录」（内置主机/端口/用户名输入），可按需预填 authType、username、port。',
     inputSchema: {
       type: 'object',
       required: ['secret_key'],
@@ -3528,9 +3533,21 @@ const MCP_TOOLS = [
         roomId: { type: 'string', description: '目标聊天室 ID（默认助手主房间）' },
         room_id: { type: 'string', description: 'roomId 别名' },
         label: { type: 'string', description: '展示给用户的凭据名称' },
-        category: { type: 'string', description: '分类：ssh / api_key / password / token / certificate / database / service / other' },
+        category: { type: 'string', description: '分类：ssh / api_key / password / token / certificate / database / service / other（category="ssh" 卡片原生支持账号密码登录与 SSH 私钥登录二选一）' },
         target_host: { type: 'string', description: '关联主机、IP 或服务域名' },
         targetHost: { type: 'string', description: 'target_host 别名' },
+        authType: {
+          type: 'string',
+          enum: ['password', 'private_key'],
+          description: '可选（category="ssh"）：预选 SSH 登录方式，password（账号密码登录）或 private_key（SSH 私钥登录）',
+        },
+        auth_type: {
+          type: 'string',
+          enum: ['password', 'private_key'],
+          description: 'authType 别名',
+        },
+        username: { type: 'string', description: '可选（category="ssh"）：预设 SSH 登录用户名（如 root）' },
+        port: { type: 'integer', description: '可选（category="ssh"）：预设 SSH 端口号（1-65535，默认 22）' },
         reason: { type: 'string', description: '需要该密钥的原因说明' },
         risk_level: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: '风险等级' },
         riskLevel: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: 'risk_level 别名' },
@@ -3566,6 +3583,9 @@ const MCP_TOOLS = [
         label: args.label || '',
         category: args.category || 'other',
         targetHost,
+        authType: args.authType !== undefined ? args.authType : args.auth_type,
+        username: args.username,
+        port: args.port,
         reason: args.reason || '',
         requestedByRole: principal?.requestRole || principal?.boundRoleId || 'guardian',
         riskLevel: args.riskLevel !== undefined ? args.riskLevel : args.risk_level || 'low',

@@ -37,6 +37,9 @@ export async function handleVaultRoutes(ctx) {
       const body = await readJsonBody(req);
       const keyName = body.keyName !== undefined ? body.keyName : body.key_name;
       const targetHost = body.targetHost !== undefined ? body.targetHost : body.target_host;
+      const authType = body.authType !== undefined ? body.authType : body.auth_type;
+      const privateKey = body.privateKey !== undefined ? body.privateKey : body.private_key;
+      const sshMeta = body.sshMeta !== undefined ? body.sshMeta : body.ssh_meta;
       const secret = vault.upsertSecret({
         keyName,
         value: body.value,
@@ -44,6 +47,13 @@ export async function handleVaultRoutes(ctx) {
         category: body.category,
         description: body.description,
         targetHost,
+        authType,
+        username: body.username,
+        port: body.port,
+        password: body.password,
+        privateKey,
+        passphrase: body.passphrase,
+        sshMeta,
         source: body.source || 'manual',
         actorRole: actorName,
         roomId: body.roomId || '',
@@ -151,6 +161,13 @@ export async function handleVaultRoutes(ctx) {
       category: body.category,
       description: body.description,
       targetHost: body.targetHost !== undefined ? body.targetHost : body.target_host,
+      authType: body.authType !== undefined ? body.authType : body.auth_type,
+      username: body.username,
+      port: body.port,
+      password: body.password,
+      privateKey: body.privateKey !== undefined ? body.privateKey : body.private_key,
+      passphrase: body.passphrase,
+      sshMeta: body.sshMeta !== undefined ? body.sshMeta : body.ssh_meta,
       actorRole: actorName,
     });
 

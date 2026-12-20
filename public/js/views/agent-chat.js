@@ -10812,9 +10812,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       );
     const hasActiveVaultCardInput = Boolean(
       streamElNow &&
-        Array.from(streamElNow.querySelectorAll('.ac-vault-req-card input, .ac-vault-req-card textarea, .ac-vault-req-card select')).some(
-          (el) => el === activeEl || (el.hasAttribute('data-vault-req-input') && String(el.value || '').length > 0)
-        )
+        (Boolean(streamElNow.querySelector('.ac-vault-req-card[data-vault-req-dirty="1"]')) ||
+          Array.from(
+            streamElNow.querySelectorAll('.ac-vault-req-card input, .ac-vault-req-card textarea, .ac-vault-req-card select')
+          ).some((el) => {
+            if (el === activeEl) return true;
+            if (el.hasAttribute('data-vault-req-input') || el.hasAttribute('data-vault-req-passphrase')) {
+              return String(el.value || '').length > 0;
+            }
+            if (
+              el.hasAttribute('data-vault-req-user') ||
+              el.hasAttribute('data-vault-req-host') ||
+              el.hasAttribute('data-vault-req-port') ||
+              el.hasAttribute('data-vault-req-label')
+            ) {
+              return String(el.value || '') !== String(el.defaultValue || '');
+            }
+            return false;
+          }))
     );
     return (
       hasInteractiveInputInStream ||
@@ -10822,6 +10837,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       Boolean(editingHeaderRoomId) ||
       Boolean(editingSpawnCardKey)
     );
+  }
+
+  function formatVaultSshSummary(info) {
+    if (!info || typeof info !== 'object') return '';
+    const auth = String(info.authType || '').trim().toLowerCase() === 'private_key' ? 'private_key' : 'password';
+    const user = String(info.username || '').trim();
+    const host = String(info.targetHost || info.host || '').trim();
+    const portNum = Number(info.port);
+    const port = Number.isFinite(portNum) && portNum > 0 && portNum <= 65535 ? Math.floor(portNum) : 22;
+    const authLabel = auth === 'private_key' ? 'SSH 私钥' : '账号密码';
+    const target = user
+      ? `${user}${host ? `@${host}` : ''}${port && port !== 22 ? `:${port}` : ''}`
+      : host
+        ? `${host}${port && port !== 22 ? `:${port}` : ''}`
+        : '';
+    const parts = [authLabel];
+    if (target) parts.push(target);
+    if (auth === 'private_key' && info.hasPassphrase) parts.push('+口令');
+    return parts.join(' · ');
   }
 
   function normalizeSecretRequestItem(raw) {
@@ -10838,14 +10872,27 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           : statusRaw === 'expired'
             ? 'expired'
             : 'pending';
+    const sshMeta = raw.sshMeta && typeof raw.sshMeta === 'object' ? raw.sshMeta : null;
+    const rawAuthType = String(raw.authType || sshMeta?.authType || '').trim().toLowerCase();
+    const authType = rawAuthType === 'password' || rawAuthType === 'private_key' ? rawAuthType : '';
+    const rawPort = raw.port ?? sshMeta?.port;
+    const portNum = Number(rawPort);
+    const port = Number.isFinite(portNum) && portNum > 0 && portNum <= 65535 ? Math.floor(portNum) : 22;
     return {
       id: id || `sr-${secretKey}`,
       secretKey,
       label: String(raw.label || secretKey || '敏感凭据').trim(),
       category: String(raw.category || 'api_key').trim().toLowerCase() || 'api_key',
-      targetHost: String(raw.targetHost || '').trim(),
+      targetHost: String(raw.targetHost || sshMeta?.host || '').trim(),
       reason: String(raw.reason || raw.description || '').trim(),
       riskLevel: String(raw.riskLevel || 'high').trim().toLowerCase() || 'high',
+      mode: String(raw.mode || '').trim().toLowerCase(),
+      hasExistingSecret: Boolean(raw.hasExistingSecret),
+      authType,
+      username: String(raw.username || sshMeta?.username || '').trim(),
+      port,
+      sshMeta,
+      sshSummary: String(raw.sshSummary || '').trim(),
       status,
       roomId: String(raw.roomId || '').trim(),
       messageId: String(raw.messageId || '').trim(),
@@ -10862,6 +10909,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ...req,
         secretKey: localOverride.secretKey || req.secretKey,
         status: localOverride.status,
+        sshSummary: localOverride.sshSummary || req.sshSummary || '',
       };
     }
     const livePending = pendingSecretRequests.find((item) => item && item.id === req.id);
@@ -10884,7 +10932,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     for (const prev of pendingSecretRequests) {
       if (prev && prev.id && vaultReqResolvedLocal.has(prev.id) && !byId.has(prev.id)) {
         const local = vaultReqResolvedLocal.get(prev.id);
-        byId.set(prev.id, { ...prev, status: local.status, secretKey: local.secretKey || prev.secretKey });
+        byId.set(prev.id, {
+          ...prev,
+          status: local.status,
+          secretKey: local.secretKey || prev.secretKey,
+          sshSummary: local.sshSummary || prev.sshSummary || '',
+        });
       }
     }
     return Array.from(byId.values());
@@ -10910,12 +10963,229 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `;
     }
     const suffix = justSubmitted ? '（本对话未保留明文）' : ' · 卡片已销毁';
+    const localMeta = req?.id ? vaultReqResolvedLocal.get(req.id) : null;
+    const sshSummaryText =
+      String(req?.sshSummary || localMeta?.sshSummary || '').trim() ||
+      (String(req?.category || '').toLowerCase() === 'ssh' && (req?.sshMeta || req?.username)
+        ? formatVaultSshSummary({
+            authType: req.authType || req.sshMeta?.authType,
+            username: req.username || req.sshMeta?.username,
+            targetHost: req.targetHost || req.sshMeta?.host,
+            port: req.port || req.sshMeta?.port,
+            hasPassphrase: Boolean(req.sshMeta?.hasPassphrase),
+          })
+        : '');
+    const sshChipHtml = sshSummaryText ? `<span class="ac-vault-ssh-chip mono">${esc(sshSummaryText)}</span>` : '';
     return `
       <div class="ac-vault-req-done is-fulfilled" data-vault-req-done="${esc(req?.id || '')}">
         <span class="ac-vault-req-done-ico" aria-hidden="true">🔒</span>
         <span class="ac-vault-req-done-text">已安全存入密钥库 · <code class="ac-vault-key-ref">vault://${esc(keyText)}</code>${suffix}</span>
+        ${sshChipHtml}
         <button type="button" class="ac-vault-req-link" data-go-vault="1" title="前往密钥库管理">密钥库 ↗</button>
       </div>
+    `;
+  }
+
+  function renderVaultReqSshSecretZoneHtml(reqId, sshAuthType, { isBusy = false } = {}) {
+    if (sshAuthType === 'private_key') {
+      return `
+        <textarea
+          class="ac-vault-req-textarea mono"
+          rows="4"
+          data-vault-req-input="${esc(reqId)}"
+          placeholder="粘贴完整 SSH 私钥（-----BEGIN ... PRIVATE KEY-----）"
+          spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          autocomplete="off"
+          ${isBusy ? 'disabled' : ''}
+        ></textarea>
+        <label class="ac-vault-ssh-field">
+          <span>私钥口令 Passphrase（可选）</span>
+          <input
+            type="password"
+            class="ac-input mono"
+            data-vault-req-passphrase="${esc(reqId)}"
+            placeholder="如私钥设置了口令可填写，无口令留空"
+            autocomplete="new-password"
+            spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
+            ${isBusy ? 'disabled' : ''}
+          />
+        </label>
+      `;
+    }
+    return `
+      <div class="ac-vault-req-input-wrap">
+        <input
+          type="password"
+          class="ac-vault-req-input mono"
+          data-vault-req-input="${esc(reqId)}"
+          placeholder="输入 SSH 登录密码（加密直存密钥库，不进聊天记录）"
+          autocomplete="new-password"
+          spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          ${isBusy ? 'disabled' : ''}
+        />
+        <button
+          type="button"
+          class="ac-vault-req-eye"
+          data-vault-req-toggle-eye="${esc(reqId)}"
+          aria-label="显示或隐藏输入内容"
+          title="显示/隐藏"
+          ${isBusy ? 'disabled' : ''}
+        >${AC_ICONS.eye}</button>
+      </div>
+    `;
+  }
+
+  function renderVaultReqFormBodyHtml(req, { catVal, sshAuthType, isBusy = false, detailsOpen = false } = {}) {
+    const isSsh = catVal === 'ssh';
+    const portVal = Number.isFinite(Number(req.port)) && Number(req.port) > 0 ? Math.floor(Number(req.port)) : 22;
+    const primaryHtml = isSsh
+      ? `
+        <div class="ac-vault-ssh-panel">
+          <div class="ac-vault-ssh-mode-bar" role="tablist" aria-label="SSH 登录方式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${sshAuthType === 'password' ? 'true' : 'false'}"
+              class="ac-vault-ssh-mode-btn ${sshAuthType === 'password' ? 'is-active' : ''}"
+              data-vault-req-ssh-mode="password"
+              data-vault-req-id="${esc(req.id)}"
+              ${isBusy ? 'disabled' : ''}
+            >账号密码登录</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${sshAuthType === 'private_key' ? 'true' : 'false'}"
+              class="ac-vault-ssh-mode-btn ${sshAuthType === 'private_key' ? 'is-active' : ''}"
+              data-vault-req-ssh-mode="private_key"
+              data-vault-req-id="${esc(req.id)}"
+              ${isBusy ? 'disabled' : ''}
+            >SSH 私钥登录</button>
+          </div>
+          <div class="ac-vault-ssh-conn-grid">
+            <label class="ac-vault-ssh-field">
+              <span>主机地址</span>
+              <input
+                type="text"
+                class="ac-input mono"
+                data-vault-req-host="${esc(req.id)}"
+                value="${esc(req.targetHost || '')}"
+                placeholder="如 192.168.31.100"
+                autocomplete="off"
+                spellcheck="false"
+                ${isBusy ? 'disabled' : ''}
+              />
+            </label>
+            <label class="ac-vault-ssh-field">
+              <span>端口</span>
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                class="ac-input mono"
+                data-vault-req-port="${esc(req.id)}"
+                value="${esc(String(portVal))}"
+                placeholder="22"
+                autocomplete="off"
+                ${isBusy ? 'disabled' : ''}
+              />
+            </label>
+            <label class="ac-vault-ssh-field">
+              <span>用户名</span>
+              <input
+                type="text"
+                class="ac-input mono"
+                data-vault-req-user="${esc(req.id)}"
+                value="${esc(req.username || '')}"
+                placeholder="如 root / admin"
+                autocomplete="off"
+                spellcheck="false"
+                ${isBusy ? 'disabled' : ''}
+              />
+            </label>
+          </div>
+          <div data-vault-req-secret-zone="${esc(req.id)}">
+            ${renderVaultReqSshSecretZoneHtml(req.id, sshAuthType, { isBusy })}
+          </div>
+        </div>
+      `
+      : `
+        <div class="ac-vault-req-input-wrap">
+          <input
+            type="password"
+            class="ac-vault-req-input mono"
+            data-vault-req-input="${esc(req.id)}"
+            placeholder="输入 ${esc(req.label || req.secretKey)} 凭据值…"
+            autocomplete="new-password"
+            spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
+            ${isBusy ? 'disabled' : ''}
+          />
+          <button
+            type="button"
+            class="ac-vault-req-eye"
+            data-vault-req-toggle-eye="${esc(req.id)}"
+            aria-label="显示或隐藏输入内容"
+            title="显示/隐藏"
+            ${isBusy ? 'disabled' : ''}
+          >${AC_ICONS.eye}</button>
+        </div>
+      `;
+
+    const extraHostHtml = isSsh
+      ? ''
+      : `
+        <label class="ac-vault-req-extra-field">
+          <span>目标主机</span>
+          <input
+            type="text"
+            class="ac-input mono"
+            data-vault-req-host="${esc(req.id)}"
+            value="${esc(req.targetHost || '')}"
+            placeholder="如 api.openai.com"
+            autocomplete="off"
+            spellcheck="false"
+            ${isBusy ? 'disabled' : ''}
+          />
+        </label>
+      `;
+
+    return `
+      ${primaryHtml}
+      <details class="ac-vault-req-extra" ${detailsOpen ? 'open' : ''}>
+        <summary>${isSsh ? '可选信息：名称 / 分类' : '可选信息：目标主机 / 名称 / 分类'}</summary>
+        <div class="ac-vault-req-extra-grid">
+          ${extraHostHtml}
+          <label class="ac-vault-req-extra-field">
+            <span>中文名称</span>
+            <input
+              type="text"
+              class="ac-input"
+              data-vault-req-label="${esc(req.id)}"
+              value="${esc(req.label || '')}"
+              placeholder="凭据显示名"
+              autocomplete="off"
+              ${isBusy ? 'disabled' : ''}
+            />
+          </label>
+          <label class="ac-vault-req-extra-field">
+            <span>分类</span>
+            <select class="ac-input" data-vault-req-cat="${esc(req.id)}" ${isBusy ? 'disabled' : ''}>
+              <option value="api_key" ${catVal === 'api_key' ? 'selected' : ''}>API Key</option>
+              <option value="token" ${catVal === 'token' ? 'selected' : ''}>Token</option>
+              <option value="password" ${catVal === 'password' ? 'selected' : ''}>密码</option>
+              <option value="ssh" ${catVal === 'ssh' ? 'selected' : ''}>SSH</option>
+              <option value="other" ${catVal === 'other' ? 'selected' : ''}>其他</option>
+            </select>
+          </label>
+        </div>
+      </details>
     `;
   }
 
@@ -10942,6 +11212,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             : { label: '凭据录入', cls: 'is-green' };
     const catNorm = String(req.category || 'api_key').toLowerCase();
     const catVal = ['api_key', 'token', 'password', 'ssh', 'other'].includes(catNorm) ? catNorm : 'other';
+    const sshAuthType = req.authType === 'private_key' ? 'private_key' : 'password';
 
     return `
       <div class="ac-vault-req-card ${inline ? 'is-inline' : 'is-standalone'} ${isUpdateMode ? 'is-update' : ''}" data-vault-req-card="${esc(req.id)}" data-vault-req-key="${esc(req.secretKey)}">
@@ -10970,67 +11241,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </div>
 
-        <form class="ac-vault-req-form" data-vault-req-form="${esc(req.id)}" autocomplete="off">
-          <div class="ac-vault-req-input-wrap">
-            <input
-              type="password"
-              class="ac-vault-req-input mono"
-              data-vault-req-input="${esc(req.id)}"
-              placeholder="输入 ${esc(req.label || req.secretKey)} 凭据值…"
-              autocomplete="new-password"
-              spellcheck="false"
-              autocapitalize="off"
-              autocorrect="off"
-              ${isBusy ? 'disabled' : ''}
-            />
-            <button
-              type="button"
-              class="ac-vault-req-eye"
-              data-vault-req-toggle-eye="${esc(req.id)}"
-              aria-label="显示或隐藏输入内容"
-              title="显示/隐藏"
-              ${isBusy ? 'disabled' : ''}
-            >${AC_ICONS.eye}</button>
+        <form
+          class="ac-vault-req-form"
+          data-vault-req-form="${esc(req.id)}"
+          data-vault-req-category="${esc(catVal)}"
+          data-vault-req-auth-type="${esc(sshAuthType)}"
+          autocomplete="off"
+        >
+          <div data-vault-req-body="${esc(req.id)}">
+            ${renderVaultReqFormBodyHtml(req, { catVal, sshAuthType, isBusy })}
           </div>
-
-          <details class="ac-vault-req-extra">
-            <summary>可选信息：目标主机 / 名称 / 分类</summary>
-            <div class="ac-vault-req-extra-grid">
-              <label class="ac-vault-req-extra-field">
-                <span>目标主机</span>
-                <input
-                  type="text"
-                  class="ac-input mono"
-                  data-vault-req-host="${esc(req.id)}"
-                  value="${esc(req.targetHost)}"
-                  placeholder="如 api.openai.com"
-                  autocomplete="off"
-                  spellcheck="false"
-                />
-              </label>
-              <label class="ac-vault-req-extra-field">
-                <span>中文名称</span>
-                <input
-                  type="text"
-                  class="ac-input"
-                  data-vault-req-label="${esc(req.id)}"
-                  value="${esc(req.label)}"
-                  placeholder="凭据显示名"
-                  autocomplete="off"
-                />
-              </label>
-              <label class="ac-vault-req-extra-field">
-                <span>分类</span>
-                <select class="ac-input" data-vault-req-cat="${esc(req.id)}">
-                  <option value="api_key" ${catVal === 'api_key' ? 'selected' : ''}>API Key</option>
-                  <option value="token" ${catVal === 'token' ? 'selected' : ''}>Token</option>
-                  <option value="password" ${catVal === 'password' ? 'selected' : ''}>密码</option>
-                  <option value="ssh" ${catVal === 'ssh' ? 'selected' : ''}>SSH</option>
-                  <option value="other" ${catVal === 'other' ? 'selected' : ''}>其他</option>
-                </select>
-              </label>
-            </div>
-          </details>
 
           <div class="ac-vault-req-actions">
             <button
@@ -11079,9 +11299,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     `;
   }
 
-  function destroyVaultCardDomInPlace(reqId, status, secretKey, { justSubmitted = false } = {}) {
+  function destroyVaultCardDomInPlace(reqId, status, secretKey, { justSubmitted = false, sshSummary = '' } = {}) {
     const streamEl = hostEl.querySelector('#acStream');
     if (!streamEl || !reqId) return;
+    const localMeta = vaultReqResolvedLocal.get(reqId);
+    const effSshSummary = String(sshSummary || localMeta?.sshSummary || '').trim();
     const cards = streamEl.querySelectorAll(`[data-vault-req-card="${CSS.escape(reqId)}"]`);
     cards.forEach((cardEl) => {
       cardEl.querySelectorAll('input, textarea').forEach((inp) => {
@@ -11090,7 +11312,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const fallbackKey = secretKey || cardEl.getAttribute('data-vault-req-key') || 'secret';
       const wrapper = document.createElement('div');
       wrapper.innerHTML = renderSecretRequestDoneBadgeHtml(
-        { id: reqId, secretKey: fallbackKey, status },
+        { id: reqId, secretKey: fallbackKey, status, sshSummary: effSshSummary },
         { justSubmitted }
       ).trim();
       const nextNode = wrapper.firstElementChild;
@@ -11106,13 +11328,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     syncComposerDockInPlace();
   }
 
-  function markVaultRequestResolvedState(reqId, status, secretKey = '') {
+  function markVaultRequestResolvedState(reqId, status, secretKey = '', { sshSummary = '' } = {}) {
     if (!reqId) return;
     const existing = pendingSecretRequests.find((r) => r && r.id === reqId);
-    const effKey = secretKey || existing?.secretKey || '';
-    vaultReqResolvedLocal.set(reqId, { status, secretKey: effKey, updatedAt: Date.now() });
+    const prevLocal = vaultReqResolvedLocal.get(reqId);
+    const effKey = secretKey || existing?.secretKey || prevLocal?.secretKey || '';
+    const effSshSummary = String(sshSummary || prevLocal?.sshSummary || existing?.sshSummary || '').trim();
+    vaultReqResolvedLocal.set(reqId, {
+      status,
+      secretKey: effKey,
+      sshSummary: effSshSummary,
+      updatedAt: Date.now(),
+    });
     pendingSecretRequests = pendingSecretRequests.map((r) =>
-      r && r.id === reqId ? { ...r, status, secretKey: effKey || r.secretKey } : r
+      r && r.id === reqId ? { ...r, status, secretKey: effKey || r.secretKey, sshSummary: effSshSummary || r.sshSummary } : r
     );
     messages = messages.map((m) => {
       const sr = m?.meta?.secretRequest;
@@ -11126,6 +11355,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ...sr,
             status,
             secretKey: effKey || sr.secretKey,
+            ...(effSshSummary ? { sshSummary: effSshSummary } : {}),
           },
         },
       };
@@ -38370,21 +38600,114 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => ctx?.navigate?.('agent-vault'));
     });
 
-    streamEl.querySelectorAll('[data-vault-req-toggle-eye]').forEach((btn) => {
-      if (btn.dataset.vaultEyeBound) return;
-      btn.dataset.vaultEyeBound = '1';
-      btn.addEventListener('click', () => {
-        const reqId = btn.getAttribute('data-vault-req-toggle-eye') || '';
-        const card = btn.closest('.ac-vault-req-card');
-        const input = card?.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
-        if (!input) return;
-        const nextPlain = input.type === 'password';
-        input.type = nextPlain ? 'text' : 'password';
-        btn.innerHTML = nextPlain ? AC_ICONS.eyeOff : AC_ICONS.eye;
-        btn.setAttribute('aria-pressed', String(nextPlain));
-        input.focus();
+    const bindVaultReqCardInteractiveControls = (scopeEl) => {
+      if (!scopeEl) return;
+
+      scopeEl.querySelectorAll('[data-vault-req-toggle-eye]').forEach((btn) => {
+        if (btn.dataset.vaultEyeBound) return;
+        btn.dataset.vaultEyeBound = '1';
+        btn.addEventListener('click', () => {
+          const reqId = btn.getAttribute('data-vault-req-toggle-eye') || '';
+          const card = btn.closest('.ac-vault-req-card');
+          const input = card?.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+          if (!input || input.tagName !== 'INPUT') return;
+          const nextPlain = input.type === 'password';
+          input.type = nextPlain ? 'text' : 'password';
+          btn.innerHTML = nextPlain ? AC_ICONS.eyeOff : AC_ICONS.eye;
+          btn.setAttribute('aria-pressed', String(nextPlain));
+          input.focus();
+        });
       });
-    });
+
+      scopeEl.querySelectorAll('[data-vault-req-ssh-mode]').forEach((btn) => {
+        if (btn.dataset.vaultSshModeBound) return;
+        btn.dataset.vaultSshModeBound = '1';
+        btn.addEventListener('click', () => {
+          const nextMode = btn.getAttribute('data-vault-req-ssh-mode') === 'private_key' ? 'private_key' : 'password';
+          const reqId = btn.getAttribute('data-vault-req-id') || '';
+          const formEl = btn.closest('[data-vault-req-form]');
+          const cardEl = btn.closest('.ac-vault-req-card');
+          if (!formEl || !reqId || vaultReqBusyIds.has(reqId)) return;
+          if (formEl.dataset.vaultReqAuthType === nextMode) return;
+
+          formEl.dataset.vaultReqAuthType = nextMode;
+          if (cardEl) cardEl.dataset.vaultReqDirty = '1';
+          formEl.querySelectorAll('[data-vault-req-ssh-mode]').forEach((modeBtn) => {
+            const isActive = modeBtn.getAttribute('data-vault-req-ssh-mode') === nextMode;
+            modeBtn.classList.toggle('is-active', isActive);
+            modeBtn.setAttribute('aria-selected', String(isActive));
+          });
+
+          const prevInput = formEl.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+          const prevPass = formEl.querySelector(`[data-vault-req-passphrase="${CSS.escape(reqId)}"]`);
+          if (prevInput) prevInput.value = '';
+          if (prevPass) prevPass.value = '';
+
+          const secretZone = formEl.querySelector(`[data-vault-req-secret-zone="${CSS.escape(reqId)}"]`);
+          if (secretZone) {
+            secretZone.innerHTML = renderVaultReqSshSecretZoneHtml(reqId, nextMode, {
+              isBusy: vaultReqBusyIds.has(reqId),
+            });
+            bindVaultReqCardInteractiveControls(secretZone);
+            secretZone.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`)?.focus();
+          }
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-vault-req-cat]').forEach((sel) => {
+        if (sel.dataset.vaultCatBound) return;
+        sel.dataset.vaultCatBound = '1';
+        sel.addEventListener('change', () => {
+          const reqId = sel.getAttribute('data-vault-req-cat') || '';
+          const formEl = sel.closest('[data-vault-req-form]');
+          const cardEl = sel.closest('.ac-vault-req-card');
+          if (!formEl || !reqId || vaultReqBusyIds.has(reqId)) return;
+          const prevCat = String(formEl.dataset.vaultReqCategory || '').trim().toLowerCase();
+          const nextCat = String(sel.value || 'other').trim().toLowerCase();
+          formEl.dataset.vaultReqCategory = nextCat;
+          if (cardEl) cardEl.dataset.vaultReqDirty = '1';
+
+          const enteringSsh = prevCat !== 'ssh' && nextCat === 'ssh';
+          const leavingSsh = prevCat === 'ssh' && nextCat !== 'ssh';
+          if (!enteringSsh && !leavingSsh) return;
+
+          const bodyWrap = formEl.querySelector(`[data-vault-req-body="${CSS.escape(reqId)}"]`);
+          if (!bodyWrap) return;
+
+          const prevHost = String(formEl.querySelector(`[data-vault-req-host="${CSS.escape(reqId)}"]`)?.value || '');
+          const prevLabel = String(formEl.querySelector(`[data-vault-req-label="${CSS.escape(reqId)}"]`)?.value || '');
+          const prevPortRaw = Number(formEl.querySelector(`[data-vault-req-port="${CSS.escape(reqId)}"]`)?.value);
+          const prevPort = Number.isFinite(prevPortRaw) && prevPortRaw >= 1 && prevPortRaw <= 65535 ? Math.floor(prevPortRaw) : 22;
+          const prevUser = String(formEl.querySelector(`[data-vault-req-user="${CSS.escape(reqId)}"]`)?.value || '');
+          const prevInputEl = formEl.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+          const prevInputVal = String(prevInputEl?.value || '');
+          const prevPassEl = formEl.querySelector(`[data-vault-req-passphrase="${CSS.escape(reqId)}"]`);
+          if (prevPassEl) prevPassEl.value = '';
+          const detailsOpen = Boolean(bodyWrap.querySelector('.ac-vault-req-extra')?.open);
+          const sshAuthType = formEl.dataset.vaultReqAuthType === 'private_key' ? 'private_key' : 'password';
+          const secretKey = cardEl?.getAttribute('data-vault-req-key') || '';
+
+          bodyWrap.innerHTML = renderVaultReqFormBodyHtml(
+            {
+              id: reqId,
+              secretKey,
+              label: prevLabel || secretKey,
+              targetHost: prevHost,
+              port: prevPort,
+              username: prevUser,
+            },
+            { catVal: nextCat, sshAuthType, isBusy: vaultReqBusyIds.has(reqId), detailsOpen }
+          );
+          if (prevInputVal && (nextCat !== 'ssh' || sshAuthType === 'password')) {
+            const nextInputEl = bodyWrap.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+            if (nextInputEl) nextInputEl.value = prevInputVal;
+          }
+          bindVaultReqCardInteractiveControls(bodyWrap);
+        });
+      });
+    };
+
+    bindVaultReqCardInteractiveControls(streamEl);
 
     streamEl.querySelectorAll('[data-vault-req-form]').forEach((formEl) => {
       if (formEl.dataset.vaultFormBound) return;
@@ -38397,55 +38720,138 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const secretKey = card?.getAttribute('data-vault-req-key') || '';
         const inputEl = formEl.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
         const hostElInp = formEl.querySelector(`[data-vault-req-host="${CSS.escape(reqId)}"]`);
+        const portElInp = formEl.querySelector(`[data-vault-req-port="${CSS.escape(reqId)}"]`);
+        const userElInp = formEl.querySelector(`[data-vault-req-user="${CSS.escape(reqId)}"]`);
+        const passElInp = formEl.querySelector(`[data-vault-req-passphrase="${CSS.escape(reqId)}"]`);
         const labelElInp = formEl.querySelector(`[data-vault-req-label="${CSS.escape(reqId)}"]`);
         const catElSel = formEl.querySelector(`[data-vault-req-cat="${CSS.escape(reqId)}"]`);
         const submitBtn = formEl.querySelector(`[data-vault-req-submit="${CSS.escape(reqId)}"]`);
         const cancelBtn = formEl.querySelector(`[data-vault-req-cancel="${CSS.escape(reqId)}"]`);
+        const deleteBtn = formEl.querySelector(`[data-vault-req-delete="${CSS.escape(reqId)}"]`);
+        const modeBtns = Array.from(formEl.querySelectorAll('[data-vault-req-ssh-mode]'));
 
-        const rawValue = String(inputEl?.value || '').trim();
-        if (!rawValue) {
-          toast('请输入敏感凭据值后再提交', 'warn');
-          inputEl?.focus();
-          return;
+        const extraLabel = String(labelElInp?.value || '').trim();
+        const effectiveCategory = String(catElSel?.value || formEl.dataset.vaultReqCategory || '')
+          .trim()
+          .toLowerCase();
+        const extraHost = String(hostElInp?.value || '').trim();
+
+        let payload;
+        let sshSummary = '';
+
+        if (effectiveCategory === 'ssh') {
+          const authType = formEl.dataset.vaultReqAuthType === 'private_key' ? 'private_key' : 'password';
+          const username = String(userElInp?.value || '').trim();
+          const portParsed = Number(portElInp?.value);
+          const port = Number.isFinite(portParsed) && portParsed >= 1 && portParsed <= 65535 ? Math.floor(portParsed) : 22;
+          const rawInput = String(inputEl?.value || '');
+          const rawVal = authType === 'private_key' ? rawInput.trim() : rawInput;
+          const passphrase = authType === 'private_key' ? String(passElInp?.value || '') : '';
+
+          if (!username) {
+            toast('请输入 SSH 登录用户名', 'warn');
+            userElInp?.focus();
+            return;
+          }
+          if (!rawVal) {
+            toast(authType === 'private_key' ? '请粘贴 SSH 私钥内容' : '请输入 SSH 登录密码', 'warn');
+            inputEl?.focus();
+            return;
+          }
+
+          payload = {
+            category: 'ssh',
+            authType,
+            username,
+            port,
+            targetHost: extraHost,
+            ...(extraLabel ? { label: extraLabel } : {}),
+            value: rawVal,
+            ...(authType === 'password'
+              ? { password: rawVal }
+              : { privateKey: rawVal, ...(passphrase ? { passphrase } : {}) }),
+          };
+          sshSummary = formatVaultSshSummary({
+            authType,
+            username,
+            targetHost: extraHost,
+            port,
+            hasPassphrase: Boolean(passphrase),
+          });
+        } else {
+          const rawValue = String(inputEl?.value || '').trim();
+          if (!rawValue) {
+            toast('请输入敏感凭据值后再提交', 'warn');
+            inputEl?.focus();
+            return;
+          }
+          payload = { value: rawValue };
+          if (extraLabel) payload.label = extraLabel;
+          if (effectiveCategory) payload.category = effectiveCategory;
+          if (extraHost) payload.targetHost = extraHost;
         }
 
-        const payload = { value: rawValue };
-        const extraLabel = String(labelElInp?.value || '').trim();
-        const extraCategory = String(catElSel?.value || '').trim();
-        const extraHost = String(hostElInp?.value || '').trim();
-        if (extraLabel) payload.label = extraLabel;
-        if (extraCategory) payload.category = extraCategory;
-        if (extraHost) payload.targetHost = extraHost;
-
+        const origSubmitText = submitBtn?.textContent || '🔒 加密存入并继续';
         vaultReqBusyIds.add(reqId);
         if (inputEl) inputEl.disabled = true;
+        if (passElInp) passElInp.disabled = true;
+        if (hostElInp) hostElInp.disabled = true;
+        if (portElInp) portElInp.disabled = true;
+        if (userElInp) userElInp.disabled = true;
+        modeBtns.forEach((b) => {
+          b.disabled = true;
+        });
         if (submitBtn) {
           submitBtn.disabled = true;
           submitBtn.textContent = '加密存入中…';
         }
         if (cancelBtn) cancelBtn.disabled = true;
+        if (deleteBtn) deleteBtn.disabled = true;
 
         try {
           const res = await apiPost(`/api/vault/requests/${encodeURIComponent(reqId)}/fulfill`, payload);
-          if (inputEl) inputEl.value = '';
           const finalKey = String(
             res?.secretMeta?.keyName || res?.request?.secretKey || secretKey || 'secret'
           ).trim();
-          markVaultRequestResolvedState(reqId, 'fulfilled', finalKey);
-          destroyVaultCardDomInPlace(reqId, 'fulfilled', finalKey, { justSubmitted: true });
+          const finalSshSummary =
+            sshSummary ||
+            (res?.secretMeta?.sshMeta
+              ? formatVaultSshSummary({
+                  ...res.secretMeta.sshMeta,
+                  targetHost: res.secretMeta.targetHost || extraHost,
+                })
+              : '');
+          markVaultRequestResolvedState(reqId, 'fulfilled', finalKey, { sshSummary: finalSshSummary });
+          destroyVaultCardDomInPlace(reqId, 'fulfilled', finalKey, {
+            justSubmitted: true,
+            sshSummary: finalSshSummary,
+          });
           toast('已加密存入密钥库，任务将自动继续', 'ok');
           scheduleSseRoomRefetch();
         } catch (err) {
           toast(err?.message || '加密存入失败，请重试', 'danger');
           if (inputEl) inputEl.disabled = false;
+          if (passElInp) passElInp.disabled = false;
+          if (hostElInp) hostElInp.disabled = false;
+          if (portElInp) portElInp.disabled = false;
+          if (userElInp) userElInp.disabled = false;
+          modeBtns.forEach((b) => {
+            b.disabled = false;
+          });
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.textContent = '🔒 加密存入并继续';
+            submitBtn.textContent = origSubmitText;
           }
           if (cancelBtn) cancelBtn.disabled = false;
+          if (deleteBtn) deleteBtn.disabled = false;
         } finally {
           vaultReqBusyIds.delete(reqId);
+          if (inputEl) inputEl.value = '';
+          if (passElInp) passElInp.value = '';
           payload.value = '';
+          if ('password' in payload) payload.password = '';
+          if ('privateKey' in payload) payload.privateKey = '';
+          if ('passphrase' in payload) payload.passphrase = '';
         }
       });
     });
@@ -38460,12 +38866,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const secretKey = card?.getAttribute('data-vault-req-key') || '';
         if (!secretKey) return;
         const inputEl = card?.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+        const passElInp = card?.querySelector(`[data-vault-req-passphrase="${CSS.escape(reqId)}"]`);
         const submitBtn = card?.querySelector(`[data-vault-req-submit="${CSS.escape(reqId)}"]`);
         const cancelBtn = card?.querySelector(`[data-vault-req-cancel="${CSS.escape(reqId)}"]`);
 
         if (inputEl) {
           inputEl.value = '';
           inputEl.disabled = true;
+        }
+        if (passElInp) {
+          passElInp.value = '';
+          passElInp.disabled = true;
         }
         vaultReqBusyIds.add(reqId);
         btn.disabled = true;
@@ -38485,6 +38896,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } catch (err) {
           toast(err?.message || '删除失效凭据失败', 'danger');
           if (inputEl) inputEl.disabled = false;
+          if (passElInp) passElInp.disabled = false;
           btn.disabled = false;
           btn.textContent = '🗑 删除失效密钥';
           if (submitBtn) submitBtn.disabled = false;
@@ -38504,11 +38916,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const card = btn.closest('.ac-vault-req-card');
         const secretKey = card?.getAttribute('data-vault-req-key') || '';
         const inputEl = card?.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+        const passElInp = card?.querySelector(`[data-vault-req-passphrase="${CSS.escape(reqId)}"]`);
         const submitBtn = card?.querySelector(`[data-vault-req-submit="${CSS.escape(reqId)}"]`);
 
         if (inputEl) {
           inputEl.value = '';
           inputEl.disabled = true;
+        }
+        if (passElInp) {
+          passElInp.value = '';
+          passElInp.disabled = true;
         }
         vaultReqBusyIds.add(reqId);
         btn.disabled = true;
@@ -38527,6 +38944,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } catch (err) {
           toast(err?.message || '取消凭据请求失败', 'danger');
           if (inputEl) inputEl.disabled = false;
+          if (passElInp) passElInp.disabled = false;
           btn.disabled = false;
           btn.textContent = '暂不提供';
           if (submitBtn) submitBtn.disabled = false;
@@ -42384,9 +42802,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ? 'expired'
               : 'fulfilled';
         const finalKey = String(ev.secretKey || ev.request?.secretKey || '').trim();
-        markVaultRequestResolvedState(reqId, nextStatus, finalKey);
+        const evSshMeta = ev.secretMeta?.sshMeta || ev.request?.sshMeta || null;
+        const evSshSummary = evSshMeta
+          ? formatVaultSshSummary({
+              ...evSshMeta,
+              targetHost: ev.secretMeta?.targetHost || ev.request?.targetHost || evSshMeta.host || '',
+            })
+          : '';
+        markVaultRequestResolvedState(reqId, nextStatus, finalKey, { sshSummary: evSshSummary });
         pendingSecretRequests = pendingSecretRequests.filter((r) => !r || String(r.id || '') !== reqId);
-        destroyVaultCardDomInPlace(reqId, nextStatus, finalKey);
+        destroyVaultCardDomInPlace(reqId, nextStatus, finalKey, { sshSummary: evSshSummary });
         syncComposerDockInPlace();
         syncMissionDeckAndDrawerInPlace();
         if (!hasSilentStreamRenderBlocker()) {

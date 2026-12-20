@@ -37471,6 +37471,152 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   padding: 0 8px;
 }
 
+/* --- Structured SSH Credential Controls (.ac-vault-ssh-*) --- */
+.ac-vault-ssh-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-tonal, #EFF3F9) 58%, var(--bg-card, #FFFFFF));
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.06));
+}
+
+.ac-vault-ssh-mode-bar {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 9px;
+  background: var(--surface-2, var(--bg-tonal, #EFF3F9));
+  border: 1px solid var(--border-subtle, var(--border, rgba(15, 23, 42, 0.08)));
+}
+
+.ac-vault-ssh-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ac-vault-ssh-mode-btn:hover:not(.is-active) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.ac-vault-ssh-mode-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--g-ring, rgba(37, 99, 235, 0.34));
+}
+
+.ac-vault-ssh-mode-btn.is-active {
+  background: var(--bg-card, #FFFFFF);
+  color: var(--accent-text, #1D4ED8);
+  border-color: var(--accent-border, rgba(37, 99, 235, 0.28));
+  font-weight: 600;
+  box-shadow: var(--ios-seg-shadow, 0 1px 2px rgba(15, 23, 42, 0.08));
+}
+
+.ac-vault-ssh-conn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) 82px minmax(0, 1.3fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.ac-vault-ssh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ac-vault-ssh-field > span {
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-vault-ssh-field input,
+.ac-vault-ssh-field .ac-vault-req-input,
+.ac-vault-ssh-field .ac-input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ac-vault-ssh-field > .ac-vault-req-input {
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.ac-vault-req-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 92px;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.16));
+  background: var(--bg-input, #F6F8FC);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ac-vault-req-textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.ac-vault-req-textarea:focus,
+.ac-vault-req-textarea:focus-visible {
+  border-color: var(--accent, #2563EB);
+  background: var(--bg-input-focus, #FFFFFF);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #2563EB) 14%, transparent);
+}
+
+.ac-vault-ssh-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--accent-text, #1D4ED8);
+  background: var(--accent-dim, rgba(37, 99, 235, 0.10));
+  border: 1px solid var(--accent-border, rgba(37, 99, 235, 0.24));
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ac-vault-req-actions {
   display: flex;
   align-items: center;
@@ -38307,6 +38453,42 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   border-color: rgba(16, 185, 129, 0.28);
 }
 
+[data-theme="dark"] .ac-vault-ssh-panel {
+  background: rgba(255, 255, 255, 0.025);
+  border-color: rgba(148, 179, 224, 0.10);
+}
+
+[data-theme="dark"] .ac-vault-ssh-mode-bar {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(148, 179, 224, 0.12);
+}
+
+[data-theme="dark"] .ac-vault-ssh-mode-btn.is-active {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93C5FD;
+  border-color: rgba(96, 165, 250, 0.38);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="dark"] .ac-vault-req-textarea {
+  background: var(--bg-input, #0E172A);
+  border-color: var(--border-strong, rgba(148, 179, 224, 0.22));
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .ac-vault-req-textarea:focus,
+[data-theme="dark"] .ac-vault-req-textarea:focus-visible {
+  background: var(--bg-input-focus, #14213B);
+  border-color: var(--accent, #3B82F6);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #3B82F6) 20%, transparent);
+}
+
+[data-theme="dark"] .ac-vault-ssh-chip {
+  color: #93C5FD;
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(96, 165, 250, 0.30);
+}
+
 @media (max-width: 760px) {
   .ac-vault-page {
     padding: 12px 12px 24px;
@@ -38319,6 +38501,27 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   .ac-vault-req-extra-grid,
   .ac-vault-field-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .ac-vault-ssh-mode-bar {
+    display: flex;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .ac-vault-ssh-mode-btn {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .ac-vault-ssh-conn-grid {
+    grid-template-columns: minmax(0, 1fr) 84px;
+  }
+
+  .ac-vault-ssh-conn-grid > .ac-vault-ssh-field:nth-child(3) {
+    grid-column: 1 / -1;
   }
 }
 
