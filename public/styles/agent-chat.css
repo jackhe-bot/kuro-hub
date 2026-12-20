@@ -35101,6 +35101,11 @@ body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail.is-righ
     gap: 0 !important;
   }
 
+  body.is-agent-chat-view .ac-workbench.has-session-rail.is-session-rail-collapsed .ac-pane-sessions,
+  body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed .ac-pane-sessions {
+    display: none !important;
+  }
+
   body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail:not(.is-session-rail-collapsed),
   body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail:not(.is-session-rail-collapsed).inspector-collapsed,
   body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail:not(.is-session-rail-collapsed).is-right-collapsed {
@@ -35115,7 +35120,7 @@ body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail.is-righ
   body.is-agent-chat-view .ac-pane-right,
   body.is-agent-chat-view .ac-right {
     position: absolute !important;
-    top: 0;
+    top: 45px !important;
     right: 0;
     bottom: 0;
     width: min(328px, 90vw) !important;
@@ -35123,6 +35128,7 @@ body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail.is-righ
     background: var(--ac-stage-bg) !important;
     border-radius: 0 !important;
     border: 0 !important;
+    border-top: 1px solid var(--border, var(--ac-border)) !important;
     border-left: 1px solid var(--ac-border-strong) !important;
     box-shadow: -8px 0 28px -12px rgba(15, 23, 42, 0.16) !important;
     transform: translateX(0) !important;
@@ -35161,7 +35167,7 @@ body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail.is-righ
 
   body.is-agent-chat-view .ac-workbench.has-session-rail:not(.is-session-rail-collapsed) .ac-pane-right {
     position: absolute !important;
-    top: 0;
+    top: 45px !important;
     right: 0;
     bottom: 0;
     width: min(328px, 90vw) !important;
@@ -35169,6 +35175,7 @@ body.is-agent-chat-view .ac-workbench.ac-workbench-2col.has-session-rail.is-righ
     background: var(--ac-stage-bg) !important;
     border-radius: 0 !important;
     border: 0 !important;
+    border-top: 1px solid var(--border, var(--ac-border)) !important;
     border-left: 1px solid var(--ac-border-strong) !important;
     box-shadow: -8px 0 28px -12px rgba(15, 23, 42, 0.16) !important;
     transform: translateX(0) !important;
@@ -35436,13 +35443,14 @@ body.is-agent-chat-view .ac-composer-foot {
 
   body.is-agent-chat-view .ac-workbench.has-session-rail:not(.is-session-rail-collapsed) .ac-pane-sessions {
     position: absolute !important;
-    top: 0;
+    top: 45px !important;
     left: 0;
     bottom: 0;
     width: min(260px, 82vw) !important;
     max-height: none !important;
     z-index: 44;
     background: var(--ac-sidebar-bg) !important;
+    border-top: 1px solid var(--border, var(--ac-border)) !important;
     border-right: 1px solid var(--ac-border-strong) !important;
     box-shadow: 8px 0 28px -10px rgba(15, 23, 42, 0.2) !important;
   }
@@ -36527,7 +36535,7 @@ body.is-agent-chat-view .sidebar .chat-sb-nav-item.active {
 /* 4. Desktop 50/50 Docked Split-Screen Workbench (>= 1024px, overrides <=1399px slide-over) */
 @media (min-width: 1024px) {
   body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) {
-    grid-template-columns: minmax(360px, 1fr) minmax(420px, var(--ac-split-right-pct, 52%)) !important;
+    grid-template-columns: minmax(280px, 1fr) minmax(300px, var(--ac-split-right-pct, 50%)) !important;
     gap: 12px !important;
   }
 
@@ -36559,7 +36567,7 @@ body.is-agent-chat-view .sidebar .chat-sb-nav-item.active {
 
   body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) .ac-pane-resizer.is-right {
     display: block !important;
-    right: calc(clamp(420px, var(--ac-split-right-pct, 52%), calc(100% - 360px)) - 4px) !important;
+    right: calc(clamp(300px, var(--ac-split-right-pct, 50%), calc(100% - 280px)) - 4px) !important;
     width: 8px !important;
     z-index: 12 !important;
   }
@@ -36578,6 +36586,16 @@ body.is-agent-chat-view .sidebar .chat-sb-nav-item.active {
   body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) .ac-composer-wrap {
     max-width: 100% !important;
     padding: 6px 16px 10px !important;
+  }
+}
+
+@media (min-width: 1360px) {
+  body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) {
+    grid-template-columns: minmax(360px, 1fr) minmax(380px, var(--ac-split-right-pct, 52%)) !important;
+  }
+
+  body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) .ac-pane-resizer.is-right {
+    right: calc(clamp(380px, var(--ac-split-right-pct, 52%), calc(100% - 360px)) - 4px) !important;
   }
 }
 
@@ -50779,9 +50797,9 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
 /* 3. Paseo-Style Right-Side Long-Conversation Outline Rail (anchored bottom-right so it never clips top-right card actions) */
 .ac-outline-rail {
   position: absolute;
-  bottom: 54px;
+  bottom: 66px;
   right: 16px;
-  max-height: min(360px, calc(100% - 96px));
+  max-height: min(320px, calc(100% - 110px));
   display: none;
   flex-direction: column;
   z-index: 12;
@@ -50809,8 +50827,16 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
 }
 
 .ac-outline-rail.is-collapsed .ac-outline-head {
-  padding: 4px 10px;
+  padding: 3px 8px;
+  gap: 4px;
   border-bottom: none;
+  font-size: 11px;
+}
+
+.ac-outline-rail.is-collapsed .ac-outline-toggle {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
 }
 
 .ac-outline-rail.is-collapsed .ac-outline-list {
@@ -51661,6 +51687,372 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   border-radius: 999px;
   background: var(--g-primary, #2563EB);
   animation: acSkelDotPulse 1.2s ease-in-out infinite;
+}
+
+/* Group-Chat Brief Card Inline Raw Expand + Right-Pane Tool Approval Bar (Cobalt Blue × Gelatin) */
+.ac-gc-brief-raw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border, #DCE4F0);
+  border-radius: 6px;
+  background: var(--g-card, #FFFFFF);
+  color: var(--g-text-secondary, #475569);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.ac-gc-brief-raw-btn:hover {
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.08));
+  border-color: var(--g-primary-border, rgba(37, 99, 235, 0.28));
+  color: var(--accent-text, var(--g-primary, #2563EB));
+}
+
+.ac-gc-brief-raw-btn:focus-visible {
+  outline: 2px solid var(--g-primary, #2563EB);
+  outline-offset: 1px;
+}
+
+.ac-gc-brief-raw-btn.is-expanded {
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.09));
+  border-color: var(--g-primary-border, rgba(37, 99, 235, 0.30));
+  color: var(--accent-text, var(--g-primary, #1D4ED8));
+  font-weight: 600;
+}
+
+[data-theme="dark"] .ac-gc-brief-raw-btn {
+  background: var(--g-card, #111A2E);
+  border-color: var(--border, #1E2D4A);
+  color: var(--g-text-secondary, #CBD5E1);
+}
+
+[data-theme="dark"] .ac-gc-brief-raw-btn:hover,
+[data-theme="dark"] .ac-gc-brief-raw-btn.is-expanded {
+  background: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.42));
+  color: var(--accent-text, #93C5FD);
+}
+
+.ac-gc-raw-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  margin: 0 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--g-primary-border, rgba(37, 99, 235, 0.24));
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.07));
+  color: var(--g-text-secondary, #334155);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ac-gc-raw-banner.is-bottom,
+.ac-gc-raw-banner:last-child {
+  margin: 10px 0 0;
+}
+
+.ac-gc-raw-banner strong {
+  color: var(--accent-text, var(--g-primary, #1D4ED8));
+  font-weight: 600;
+}
+
+[data-theme="dark"] .ac-gc-raw-banner {
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.36));
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 14%, var(--g-card, #111A2E));
+  color: var(--g-text-secondary, #CBD5E1);
+}
+
+[data-theme="dark"] .ac-gc-raw-banner strong {
+  color: var(--accent-text, #93C5FD);
+}
+
+/* Right-Pane & Drawer Tool Approval Bar (Amber Warning Border + Cobalt Blue Approve CTA) */
+.ac-rs-approval-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  margin: 8px 0;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 119, 6, 0.42);
+  border-left: 3px solid #D97706;
+  background: #FFFBEB;
+  color: var(--g-foreground, #0F172A);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ac-rs-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #92400E;
+  line-height: 1.35;
+}
+
+.ac-rs-approval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #78350F;
+  word-break: break-word;
+}
+
+.ac-rs-approval-meta code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(217, 119, 6, 0.12);
+  color: #78350F;
+  font-size: 11px;
+}
+
+.ac-rs-approval-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(217, 119, 6, 0.36);
+  background: var(--g-card, #FFFFFF);
+  color: #92400E;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  max-width: 100%;
+}
+
+.ac-rs-approval-scope:focus-visible {
+  outline: 2px solid var(--g-primary, #2563EB);
+  outline-offset: 1px;
+}
+
+.ac-rs-approval-acts,
+.ac-mc-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ac-mc-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(217, 119, 6, 0.36);
+  border-left: 3px solid #D97706;
+  background: color-mix(in srgb, #F59E0B 8%, var(--g-card, #FFFFFF));
+}
+
+.ac-mc-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #92400E;
+}
+
+.ac-mc-approval-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--g-muted-fg, #475569);
+}
+
+.ac-mc-approval-actions .ac-compact-select {
+  width: auto;
+  min-height: 26px;
+  height: 26px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+[data-theme="dark"] .ac-mc-approval-card {
+  border-color: rgba(245, 158, 11, 0.44);
+  border-left-color: #F59E0B;
+  background: color-mix(in srgb, #F59E0B 12%, var(--g-card, #111A2E));
+}
+
+[data-theme="dark"] .ac-mc-approval-head {
+  color: #FCD34D;
+}
+
+[data-theme="dark"] .ac-mc-approval-desc {
+  color: var(--g-muted-fg, #CBD5E1);
+}
+
+.ac-rs-approval-acts button,
+.ac-rs-approval-acts .ac-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  border: 1px solid var(--border-strong, #CBD5E1);
+  background: var(--g-card, #FFFFFF);
+  color: var(--g-foreground, #0F172A);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.ac-rs-approval-acts button:hover:not(:disabled),
+.ac-rs-approval-acts .ac-btn:hover:not(:disabled) {
+  background: var(--g-muted, #F1F5F9);
+  border-color: var(--g-primary-border, rgba(37, 99, 235, 0.35));
+}
+
+.ac-rs-approval-acts .is-approve,
+.ac-rs-approval-acts .is-primary,
+.ac-rs-approval-acts .ac-btn.ok,
+.ac-rs-approval-acts .ac-btn.primary,
+.ac-rs-approval-acts [data-approve-btn][data-decision="approve"],
+.ac-rs-approval-acts [data-dock-approve][data-dock-decision="approve"] {
+  background: var(--g-primary, #2563EB);
+  border-color: var(--g-primary, #2563EB);
+  color: var(--g-primary-fg, #FFFFFF);
+}
+
+.ac-rs-approval-acts .is-approve:hover:not(:disabled),
+.ac-rs-approval-acts .is-primary:hover:not(:disabled),
+.ac-rs-approval-acts .ac-btn.ok:hover:not(:disabled),
+.ac-rs-approval-acts .ac-btn.primary:hover:not(:disabled),
+.ac-rs-approval-acts [data-approve-btn][data-decision="approve"]:hover:not(:disabled),
+.ac-rs-approval-acts [data-dock-approve][data-dock-decision="approve"]:hover:not(:disabled) {
+  background: var(--g-primary-hover, #1D4ED8);
+  border-color: var(--g-primary-hover, #1D4ED8);
+  color: var(--g-primary-fg, #FFFFFF);
+}
+
+.ac-rs-approval-acts .is-deny,
+.ac-rs-approval-acts .is-danger,
+.ac-rs-approval-acts .ac-btn.danger,
+.ac-rs-approval-acts [data-approve-btn][data-decision="deny"],
+.ac-rs-approval-acts [data-dock-approve][data-dock-decision="deny"] {
+  background: var(--g-card, #FFFFFF);
+  border-color: rgba(220, 38, 38, 0.38);
+  color: #B91C1C;
+}
+
+.ac-rs-approval-acts .is-deny:hover:not(:disabled),
+.ac-rs-approval-acts .is-danger:hover:not(:disabled),
+.ac-rs-approval-acts .ac-btn.danger:hover:not(:disabled),
+.ac-rs-approval-acts [data-approve-btn][data-decision="deny"]:hover:not(:disabled),
+.ac-rs-approval-acts [data-dock-approve][data-dock-decision="deny"]:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.56);
+  color: #991B1B;
+}
+
+[data-theme="dark"] .ac-rs-approval-box {
+  border-color: rgba(245, 158, 11, 0.45);
+  border-left-color: #F59E0B;
+  background: color-mix(in srgb, #F59E0B 12%, var(--g-card, #111A2E));
+  color: var(--g-foreground, #F8FAFC);
+}
+
+[data-theme="dark"] .ac-rs-approval-head {
+  color: #FCD34D;
+}
+
+[data-theme="dark"] .ac-rs-approval-meta {
+  color: #FDE68A;
+}
+
+[data-theme="dark"] .ac-rs-approval-meta code {
+  background: rgba(245, 158, 11, 0.18);
+  color: #FEF3C7;
+}
+
+[data-theme="dark"] .ac-rs-approval-scope {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: var(--g-card, #111A2E);
+  color: #FCD34D;
+}
+
+[data-theme="dark"] .ac-rs-approval-acts button,
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn {
+  background: var(--g-card, #111A2E);
+  border-color: var(--border-strong, #2B3D60);
+  color: var(--g-foreground, #F8FAFC);
+}
+
+[data-theme="dark"] .ac-rs-approval-acts button:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+[data-theme="dark"] .ac-rs-approval-acts .is-approve,
+[data-theme="dark"] .ac-rs-approval-acts .is-primary,
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn.ok,
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn.primary,
+[data-theme="dark"] .ac-rs-approval-acts [data-approve-btn][data-decision="approve"],
+[data-theme="dark"] .ac-rs-approval-acts [data-dock-approve][data-dock-decision="approve"] {
+  background: var(--g-primary, #3B82F6);
+  border-color: var(--g-primary, #3B82F6);
+  color: #FFFFFF;
+}
+
+[data-theme="dark"] .ac-rs-approval-acts .is-approve:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts .is-primary:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn.ok:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn.primary:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts [data-approve-btn][data-decision="approve"]:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts [data-dock-approve][data-dock-decision="approve"]:hover:not(:disabled) {
+  background: var(--g-primary-hover, #2563EB);
+  border-color: var(--g-primary-hover, #2563EB);
+}
+
+[data-theme="dark"] .ac-rs-approval-acts .is-deny,
+[data-theme="dark"] .ac-rs-approval-acts .is-danger,
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn.danger,
+[data-theme="dark"] .ac-rs-approval-acts [data-approve-btn][data-decision="deny"],
+[data-theme="dark"] .ac-rs-approval-acts [data-dock-approve][data-dock-decision="deny"] {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(248, 113, 113, 0.44);
+  color: #FCA5A5;
+}
+
+[data-theme="dark"] .ac-rs-approval-acts .is-deny:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts .is-danger:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts .ac-btn.danger:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts [data-approve-btn][data-decision="deny"]:hover:not(:disabled),
+[data-theme="dark"] .ac-rs-approval-acts [data-dock-approve][data-dock-decision="deny"]:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #FECACA;
+}
+
+/* Tool Approval Button Disabled / Busy Feedback */
+[data-approve-btn]:disabled,
+[data-dock-approve]:disabled,
+[data-approve-btn].is-busy,
+[data-dock-approve].is-busy {
+  opacity: 0.58;
+  cursor: wait;
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

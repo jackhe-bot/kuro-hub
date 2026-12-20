@@ -381,6 +381,103 @@ function getUnresolvedPendingApproval(m) {
   };
 }
 
+function isPendingDshApprovalMsg(m) {
+  if (!m || typeof m !== 'object') return false;
+  const st = String(m.status || '').trim().toLowerCase();
+  const apState = String(m.approval?.state || '').trim().toLowerCase();
+  if (apState === 'approved' || apState === 'denied' || apState === 'rejected') return false;
+  return st === 'waiting_approval' || st === 'approval_required' || apState === 'pending';
+}
+
+function isApprovalExemptFromFold(m, stepWorkerMsgIdSet = null) {
+  if (!m || typeof m !== 'object') return false;
+  if (m.routeMode === 'steward_approval_request') return true;
+  if (String(m.meta?.collabStage || '').trim().toLowerCase() === 'awaiting_user_approval') return true;
+  if (isPendingDshApprovalMsg(m)) return true;
+  if (getUnresolvedPendingApproval(m)) {
+    const mid = String(m.id || '').trim();
+    const isCompletedStepWorker =
+      String(m.status || '').trim().toLowerCase() === 'completed' &&
+      ((stepWorkerMsgIdSet instanceof Set && mid && stepWorkerMsgIdSet.has(mid)) ||
+        (m.meta?.collabStepIndex !== undefined && m.meta?.collabStepIndex !== null));
+    if (!isCompletedStepWorker) return true;
+  }
+  return false;
+}
+
+function renderDshApprovalActionCardHtml(msg, { esc = defaultEsc } = {}) {
+  if (!isPendingDshApprovalMsg(msg)) return '';
+  const msgId = String(msg?.id || '').trim();
+  if (!msgId) return '';
+  const safeEsc = typeof esc === 'function' ? esc : defaultEsc;
+  const ap = msg.approval && typeof msg.approval === 'object' ? msg.approval : {};
+  const scopes = Array.isArray(ap.scopes) && ap.scopes.length > 0 ? ap.scopes : ['once', 'session', 'all'];
+  const selectedScope = String(ap.scope || 'once').trim() || 'once';
+  const digest = String(ap.digest || '').trim();
+  const toolLabel = String(ap.tool || 'dsh.task').trim();
+  const desc = String(ap.desc || ap.summary || '该操作需要你的审批确认后方可继续执行').trim();
+  const scopeOptionsHtml = scopes
+    .map((s) => {
+      const sv = String(s || '').trim();
+      const label =
+        sv === 'once'
+          ? '仅本次生效'
+          : sv === 'session'
+            ? '本会话 24h 内同类免批'
+            : sv === 'all'
+              ? '全部会话 30 天同类免批'
+              : sv;
+      return `<option value="${safeEsc(sv)}"${sv === selectedScope ? ' selected' : ''}>${safeEsc(label)}</option>`;
+    })
+    .join('');
+
+  return `
+    <div class="ac-approval-card ac-mc-approval-card" data-approval-msg="${safeEsc(msgId)}">
+      <div class="ac-mc-approval-head">
+        <span class="ac-mc-approval-title">🛡️ 业务操作待审批</span>
+        <span class="ac-msg-model">${safeEsc(toolLabel)}</span>
+      </div>
+      <div class="ac-mc-approval-desc">${safeEsc(desc)}</div>
+      <div class="ac-mc-approval-actions">
+        <select class="ac-input ac-compact-select" data-approve-scope="${safeEsc(msgId)}">
+          ${scopeOptionsHtml}
+        </select>
+        <button type="button" class="ac-btn ok sm" data-approve-btn="${safeEsc(msgId)}" data-approve-digest="${safeEsc(digest)}" data-decision="approve">✓ 批准执行</button>
+        <button type="button" class="ac-btn danger sm" data-approve-btn="${safeEsc(msgId)}" data-approve-digest="${safeEsc(digest)}" data-decision="deny">拒绝</button>
+      </div>
+    </div>
+  `.trim();
+}
+
+function renderRedlineApprovalActionCardHtml(
+  pendingApproval,
+  { batchId = '', busyRedlineMsgIds = new Set(), esc = defaultEsc } = {}
+) {
+  if (!pendingApproval || typeof pendingApproval !== 'object') return '';
+  const rMsgId = String(pendingApproval.msgId || '').trim();
+  if (!rMsgId) return '';
+  const rBatchId = String(batchId || '').trim();
+  const safeEsc = typeof esc === 'function' ? esc : defaultEsc;
+  const isBusy =
+    busyRedlineMsgIds instanceof Set
+      ? busyRedlineMsgIds.has(rMsgId)
+      : Array.isArray(busyRedlineMsgIds) && busyRedlineMsgIds.includes(rMsgId);
+  const riskText = String(pendingApproval.risk || pendingApproval.reason || '').trim();
+  return `
+    <div class="ac-redline-action-bar ac-mc-drawer-redline" data-redline-bar="${safeEsc(rMsgId)}">
+      <div class="ac-redline-bar-head">
+        <span class="ac-redline-bar-ico" aria-hidden="true">⚠</span>
+        <span class="ac-redline-bar-title">不可逆红线操作待你确认</span>
+        ${riskText ? `<span class="ac-redline-bar-risk" title="${safeEsc(riskText)}">${safeEsc(riskText)}</span>` : ''}
+      </div>
+      <div class="ac-redline-bar-btns">
+        <button type="button" class="ac-mc-redline-btn is-approve" data-redline-decide="approve" data-redline-msg="${safeEsc(rMsgId)}" data-redline-batch="${safeEsc(rBatchId)}"${isBusy ? ' disabled' : ''}>${isBusy ? '提交中…' : '确认放行并继续'}</button>
+        <button type="button" class="ac-mc-redline-btn is-reject" data-redline-decide="reject" data-redline-msg="${safeEsc(rMsgId)}" data-redline-batch="${safeEsc(rBatchId)}"${isBusy ? ' disabled' : ''}>${isBusy ? '处理中…' : '拒绝并取消'}</button>
+      </div>
+    </div>
+  `.trim();
+}
+
 const INTERACTIVE_UI_BLOCK_TYPES = new Set([
   'action_bar',
   'actions',
@@ -539,7 +636,7 @@ function resolveStepNodeStatus({
   const msgSt = String(msg?.status || '').trim().toLowerCase();
   const wfSt = String(workflow?.status || '').trim().toLowerCase();
 
-  if (hasNodePendingRedline) {
+  if (hasNodePendingRedline || isPendingDshApprovalMsg(msg)) {
     return 'alert';
   }
 
@@ -1129,9 +1226,14 @@ function buildBatchModel(planMsg, activeMessages, roles) {
 
   const interactions = Array.isArray(workflow.interactions) ? workflow.interactions : [];
 
-  const foldableIds = new Set([String(planMsg.id)]);
+  const foldableIds = new Set();
+  if (planMsg?.id && !isApprovalExemptFromFold(planMsg, stepWorkerMsgIdSet)) {
+    foldableIds.add(String(planMsg.id));
+  }
   for (const m of batchIntermediateMsgs) {
-    if (m.id) foldableIds.add(String(m.id));
+    if (m?.id && !isApprovalExemptFromFold(m, stepWorkerMsgIdSet)) {
+      foldableIds.add(String(m.id));
+    }
   }
 
   return {
@@ -1440,8 +1542,27 @@ function buildLiveChannelCollabMission({
   batchBySynthMsgId = new Map(),
   allNodesByMsgId = new Map(),
   allNodesByKey = new Map(),
+  allowSingleRole = false,
+  pinnedMsgId = '',
+  selectedRoleId = '',
+  activeSubagentId = '',
+  subagents = [],
 } = {}) {
-  const recentWindow = activeMessages.slice(-24);
+  const LIVE_SCAN_WINDOW = 60;
+  const pinnedId = String(pinnedMsgId || '').trim();
+  const baseWindow = activeMessages.slice(-LIVE_SCAN_WINDOW);
+  let recentWindow = baseWindow;
+  if (pinnedId) {
+    const inBaseWindow = baseWindow.some((m) => m && String(m.id || '').trim() === pinnedId);
+    if (!inBaseWindow) {
+      const pinnedMsg =
+        activeMessages.find((m) => m && String(m.id || '').trim() === pinnedId) ||
+        (allMsgsById instanceof Map && allMsgsById.has(pinnedId) ? allMsgsById.get(pinnedId) : null);
+      if (pinnedMsg && typeof pinnedMsg === 'object') {
+        recentWindow = [pinnedMsg, ...baseWindow];
+      }
+    }
+  }
   if (recentWindow.length === 0) return null;
 
   const activeIndexByMsg = new Map();
@@ -1469,14 +1590,16 @@ function buildLiveChannelCollabMission({
 
     const isRunning = isLiveRunningStatus(m.status);
     const isFailed = isLiveFailedStatus(m.status);
+    const isWaitingApproval = isPendingDshApprovalMsg(m) || Boolean(getUnresolvedPendingApproval(m));
     const hasSubstance = Boolean(
       String(m.content || '').trim() ||
         String(m.thinkingText || m.meta?.liveThought || '').trim() ||
         (Array.isArray(m.traces) && m.traces.length > 0) ||
         (Array.isArray(m.meta?.uiBlocks) && m.meta.uiBlocks.length > 0) ||
-        (Array.isArray(m.uiBlocks) && m.uiBlocks.length > 0)
+        (Array.isArray(m.uiBlocks) && m.uiBlocks.length > 0) ||
+        Boolean(m.approval)
     );
-    if (!isRunning && !isFailed && !hasSubstance) continue;
+    if (!isRunning && !isFailed && !isWaitingApproval && !hasSubstance) continue;
     meaningfulAgentMsgs.push(m);
   }
 
@@ -1487,19 +1610,61 @@ function buildLiveChannelCollabMission({
     meaningfulAgentMsgs.map((m) => String(m.roleId || m.senderId || '').trim()).filter(Boolean)
   );
 
-  // Trigger only for concurrent multi-agent execution OR multi-role collaboration
-  if (runningAgentMsgs.length < 2 && distinctRoleIds.size < 2) {
+  const hasActiveSubagents =
+    Array.isArray(subagents) && subagents.some((s) => s && typeof s === 'object' && !s.archived);
+  const explicitSingleRoleTrigger = Boolean(
+    allowSingleRole ||
+      pinnedId ||
+      String(selectedRoleId || '').trim() ||
+      String(activeSubagentId || '').trim() ||
+      hasActiveSubagents
+  );
+  const hasSingleRoleRichActivity =
+    explicitSingleRoleTrigger ||
+    meaningfulAgentMsgs.some((m) => {
+      if (String(m.thinkingText || m.meta?.liveThought || '').trim().length > 0) return true;
+      if (Array.isArray(m.traces) && m.traces.length > 0) return true;
+      if (isPendingDshApprovalMsg(m) || Boolean(getUnresolvedPendingApproval(m))) return true;
+      if ((Array.isArray(m.meta?.uiBlocks) && m.meta.uiBlocks.length > 0) || (Array.isArray(m.uiBlocks) && m.uiBlocks.length > 0)) {
+        return true;
+      }
+      if (
+        (Array.isArray(m.meta?.subagents) && m.meta.subagents.length > 0) ||
+        (Array.isArray(m.meta?.spawnedSubagents) && m.meta.spawnedSubagents.length > 0) ||
+        Boolean(m.meta?.subagentId)
+      ) {
+        return true;
+      }
+      const trimmedContent = String(m.content || '').trim();
+      if (trimmedContent.length >= 160 && !isRunningPlaceholderContent(trimmedContent)) return true;
+      return false;
+    });
+
+  // Trigger for concurrent multi-agent execution, multi-role collaboration, OR rich/explicit single-role inspection
+  if (runningAgentMsgs.length < 2 && distinctRoleIds.size < 2 && !hasSingleRoleRichActivity) {
     return null;
   }
 
-  const MAX_LIVE_NODES = 8;
+  const MAX_LIVE_NODES = 24;
   let selectedMsgs = meaningfulAgentMsgs;
   if (meaningfulAgentMsgs.length > MAX_LIVE_NODES) {
     const pickedIndices = new Set();
 
-    // 1. Prioritize all currently running / queued turns (latest up to cap)
+    // 0. Always guarantee pinnedMsgId is preserved for historical "右侧查看 →" jump
+    if (pinnedId) {
+      const pinnedIdx = meaningfulAgentMsgs.findIndex((m) => m && String(m.id || '').trim() === pinnedId);
+      if (pinnedIdx >= 0) {
+        pickedIndices.add(pinnedIdx);
+      }
+    }
+
+    // 1. Prioritize all currently running / queued / waiting_approval turns (latest up to cap)
     for (let i = meaningfulAgentMsgs.length - 1; i >= 0 && pickedIndices.size < MAX_LIVE_NODES; i -= 1) {
-      if (isLiveRunningStatus(meaningfulAgentMsgs[i].status)) {
+      if (
+        isLiveRunningStatus(meaningfulAgentMsgs[i].status) ||
+        isPendingDshApprovalMsg(meaningfulAgentMsgs[i]) ||
+        Boolean(getUnresolvedPendingApproval(meaningfulAgentMsgs[i]))
+      ) {
         pickedIndices.add(i);
       }
     }
@@ -1581,8 +1746,9 @@ function buildLiveChannelCollabMission({
 
     const isRunning = isLiveRunningStatus(msg.status);
     const isFailed = isLiveFailedStatus(msg.status);
+    const isDshPending = isPendingDshApprovalMsg(msg);
     const nodePending = getUnresolvedPendingApproval(msg);
-    let status = nodePending ? 'alert' : isRunning ? 'running' : isFailed ? 'failed' : 'done';
+    let status = nodePending || isDshPending ? 'alert' : isRunning ? 'running' : isFailed ? 'failed' : 'done';
     let hasPendingInteraction = false;
     if (status === 'done' && hasUnresolvedUserInteraction(msg, activeMessages, actedInteractiveMsgIds)) {
       status = 'alert';
@@ -1651,7 +1817,9 @@ function buildLiveChannelCollabMission({
     } else if (status === 'alert') {
       liveText = hasPendingInteraction
         ? '等待你交互确认'
-        : trimCleanDisplaySnippet(nodePending?.risk || '等待你的确认', 32) || '等待你的确认';
+        : isDshPending && !nodePending
+          ? trimCleanDisplaySnippet(msg.approval?.desc || msg.approval?.summary || '等待你的审批', 32) || '等待你的审批'
+          : trimCleanDisplaySnippet(nodePending?.risk || '等待你的确认', 32) || '等待你的确认';
       summary = hasPendingInteraction ? conclusionSnippet || liveText : liveText;
     } else if (status === 'failed') {
       liveText = failureDiagnosis?.shortBadge || trimSnippet(failureDiagnosis?.summary || '', 32) || '执行失败';
@@ -1853,7 +2021,11 @@ function buildLiveChannelCollabMission({
 
   const roleCount = distinctRoleIds.size;
   const missionTitle =
-    roleCount >= 2 ? `频道多角色协同（${roleCount} 角色）` : `频道并发协同（${runningCount} 路）`;
+    roleCount >= 2
+      ? `频道多角色协同（${roleCount} 角色）`
+      : runningCount >= 2
+        ? `频道并发协同（${runningCount} 路）`
+        : `${nodes[0]?.roleName || '角色'} · 协作详情`;
 
   const latestMsg = selectedMsgs[selectedMsgs.length - 1] || null;
   const workflow = {
@@ -2089,6 +2261,11 @@ export function extractActiveChiefMission(messages = [], roles = [], contextStat
       batchBySynthMsgId,
       allNodesByMsgId,
       allNodesByKey,
+      allowSingleRole: Boolean(opts?.allowSingleRole),
+      pinnedMsgId: String(opts?.pinnedMsgId || opts?.selectedMsgId || '').trim(),
+      selectedRoleId: String(opts?.selectedRoleId || '').trim(),
+      activeSubagentId: String(opts?.activeSubagentId || '').trim(),
+      subagents: Array.isArray(opts?.subagents) ? opts.subagents : [],
     });
     if (liveCollabMission) {
       return liveCollabMission;
@@ -4640,6 +4817,9 @@ export function renderCollabSubagentDrillViewHtml(subagent, opts = {}) {
     activeSubagentMessages = null,
     subagentLoading = false,
     subagentSending = false,
+    backLabel = '',
+    batchId = '',
+    busyRedlineMsgIds = new Set(),
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
@@ -4817,6 +4997,17 @@ export function renderCollabSubagentDrillViewHtml(subagent, opts = {}) {
           outputHtml = '<div class="ac-rs-empty-turn">本轮暂无正文输出。</div>';
         }
 
+        const dshApprovalHtml = renderDshApprovalActionCardHtml(m, { esc: safeEsc });
+        const subPendingRedline = getUnresolvedPendingApproval(m);
+        const redlineApprovalHtml = subPendingRedline
+          ? renderRedlineApprovalActionCardHtml(subPendingRedline, {
+              batchId: String(batchId || m.meta?.collabBatchId || '').trim(),
+              busyRedlineMsgIds,
+              esc: safeEsc,
+            })
+          : '';
+        const subApprovalHtml = [dshApprovalHtml, redlineApprovalHtml].filter(Boolean).join('');
+
         return `
           <div class="ac-rs-msg-row is-left is-reply-row" data-sub-msg="${safeEsc(mId)}">
             <span class="ac-rs-row-av is-agent">${subAvatarHtml}</span>
@@ -4826,6 +5017,7 @@ export function renderCollabSubagentDrillViewHtml(subagent, opts = {}) {
                 ${mClock ? `<span class="ac-rs-turn-time">${safeEsc(mClock)}</span>` : ''}
                 ${mIsRunning ? '<span class="ac-mc-fold-badge is-live ac-mc-live-pill"><span class="ac-mc-fold-live-dot" aria-hidden="true"></span><span class="ac-mc-fold-badge-text">运行中</span></span>' : ''}
               </div>
+              ${subApprovalHtml}
               ${thinkFoldHtml}
               ${outputHtml}
             </div>
@@ -4848,11 +5040,13 @@ export function renderCollabSubagentDrillViewHtml(subagent, opts = {}) {
     `.trim()
     : '';
 
+  const resolvedBackLabel = String(backLabel || '').trim() || `← 返回「${ownerRoleName}」`;
+
   return `
 <div class="ac-rs-sub-view" data-collab-subagent-view="${safeEsc(subId)}">
   <header class="ac-rs-sub-head ac-split-detail-head">
     <div class="ac-rs-sub-head-l">
-      <button type="button" class="ac-rs-sub-back-btn" data-collab-close-subagent="1">← 返回「${safeEsc(ownerRoleName)}」</button>
+      <button type="button" class="ac-rs-sub-back-btn" data-collab-close-subagent="1" data-rs-subagent-back="1">${safeEsc(resolvedBackLabel)}</button>
       <span class="ac-rs-sub-title" title="${safeEsc(subTitle)}">${safeEsc(subTitle)}</span>
       <span class="ac-cr-status-pill is-${safeEsc(meta.statusPillCls)}">${renderCollabStatusIconSvg(meta.iconState)}<span>${safeEsc(meta.stateText)}</span></span>
       ${meta.reuseCnt > 0 ? `<span class="ac-rs-sub-reuse-badge">复用 ×${meta.reuseCnt}</span>` : ''}
@@ -4922,16 +5116,38 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
 
   const roleSubagents = filterAndSortRoleSubagents(subagents, roleGroup.roleId);
   const activeSubId = String(activeSubagentId || '').trim();
+  const allSubagentsList = Array.isArray(subagents) ? subagents.filter((s) => s && typeof s === 'object') : [];
   const matchedActiveSubagent = activeSubId
-    ? roleSubagents.find((s) => String(s.id || '').trim() === activeSubId) || null
+    ? roleSubagents.find((s) => String(s.id || '').trim() === activeSubId) ||
+      allSubagentsList.find((s) => String(s.id || '').trim() === activeSubId) ||
+      null
     : null;
   if (matchedActiveSubagent) {
+    const matchedOwnerId = String(getSubagentOwnerRoleId(matchedActiveSubagent) || roleGroup.roleId || '').trim();
+    const isOwnerDifferent = Boolean(matchedOwnerId && matchedOwnerId !== String(roleGroup.roleId || '').trim());
+    const effectiveRolesForSub =
+      Array.isArray(roles) && roles.length > 0 ? roles : Array.isArray(mission?.roles) ? mission.roles : [];
+    const drillRoleGroup = isOwnerDifferent
+      ? {
+          ...roleGroup,
+          roleId: matchedOwnerId,
+          roleName: resolveRoleInfo(matchedOwnerId, effectiveRolesForSub, '').roleName || roleGroup.roleName,
+        }
+      : roleGroup;
+    const rawDrillSubagents = isOwnerDifferent
+      ? filterAndSortRoleSubagents(subagents, matchedOwnerId)
+      : roleSubagents;
+    const drillRoleSubagents = rawDrillSubagents.some((s) => String(s.id || '').trim() === activeSubId)
+      ? rawDrillSubagents
+      : [matchedActiveSubagent, ...rawDrillSubagents];
     const drillViewHtml = renderCollabSubagentDrillViewHtml(matchedActiveSubagent, {
-      roleGroup,
-      roleSubagents,
+      roleGroup: drillRoleGroup,
+      roleSubagents: drillRoleSubagents,
       messages: activeSubagentMessages,
       subagentLoading,
       subagentSending,
+      batchId: effectiveBatchId,
+      busyRedlineMsgIds,
       renderRoleAvatar,
       renderMarkdownLite,
       renderGenUiForMsg,
@@ -4942,7 +5158,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       esc: safeEsc,
     });
     return `
-<section class="ac-collab-role-stream-pane ac-split-detail-sec is-subagent-drill" data-mc-drawer-node="${safeEsc(activeFullKey)}" data-collab-active-role="${safeEsc(roleGroup.roleId)}" data-collab-active-subagent="${safeEsc(activeSubId)}"${latestMsgId ? ` data-mc-drawer-msg="${safeEsc(latestMsgId)}"` : ''}>
+<section class="ac-collab-role-stream-pane ac-split-detail-sec is-subagent-drill" data-mc-drawer-node="${safeEsc(activeFullKey)}" data-collab-active-role="${safeEsc(drillRoleGroup.roleId)}" data-collab-active-subagent="${safeEsc(activeSubId)}"${latestMsgId ? ` data-mc-drawer-msg="${safeEsc(latestMsgId)}"` : ''}>
   ${drillViewHtml}
 </section>
     `.trim();
@@ -5032,6 +5248,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
   let totalTokens = 0;
   let latestModelName = String(roleGroup.modelName || '').trim();
   let rolePendingApproval = null;
+  let roleHasDshPendingApproval = false;
 
   const preparedTurns = turns.map((t) => {
     const node = t.node;
@@ -5097,9 +5314,11 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
     if (turnModelName) latestModelName = turnModelName;
 
     const pending = getUnresolvedPendingApproval(pm);
+    const dshPending = isPendingDshApprovalMsg(pm);
     if (pending) rolePendingApproval = pending;
+    if (dshPending) roleHasDshPendingApproval = true;
     const turnHasPendingInteraction = Boolean(
-      node.hasPendingInteraction || (effectiveTurnStatus === 'alert' && !pending)
+      node.hasPendingInteraction || (effectiveTurnStatus === 'alert' && !pending && !dshPending)
     );
 
     return {
@@ -5112,6 +5331,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       isFailedTurn,
       isCancelledTurn,
       turnPendingApproval: pending,
+      turnDshPending: dshPending,
       turnHasPendingInteraction,
       failure,
       cleanedContent,
@@ -5129,7 +5349,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
   const roleHasPendingInteraction = preparedTurns.some((it) => it.turnHasPendingInteraction);
   const statusShortLabel = getRoleCardStatusLabel(roleStatus, {
     hasPendingInteraction: roleHasPendingInteraction,
-    hasPendingApproval: Boolean(rolePendingApproval),
+    hasPendingApproval: Boolean(rolePendingApproval || roleHasDshPendingApproval),
   });
 
   const latestCopyableTurn = [...preparedTurns].reverse().find((it) => it.turnMsgId && it.hasOutput) || null;
@@ -5215,6 +5435,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
         isFailedTurn,
         isCancelledTurn,
         turnPendingApproval,
+        turnDshPending,
         turnHasPendingInteraction,
         failure,
         cleanedContent,
@@ -5543,10 +5764,12 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
       // 3. Turn header
       const turnStatusShort = isCancelledTurn
         ? '已中止'
-        : getRoleCardStatusLabel(turnStatus, {
-            hasPendingInteraction: turnHasPendingInteraction,
-            hasPendingApproval: Boolean(turnPendingApproval),
-          });
+        : turnDshPending
+          ? '待审批'
+          : getRoleCardStatusLabel(turnStatus, {
+              hasPendingInteraction: turnHasPendingInteraction,
+              hasPendingApproval: Boolean(turnPendingApproval),
+            });
       const turnTimeStr = fmtTreeTime(
         pm?.updatedAt || pm?.createdAt || node.updatedAt || node.createdAt || '',
         safeFmtClock
@@ -5728,9 +5951,14 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
         outputHtml = '<div class="ac-rs-empty-turn">本轮暂无正文输出。</div>';
       }
 
-      // 7. Collapsible turn fold: open while running / explicitly jumped to / awaiting redline approval or interactive prompt; collapsed once finished
+      // 7. Collapsible turn fold: open while running / explicitly jumped to / awaiting approval or interactive prompt; collapsed once finished
       const shouldExpandTurnCard = Boolean(
-        isTurnRunning || isTurnSelectedMsg || turnPendingApproval || turnStatus === 'alert' || turnHasPendingInteraction
+        isTurnRunning ||
+          isTurnSelectedMsg ||
+          turnPendingApproval ||
+          turnDshPending ||
+          turnStatus === 'alert' ||
+          turnHasPendingInteraction
       );
       const turnSummaryRightHtml = isTurnRunning
         ? `<span class="ac-mc-fold-badge is-live ac-mc-live-pill"><span class="ac-mc-fold-live-dot" aria-hidden="true"></span><span class="ac-mc-fold-badge-text">${activeToolName ? `调用中: ${safeEsc(activeToolName)}` : '思考中'}</span></span>`
@@ -5750,6 +5978,9 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
         turnSummaryPreview =
           (cleanedContent ? extractLiveTurnConclusion(cleanedContent, 96) : '') ||
           String(failure?.shortBadge || failure?.label || '执行异常').trim();
+      } else if (turnDshPending) {
+        turnSummaryPreview =
+          trimCleanDisplaySnippet(pm?.approval?.desc || pm?.approval?.summary || '', 96) || '等待你的审批确认';
       } else if (turnPendingApproval) {
         turnSummaryPreview =
           trimCleanDisplaySnippet(turnPendingApproval.risk || turnPendingApproval.reason || '', 96) || '等待你的确认';
@@ -5762,8 +5993,18 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
           (htmlPreviewHtml ? '已生成可视化 HTML 页面，点击展开预览' : attachmentsHtml ? '已生成图片/媒体附件，点击展开查看' : genUiHtml ? '已生成结构化内容，点击展开查看详情' : '本轮暂无正文输出');
       }
 
+      const turnDshApprovalHtml = turnDshPending ? renderDshApprovalActionCardHtml(pm, { esc: safeEsc }) : '';
+      const turnRedlineApprovalHtml = turnPendingApproval
+        ? renderRedlineApprovalActionCardHtml(turnPendingApproval, {
+            batchId: effectiveBatchId,
+            busyRedlineMsgIds,
+            esc: safeEsc,
+          })
+        : '';
+      const turnApprovalHtml = [turnDshApprovalHtml, turnRedlineApprovalHtml].filter(Boolean).join('');
+
       const turnBodyActions = [
-        turnMsgId && turnStatus === 'alert' && turnHasPendingInteraction && !turnPendingApproval
+        turnMsgId && turnStatus === 'alert' && turnHasPendingInteraction && !turnPendingApproval && !turnDshPending
           ? `<button type="button" class="ac-rs-mini-btn is-dismiss-ask" data-dismiss-interaction-msg="${safeEsc(turnMsgId)}" title="暂不回答此问题，直接标记该轮结束">暂不回答 · 结束</button>`
           : '',
         turnMsgId
@@ -5803,6 +6044,7 @@ export function renderCollabRoleStreamPaneHtml(mission, roleGroup, opts = {}) {
                 </summary>
                 <div class="ac-rs-turn-body">
                   ${turnBodyBarHtml}
+                  ${turnApprovalHtml}
                   ${failCardHtml}
                   ${thinkFoldHtml}
                   ${outputHtml}
@@ -7118,6 +7360,7 @@ function buildNodeDetailParts(mission, node, opts = {}) {
     selectedMsgId = '',
     messages = null,
     retryingStepKeys = new Set(),
+    busyRedlineMsgIds = new Set(),
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
@@ -7687,11 +7930,23 @@ function buildNodeDetailParts(mission, node, opts = {}) {
     bodyHtml = blocks.join('');
   }
 
+  const dshApprovalCardHtml = renderDshApprovalActionCardHtml(primaryMsg, { esc: safeEsc });
+  const nodePendingRedline = getUnresolvedPendingApproval(primaryMsg);
+  const redlineApprovalCardHtml = nodePendingRedline
+    ? renderRedlineApprovalActionCardHtml(nodePendingRedline, {
+        batchId: String(node._batchId || mission.batchId || ''),
+        busyRedlineMsgIds,
+        esc: safeEsc,
+      })
+    : '';
+  const approvalCardHtml = [dshApprovalCardHtml, redlineApprovalCardHtml].filter(Boolean).join('');
+
   return {
     primaryMsg,
     isRunning,
     isFailedNode,
     failCardHtml,
+    approvalCardHtml,
     toolCount,
     modelName,
     statusLabel,
@@ -7718,6 +7973,7 @@ export function renderSubagentContextDrawerHtml(mission, opts = {}) {
     messages = null,
     activeTab = 'output',
     retryingStepKeys = new Set(),
+    busyRedlineMsgIds = new Set(),
     renderRoleAvatar = null,
     renderMarkdownLite = null,
     renderGenUiForMsg = null,
@@ -7745,6 +8001,7 @@ export function renderSubagentContextDrawerHtml(mission, opts = {}) {
     selectedMsgId,
     messages,
     retryingStepKeys,
+    busyRedlineMsgIds,
     renderRoleAvatar,
     renderMarkdownLite,
     renderGenUiForMsg,
@@ -7783,6 +8040,7 @@ export function renderSubagentContextDrawerHtml(mission, opts = {}) {
       <button type="button" class="ac-mc-drawer-tab${tab === 'context' ? ' is-active' : ''}" data-mc-drawer-tab="context" role="tab" aria-selected="${tab === 'context' ? 'true' : 'false'}">交接与上下文</button>
     </nav>
     <div class="ac-mc-drawer-body" data-mc-drawer-pane="${safeEsc(tab)}">
+      ${parts.approvalCardHtml}
       ${parts.failCardHtml}
       ${parts.bodyHtml}
     </div>
@@ -7840,11 +8098,112 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
 </div>
   `.trim();
 
-  if (!mission || typeof mission !== 'object') return emptyHtml;
-
-  const defaultKey = resolveDefaultSplitNodeKey(mission);
   const requestedKey = String(selectedNodeKey || '').trim();
   const requestedMsgId = String(selectedMsgId || '').trim();
+  const requestedActiveSubId = String(activeSubagentId || '').trim();
+  const effectiveRolesList = Array.isArray(roles) ? roles : [];
+  const subagentsList = Array.isArray(subagents) ? subagents.filter((s) => s && typeof s === 'object') : [];
+
+  let effectiveMission = mission && typeof mission === 'object' ? mission : null;
+
+  // Fallback: if mission is null (e.g. single-role room or ad-hoc inspection), synthesize a temporary single-role live view
+  // from messages / selectedRoleId / activeSubagentId instead of immediately returning emptyHtml!
+  if (!effectiveMission) {
+    if (Array.isArray(messages) && messages.length > 0) {
+      const hasFallbackSignal = Boolean(
+        requestedActiveSubId ||
+          String(selectedRoleId || '').trim() ||
+          requestedMsgId ||
+          messages.some(
+            (m) =>
+              m &&
+              m.senderType === 'agent' &&
+              !m.isSystem &&
+              String(m.roleId || m.senderId || '').trim() &&
+              String(m.roleId || m.senderId || '').trim().toLowerCase() !== 'system'
+          )
+      );
+      if (hasFallbackSignal) {
+        effectiveMission = extractActiveChiefMission(messages, effectiveRolesList, null, {
+          allowSingleRole: true,
+          pinnedMsgId: requestedMsgId,
+          selectedRoleId,
+          activeSubagentId: requestedActiveSubId,
+          subagents: subagentsList,
+          actedInteractiveMsgIds: opts?.actedInteractiveMsgIds || null,
+          resolveMessageUsageTokens,
+        });
+      }
+    }
+    if (!effectiveMission && requestedActiveSubId) {
+      const standaloneSub = subagentsList.find((s) => String(s.id || '').trim() === requestedActiveSubId) || null;
+      if (standaloneSub) {
+        const subOwnerId = String(getSubagentOwnerRoleId(standaloneSub) || selectedRoleId || 'chief').trim();
+        const subOwnerInfo = resolveRoleInfo(subOwnerId, effectiveRolesList, '');
+        const siblingSubs = filterAndSortRoleSubagents(subagentsList, subOwnerId);
+        const drillSubList = siblingSubs.some((s) => String(s.id || '').trim() === requestedActiveSubId)
+          ? siblingSubs
+          : [standaloneSub, ...siblingSubs];
+        const drillHtml = renderCollabSubagentDrillViewHtml(standaloneSub, {
+          roleGroup: { roleId: subOwnerId, roleName: subOwnerInfo.roleName, roleObj: subOwnerInfo.roleObj },
+          roleSubagents: drillSubList,
+          messages: activeSubagentMessages,
+          subagentLoading,
+          subagentSending,
+          backLabel: '← 返回协同',
+          busyRedlineMsgIds,
+          renderRoleAvatar,
+          renderMarkdownLite,
+          renderGenUiForMsg,
+          renderHtmlPreviewForMsg,
+          renderAttachmentsForMsg,
+          extractUnifiedThinkingData,
+          fmtClock,
+          esc: safeEsc,
+        });
+        return `
+<div class="ac-split-workbench is-subagent-drill" id="acSplitWorkbench">
+  <section class="ac-collab-role-stream-pane ac-split-detail-sec is-subagent-drill" data-collab-active-role="${safeEsc(subOwnerId)}" data-collab-active-subagent="${safeEsc(requestedActiveSubId)}">
+    ${drillHtml}
+  </section>
+</div>
+        `.trim();
+      }
+    }
+    if (!effectiveMission) return emptyHtml;
+  } else if (
+    effectiveMission.isChannelLiveCollab &&
+    requestedMsgId &&
+    Array.isArray(messages) &&
+    messages.length > 0 &&
+    !(effectiveMission.allNodesByMsgId instanceof Map && effectiveMission.allNodesByMsgId.has(requestedMsgId))
+  ) {
+    // If user clicked "右侧查看 →" on an older historical message outside the default scan window, re-synthesize with pinnedMsgId
+    const hasMsgInRoom = messages.some((m) => m && String(m.id || '').trim() === requestedMsgId);
+    if (hasMsgInRoom) {
+      const pinnedMission = extractActiveChiefMission(
+        messages,
+        effectiveRolesList.length > 0 ? effectiveRolesList : effectiveMission.roles || [],
+        effectiveMission.contextStats || null,
+        {
+          allowSingleRole: true,
+          pinnedMsgId: requestedMsgId,
+          selectedRoleId,
+          activeSubagentId: requestedActiveSubId,
+          subagents: subagentsList,
+          actedInteractiveMsgIds: opts?.actedInteractiveMsgIds || null,
+          resolveMessageUsageTokens,
+        }
+      );
+      if (pinnedMission) {
+        effectiveMission = pinnedMission;
+      }
+    }
+  }
+
+  mission = effectiveMission;
+
+  const defaultKey = resolveDefaultSplitNodeKey(mission);
   const targetKey = requestedKey || requestedMsgId || defaultKey;
   let node = targetKey ? lookupMissionNode(mission, targetKey) : null;
   if (!node && defaultKey && defaultKey !== targetKey) {
@@ -7873,6 +8232,7 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
     selectedMsgId: requestedMsgId,
     messages,
     retryingStepKeys,
+    busyRedlineMsgIds,
     renderRoleAvatar,
     renderMarkdownLite,
     renderGenUiForMsg,
@@ -8051,6 +8411,49 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
     `.trim();
   }
 
+  // DAG mode (steward_plan): prioritize subagent drill-down view when activeSubagentId matches a subagent
+  if (requestedActiveSubId && subagentsList.length > 0) {
+    const matchedDagSubagent =
+      subagentsList.find((s) => String(s.id || '').trim() === requestedActiveSubId) || null;
+    if (matchedDagSubagent) {
+      const dagSubOwnerId = String(
+        getSubagentOwnerRoleId(matchedDagSubagent) || selectedRoleId || node.roleId || 'chief'
+      ).trim();
+      const dagRolesList =
+        effectiveRolesList.length > 0 ? effectiveRolesList : Array.isArray(mission?.roles) ? mission.roles : [];
+      const dagSubOwnerInfo = resolveRoleInfo(dagSubOwnerId, dagRolesList, '');
+      const dagSiblingSubagents = filterAndSortRoleSubagents(subagentsList, dagSubOwnerId);
+      const effectiveDagSubagents = dagSiblingSubagents.some((s) => String(s.id || '').trim() === requestedActiveSubId)
+        ? dagSiblingSubagents
+        : [matchedDagSubagent, ...dagSiblingSubagents];
+      const dagDrillHtml = renderCollabSubagentDrillViewHtml(matchedDagSubagent, {
+        roleGroup: { roleId: dagSubOwnerId, roleName: dagSubOwnerInfo.roleName, roleObj: dagSubOwnerInfo.roleObj },
+        roleSubagents: effectiveDagSubagents,
+        messages: activeSubagentMessages,
+        subagentLoading,
+        subagentSending,
+        backLabel: '← 返回协同',
+        batchId: activeBatchId,
+        busyRedlineMsgIds,
+        renderRoleAvatar,
+        renderMarkdownLite,
+        renderGenUiForMsg,
+        renderHtmlPreviewForMsg,
+        renderAttachmentsForMsg,
+        extractUnifiedThinkingData,
+        fmtClock,
+        esc: safeEsc,
+      });
+      return `
+<div class="ac-split-workbench is-subagent-drill" id="acSplitWorkbench" data-mc-batch="${safeEsc(activeBatchId)}">
+  <section class="ac-collab-role-stream-pane ac-split-detail-sec is-subagent-drill" data-mc-drawer-node="${safeEsc(`${parts.switchPrefix}${node.key}`)}" data-collab-active-role="${safeEsc(dagSubOwnerId)}" data-collab-active-subagent="${safeEsc(requestedActiveSubId)}"${parts.primaryMsg?.id ? ` data-mc-drawer-msg="${safeEsc(parts.primaryMsg.id)}"` : ''}>
+    ${dagDrillHtml}
+  </section>
+</div>
+      `.trim();
+    }
+  }
+
   let inlineRetryHtml = '';
   if (!activePendingRedline && firstRetryableBlocked) {
     const bn = firstRetryableBlocked.node;
@@ -8145,6 +8548,7 @@ export function renderSplitWorkbenchRightPaneHtml(mission, opts = {}) {
       <button type="button" class="ac-mc-drawer-tab${tab === 'handoff' ? ' is-active' : ''}" data-split-tab="handoff" data-mc-drawer-tab="handoff" role="tab" aria-selected="${tab === 'handoff' ? 'true' : 'false'}">交接与上下文</button>
     </nav>
     <div class="ac-split-detail-body" data-mc-drawer-pane="${safeEsc(tab)}" data-split-pane="${safeEsc(tab)}">
+      ${parts.approvalCardHtml}
       ${parts.failCardHtml}
       ${parts.bodyHtml}
     </div>
