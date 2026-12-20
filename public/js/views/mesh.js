@@ -796,7 +796,7 @@ export async function renderView(containerEl, ctx = {}) {
     host.innerHTML = `
       <div class="mesh-header-left">
         <div class="mesh-header-title-row">
-          <h2 class="mesh-header-title">Tailscale / Headscale 私有组网</h2>
+          <h2 class="mesh-header-title">Mesh 私有组网</h2>
           ${modeBadge(d.mode, d.status)}
         </div>
         <div class="mesh-header-ctrl">

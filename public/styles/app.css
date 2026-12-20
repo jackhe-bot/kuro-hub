@@ -5702,14 +5702,27 @@ textarea:focus-visible {
   animation: hnhSpin 0.8s linear infinite;
 }
 
-/* 1. Compact Header Bar */
+/* 1. Compact Header Bar (Single-row aligned on desktop, graceful wrap on narrow screens) */
 .mesh-header-bar,
 .bento-card.mesh-header-bar {
-  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: nowrap;
+  padding: 10px 16px;
   border-radius: 12px;
   background: var(--g-card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
+  min-width: 0;
+}
+
+@media (max-width: 1180px) {
+  .mesh-header-bar,
+  .bento-card.mesh-header-bar {
+    flex-wrap: wrap;
+  }
 }
 
 .mesh-header-inner {
@@ -5726,7 +5739,7 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px 10px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -5735,7 +5748,8 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   min-width: 0;
 }
 
@@ -5844,9 +5858,10 @@ textarea:focus-visible {
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
 }
 
-.mesh-metric-head {
+.mesh-metric-head,
+.mesh-metric-pill-main {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
@@ -5857,13 +5872,14 @@ textarea:focus-visible {
   margin-right: auto;
 }
 
-.mesh-metric-body {
+.mesh-metric-body,
+.mesh-metric-pill-meta {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
   width: 100%;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 
@@ -5951,20 +5967,47 @@ button.mesh-metric-pill:focus-visible,
   outline-offset: 2px;
 }
 
-/* 3. Lightweight Pending Routes Alert Strip */
+/* 3. Lightweight Pending Routes Alert Strip (Single-row aligned) */
 .mesh-pending-banner,
 .mesh-pending-banner.inline-approve-bar {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding: 10px 14px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 14px;
   border-radius: 10px;
   background: var(--warn-dim);
   border: 1px solid var(--warn-border);
   border-left: 3px solid var(--warn);
   color: var(--g-foreground);
   box-shadow: none;
+}
+
+.mesh-pending-banner-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mesh-pending-banner-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mesh-pending-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .mesh-pending-top {

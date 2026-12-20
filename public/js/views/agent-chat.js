@@ -7159,10 +7159,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function applyDefaultInspectorCollapseForRoom(room = activeRoom()) {
     if (inspectorUserOverride === null) {
+      const vw = Number(window.innerWidth || 0);
+      const hasOpenLeftRail =
+        !sessionRailCollapsed &&
+        Boolean(room && (isAssistantRoom(room) || isDmRoom(room) || isSubagentRoom(room)) && !isInboxSessionRoom(room) && !isInboxBoundTaskRoom(room));
       if (isMultiMemberChannelRoom(room)) {
-        inspectorCollapsed = Number(window.innerWidth || 0) < 1024;
+        inspectorCollapsed = vw < 1280;
       } else {
-        inspectorCollapsed = Number(window.innerWidth || 0) <= 1399;
+        // Align strictly with CSS slide-over drawer breakpoints (<=1559px when left rail open, <=1399px otherwise)
+        // so the floating inspector never covers the chat stream or Send button on default entry!
+        inspectorCollapsed = hasOpenLeftRail ? vw <= 1559 : vw <= 1399;
       }
       syncInspectorCollapsedDom();
     }
@@ -11639,7 +11645,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const changed = prevRoomId !== targetRoomId;
     if (changed && prevRoomId) {
       saveCurrentRoomComposerDraft(prevRoomId);
+      pushRecentRoomHistory(prevRoomId);
     }
+    stickyTopicDismissedRoomId = '';
     activeRoomId = targetRoomId;
     const nextActiveRoom = activeRoom();
     if (
@@ -11898,7 +11906,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         contextStats = null;
         if (activeRoomId && activeRoomId !== targetPendingId) {
           saveCurrentRoomComposerDraft(activeRoomId);
+          pushRecentRoomHistory(activeRoomId);
         }
+        stickyTopicDismissedRoomId = '';
         activeRoomId = targetPendingId;
         const nextPendingRoom = activeRoom();
         if (isSubagentRoom(nextPendingRoom)) {
@@ -25188,10 +25198,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
   }
 
+  let stickyTopicDismissedRoomId = '';
+  const recentlyVisitedRoomStack = [];
+  function pushRecentRoomHistory(roomId) {
+    const id = String(roomId || '').trim();
+    if (!id) return;
+    const idx = recentlyVisitedRoomStack.lastIndexOf(id);
+    if (idx === recentlyVisitedRoomStack.length - 1) return;
+    if (idx >= 0) recentlyVisitedRoomStack.splice(idx, 1);
+    recentlyVisitedRoomStack.push(id);
+    if (recentlyVisitedRoomStack.length > 20) recentlyVisitedRoomStack.shift();
+  }
+
   function bindStickyTopicBarEvents(barEl) {
     if (!barEl || barEl.dataset.stickyTopicBound) return;
     barEl.dataset.stickyTopicBound = '1';
     barEl.addEventListener('click', (e) => {
+      const closeBtn = e.target.closest('[data-sticky-close]');
+      if (closeBtn && barEl.contains(closeBtn)) {
+        e.preventDefault();
+        stickyTopicDismissedRoomId = activeRoomId || '';
+        barEl.classList.remove('is-visible');
+        barEl.setAttribute('aria-hidden', 'true');
+        return;
+      }
       const navBtn = e.target.closest('[data-sticky-nav]');
       if (!navBtn || !barEl.contains(navBtn)) return;
       e.preventDefault();
@@ -25263,10 +25293,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (stickyBar) {
       bindStickyTopicBarEvents(stickyBar);
       const scrollTop = streamEl.scrollTop;
+      const distFromBottom = Math.max(0, streamEl.scrollHeight - streamEl.clientHeight - scrollTop);
       const wasVisible = stickyBar.classList.contains('is-visible');
+      // Only show while actively reading older history away from the bottom (never block live bottom chat!)
+      const isDismissed = Boolean(activeRoomId && stickyTopicDismissedRoomId === activeRoomId);
+      const awayFromBottom = distFromBottom > 360 || (wasVisible && distFromBottom >= 240);
       const shouldShow =
-        outlineItems.length >= 2 &&
+        !isDismissed &&
+        outlineItems.length >= 3 &&
         Boolean(currentTurn) &&
+        awayFromBottom &&
         (scrollTop > 260 || (wasVisible && scrollTop >= 180));
       if (!shouldShow) {
         if (wasVisible) {
@@ -25284,7 +25320,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             </div>
             <div class="ac-sticky-topic-actions">
               <button type="button" class="ac-sticky-topic-btn" data-sticky-nav="top" title="滚动到顶部">↑ 顶部</button>
-              <button type="button" class="ac-sticky-topic-btn" data-sticky-nav="bottom" title="滚动到最新消息">↓ 最新</button>
+              <button type="button" class="ac-sticky-topic-btn" data-sticky-nav="bottom" title="回到最新消息">↓ 最新</button>
+              <button type="button" class="ac-sticky-topic-btn is-close" data-sticky-close="1" title="隐藏提示条" aria-label="隐藏提示条">×</button>
             </div>
           `;
         }
@@ -41318,6 +41355,38 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   };
   const onMissionModalKeydown = (e) => {
     if (destroyed || pageMode !== 'chat') return;
+    // Paseo-style Cmd/Ctrl+Shift+T: restore previously visited chat session
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || '').toLowerCase() === 't') {
+      if (recentlyVisitedRoomStack.length > 0 && !document.getElementById('activeModalBackdrop')) {
+        while (recentlyVisitedRoomStack.length > 0) {
+          const prevId = recentlyVisitedRoomStack.pop();
+          if (prevId && prevId !== activeRoomId) {
+            e.preventDefault();
+            const targetRm = rooms.find((r) => r.id === prevId) || getSubagentById(prevId) || pinnedViewedRoomById.get(prevId);
+            if (targetRm && isSubagentRoom(targetRm)) {
+              void enterSubagentView(prevId);
+            } else {
+              void selectChannelInPlace(prevId, { focusComposer: true });
+            }
+            toast(`已切回上一会话：${targetRm?.name || prevId}`, 'info', 2000);
+            break;
+          }
+        }
+        return;
+      }
+    }
+    // OpenClaw-style Cmd/Ctrl+Shift+Enter: queue follow-up while agent is running
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
+      const composerEl = hostEl.querySelector('#acComposer');
+      if (composerEl && (document.activeElement === composerEl || composerEl.contains(document.activeElement))) {
+        const hasRunning = messages.some((m) => m.status === 'running' || m.status === 'queued');
+        if (hasRunning) {
+          e.preventDefault();
+          handleEnqueueFollowup();
+          return;
+        }
+      }
+    }
     if (e.key === 'Escape' && !document.getElementById('activeModalBackdrop')) {
       if (
         mentionOpen ||
