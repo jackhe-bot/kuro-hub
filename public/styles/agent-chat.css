@@ -51899,6 +51899,31 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   color: var(--g-muted-fg, #CBD5E1);
 }
 
+/* Keep wide Markdown tables inside narrow right-pane collab stream horizontally scrollable instead of clipped */
+.ac-rs-stream .ac-msg-text,
+.ac-split-detail-body .ac-msg-text,
+.ac-digest-drawer-md {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ac-rs-stream .ac-msg-text .ac-table-wrap,
+.ac-split-detail-body .ac-msg-text .ac-table-wrap,
+.ac-digest-drawer-md .ac-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ac-rs-stream .ac-msg-text table,
+.ac-split-detail-body .ac-msg-text table,
+.ac-digest-drawer-md table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .ac-rs-approval-acts button,
 .ac-rs-approval-acts .ac-btn {
   display: inline-flex;
