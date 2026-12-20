@@ -7149,8 +7149,13 @@ function startAgentChatSse({ force = false } = {}) {
       // ignore malformed payload
     }
     if (store.get().authenticated) {
-      refreshUnreadRoomsSummary();
-      fetchAssistantNotifications({ silent: true });
+      if (payload?.resyncRequired === true) {
+        refreshUnreadRoomsSummary({ allowHidden: true });
+        scheduleDebouncedNotifRefresh();
+      } else {
+        refreshUnreadRoomsSummary();
+        fetchAssistantNotifications({ silent: true });
+      }
       if (adOpen) {
         fetchAssistantHistory({ silent: true, scrollBottom: false });
       }

@@ -56,6 +56,21 @@ import {
 } from './agent-digest.js';
 
 const expandedDigestRawMsgIds = new Set();
+let roomMsgsAbortController = null;
+let roomMsgsFetchSeq = 0;
+let roomMsgsInflightRoomId = '';
+
+function abortInflightRoomMessagesFetch() {
+  if (roomMsgsAbortController) {
+    try {
+      roomMsgsAbortController.abort();
+    } catch {
+      // ignore abort errors
+    }
+    roomMsgsAbortController = null;
+  }
+  roomMsgsInflightRoomId = '';
+}
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -6473,6 +6488,208 @@ function clearOptimisticMessages(roomId, ids = []) {
   }
 }
 
+function stripOutlineMarkdownText(raw) {
+  const stripped = stripSkillPromptNotes(String(raw || ''));
+  let s = typeof stripped === 'string' ? stripped : String(stripped?.text ?? raw ?? '');
+  s = s
+    .replace(/```[\s\S]*?```/g, ' [代码] ')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/_([^_\n]+)_/g, '$1');
+  return s;
+}
+
+function truncateOutlineText(raw, maxLen) {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  if (chars.length <= maxLen) return clean;
+  return `${chars.slice(0, maxLen).join('')}…`;
+}
+
+export function buildConversationOutlineItems(msgs = []) {
+  if (!Array.isArray(msgs) || msgs.length === 0) return [];
+  const items = [];
+  for (let i = 0; i < msgs.length; i += 1) {
+    const m = msgs[i];
+    if (!m || typeof m !== 'object') continue;
+    if (m.senderType !== 'user') continue;
+    if (m.senderType === 'divider' || m.kind === 'divider' || m.meta?.systemDivider) continue;
+    const msgId = String(m.id || '').trim();
+    if (!msgId) continue;
+
+    const cleaned = stripOutlineMarkdownText(m.content || '');
+    const firstNonEmptyLine = cleaned
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    const singleLineAll = cleaned.replace(/\s+/g, ' ').trim();
+    if (!firstNonEmptyLine && !singleLineAll) continue;
+
+    const label = truncateOutlineText(firstNonEmptyLine || singleLineAll, 22);
+    const preview = truncateOutlineText(singleLineAll || firstNonEmptyLine, 60);
+
+    let isRunning = false;
+    let hasIssue = false;
+    for (let j = i + 1; j < msgs.length; j += 1) {
+      const next = msgs[j];
+      if (!next || typeof next !== 'object') continue;
+      if (next.senderType === 'user' || next.senderType === 'divider') break;
+      if (next.senderType !== 'agent') continue;
+      const st = String(next.status || '').trim().toLowerCase();
+      if (st === 'running' || st === 'queued') {
+        isRunning = true;
+      }
+      if (
+        st === 'failed' ||
+        st === 'error' ||
+        st === 'expired' ||
+        st === 'approval_required' ||
+        st === 'waiting_approval' ||
+        next.approval?.state === 'pending' ||
+        getStewardPendingApprovalState(next).pending
+      ) {
+        hasIssue = true;
+      }
+    }
+
+    items.push({
+      index: items.length + 1,
+      msgId,
+      label,
+      preview,
+      hasIssue,
+      isRunning,
+    });
+  }
+  return items;
+}
+
+export function collectComposerDockItems({
+  messages: roomMsgs = [],
+  subagents = [],
+  pendingSecretRequests: secretReqs = [],
+  queuedFollowups = [],
+  activeRoomId = '',
+} = {}) {
+  const cleanRoomId = String(activeRoomId || '').trim();
+  const approvals = [];
+  const redlines = [];
+  const secrets = [];
+  const attentionSubagents = [];
+  const queued = [];
+
+  if (Array.isArray(roomMsgs)) {
+    for (const m of roomMsgs) {
+      if (!m || typeof m !== 'object' || m.senderType === 'user') continue;
+      if (cleanRoomId && m.roomId && String(m.roomId) !== cleanRoomId) continue;
+      const msgId = String(m.id || '').trim();
+      if (!msgId) continue;
+
+      if (m.approval && m.approval.state === 'pending') {
+        approvals.push({
+          kind: 'approval',
+          id: msgId,
+          msgId,
+          tool: String(m.approval.tool || 'dsh.task').trim(),
+          summary: String(m.approval.desc || m.approval.summary || '需要你的确认后方可继续执行').trim(),
+          digest: String(m.approval.digest || '').trim(),
+          scope: String(m.approval.scope || 'once').trim() || 'once',
+        });
+      }
+
+      const redlineState = getStewardPendingApprovalState(m);
+      if (redlineState.pending) {
+        redlines.push({
+          kind: 'redline',
+          id: msgId,
+          msgId,
+          batchId: String(m.meta?.collabBatchId || '').trim(),
+          risk: String(redlineState.payload?.risk || redlineState.payload?.summary || '不可逆红线操作待你确认').trim(),
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(secretReqs)) {
+    for (const r of secretReqs) {
+      if (!r || typeof r !== 'object') continue;
+      const st = String(r.status || 'pending').trim().toLowerCase();
+      if (st && st !== 'pending') continue;
+      if (cleanRoomId && r.roomId && String(r.roomId) !== cleanRoomId) continue;
+      const reqId = String(r.id || '').trim();
+      if (!reqId) continue;
+      secrets.push({
+        kind: 'secret',
+        id: reqId,
+        requestId: reqId,
+        secretKey: String(r.secretKey || '').trim(),
+        label: String(r.label || r.secretKey || '敏感凭据').trim(),
+        reason: String(r.reason || '').trim(),
+        messageId: String(r.messageId || '').trim(),
+      });
+    }
+  }
+
+  if (Array.isArray(subagents)) {
+    for (const s of subagents) {
+      if (!s || typeof s !== 'object') continue;
+      if (cleanRoomId && s.parentRoomId && String(s.parentRoomId) !== cleanRoomId) continue;
+      const pAppr = Math.max(0, Number(s.pendingApprovalCount || 0));
+      const pInter = Math.max(0, Number(s.pendingInteractionCount || 0));
+      if (pAppr <= 0 && pInter <= 0) continue;
+      const subId = String(s.id || s.subagentId || '').trim();
+      if (!subId) continue;
+      attentionSubagents.push({
+        kind: 'subagent',
+        id: subId,
+        subagentId: subId,
+        name: String(s.name || s.title || '子代理').trim(),
+        pendingApprovalCount: pAppr,
+        pendingInteractionCount: pInter,
+        pendingTotal: pAppr + pInter,
+      });
+    }
+  }
+
+  const rawQueueList =
+    queuedFollowups instanceof Map
+      ? queuedFollowups.get(cleanRoomId) || []
+      : Array.isArray(queuedFollowups)
+        ? queuedFollowups
+        : [];
+  for (const q of rawQueueList) {
+    if (!q || typeof q !== 'object') continue;
+    const text = String(q.text || '').trim();
+    if (!text) continue;
+    const qId = String(q.id || '').trim() || `qf_${queued.length + 1}`;
+    queued.push({
+      kind: 'queue',
+      id: qId,
+      text,
+      preview: truncateOutlineText(text.replace(/\s+/g, ' '), 72),
+      createdAt: q.createdAt || '',
+    });
+  }
+
+  const items = [...approvals, ...redlines, ...secrets, ...attentionSubagents, ...queued];
+  return {
+    items,
+    approvals,
+    redlines,
+    secrets,
+    subagents: attentionSubagents,
+    queued,
+    total: items.length,
+  };
+}
+
 export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let destroyed = false;
   let pollTimer = null;
@@ -8039,6 +8256,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
   const collapsedLongMsgIds = new Set();
   const expandedLongMsgIds = new Set();
+  const expandedSubagentFoldMsgIds = new Set();
+  const queuedFollowupsByRoom = new Map();
+  let drainingFollowupRoomId = '';
+  let outlineRailCollapsed = false;
+  try {
+    outlineRailCollapsed = localStorage.getItem('kuro_ac_outline_collapsed') === '1';
+  } catch {
+    outlineRailCollapsed = false;
+  }
+  let activeOutlineMsgId = '';
+  let lastStickyTopicKey = '';
+  let streamNavRafId = 0;
+  let lastRenderedOutlineSig = '';
+  let lastRenderedComposerDockSig = '';
   const expandedHandoffMsgIds = new Set();
   const expandedThinkingMsgIds = new Set();
   const expandedThinkingToolsMsgIds = new Set();
@@ -10633,6 +10864,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         cardEl.remove();
       }
     });
+    syncComposerDockInPlace();
   }
 
   function markVaultRequestResolvedState(reqId, status, secretKey = '') {
@@ -11346,9 +11578,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     syncPermissionModeBtnInPlace(nextActiveRoom);
     if (changed) {
+      abortInflightRoomMessagesFetch();
       clearSsePendingTimers();
       stopStreamRevealEngine({ clearSession: true });
       stopThinkingClock();
+      expandedSubagentFoldMsgIds.clear();
+      activeOutlineMsgId = '';
+      lastStickyTopicKey = '';
+      lastRenderedOutlineSig = '';
+      lastRenderedComposerDockSig = '';
       detachedNewMsgCount = 0;
       seenStreamMsgRoomId = '';
       seenStreamMsgIds.clear();
@@ -11530,9 +11768,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID) &&
         activeRoomId !== pendingRoomId
       ) {
+        abortInflightRoomMessagesFetch();
         clearSsePendingTimers();
         stopStreamRevealEngine({ clearSession: true });
         stopThinkingClock();
+        expandedSubagentFoldMsgIds.clear();
+        activeOutlineMsgId = '';
+        lastStickyTopicKey = '';
+        lastRenderedOutlineSig = '';
+        lastRenderedComposerDockSig = '';
         messages = [];
         pendingSecretRequests = [];
         vaultReqBusyIds.clear();
@@ -11748,21 +11992,34 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function fetchRoomMessages({ silent = false, scrollBottom = false, markRead = null } = {}) {
     if (!activeRoomId || destroyed) return;
+    const targetRoomId = activeRoomId;
     if (fetchingRoomMsgs) {
-      refetchRoomMsgsQueued = {
-        silent: refetchRoomMsgsQueued ? refetchRoomMsgsQueued.silent && silent : silent,
-        scrollBottom: Boolean(refetchRoomMsgsQueued?.scrollBottom || scrollBottom),
-        markRead:
-          markRead !== null
-            ? Boolean(markRead)
-            : refetchRoomMsgsQueued?.markRead !== undefined
-              ? refetchRoomMsgsQueued.markRead
-              : null,
-      };
-      return roomMsgsInflightPromise || undefined;
+      if (roomMsgsInflightRoomId && targetRoomId !== roomMsgsInflightRoomId) {
+        abortInflightRoomMessagesFetch();
+        refetchRoomMsgsQueued = null;
+        fetchingRoomMsgs = false;
+      } else {
+        refetchRoomMsgsQueued = {
+          silent: refetchRoomMsgsQueued ? refetchRoomMsgsQueued.silent && silent : silent,
+          scrollBottom: Boolean(refetchRoomMsgsQueued?.scrollBottom || scrollBottom),
+          markRead:
+            markRead !== null
+              ? Boolean(markRead)
+              : refetchRoomMsgsQueued?.markRead !== undefined
+                ? refetchRoomMsgsQueued.markRead
+                : null,
+        };
+        return roomMsgsInflightPromise || undefined;
+      }
     }
 
-    const reqRoomId = activeRoomId;
+    const reqRoomId = targetRoomId;
+    const mySeq = ++roomMsgsFetchSeq;
+    abortInflightRoomMessagesFetch();
+    const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    roomMsgsAbortController = abortCtrl;
+    roomMsgsInflightRoomId = reqRoomId;
+    const signal = abortCtrl?.signal;
     const isVisibleActive = pageMode === 'chat' && document.visibilityState === 'visible';
     const shouldMarkRead = markRead !== null ? Boolean(markRead) : isVisibleActive && !silent;
     fetchingRoomMsgs = true;
@@ -11770,8 +12027,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const runPromise = (async () => {
       try {
         const qs = shouldMarkRead ? '?markRead=1' : '';
-        const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/messages${qs}`);
-        if (destroyed || reqRoomId !== activeRoomId) return;
+        const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/messages${qs}`, { signal });
+        if (destroyed || signal?.aborted || mySeq !== roomMsgsFetchSeq || reqRoomId !== activeRoomId) return;
         const nextMsgs = Array.isArray(data.messages) ? data.messages : [];
         if (Array.isArray(data.pendingSecretRequests)) {
           pendingSecretRequests = mergePendingSecretRequests(data.pendingSecretRequests);
@@ -11848,9 +12105,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           (activeRoom()?.kind === 'channel' || isSingleChatParentRoom(activeRoom())) &&
           !subagentsByParent.has(reqRoomId)
         ) {
-          apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/subagents`)
+          apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/subagents`, { signal })
             .then((sRes) => {
-              if (destroyed || !Array.isArray(sRes?.subagents)) return;
+              if (destroyed || signal?.aborted || mySeq !== roomMsgsFetchSeq || !Array.isArray(sRes?.subagents)) return;
               setSubagentsForParent(reqRoomId, sRes.subagents);
               refreshSessionRailDom();
               if (activeRoomId === reqRoomId && pageMode === 'chat') {
@@ -12088,9 +12345,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           roomTodos = data.todos;
           roomTodosLoaded = true;
         } else if (!silent) {
-          apiGet(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/todos`)
+          apiGet(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/todos`, { signal })
             .then((tRes) => {
-              if (!destroyed && reqRoomId === activeRoomId && Array.isArray(tRes?.todos)) {
+              if (!destroyed && !signal?.aborted && mySeq === roomMsgsFetchSeq && reqRoomId === activeRoomId && Array.isArray(tRes?.todos)) {
                 roomTodos = tRes.todos;
                 roomTodosLoaded = true;
                 if (pageMode === 'chat' && rightTab === 'tasks') render({ preserveFocus: true });
@@ -12134,6 +12391,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
         runAutoClientActionsForRoom(reqRoomId, nextMsgs);
       } catch (err) {
+        if (err?.isAbort || err?.name === 'AbortError' || signal?.aborted || mySeq !== roomMsgsFetchSeq) {
+          return;
+        }
         if (
           reqRoomId === CHIEF_INBOX_ROOM_ID &&
           (err?.status === 404 || /not found|不存在/i.test(String(err?.message || '')))
@@ -12146,11 +12406,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           toast(err?.message || '拉取消息失败', 'danger');
         }
       } finally {
-        fetchingRoomMsgs = false;
-        if (!destroyed && refetchRoomMsgsQueued) {
-          const nextOpts = refetchRoomMsgsQueued;
-          refetchRoomMsgsQueued = null;
-          await fetchRoomMessages(nextOpts);
+        if (mySeq === roomMsgsFetchSeq) {
+          if (roomMsgsAbortController === abortCtrl) {
+            roomMsgsAbortController = null;
+          }
+          if (roomMsgsInflightRoomId === reqRoomId) {
+            roomMsgsInflightRoomId = '';
+          }
+          fetchingRoomMsgs = false;
+          if (!destroyed && refetchRoomMsgsQueued) {
+            const nextOpts = refetchRoomMsgsQueued;
+            refetchRoomMsgsQueued = null;
+            await fetchRoomMessages(nextOpts);
+          }
         }
       }
     })();
@@ -20623,6 +20891,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
             ? fmtElapsed(endMs - startMs)
             : '';
+        const pendingApprovalCount = Math.max(
+          Number(live?.pendingApprovalCount || 0),
+          Number(d.pendingApprovalCount || 0)
+        );
+        const pendingInteractionCount = Math.max(
+          Number(live?.pendingInteractionCount || 0),
+          Number(d.pendingInteractionCount || 0)
+        );
         return {
           subagentId: subId,
           title,
@@ -20637,6 +20913,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           promptPreview,
           latestStep,
           elapsedStr,
+          pendingApprovalCount,
+          pendingInteractionCount,
         };
       });
 
@@ -20718,6 +20996,41 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     };
 
     const cardsHtml = merged.map(renderCard).join('');
+    const hasActiveOrPendingSubagent = merged.some((item) => {
+      const meta = getSubagentStateMeta(item.state, item.source, false);
+      const stLower = String(item.state || '').trim().toLowerCase();
+      return (
+        meta.state === 'running' ||
+        stLower === 'running' ||
+        stLower === 'queued' ||
+        stLower === 'pending_approval' ||
+        stLower === 'pendingapproval' ||
+        stLower === 'awaiting_user' ||
+        stLower === 'waiting_approval' ||
+        item.pendingApprovalCount > 0 ||
+        item.pendingInteractionCount > 0
+      );
+    });
+    if (!hasActiveOrPendingSubagent) {
+      const msgId = String(m.id || '').trim();
+      const isExpanded = Boolean(msgId && expandedSubagentFoldMsgIds.has(msgId));
+      const count = merged.length;
+      const rawNames = merged.map((x) => x.title).filter(Boolean);
+      const namesPreview = esc(
+        rawNames.slice(0, 3).join('、') + (rawNames.length > 3 ? ` 等 ${rawNames.length} 个` : '')
+      );
+      return `
+        <div class="ac-sub-fold-wrap ${isExpanded ? 'is-expanded' : 'is-collapsed'}" data-sub-fold-msg="${esc(msgId)}">
+          <button type="button" class="ac-sub-fold-bar" data-sub-fold-toggle="${esc(msgId)}" aria-expanded="${isExpanded ? 'true' : 'false'}">
+            <span class="ac-sub-fold-icon">▸</span>
+            <span class="ac-sub-fold-title">已完成 ${count} 个子代理协作</span>
+            <span class="ac-sub-fold-names">${namesPreview}</span>
+            <span class="ac-sub-fold-hint">${isExpanded ? '收起' : '展开详情'}</span>
+          </button>
+          <div class="ac-sub-fold-body">${cardsHtml}</div>
+        </div>
+      `;
+    }
     if (merged.length > 1) {
       const doneCount = merged.filter(
         (x) => x.state === 'standby' || x.state === 'readonly' || x.state === 'completed'
@@ -24567,14 +24880,488 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     bindQuoteBarEvents(slot);
   }
 
+  function hasActiveRunningMessagesInRoom() {
+    if (!activeRoomId) return false;
+    const curRm = activeRoom();
+    if (isSubagentRoom(curRm) && curRm?.subagentState === 'running') return true;
+    return messages.some(
+      (m) => m && m.senderType === 'agent' && (m.status === 'running' || m.status === 'queued')
+    );
+  }
+
+  function getCurrentOutlineItems() {
+    if (!Array.isArray(messages) || messages.length === 0) return [];
+    return buildConversationOutlineItems(messages);
+  }
+
+  function renderOutlineRailInnerHtml(outlineItems = getCurrentOutlineItems()) {
+    if (!Array.isArray(outlineItems) || outlineItems.length < 4) return '';
+    const currentActiveId =
+      activeOutlineMsgId && outlineItems.some((it) => it.msgId === activeOutlineMsgId)
+        ? activeOutlineMsgId
+        : outlineItems[outlineItems.length - 1]?.msgId || '';
+    return `
+      <div class="ac-outline-head">
+        <span class="ac-outline-title">大纲 · ${outlineItems.length}轮</span>
+        <button
+          type="button"
+          class="ac-outline-toggle"
+          data-outline-toggle="1"
+          title="${outlineRailCollapsed ? '展开大纲' : '收起大纲'}"
+          aria-expanded="${outlineRailCollapsed ? 'false' : 'true'}"
+        >${outlineRailCollapsed ? '◂' : '▸'}</button>
+      </div>
+      <div class="ac-outline-list">
+        ${outlineItems
+          .map(
+            (it) => `
+          <button
+            type="button"
+            class="ac-outline-item ${it.msgId === currentActiveId ? 'is-active' : ''} ${it.isRunning ? 'is-running' : ''} ${it.hasIssue ? 'has-issue' : ''}"
+            data-outline-msg-id="${esc(it.msgId)}"
+            title="${esc(it.preview)}"
+          >
+            <span class="ac-outline-idx mono">${it.index}</span>
+            <span class="ac-outline-txt">${esc(it.label)}</span>
+            ${it.isRunning ? '<span class="ac-outline-dot is-running" aria-hidden="true"></span>' : it.hasIssue ? '<span class="ac-outline-dot is-issue" aria-hidden="true"></span>' : ''}
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function bindOutlineRailEvents(railEl) {
+    if (!railEl || railEl.dataset.outlineBound) return;
+    railEl.dataset.outlineBound = '1';
+    railEl.addEventListener('click', (e) => {
+      const toggleBtn = e.target.closest('[data-outline-toggle]');
+      if (toggleBtn && railEl.contains(toggleBtn)) {
+        e.preventDefault();
+        e.stopPropagation();
+        outlineRailCollapsed = !outlineRailCollapsed;
+        try {
+          localStorage.setItem('kuro_ac_outline_collapsed', outlineRailCollapsed ? '1' : '0');
+        } catch {
+          // ignore storage write error
+        }
+        railEl.classList.toggle('is-collapsed', outlineRailCollapsed);
+        toggleBtn.setAttribute('aria-expanded', outlineRailCollapsed ? 'false' : 'true');
+        toggleBtn.setAttribute('title', outlineRailCollapsed ? '展开大纲' : '收起大纲');
+        toggleBtn.textContent = outlineRailCollapsed ? '◂' : '▸';
+        return;
+      }
+
+      const itemBtn = e.target.closest('[data-outline-msg-id]');
+      if (itemBtn && railEl.contains(itemBtn)) {
+        e.preventDefault();
+        const targetId = String(itemBtn.getAttribute('data-outline-msg-id') || '').trim();
+        if (!targetId) return;
+        const streamEl = hostEl.querySelector('#acStream');
+        let targetEl = streamEl ? streamEl.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`) : null;
+        if (!targetEl) {
+          flashMessageInDom(targetId, { useJumpHighlight: false });
+          targetEl = hostEl.querySelector(`#acStream [data-msg-id="${CSS.escape(targetId)}"]`);
+        }
+        if (targetEl) {
+          userDetachedScroll = true;
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          targetEl.classList.remove('is-outline-flash');
+          void targetEl.offsetWidth;
+          targetEl.classList.add('is-outline-flash');
+          setTimeout(() => {
+            targetEl.classList.remove('is-outline-flash');
+          }, 1400);
+        }
+        activeOutlineMsgId = targetId;
+        railEl.querySelectorAll('.ac-outline-item').forEach((el) => {
+          el.classList.toggle('is-active', el.getAttribute('data-outline-msg-id') === targetId);
+        });
+      }
+    });
+  }
+
+  function bindStickyTopicBarEvents(barEl) {
+    if (!barEl || barEl.dataset.stickyTopicBound) return;
+    barEl.dataset.stickyTopicBound = '1';
+    barEl.addEventListener('click', (e) => {
+      const navBtn = e.target.closest('[data-sticky-nav]');
+      if (!navBtn || !barEl.contains(navBtn)) return;
+      e.preventDefault();
+      const dir = navBtn.getAttribute('data-sticky-nav');
+      const streamEl = hostEl.querySelector('#acStream');
+      if (!streamEl) return;
+      if (dir === 'top') {
+        userDetachedScroll = true;
+        streamEl.scrollTo({ top: 0, behavior: 'smooth' });
+        syncScrollBottomPill();
+      } else if (dir === 'bottom') {
+        userDetachedScroll = false;
+        detachedNewMsgCount = 0;
+        stickStreamToBottom(streamEl, { smooth: true });
+        syncScrollBottomPill();
+      }
+    });
+  }
+
+  function syncOutlineRailInPlace(outlineItems = getCurrentOutlineItems()) {
+    const railEl = hostEl.querySelector('#acOutlineRail');
+    if (!railEl) return;
+    const isVisible = outlineItems.length >= 4;
+    railEl.classList.toggle('is-visible', isVisible);
+    railEl.classList.toggle('is-collapsed', outlineRailCollapsed);
+    railEl.setAttribute('aria-hidden', isVisible ? 'false' : 'true');
+    const nextSig = isVisible
+      ? `${outlineRailCollapsed ? 1 : 0}|${outlineItems.map((it) => `${it.msgId}:${it.label}:${it.isRunning ? 1 : 0}:${it.hasIssue ? 1 : 0}`).join('|')}`
+      : '';
+    if (nextSig !== lastRenderedOutlineSig) {
+      lastRenderedOutlineSig = nextSig;
+      railEl.innerHTML = renderOutlineRailInnerHtml(outlineItems);
+    }
+    bindOutlineRailEvents(railEl);
+  }
+
+  function syncStreamNavigationUi() {
+    if (destroyed || pageMode !== 'chat') return;
+    const streamEl = hostEl.querySelector('#acStream');
+    if (!streamEl) return;
+    const outlineItems = getCurrentOutlineItems();
+    const railEl = hostEl.querySelector('#acOutlineRail');
+    const stickyBar = hostEl.querySelector('#acStickyTopicBar');
+
+    let currentTurn = outlineItems.length > 0 ? outlineItems[0] : null;
+    if (outlineItems.length > 0) {
+      const streamRect = streamEl.getBoundingClientRect();
+      for (const it of outlineItems) {
+        const msgEl = streamEl.querySelector(`.ac-msg[data-msg-id="${CSS.escape(it.msgId)}"]`);
+        if (!msgEl) continue;
+        const rect = msgEl.getBoundingClientRect();
+        if (rect.top - streamRect.top <= 96) {
+          currentTurn = it;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (currentTurn && railEl && railEl.classList.contains('is-visible')) {
+      if (activeOutlineMsgId !== currentTurn.msgId) {
+        activeOutlineMsgId = currentTurn.msgId;
+        railEl.querySelectorAll('.ac-outline-item').forEach((el) => {
+          el.classList.toggle('is-active', el.getAttribute('data-outline-msg-id') === activeOutlineMsgId);
+        });
+      }
+    }
+
+    if (stickyBar) {
+      bindStickyTopicBarEvents(stickyBar);
+      const scrollTop = streamEl.scrollTop;
+      const wasVisible = stickyBar.classList.contains('is-visible');
+      const shouldShow =
+        outlineItems.length >= 2 &&
+        Boolean(currentTurn) &&
+        (scrollTop > 260 || (wasVisible && scrollTop >= 180));
+      if (!shouldShow) {
+        if (wasVisible) {
+          stickyBar.classList.remove('is-visible');
+          stickyBar.setAttribute('aria-hidden', 'true');
+        }
+      } else {
+        const nextKey = `${currentTurn.msgId}:${currentTurn.index}:${outlineItems.length}:${currentTurn.label}`;
+        if (nextKey !== lastStickyTopicKey || !stickyBar.innerHTML) {
+          lastStickyTopicKey = nextKey;
+          stickyBar.innerHTML = `
+            <div class="ac-sticky-topic-main">
+              <span class="ac-sticky-topic-meta">第 ${currentTurn.index}/${outlineItems.length} 轮</span>
+              <span class="ac-sticky-topic-title" title="${esc(currentTurn.preview)}">${esc(currentTurn.label)}</span>
+            </div>
+            <div class="ac-sticky-topic-actions">
+              <button type="button" class="ac-sticky-topic-btn" data-sticky-nav="top" title="滚动到顶部">↑ 顶部</button>
+              <button type="button" class="ac-sticky-topic-btn" data-sticky-nav="bottom" title="滚动到最新消息">↓ 最新</button>
+            </div>
+          `;
+        }
+        stickyBar.classList.add('is-visible');
+        stickyBar.setAttribute('aria-hidden', 'false');
+      }
+    }
+  }
+
+  function scheduleSyncStreamNavigationUi() {
+    if (streamNavRafId || destroyed) return;
+    streamNavRafId = requestAnimationFrame(() => {
+      streamNavRafId = 0;
+      syncStreamNavigationUi();
+    });
+  }
+
+  function getCurrentComposerDockSummary() {
+    const curRm = activeRoom();
+    const roomSubs = curRm && !isSubagentRoom(curRm) ? getSubagentsForParent(activeRoomId) : [];
+    const roomQueued = queuedFollowupsByRoom.get(activeRoomId) || [];
+    return collectComposerDockItems({
+      messages,
+      subagents: roomSubs,
+      pendingSecretRequests,
+      queuedFollowups: roomQueued,
+      activeRoomId,
+    });
+  }
+
+  function renderComposerDockInnerHtml() {
+    const summary = getCurrentComposerDockSummary();
+    if (!summary || summary.total === 0) return '';
+    const cards = [];
+    for (const item of summary.approvals) {
+      cards.push(`
+        <div class="ac-dock-card is-approval" data-dock-kind="approval" data-dock-msg-id="${esc(item.msgId)}">
+          <div class="ac-dock-card-info">
+            <span class="ac-dock-badge is-approval">待审批</span>
+            <span class="ac-dock-tool mono">${esc(item.tool)}</span>
+            <span class="ac-dock-summary" title="${esc(item.summary)}">${esc(item.summary)}</span>
+          </div>
+          <div class="ac-dock-card-actions">
+            <button type="button" class="ac-dock-btn is-primary" data-dock-approve="${esc(item.msgId)}" data-dock-digest="${esc(item.digest)}" data-dock-scope="${esc(item.scope)}" data-dock-decision="approve">✓ 批准</button>
+            <button type="button" class="ac-dock-btn is-danger" data-dock-approve="${esc(item.msgId)}" data-dock-digest="${esc(item.digest)}" data-dock-scope="${esc(item.scope)}" data-dock-decision="deny">✕ 拒绝</button>
+            <button type="button" class="ac-dock-btn" data-dock-locate="${esc(item.msgId)}">定位</button>
+          </div>
+        </div>
+      `);
+    }
+    for (const item of summary.redlines) {
+      const isBusy = redlineDecideBusyMsgIds.has(item.msgId);
+      cards.push(`
+        <div class="ac-dock-card is-redline" data-dock-kind="redline" data-dock-msg-id="${esc(item.msgId)}">
+          <div class="ac-dock-card-info">
+            <span class="ac-dock-badge is-redline">红线确认</span>
+            <span class="ac-dock-summary" title="${esc(item.risk)}">${esc(item.risk)}</span>
+          </div>
+          <div class="ac-dock-card-actions">
+            <button type="button" class="ac-dock-btn is-primary" data-dock-redline="${esc(item.msgId)}" data-dock-batch="${esc(item.batchId)}" data-dock-decision="approve" ${isBusy ? 'disabled' : ''}>✓ 确认执行</button>
+            <button type="button" class="ac-dock-btn is-danger" data-dock-redline="${esc(item.msgId)}" data-dock-batch="${esc(item.batchId)}" data-dock-decision="reject" ${isBusy ? 'disabled' : ''}>✕ 拒绝</button>
+            <button type="button" class="ac-dock-btn" data-dock-locate="${esc(item.msgId)}">定位</button>
+          </div>
+        </div>
+      `);
+    }
+    for (const item of summary.secrets) {
+      cards.push(`
+        <div class="ac-dock-card is-secret" data-dock-kind="secret" data-dock-secret-id="${esc(item.requestId)}">
+          <div class="ac-dock-card-info">
+            <span class="ac-dock-badge is-secret">安全凭据</span>
+            <span class="ac-dock-tool">${esc(item.label)}</span>
+            ${item.reason ? `<span class="ac-dock-summary" title="${esc(item.reason)}">${esc(item.reason)}</span>` : ''}
+          </div>
+          <div class="ac-dock-card-actions">
+            <button type="button" class="ac-dock-btn is-primary" data-dock-secret-focus="${esc(item.requestId)}">立即填写</button>
+          </div>
+        </div>
+      `);
+    }
+    for (const item of summary.subagents) {
+      cards.push(`
+        <div class="ac-dock-card is-subagent" data-dock-kind="subagent" data-dock-sub-id="${esc(item.subagentId)}">
+          <div class="ac-dock-card-info">
+            <span class="ac-dock-badge is-subagent">子代理需要你</span>
+            <span class="ac-dock-tool">${esc(item.name)}</span>
+            <span class="ac-dock-summary">${item.pendingTotal} 项待处理</span>
+          </div>
+          <div class="ac-dock-card-actions">
+            <button type="button" class="ac-dock-btn is-primary" data-dock-enter-subagent="${esc(item.subagentId)}">切入处理</button>
+          </div>
+        </div>
+      `);
+    }
+    summary.queued.forEach((item, idx) => {
+      cards.push(`
+        <div class="ac-dock-card is-queue" data-dock-kind="queue" data-dock-queue-id="${esc(item.id)}">
+          <div class="ac-dock-card-info">
+            <span class="ac-dock-badge is-queue">⏳ 排队追问 #${idx + 1}</span>
+            <span class="ac-dock-summary" title="${esc(item.text)}">${esc(item.preview)}</span>
+          </div>
+          <div class="ac-dock-card-actions">
+            <button type="button" class="ac-dock-btn" data-dock-queue-edit="${esc(item.id)}">编辑</button>
+            <button type="button" class="ac-dock-btn is-danger" data-dock-queue-cancel="${esc(item.id)}">取消</button>
+          </div>
+        </div>
+      `);
+    });
+    return cards.join('');
+  }
+
+  function bindComposerDockEvents(dockEl) {
+    if (!dockEl || dockEl.dataset.dockBound) return;
+    dockEl.dataset.dockBound = '1';
+    dockEl.addEventListener('click', (e) => {
+      const approveBtn = e.target.closest('[data-dock-approve]');
+      if (approveBtn && dockEl.contains(approveBtn)) {
+        e.preventDefault();
+        const msgId = approveBtn.getAttribute('data-dock-approve') || '';
+        const decision = approveBtn.getAttribute('data-dock-decision') || 'approve';
+        const scope = approveBtn.getAttribute('data-dock-scope') || 'once';
+        const digest = approveBtn.getAttribute('data-dock-digest') || '';
+        if (msgId) handleApprove(msgId, decision, scope, digest);
+        return;
+      }
+
+      const redlineBtn = e.target.closest('[data-dock-redline]');
+      if (redlineBtn && dockEl.contains(redlineBtn)) {
+        e.preventDefault();
+        const msgId = redlineBtn.getAttribute('data-dock-redline') || '';
+        const decision = redlineBtn.getAttribute('data-dock-decision') || 'approve';
+        const batchId = redlineBtn.getAttribute('data-dock-batch') || '';
+        if (msgId) handleRedlineWorkflowDecide(msgId, decision, batchId);
+        return;
+      }
+
+      const locateBtn = e.target.closest('[data-dock-locate]');
+      if (locateBtn && dockEl.contains(locateBtn)) {
+        e.preventDefault();
+        const msgId = locateBtn.getAttribute('data-dock-locate') || '';
+        if (msgId) flashMessageInDom(msgId, { useJumpHighlight: true });
+        return;
+      }
+
+      const secretBtn = e.target.closest('[data-dock-secret-focus]');
+      if (secretBtn && dockEl.contains(secretBtn)) {
+        e.preventDefault();
+        const reqId = secretBtn.getAttribute('data-dock-secret-focus') || '';
+        if (!reqId) return;
+        const cardEl = hostEl.querySelector(`[data-vault-req-card="${CSS.escape(reqId)}"]`);
+        if (cardEl) {
+          userDetachedScroll = true;
+          cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const inp = cardEl.querySelector(`[data-vault-req-input="${CSS.escape(reqId)}"]`);
+          if (inp && typeof inp.focus === 'function') {
+            setTimeout(() => inp.focus(), 180);
+          }
+        } else {
+          toast('请滚动至凭据录入卡片填写', 'info');
+        }
+        return;
+      }
+
+      const enterSubBtn = e.target.closest('[data-dock-enter-subagent]');
+      if (enterSubBtn && dockEl.contains(enterSubBtn)) {
+        e.preventDefault();
+        const subId = enterSubBtn.getAttribute('data-dock-enter-subagent') || '';
+        if (subId) enterSubagentView(subId, { focusComposer: false });
+        return;
+      }
+
+      const editQueueBtn = e.target.closest('[data-dock-queue-edit]');
+      if (editQueueBtn && dockEl.contains(editQueueBtn)) {
+        e.preventDefault();
+        const qId = editQueueBtn.getAttribute('data-dock-queue-edit') || '';
+        const list = queuedFollowupsByRoom.get(activeRoomId);
+        if (!Array.isArray(list) || !qId) return;
+        const idx = list.findIndex((x) => x && x.id === qId);
+        if (idx < 0) return;
+        const [picked] = list.splice(idx, 1);
+        if (list.length === 0) queuedFollowupsByRoom.delete(activeRoomId);
+        syncComposerDockInPlace();
+        const composerEl = hostEl.querySelector('#acComposer');
+        if (composerEl && picked?.text) {
+          composerEl.textContent = picked.text;
+          composerText = picked.text;
+          composerHtml = esc(picked.text);
+          focusRichComposerEnd(composerEl);
+        }
+        return;
+      }
+
+      const cancelQueueBtn = e.target.closest('[data-dock-queue-cancel]');
+      if (cancelQueueBtn && dockEl.contains(cancelQueueBtn)) {
+        e.preventDefault();
+        const qId = cancelQueueBtn.getAttribute('data-dock-queue-cancel') || '';
+        const list = queuedFollowupsByRoom.get(activeRoomId);
+        if (!Array.isArray(list) || !qId) return;
+        const nextList = list.filter((x) => x && x.id !== qId);
+        if (nextList.length === 0) queuedFollowupsByRoom.delete(activeRoomId);
+        else queuedFollowupsByRoom.set(activeRoomId, nextList);
+        syncComposerDockInPlace();
+      }
+    });
+  }
+
+  function syncComposerDockInPlace() {
+    const dockEl = hostEl.querySelector('#acComposerDock');
+    if (!dockEl) return;
+    const html = renderComposerDockInnerHtml();
+    if (html !== lastRenderedComposerDockSig || dockEl.innerHTML !== html) {
+      lastRenderedComposerDockSig = html;
+      dockEl.innerHTML = html;
+    }
+    bindComposerDockEvents(dockEl);
+  }
+
+  function handleEnqueueFollowup() {
+    if (!activeRoomId || destroyed) return;
+    const composerEl = hostEl.querySelector('#acComposer');
+    const serialized = serializeRichComposer(composerEl);
+    const cleanText = String(serialized?.text || composerText || '').trim();
+    if (!cleanText) {
+      toast('请先输入要排队的追问内容', 'info');
+      if (composerEl) focusRichComposerEnd(composerEl);
+      return;
+    }
+    const list = queuedFollowupsByRoom.get(activeRoomId) || [];
+    list.push({
+      id: `qf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+    });
+    queuedFollowupsByRoom.set(activeRoomId, list);
+    clearComposerInPlace();
+    syncComposerDockInPlace();
+    toast('已加入追问队列，当前轮结束后自动发送', 'info');
+  }
+
+  async function maybeDrainQueuedFollowup(targetRoomId = activeRoomId) {
+    const roomId = String(targetRoomId || '').trim();
+    if (destroyed || pageMode !== 'chat' || !roomId || roomId !== activeRoomId) return;
+    if (sending || drainingFollowupRoomId === roomId) return;
+    if (hasActiveRunningMessagesInRoom()) return;
+    const list = queuedFollowupsByRoom.get(roomId);
+    if (!Array.isArray(list) || list.length === 0) return;
+    const dockSummary = getCurrentComposerDockSummary();
+    if (dockSummary.approvals.length > 0 || dockSummary.redlines.length > 0) return;
+    const composerEl = hostEl.querySelector('#acComposer');
+    if (!composerEl || composerEl.getAttribute('contenteditable') === 'false') return;
+
+    drainingFollowupRoomId = roomId;
+    try {
+      const nextItem = list.shift();
+      if (list.length === 0) queuedFollowupsByRoom.delete(roomId);
+      syncComposerDockInPlace();
+      if (!nextItem || !nextItem.text) return;
+      composerEl.textContent = nextItem.text;
+      composerText = nextItem.text;
+      composerHtml = esc(nextItem.text);
+      await handleSend();
+    } finally {
+      if (drainingFollowupRoomId === roomId) {
+        drainingFollowupRoomId = '';
+      }
+    }
+  }
+
   function syncComposerUiInPlace() {
     const sendBtn = hostEl.querySelector('#acBtnSend');
+    const curRm = activeRoom();
+    const inSub = isSubagentRoom(curRm);
+    const isSubRun = Boolean(inSub && curRm?.subagentState === 'running');
+    const isSubAcpRo = Boolean(inSub && curRm?.subagentSource === 'acp_observed');
     if (sendBtn) {
-      const curRm = activeRoom();
-      const inSub = isSubagentRoom(curRm);
-      const isSubRun = Boolean(inSub && curRm?.subagentState === 'running');
       sendBtn.disabled = Boolean(sending || isSubRun);
       sendBtn.innerHTML = `<span>${sending ? '派发中…' : isSubRun ? '运行中…' : inSub ? '追问' : '发送'}</span>${sending || isSubRun ? '' : AC_ICONS.send}`;
+    }
+    const queueBtn = hostEl.querySelector('#acBtnQueueFollowup');
+    if (queueBtn) {
+      const showQueueBtn = Boolean(hasActiveRunningMessagesInRoom() && !isSubRun && !isSubAcpRo);
+      queueBtn.hidden = !showQueueBtn;
+      queueBtn.classList.toggle('is-visible', showQueueBtn);
     }
   }
 
@@ -27960,6 +28747,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const isSplitModeNow = isSplitCollabModeActive(room);
     const isMultiChannelRight = !inAssistant && !inDm && !inSubagent;
+    const outlineItems = getCurrentOutlineItems();
+    const outlineVisible = outlineItems.length >= 4;
+    const outlineRailInnerHtml = renderOutlineRailInnerHtml(outlineItems);
+    const composerDockInnerHtml = renderComposerDockInnerHtml();
+    const showQueueFollowupBtn = Boolean(
+      hasActiveRunningMessagesInRoom() && !isSubagentRunning && !isSubagentAcpReadonly
+    );
+    lastRenderedOutlineSig = outlineVisible
+      ? `${outlineRailCollapsed ? 1 : 0}|${outlineItems.map((it) => `${it.msgId}:${it.label}:${it.isRunning ? 1 : 0}:${it.hasIssue ? 1 : 0}`).join('|')}`
+      : '';
+    lastRenderedComposerDockSig = composerDockInnerHtml;
     lastRenderedMissionDeckSig = missionState.chiefDeckSig;
     lastRenderedMissionDrawerSig = missionState.missionDrawerSig;
 
@@ -27988,9 +28786,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div id="acChiefDeckSlot">${missionState.chiefDeckHtml}</div>
 
           <div class="ac-stream-shell">
+            <div id="acStickyTopicBar" class="ac-sticky-topic-bar" aria-hidden="true"></div>
             <div class="ac-stream ${streamAnimCls}" id="acStream" data-room-id="${esc(activeRoomId)}">
               ${streamInnerHtml}
             </div>
+            <aside id="acOutlineRail" class="ac-outline-rail ${outlineVisible ? 'is-visible' : ''} ${outlineRailCollapsed ? 'is-collapsed' : ''}" aria-label="对话大纲" aria-hidden="${outlineVisible ? 'false' : 'true'}">
+              ${outlineRailInnerHtml}
+            </aside>
             <button type="button" class="ac-scroll-bottom-btn" id="acScrollBottomBtn" aria-label="回到底部">
               <span class="ac-sb-dot" aria-hidden="true"></span>
               <span class="ac-sb-label">回到底部</span>
@@ -28026,6 +28828,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             </div>
 
             <div id="acQuoteSlot">${renderQuoteBarHtml()}</div>
+            <div id="acComposerDock" class="ac-composer-dock">${composerDockInnerHtml}</div>
 
             <div class="ac-composer-box ${isSubagentAcpReadonly ? 'is-readonly' : ''} ${isSubagentRunning ? 'is-sub-running' : ''}">
               ${
@@ -28092,9 +28895,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   <span class="fc-fmt-divider" aria-hidden="true"></span>
                   ${renderFeishuFormatBarHtml({ idPrefix: 'acComposerFmt', compact: true })}
                 </div>
-                <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending || isSubagentRunning ? 'disabled' : ''}>
-                  <span>${sending ? '派发中…' : isSubagentRunning ? '运行中…' : inSubagent ? '追问' : '发送'}</span>${sending || isSubagentRunning ? '' : AC_ICONS.send}
-                </button>
+                <div class="ac-composer-send-group" style="display:inline-flex;align-items:center;gap:6px;">
+                  <button
+                    type="button"
+                    class="ac-btn subtle sm ac-queue-followup-btn ${showQueueFollowupBtn ? 'is-visible' : ''}"
+                    id="acBtnQueueFollowup"
+                    title="加入追问队列，当前轮结束后自动发送"
+                    ${showQueueFollowupBtn ? '' : 'hidden'}
+                  >⏳ 排队</button>
+                  <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending || isSubagentRunning ? 'disabled' : ''}>
+                    <span>${sending ? '派发中…' : isSubagentRunning ? '运行中…' : inSubagent ? '追问' : '发送'}</span>${sending || isSubagentRunning ? '' : AC_ICONS.send}
+                  </button>
+                </div>
               </div>
               `
               }
@@ -35836,6 +36648,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!streamEl.dataset.thinkDelegatedBound) {
       streamEl.dataset.thinkDelegatedBound = '1';
       streamEl.addEventListener('click', (e) => {
+        const subFoldBtn = e.target.closest('[data-sub-fold-toggle]');
+        if (subFoldBtn && streamEl.contains(subFoldBtn)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const msgId = String(subFoldBtn.getAttribute('data-sub-fold-toggle') || '').trim();
+          if (!msgId) return;
+          const willExpand = !expandedSubagentFoldMsgIds.has(msgId);
+          if (willExpand) expandedSubagentFoldMsgIds.add(msgId);
+          else expandedSubagentFoldMsgIds.delete(msgId);
+          const wrapEl = subFoldBtn.closest('.ac-sub-fold-wrap');
+          if (wrapEl) {
+            wrapEl.classList.toggle('is-expanded', willExpand);
+            wrapEl.classList.toggle('is-collapsed', !willExpand);
+          }
+          subFoldBtn.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
+          const hintEl = subFoldBtn.querySelector('.ac-sub-fold-hint');
+          if (hintEl) hintEl.textContent = willExpand ? '收起' : '展开详情';
+          return;
+        }
+
         const dismissBtn = e.target.closest('[data-dismiss-interaction-msg]');
         if (dismissBtn && streamEl.contains(dismissBtn)) {
           e.preventDefault();
@@ -36923,6 +37755,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           lastStreamScrollTop = curTop;
           lastStreamScrollHeight = curHeight;
           syncScrollBottomPill();
+          scheduleSyncStreamNavigationUi();
         },
         { passive: true }
       );
@@ -36972,8 +37805,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     bindHandoffEvents(streamEl);
+    bindOutlineRailEvents(hostEl.querySelector('#acOutlineRail'));
+    bindStickyTopicBarEvents(hostEl.querySelector('#acStickyTopicBar'));
     ensureThinkingClockRunning();
     syncScrollBottomPill();
+    scheduleSyncStreamNavigationUi();
   }
 
   async function handleInboxMarkAllDone() {
@@ -37247,6 +38083,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       updateRightInspectorInPlace({ animate: false, preserveScroll: true, tabsOnly: true });
     }
     syncScrollBottomPill();
+    syncOutlineRailInPlace();
+    syncComposerDockInPlace();
+    syncComposerUiInPlace();
+    scheduleSyncStreamNavigationUi();
+    if (!hasActiveRunningMessagesInRoom() && (queuedFollowupsByRoom.get(activeRoomId)?.length || 0) > 0) {
+      const targetDrainRoom = activeRoomId;
+      setTimeout(() => {
+        maybeDrainQueuedFollowup(targetDrainRoom);
+      }, 120);
+    }
     return true;
   }
 
@@ -39745,6 +40591,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     hostEl.querySelector('#acBtnSend')?.addEventListener('click', handleSend);
+    hostEl.querySelector('#acBtnQueueFollowup')?.addEventListener('click', handleEnqueueFollowup);
+    bindComposerDockEvents(hostEl.querySelector('#acComposerDock'));
+    bindOutlineRailEvents(hostEl.querySelector('#acOutlineRail'));
+    bindStickyTopicBarEvents(hostEl.querySelector('#acStickyTopicBar'));
 
     // Studio config save & test
     hostEl.querySelector('#acBtnTestConn')?.addEventListener('click', async () => {
@@ -39974,8 +40824,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         lastStreamScrollHeight = nextStream.scrollHeight;
       }
       syncScrollBottomPill();
+      syncStreamNavigationUi();
       requestAnimationFrame(() => {
-        if (!destroyed) syncScrollBottomPill();
+        if (!destroyed) {
+          syncScrollBottomPill();
+          syncStreamNavigationUi();
+        }
       });
     }
     const nextSchedules = hostEl.querySelector('.ac-schedules');
@@ -41422,6 +42276,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       broadcastChannelsSync('agent-chat');
       syncSessionPopoverInPlace();
+      if (ev.roomId === activeRoomId && pageMode === 'chat') {
+        syncComposerDockInPlace();
+        syncComposerUiInPlace();
+        if (nextRunning === 0 && (queuedFollowupsByRoom.get(activeRoomId)?.length || 0) > 0) {
+          const targetDrainRoom = activeRoomId;
+          setTimeout(() => {
+            maybeDrainQueuedFollowup(targetDrainRoom);
+          }, 120);
+        }
+      }
     }
 
     if (ev.type === 'todos_updated' && ev.roomId === activeRoomId) {
@@ -41696,6 +42560,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   return () => {
     saveCurrentRoomComposerDraft(activeRoomId);
     destroyed = true;
+    abortInflightRoomMessagesFetch();
+    if (streamNavRafId) {
+      cancelAnimationFrame(streamNavRafId);
+      streamNavRafId = 0;
+    }
     if (skillSearchTimer) {
       clearTimeout(skillSearchTimer);
       skillSearchTimer = null;

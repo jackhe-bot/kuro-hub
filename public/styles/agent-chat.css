@@ -50679,4 +50679,637 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   box-shadow: var(--shadow-card);
 }
 
+/* ============================================================================
+ * Chat UX Upgrade — Paseo / Orca / OpenClaw Ergonomics Layer
+ * T3 Christmas Eve × Gelatin Flat (solid surfaces, 1px hairlines, 0 backdrop-filter)
+ * ============================================================================ */
+
+/* 1. Wide-Screen Rail Deduplication: Hide Redundant Top Session Dropdown When Left Rail Is Open */
+@media (min-width: 961px) {
+  .ac-workbench.has-session-rail:not(.is-session-rail-collapsed) .ac-sess-switch-btn,
+  .ac-workbench.has-session-rail:not(.is-session-rail-collapsed) .ac-session-pop {
+    display: none !important;
+  }
+}
+
+/* 2. Paseo-Style Completed Subagent Delegation Fold Summary Bar */
+.ac-sub-fold-wrap {
+  margin: 8px 0 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--g-card);
+  overflow: hidden;
+}
+
+.ac-sub-fold-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  background: transparent;
+  border: none;
+  color: var(--g-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ac-sub-fold-bar:hover {
+  background: var(--g-muted);
+  color: var(--g-foreground);
+}
+
+.ac-sub-fold-bar:focus-visible {
+  outline: 2px solid var(--g-primary-border);
+  outline-offset: -2px;
+}
+
+.ac-sub-fold-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--g-muted-fg);
+  transition: transform 150ms ease, color 140ms ease;
+}
+
+.ac-sub-fold-wrap.is-expanded .ac-sub-fold-icon {
+  transform: rotate(90deg);
+  color: var(--g-primary);
+}
+
+.ac-sub-fold-title {
+  font-weight: 620;
+  color: var(--g-foreground);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ac-sub-fold-names {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--g-muted-fg);
+  font-size: 12px;
+}
+
+.ac-sub-fold-hint {
+  font-size: 11.5px;
+  color: var(--g-muted-fg);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ac-sub-fold-body {
+  border-top: 1px solid var(--border);
+  padding: 8px 10px;
+}
+
+.ac-sub-fold-wrap.is-collapsed .ac-sub-fold-body {
+  display: none;
+}
+
+/* 3. Paseo-Style Right-Side Long-Conversation Outline Rail */
+.ac-outline-rail {
+  position: absolute;
+  right: 12px;
+  top: 14px;
+  max-height: calc(100% - 82px);
+  width: 176px;
+  display: none;
+  flex-direction: column;
+  z-index: 12;
+  border-radius: 12px;
+  background: var(--g-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+
+.ac-outline-rail.is-visible {
+  display: flex;
+}
+
+.ac-outline-rail.is-collapsed {
+  width: auto;
+  max-width: 110px;
+}
+
+.ac-outline-rail.is-collapsed .ac-outline-head {
+  border-bottom: none;
+}
+
+.ac-outline-rail.is-collapsed .ac-outline-list {
+  display: none;
+}
+
+.ac-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--g-text-secondary);
+  background: var(--g-card);
+}
+
+.ac-outline-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-muted-fg);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ac-outline-toggle:hover {
+  background: var(--g-muted);
+  color: var(--g-foreground);
+  border-color: var(--border);
+}
+
+.ac-outline-list {
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: thin;
+}
+
+.ac-outline-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--g-text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ac-outline-item:hover {
+  background: var(--g-muted);
+  color: var(--g-foreground);
+}
+
+.ac-outline-item.is-active {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text, var(--g-primary));
+  font-weight: 600;
+}
+
+.ac-outline-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--g-muted-fg);
+}
+
+.ac-outline-dot.is-done,
+.ac-outline-dot.is-ok,
+.ac-outline-item.is-done .ac-outline-dot,
+.ac-outline-item.is-ok .ac-outline-dot {
+  background: var(--g-pine);
+}
+
+.ac-outline-dot.is-running,
+.ac-outline-dot.is-live,
+.ac-outline-item.is-running .ac-outline-dot,
+.ac-outline-item.is-live .ac-outline-dot {
+  background: var(--g-primary);
+  animation: acOutlineDotPulse 1.5s ease-in-out infinite;
+}
+
+.ac-outline-dot.is-error,
+.ac-outline-dot.is-failed,
+.ac-outline-item.is-error .ac-outline-dot,
+.ac-outline-item.is-failed .ac-outline-dot {
+  background: var(--danger);
+}
+
+.ac-outline-dot.is-warn,
+.ac-outline-item.is-warn .ac-outline-dot {
+  background: var(--g-gold);
+}
+
+.ac-outline-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes acOutlineDotPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 var(--g-primary-border);
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 3px var(--g-primary-soft);
+    opacity: 0.72;
+  }
+}
+
+@keyframes acOutlineFlash {
+  0% {
+    box-shadow: 0 0 0 0 var(--g-gold-border);
+    outline: 2px solid var(--g-gold);
+    outline-offset: 2px;
+  }
+  35% {
+    box-shadow: 0 0 0 4px var(--g-gold-soft);
+    outline: 2px solid var(--g-primary-border);
+    outline-offset: 2px;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+}
+
+.is-outline-flash {
+  border-radius: 12px;
+  animation: acOutlineFlash 1.4s ease-out;
+}
+
+@media (max-width: 1240px) {
+  .ac-outline-rail {
+    display: none !important;
+  }
+}
+
+.ac-workbench.is-split-collab-mode .ac-outline-rail {
+  display: none !important;
+}
+
+/* 4. Orca-Style Scroll-Sticky Reading Topic Bar */
+.ac-sticky-topic-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-8px);
+  z-index: 14;
+  max-width: min(680px, calc(100% - 32px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--g-card);
+  border: 1px solid var(--border-strong, var(--border));
+  box-shadow: var(--shadow-popover, var(--shadow-card-hover));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.ac-sticky-topic-bar.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+.ac-sticky-topic-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--g-foreground);
+}
+
+.ac-sticky-topic-meta {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--g-muted);
+  border: 1px solid var(--border);
+  color: var(--g-muted-fg);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ac-sticky-topic-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--g-muted);
+  color: var(--g-text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ac-sticky-topic-btn:hover {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text, var(--g-primary));
+}
+
+/* 5. OpenClaw-Style In-Place Action & Follow-Up Queue Dock Above Composer */
+.ac-composer-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ac-composer-dock:empty {
+  display: none;
+}
+
+.ac-dock-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: var(--g-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--g-foreground);
+}
+
+.ac-dock-card.is-approval,
+.ac-dock-card.is-redline {
+  border-left: 3px solid var(--warn, #d97706);
+}
+
+.ac-dock-card.is-secret {
+  border-left: 3px solid var(--danger, #c41e3a);
+}
+
+.ac-dock-card.is-subagent {
+  border-left: 3px solid var(--g-pine, #166534);
+}
+
+.ac-dock-card.is-queue {
+  border-left: 3px solid var(--g-primary);
+  background: var(--g-muted);
+}
+
+.ac-dock-card-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ac-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--g-muted);
+  border: 1px solid var(--border);
+  color: var(--g-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ac-dock-card.is-approval .ac-dock-badge,
+.ac-dock-card.is-redline .ac-dock-badge {
+  background: var(--warn-dim, var(--g-gold-soft));
+  border-color: var(--warn-border, var(--g-gold-border));
+  color: var(--warn-text, var(--g-gold-text));
+}
+
+.ac-dock-card.is-secret .ac-dock-badge {
+  background: var(--danger-dim);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.ac-dock-card.is-subagent .ac-dock-badge {
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
+}
+
+.ac-dock-card.is-queue .ac-dock-badge {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text, var(--g-primary));
+}
+
+.ac-dock-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--g-foreground);
+}
+
+.ac-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ac-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--g-card);
+  color: var(--g-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ac-dock-btn:hover:not(:disabled) {
+  background: var(--g-muted);
+  border-color: var(--border-strong);
+}
+
+.ac-dock-btn.is-primary {
+  background: var(--g-primary);
+  border-color: transparent;
+  color: var(--g-primary-fg);
+}
+
+.ac-dock-btn.is-primary:hover:not(:disabled) {
+  background: var(--g-primary-hover);
+  border-color: transparent;
+  color: var(--g-primary-fg);
+}
+
+.ac-dock-btn.is-danger {
+  background: var(--danger-dim);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.ac-dock-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, var(--g-card));
+  border-color: var(--danger);
+}
+
+.ac-dock-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+#acBtnQueueFollowup,
+.ac-queue-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--g-card);
+  color: var(--g-text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+#acBtnQueueFollowup[hidden],
+.ac-queue-send-btn[hidden] {
+  display: none !important;
+}
+
+#acBtnQueueFollowup:hover:not(:disabled),
+.ac-queue-send-btn:hover:not(:disabled) {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text, var(--g-primary));
+}
+
+#acBtnQueueFollowup:disabled,
+.ac-queue-send-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Dark Theme Fine-Tuning for Deep Pine Forest Night */
+[data-theme="dark"] .ac-sub-fold-wrap,
+[data-theme="dark"] .ac-outline-rail,
+[data-theme="dark"] .ac-sticky-topic-bar,
+[data-theme="dark"] .ac-dock-card {
+  background: var(--g-card);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ac-sticky-topic-bar {
+  border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .ac-dock-card.is-queue {
+  background: var(--g-muted);
+}
+
+[data-theme="dark"] .ac-dock-btn,
+[data-theme="dark"] #acBtnQueueFollowup,
+[data-theme="dark"] .ac-queue-send-btn {
+  background: var(--g-field);
+  border-color: var(--border-strong);
+  color: var(--g-foreground);
+}
+
+[data-theme="dark"] .ac-dock-btn:hover:not(:disabled) {
+  background: var(--g-muted);
+}
+
+[data-theme="dark"] .ac-dock-btn.is-primary {
+  background: var(--g-primary);
+  border-color: transparent;
+  color: var(--g-primary-fg);
+}
+
+[data-theme="dark"] .ac-dock-btn.is-primary:hover:not(:disabled) {
+  background: var(--g-primary-hover);
+}
+
+@media (max-width: 640px) {
+  .ac-dock-card {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+
+  .ac-dock-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ac-outline-dot.is-running,
+  .ac-outline-dot.is-live,
+  .ac-outline-item.is-running .ac-outline-dot,
+  .ac-outline-item.is-live .ac-outline-dot,
+  .is-outline-flash {
+    animation: none;
+  }
+}
+
+
 

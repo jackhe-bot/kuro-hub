@@ -3,11 +3,42 @@ import { API_CSP, SECURITY_HEADERS } from '../http-utils.mjs';
 const MAX_SSE_CLIENTS = 64;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const RETRY_HINT_MS = 3_000;
+export const MAX_REPLAY_BUFFER = 200;
 
 /** @type {Set<{ id: number, req: any, res: any, user: any, heartbeatTimer: any, closed: boolean, createdAt: number }>} */
 const sseClients = new Set();
+/** @type {Array<{ seq: number, eventType: string, frame: string, at: string }>} */
+const replayBuffer = [];
+let evictedMaxSeq = 0;
 let nextClientId = 1;
 let nextEventSeq = 1;
+
+export function resetAgentChatSseReplayBuffer() {
+  replayBuffer.length = 0;
+  evictedMaxSeq = 0;
+}
+
+function parseLastEventId(req) {
+  let raw = req?.headers?.['last-event-id'];
+  if (Array.isArray(raw)) raw = raw[0];
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    try {
+      const urlStr = typeof req?.url === 'string' ? req.url : '';
+      if (urlStr) {
+        const parsedUrl = new URL(urlStr, 'http://localhost');
+        raw = parsedUrl.searchParams.get('lastEventId');
+      }
+    } catch {
+      raw = null;
+    }
+  }
+  if (raw === undefined || raw === null) return 0;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) return 0;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return 0;
+  return parsed;
+}
 
 /** @type {Set<(count: number) => void>} */
 const clientCountListeners = new Set();
@@ -131,6 +162,19 @@ export function attachAgentChatSseClient(req, res, { user = null } = {}) {
   res.on('close', onClose);
   res.on('error', onClose);
 
+  const lastEventId = parseLastEventId(req);
+  let missedFrames = [];
+  let resyncRequired = false;
+  if (lastEventId > 0 && lastEventId < nextEventSeq) {
+    const oldestSeq = replayBuffer.length ? replayBuffer[0].seq : nextEventSeq;
+    // Mark resyncRequired when replayable events after lastEventId have already rolled out of the ring buffer
+    // (non-buffered frames such as ready / message_delta may advance nextEventSeq without eviction).
+    if (replayBuffer.length > 0 && evictedMaxSeq > 0 && lastEventId < evictedMaxSeq && lastEventId + 1 < oldestSeq) {
+      resyncRequired = true;
+    }
+    missedFrames = replayBuffer.filter((item) => item.seq > lastEventId);
+  }
+
   // Send retry hint + ready frame immediately so proxies flush headers right away
   const seq = nextEventSeq++;
   const readyFrame =
@@ -141,10 +185,17 @@ export function attachAgentChatSseClient(req, res, { user = null } = {}) {
         connected: true,
         serverTime: new Date().toISOString(),
         clients: sseClients.size,
+        replayed: missedFrames.length,
+        resyncRequired: Boolean(resyncRequired),
       },
       seq
     );
-  safeWrite(client, readyFrame);
+  const readyWritten = safeWrite(client, readyFrame);
+  if (readyWritten && missedFrames.length > 0) {
+    for (const item of missedFrames) {
+      if (!safeWrite(client, item.frame)) break;
+    }
+  }
 
   const timer = setInterval(() => {
     if (client.closed) return;
@@ -157,18 +208,36 @@ export function attachAgentChatSseClient(req, res, { user = null } = {}) {
 }
 
 /**
- * Broadcast an event to all connected Agent Chat SSE clients.
- * Zero-cost no-op when no clients are connected.
+ * Broadcast an event to all connected Agent Chat SSE clients,
+ * while recording non-delta domain events in the replay ring buffer
+ * so reconnecting clients can catch up via Last-Event-ID.
  */
 export function emitAgentChatEvent(eventType, payload = {}) {
-  if (sseClients.size === 0) return 0;
+  const cleanType = String(eventType || 'message').replace(/[\r\n]/g, '') || 'message';
+  const isDelta = cleanType === 'message_delta';
+  if (isDelta && sseClients.size === 0) return 0;
+
   const seq = nextEventSeq++;
+  const at = payload?.at || new Date().toISOString();
   const enriched = {
     ...(payload && typeof payload === 'object' ? payload : {}),
-    type: String(eventType || 'message'),
-    at: payload?.at || new Date().toISOString(),
+    type: cleanType,
+    at,
   };
-  const frame = formatSseFrame(eventType, enriched, seq);
+  const frame = formatSseFrame(cleanType, enriched, seq);
+
+  if (!isDelta) {
+    replayBuffer.push({ seq, eventType: cleanType, frame, at });
+    while (replayBuffer.length > MAX_REPLAY_BUFFER) {
+      const evicted = replayBuffer.shift();
+      if (evicted && evicted.seq > evictedMaxSeq) {
+        evictedMaxSeq = evicted.seq;
+      }
+    }
+  }
+
+  if (sseClients.size === 0) return 0;
+
   let delivered = 0;
   for (const client of [...sseClients]) {
     if (safeWrite(client, frame)) {
@@ -194,4 +263,5 @@ export function closeAllAgentChatSseClients() {
       // ignore
     }
   }
+  resetAgentChatSseReplayBuffer();
 }

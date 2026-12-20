@@ -3,7 +3,16 @@
  * Cookie-authenticated JSON client with 401 session-expiry broadcast.
  */
 
-export async function apiRequest(method, path, body) {
+function createAbortError(cause) {
+  const abortErr = new Error(cause?.message || '请求已取消');
+  abortErr.name = 'AbortError';
+  abortErr.isAbort = true;
+  abortErr.status = 0;
+  abortErr.cause = cause;
+  return abortErr;
+}
+
+export async function apiRequest(method, path, body, opts = {}) {
   const headers = {
     Accept: 'application/json',
   };
@@ -12,6 +21,9 @@ export async function apiRequest(method, path, body) {
     credentials: 'same-origin',
     headers,
   };
+  if (opts?.signal) {
+    init.signal = opts.signal;
+  }
 
   if (body !== undefined && body !== null && init.method !== 'GET' && init.method !== 'HEAD') {
     headers['Content-Type'] = 'application/json';
@@ -22,6 +34,9 @@ export async function apiRequest(method, path, body) {
   try {
     res = await fetch(path, init);
   } catch (networkErr) {
+    if (networkErr?.name === 'AbortError' || opts?.signal?.aborted) {
+      throw createAbortError(networkErr);
+    }
     const err = new Error('无法连接到 Kuro Hub 服务，请检查网络或服务状态');
     err.cause = networkErr;
     err.status = 0;
@@ -33,11 +48,22 @@ export async function apiRequest(method, path, body) {
   if (contentType.includes('application/json')) {
     try {
       data = await res.json();
-    } catch {
+    } catch (parseErr) {
+      if (parseErr?.name === 'AbortError' || opts?.signal?.aborted) {
+        throw createAbortError(parseErr);
+      }
       data = null;
     }
   } else {
-    const text = await res.text().catch(() => '');
+    let text = '';
+    try {
+      text = await res.text();
+    } catch (readErr) {
+      if (readErr?.name === 'AbortError' || opts?.signal?.aborted) {
+        throw createAbortError(readErr);
+      }
+      text = '';
+    }
     const isHtml = /^\s*<!doctype|^\s*<html/i.test(text);
     if (isHtml) {
       data = { message: res.status === 403 ? '请求被网关或 WAF 拦截 (403)' : `服务返回异常 (${res.status})` };
@@ -64,8 +90,19 @@ export async function apiRequest(method, path, body) {
   return data;
 }
 
-export const apiGet = (path) => apiRequest('GET', path);
-export const apiPost = (path, body) => apiRequest('POST', path, body);
-export const apiPatch = (path, body) => apiRequest('PATCH', path, body);
-export const apiPut = (path, body) => apiRequest('PUT', path, body);
-export const apiDelete = (path, body) => apiRequest('DELETE', path, body);
+export const apiGet = (path, opts) => apiRequest('GET', path, undefined, opts);
+export const apiPost = (path, body, opts) => apiRequest('POST', path, body, opts);
+export const apiPatch = (path, body, opts) => apiRequest('PATCH', path, body, opts);
+export const apiPut = (path, body, opts) => apiRequest('PUT', path, body, opts);
+export const apiDelete = (path, bodyOrOpts, opts) => {
+  if (
+    opts === undefined &&
+    bodyOrOpts &&
+    typeof bodyOrOpts === 'object' &&
+    'signal' in bodyOrOpts &&
+    Object.keys(bodyOrOpts).every((k) => k === 'signal')
+  ) {
+    return apiRequest('DELETE', path, undefined, bodyOrOpts);
+  }
+  return apiRequest('DELETE', path, bodyOrOpts, opts);
+};
