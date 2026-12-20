@@ -51391,13 +51391,295 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   }
 }
 
+/* ==========================================================================
+   Session Switch Transition: Top Cobalt Progress Bar + Chat Stream Skeleton
+   ========================================================================== */
+
+.ac-stage-loading-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0;
+  background: transparent;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-stage-loading-bar.is-active {
+  opacity: 1;
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.14));
+}
+
+.ac-stage-loading-track {
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--g-primary, #2563EB) 45%,
+    var(--g-primary-hover, #1D4ED8) 72%,
+    transparent 100%
+  );
+  transform: translateX(-110%);
+  will-change: transform;
+}
+
+.ac-stage-loading-bar.is-active .ac-stage-loading-track {
+  animation: acStageLoadingSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes acStageLoadingSweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(330%);
+  }
+}
+
+.ac-stream {
+  transition: opacity 140ms ease-out;
+}
+
+.ac-stream.is-room-exiting {
+  opacity: 0.42;
+}
+
+.ac-stream.is-room-loading {
+  overflow-y: hidden;
+}
+
+@keyframes acSkelEntrance {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes acSkelShimmerSweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes acSkelDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.ac-stream-skeleton {
+  --ac-skel-base: #E7EEF9;
+  --ac-skel-hi: #F4F7FE;
+  --ac-skel-surface: var(--g-card, #FFFFFF);
+  --ac-skel-border: var(--border, #DCE4F0);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 900px;
+  width: 100%;
+  margin: 8px auto 0;
+  padding: 12px 4px 28px;
+  animation: acSkelEntrance 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-theme="dark"] .ac-stream-skeleton {
+  --ac-skel-base: #182540;
+  --ac-skel-hi: #243558;
+  --ac-skel-surface: var(--g-card, #111A2E);
+  --ac-skel-border: var(--border, #1E2D4A);
+}
+
+.ac-skel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+
+.ac-skel-row.is-user {
+  justify-content: flex-end;
+}
+
+.ac-skel-row.is-agent {
+  justify-content: flex-start;
+}
+
+.ac-skel-avatar {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, var(--ac-skel-base) 25%, var(--ac-skel-hi) 50%, var(--ac-skel-base) 75%);
+  background-size: 220% 100%;
+  animation: acSkelShimmerSweep 1.5s ease-in-out infinite;
+}
+
+.ac-skel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 78%;
+}
+
+.ac-skel-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ac-skel-pill {
+  display: inline-block;
+  height: 11px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--ac-skel-base) 25%, var(--ac-skel-hi) 50%, var(--ac-skel-base) 75%);
+  background-size: 220% 100%;
+  animation: acSkelShimmerSweep 1.5s ease-in-out infinite;
+}
+
+.ac-skel-pill.is-subtle {
+  opacity: 0.7;
+}
+
+.ac-skel-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--ac-skel-border);
+  background: var(--ac-skel-surface);
+}
+
+.ac-skel-bubble.is-user-short {
+  width: min(260px, 56%);
+  border-radius: 16px 16px 6px 16px;
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.08));
+  border-color: rgba(37, 99, 235, 0.16);
+}
+
+.ac-skel-bubble.is-user-mid {
+  width: min(360px, 64%);
+  border-radius: 16px 16px 6px 16px;
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.08));
+  border-color: rgba(37, 99, 235, 0.16);
+}
+
+[data-theme="dark"] .ac-skel-bubble.is-user-short,
+[data-theme="dark"] .ac-skel-bubble.is-user-mid {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.24);
+}
+
+.ac-skel-bubble.is-agent-card {
+  width: 100%;
+  border-radius: 6px 16px 16px 16px;
+}
+
+.ac-skel-line {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--ac-skel-base) 25%, var(--ac-skel-hi) 50%, var(--ac-skel-base) 75%);
+  background-size: 220% 100%;
+  animation: acSkelShimmerSweep 1.5s ease-in-out infinite;
+}
+
+.ac-skel-bubble.is-user-short .ac-skel-line,
+.ac-skel-bubble.is-user-mid .ac-skel-line {
+  background: linear-gradient(
+    90deg,
+    rgba(37, 99, 235, 0.16) 25%,
+    rgba(37, 99, 235, 0.28) 50%,
+    rgba(37, 99, 235, 0.16) 75%
+  );
+  background-size: 220% 100%;
+}
+
+[data-theme="dark"] .ac-skel-bubble.is-user-short .ac-skel-line,
+[data-theme="dark"] .ac-skel-bubble.is-user-mid .ac-skel-line {
+  background: linear-gradient(
+    90deg,
+    rgba(96, 165, 250, 0.22) 25%,
+    rgba(147, 197, 253, 0.34) 50%,
+    rgba(96, 165, 250, 0.22) 75%
+  );
+  background-size: 220% 100%;
+}
+
+.ac-skel-code-block {
+  display: block;
+  width: 100%;
+  height: 64px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, var(--ac-skel-base) 25%, var(--ac-skel-hi) 50%, var(--ac-skel-base) 75%);
+  background-size: 220% 100%;
+  animation: acSkelShimmerSweep 1.5s ease-in-out infinite;
+  opacity: 0.85;
+}
+
+.ac-skel-status-chip {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--ac-skel-border);
+  background: var(--ac-skel-surface);
+  color: var(--g-muted-fg, #64748B);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ac-skel-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--g-primary, #2563EB);
+  animation: acSkelDotPulse 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ac-outline-dot.is-running,
   .ac-outline-dot.is-live,
   .ac-outline-item.is-running .ac-outline-dot,
   .ac-outline-item.is-live .ac-outline-dot,
-  .is-outline-flash {
-    animation: none;
+  .is-outline-flash,
+  .ac-stage-loading-track,
+  .ac-stream-skeleton,
+  .ac-skel-avatar,
+  .ac-skel-pill,
+  .ac-skel-line,
+  .ac-skel-code-block,
+  .ac-skel-status-dot,
+  .ac-stream.is-room-swapping,
+  .ac-stream.is-room-exiting {
+    animation: none !important;
+    transition: none !important;
   }
 }
 

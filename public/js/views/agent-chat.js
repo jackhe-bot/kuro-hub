@@ -6927,6 +6927,48 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let inspectorUserOverride = null; // null = auto by room type, true/false = explicit user toggle
   let roomSwapAnimPending = false;
   let rightPaneAnimPending = false;
+  let roomMessagesLoading = false;
+  let roomRevalidating = false;
+  let roomLoadingRoomId = '';
+  const SWR_ROOM_MSGS_CACHE_MAX = 24;
+
+  function cacheRoomMessagesSnapshot(roomId, msgList) {
+    const cleanId = String(roomId || '').trim();
+    if (!cleanId || !Array.isArray(msgList)) return;
+    if (__acHubSwrCache.messagesByRoom.has(cleanId)) {
+      __acHubSwrCache.messagesByRoom.delete(cleanId);
+    }
+    __acHubSwrCache.messagesByRoom.set(cleanId, msgList.slice());
+    while (__acHubSwrCache.messagesByRoom.size > SWR_ROOM_MSGS_CACHE_MAX) {
+      const oldestKey = __acHubSwrCache.messagesByRoom.keys().next().value;
+      if (oldestKey === undefined) break;
+      __acHubSwrCache.messagesByRoom.delete(oldestKey);
+    }
+  }
+
+  function setStageLoadingBarActive(active) {
+    if (destroyed || !hostEl) return;
+    const bar = hostEl.querySelector('#acStageLoadingBar');
+    if (!bar) return;
+    const isOn = Boolean(active);
+    bar.classList.toggle('is-active', isOn);
+    bar.setAttribute('aria-hidden', isOn ? 'false' : 'true');
+  }
+
+  function setStreamExitingState(exiting) {
+    if (destroyed || !hostEl) return;
+    const streamEl = hostEl.querySelector('#acStream');
+    if (!streamEl) return;
+    streamEl.classList.toggle('is-room-exiting', Boolean(exiting));
+  }
+
+  function triggerStreamSwapAnimation(streamEl) {
+    if (!streamEl) return;
+    streamEl.classList.remove('is-room-exiting', 'is-room-loading', 'is-room-swapping');
+    // Force reflow so switching from skeleton -> messages replays the crisp entrance animation
+    void streamEl.offsetWidth;
+    streamEl.classList.add('is-room-swapping');
+  }
   let roomMemberMutating = false;
   let permissionModeBusy = false;
   let ctxPopoverOpen = false;
@@ -11607,6 +11649,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       !pinnedViewedRoomById.get(targetRoomId) &&
       targetRoomId !== CHIEF_INBOX_ROOM_ID
     ) {
+      if (targetRoomId !== activeRoomId) {
+        setStageLoadingBarActive(true);
+        setStreamExitingState(true);
+      }
       await ensureRoomLoaded(targetRoomId);
       if (destroyed || seq !== channelSwitchSeq) return;
     }
@@ -11679,6 +11725,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     syncPermissionModeBtnInPlace(nextActiveRoom);
     if (changed) {
+      if (prevRoomId && !roomMessagesLoading && (hydratedRoomsForAutoAction.has(prevRoomId) || messages.length > 0)) {
+        cacheRoomMessagesSnapshot(prevRoomId, messages);
+      }
       abortInflightRoomMessagesFetch();
       clearSsePendingTimers();
       stopStreamRevealEngine({ clearSession: true });
@@ -11691,7 +11740,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       detachedNewMsgCount = 0;
       seenStreamMsgRoomId = '';
       seenStreamMsgIds.clear();
-      messages = [];
+      const cachedTargetMsgs = __acHubSwrCache.messagesByRoom.has(targetRoomId)
+        ? __acHubSwrCache.messagesByRoom.get(targetRoomId)
+        : null;
+      const hasWarmCache = Array.isArray(cachedTargetMsgs);
+      messages = hasWarmCache ? cachedTargetMsgs.slice() : [];
+      roomMessagesLoading = !hasWarmCache;
+      roomRevalidating = true;
+      roomLoadingRoomId = targetRoomId;
       pendingSecretRequests = [];
       vaultReqBusyIds.clear();
       roomTodos = [];
@@ -11738,6 +11794,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       } else {
         userDetachedScroll = true;
       }
+      render({ preserveFocus: false, scrollBottom: hasWarmCache ? shouldScrollToEnd : false });
       await fetchRoomMessages({ silent: false, scrollBottom: shouldScrollToEnd, markRead: true });
       if (destroyed || seq !== channelSwitchSeq) return;
       if (expandSegmentDividerId && ensureSegmentDividerVisible(expandSegmentDividerId)) {
@@ -11872,6 +11929,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         !pinnedViewedRoomById.get(targetPendingId) &&
         targetPendingId !== CHIEF_INBOX_ROOM_ID
       ) {
+        if (targetPendingId !== activeRoomId) {
+          setStageLoadingBarActive(true);
+          setStreamExitingState(true);
+        }
         await ensureRoomLoaded(targetPendingId);
         if (destroyed || navSeq !== channelSwitchSeq) return;
       }
@@ -11881,6 +11942,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         Boolean(pinnedViewedRoomById.get(targetPendingId)) ||
         targetPendingId === CHIEF_INBOX_ROOM_ID;
       if (hasPendingTarget && activeRoomId !== targetPendingId) {
+        if (activeRoomId && !roomMessagesLoading && (hydratedRoomsForAutoAction.has(activeRoomId) || messages.length > 0)) {
+          cacheRoomMessagesSnapshot(activeRoomId, messages);
+        }
         abortInflightRoomMessagesFetch();
         clearSsePendingTimers();
         stopStreamRevealEngine({ clearSession: true });
@@ -11890,7 +11954,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         lastStickyTopicKey = '';
         lastRenderedOutlineSig = '';
         lastRenderedComposerDockSig = '';
-        messages = [];
+        const cachedPendingMsgs = __acHubSwrCache.messagesByRoom.has(targetPendingId)
+          ? __acHubSwrCache.messagesByRoom.get(targetPendingId)
+          : null;
+        const hasPendingWarmCache = Array.isArray(cachedPendingMsgs);
+        messages = hasPendingWarmCache ? cachedPendingMsgs.slice() : [];
+        roomMessagesLoading = !hasPendingWarmCache;
+        roomRevalidating = true;
+        roomLoadingRoomId = targetPendingId;
         pendingSecretRequests = [];
         vaultReqBusyIds.clear();
         roomTodos = [];
@@ -11963,6 +12034,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     if (switchedRoom) {
       broadcastChannelsSync('agent-chat');
+      render({ preserveFocus: false, scrollBottom: !roomMessagesLoading && !targetJumpId });
       await fetchRoomMessages({ silent: false, scrollBottom: !targetJumpId });
       if (destroyed || navSeq !== channelSwitchSeq) return;
       schedulePoll();
@@ -12146,8 +12218,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         pendingJumpMsgId = '';
         pendingUseJumpHighlight = false;
         if (activeRoomId) {
+          const hasBootCachedMsgs = __acHubSwrCache.messagesByRoom.has(activeRoomId);
+          if (!hasBootCachedMsgs && messages.length === 0) {
+            roomMessagesLoading = true;
+            roomRevalidating = true;
+            roomLoadingRoomId = activeRoomId;
+            roomSwapAnimPending = true;
+            render({ preserveFocus: false, scrollBottom: false });
+          } else {
+            roomRevalidating = true;
+            roomLoadingRoomId = activeRoomId;
+            setStageLoadingBarActive(true);
+          }
           await fetchRoomMessages({ silent: false, scrollBottom: !jumpId });
         } else {
+          roomMessagesLoading = false;
+          roomRevalidating = false;
+          roomLoadingRoomId = '';
           render();
         }
         if (pendingOpenCreateChannel) {
@@ -12178,6 +12265,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     } catch (err) {
       if (destroyed) return;
       loading = false;
+      roomMessagesLoading = false;
+      roomRevalidating = false;
+      roomLoadingRoomId = '';
       loadError = err?.message || '加载 Chat 工作空间失败';
       render();
     }
@@ -12216,6 +12306,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const isVisibleActive = pageMode === 'chat' && document.visibilityState === 'visible';
     const shouldMarkRead = markRead !== null ? Boolean(markRead) : isVisibleActive && !silent;
     fetchingRoomMsgs = true;
+    if (!silent && reqRoomId === activeRoomId) {
+      roomRevalidating = true;
+      roomLoadingRoomId = reqRoomId;
+      setStageLoadingBarActive(true);
+    }
 
     const runPromise = (async () => {
       try {
@@ -12476,6 +12571,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
 
         messages = nextMsgs;
+        cacheRoomMessagesSnapshot(reqRoomId, nextMsgs);
+        if (reqRoomId === activeRoomId) {
+          roomMessagesLoading = false;
+          roomRevalidating = false;
+          roomLoadingRoomId = '';
+          setStageLoadingBarActive(false);
+          setStreamExitingState(false);
+        }
         activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
         const liveRunningIds = new Set(
           nextMsgs
@@ -12589,6 +12692,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (err?.isAbort || err?.name === 'AbortError' || signal?.aborted || mySeq !== roomMsgsFetchSeq) {
           return;
         }
+        const wasSkeletonLoading = roomMessagesLoading && (!roomLoadingRoomId || roomLoadingRoomId === reqRoomId);
+        if (reqRoomId === activeRoomId) {
+          roomMessagesLoading = false;
+          roomRevalidating = false;
+          roomLoadingRoomId = '';
+          setStageLoadingBarActive(false);
+          setStreamExitingState(false);
+        }
         if (
           reqRoomId === CHIEF_INBOX_ROOM_ID &&
           (err?.status === 404 || /not found|不存在/i.test(String(err?.message || '')))
@@ -12597,8 +12708,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           if (pageMode === 'chat') {
             render({ preserveFocus: silent, scrollBottom: false });
           }
-        } else if (!silent) {
-          toast(err?.message || '拉取消息失败', 'danger');
+        } else {
+          if (wasSkeletonLoading && pageMode === 'chat' && reqRoomId === activeRoomId) {
+            updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+          }
+          if (!silent) {
+            toast(err?.message || '拉取消息失败', 'danger');
+          }
         }
       } finally {
         if (mySeq === roomMsgsFetchSeq) {
@@ -12607,6 +12723,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           }
           if (roomMsgsInflightRoomId === reqRoomId) {
             roomMsgsInflightRoomId = '';
+          }
+          if (reqRoomId === activeRoomId) {
+            const stillSkeleton = roomMessagesLoading && (!roomLoadingRoomId || roomLoadingRoomId === reqRoomId);
+            roomMessagesLoading = false;
+            roomRevalidating = false;
+            roomLoadingRoomId = '';
+            setStageLoadingBarActive(false);
+            setStreamExitingState(false);
+            if (stillSkeleton && !destroyed && pageMode === 'chat') {
+              updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+            }
           }
           fetchingRoomMsgs = false;
           if (!destroyed && refetchRoomMsgsQueued) {
@@ -25754,7 +25881,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       .filter(Boolean)
       .join(',');
     const missionSig = `#mc=${activeMission ? 1 : 0}:${showRawMission ? 1 : 0}:${foldedIds ? foldedIds.size : 0}:${activeMission?.isCompleted ? 1 : 0}:${splitModeBit}:${inlineDagSig}:${retryStepSig}:${synthEvSig}`;
-    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}${inboxSig}${missionSig}#vr=${vaultReqSig}#${traceOpenSig}#${editingSpawnCardKey}#air=${aiRenamingRoomId}#${msgSig}`;
+    const loadBit = roomMessagesLoading && (!roomLoadingRoomId || roomLoadingRoomId === activeRoomId) ? 1 : 0;
+    return `${activeRoomId}#load=${loadBit}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#ho=${handoffOpenSig}#pin=${pinSig}${inboxSig}${missionSig}#vr=${vaultReqSig}#${traceOpenSig}#${editingSpawnCardKey}#air=${aiRenamingRoomId}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -28149,10 +28277,66 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         `
         : '';
 
+    const renderRoomLoadingSkeletonHtml = (targetRoom) => {
+      const label = targetRoom?.name ? `正在加载「${esc(targetRoom.name)}」…` : '正在加载会话记录…';
+      return `
+        <div class="ac-stream-skeleton" role="status" aria-live="polite" aria-busy="true">
+          <div class="ac-skel-row is-user">
+            <div class="ac-skel-bubble is-user-short">
+              <span class="ac-skel-line" style="width: 78%;"></span>
+            </div>
+          </div>
+          <div class="ac-skel-row is-agent">
+            <span class="ac-skel-avatar" aria-hidden="true"></span>
+            <div class="ac-skel-body">
+              <div class="ac-skel-meta">
+                <span class="ac-skel-pill" style="width: 76px;"></span>
+                <span class="ac-skel-pill is-subtle" style="width: 48px;"></span>
+              </div>
+              <div class="ac-skel-bubble is-agent-card">
+                <span class="ac-skel-line" style="width: 92%;"></span>
+                <span class="ac-skel-line" style="width: 84%;"></span>
+                <span class="ac-skel-line" style="width: 58%;"></span>
+              </div>
+            </div>
+          </div>
+          <div class="ac-skel-row is-user">
+            <div class="ac-skel-bubble is-user-mid">
+              <span class="ac-skel-line" style="width: 90%;"></span>
+              <span class="ac-skel-line" style="width: 62%;"></span>
+            </div>
+          </div>
+          <div class="ac-skel-row is-agent">
+            <span class="ac-skel-avatar" aria-hidden="true"></span>
+            <div class="ac-skel-body">
+              <div class="ac-skel-meta">
+                <span class="ac-skel-pill" style="width: 88px;"></span>
+                <span class="ac-skel-pill is-subtle" style="width: 54px;"></span>
+              </div>
+              <div class="ac-skel-bubble is-agent-card is-tall">
+                <span class="ac-skel-line" style="width: 86%;"></span>
+                <span class="ac-skel-line" style="width: 94%;"></span>
+                <span class="ac-skel-code-block"></span>
+                <span class="ac-skel-line" style="width: 44%;"></span>
+              </div>
+            </div>
+          </div>
+          <div class="ac-skel-status-chip">
+            <span class="ac-skel-status-dot" aria-hidden="true"></span>
+            <span>${label}</span>
+          </div>
+        </div>
+      `;
+    };
+
+    const isRoomLoadingNow = Boolean(roomMessagesLoading && (!roomLoadingRoomId || roomLoadingRoomId === activeRoomId));
+
     let streamInnerHtml = skipStream
       ? ''
-      : inInbox && messages.length === 0
-        ? renderInboxEmptyCardHtml('all')
+      : isRoomLoadingNow
+        ? renderRoomLoadingSkeletonHtml(room)
+        : inInbox && messages.length === 0
+          ? renderInboxEmptyCardHtml('all')
         : inInbox && inboxFilter !== 'all' && inboxAnalysis
           ? (() => {
               const filteredList = inboxAnalysis.filterMessages(inboxFilter);
@@ -28782,6 +28966,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         `
         : '';
 
+    const isStageLoadingBarOn = Boolean(
+      (roomMessagesLoading || roomRevalidating) && (!roomLoadingRoomId || roomLoadingRoomId === activeRoomId)
+    );
+    const stageLoadingBarHtml = `<div class="ac-stage-loading-bar ${isStageLoadingBarOn ? 'is-active' : ''}" id="acStageLoadingBar" aria-hidden="${isStageLoadingBarOn ? 'false' : 'true'}"><span class="ac-stage-loading-track"></span></div>`;
+
     const stageHeadHtml = inSubagent
       ? `
         <div class="ac-pane-head ac-stage-head ac-stage-head-v2 is-subagent">
@@ -28803,6 +28992,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
             ${renderStageRightToolsHtml()}
           </div>
+          ${stageLoadingBarHtml}
         </div>
       `
       : inInbox
@@ -28821,6 +29011,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
             ${renderStageRightToolsHtml()}
           </div>
+          ${stageLoadingBarHtml}
         </div>
       `
         : inInboxBoundTask
@@ -28843,6 +29034,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
             ${renderStageRightToolsHtml()}
           </div>
+          ${stageLoadingBarHtml}
         </div>
       `
         : inAssistant
@@ -28865,6 +29057,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderMoreMenuHtml('session')}
             ${renderStageRightToolsHtml()}
           </div>
+          ${stageLoadingBarHtml}
         </div>
       `
           : inDm
@@ -28887,6 +29080,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderMoreMenuHtml('session')}
             ${renderStageRightToolsHtml()}
           </div>
+          ${stageLoadingBarHtml}
         </div>
       `
             : `
@@ -28927,6 +29121,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${renderMoreMenuHtml('channel')}
             ${renderStageRightToolsHtml()}
           </div>
+          ${stageLoadingBarHtml}
         </div>
       `;
 
@@ -28939,9 +29134,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
-    const streamAnimCls = roomSwapAnimPending ? 'is-room-swapping' : '';
+    const streamAnimCls = !isRoomLoadingNow && roomSwapAnimPending ? 'is-room-swapping' : '';
+    const streamLoadingCls = isRoomLoadingNow ? 'is-room-loading' : '';
     const rightPaneAnimCls = rightPaneAnimPending ? 'is-pane-enter' : '';
-    roomSwapAnimPending = false;
+    if (!isRoomLoadingNow) {
+      roomSwapAnimPending = false;
+    }
     rightPaneAnimPending = false;
 
     const showSessionRail = Boolean((inAssistant && !inInbox && !inInboxBoundTask) || inDm || inSubagent);
@@ -29027,7 +29225,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
           <div class="ac-stream-shell">
             <div id="acStickyTopicBar" class="ac-sticky-topic-bar" aria-hidden="true"></div>
-            <div class="ac-stream ${streamAnimCls}" id="acStream" data-room-id="${esc(activeRoomId)}">
+            <div class="ac-stream ${streamAnimCls} ${streamLoadingCls}" id="acStream" data-room-id="${esc(activeRoomId)}">
               ${streamInnerHtml}
             </div>
             <aside id="acOutlineRail" class="ac-outline-rail ${outlineVisible ? 'is-visible' : ''} ${outlineRailCollapsed ? 'is-collapsed' : ''}" aria-label="对话大纲" aria-hidden="${outlineVisible ? 'false' : 'true'}">
@@ -38244,6 +38442,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       lastRenderedStreamStructuralSig = nextStructuralSig;
       programmaticScrollUntil = Date.now() + 260;
       streamEl.innerHTML = parts.streamInnerHtml;
+      const isNowLoading = Boolean(roomMessagesLoading && (!roomLoadingRoomId || roomLoadingRoomId === activeRoomId));
+      streamEl.classList.toggle('is-room-loading', isNowLoading);
+      streamEl.classList.remove('is-room-exiting');
+      if (!isNowLoading && roomSwapAnimPending) {
+        roomSwapAnimPending = false;
+        triggerStreamSwapAnimation(streamEl);
+      }
       bindStreamEvents(streamEl);
       if (shouldFollowBottom) {
         stickStreamToBottom(streamEl, { smooth: false });
@@ -38255,6 +38460,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         lastStreamScrollHeight = streamEl.scrollHeight;
       }
     }
+    setStageLoadingBarActive(
+      Boolean((roomMessagesLoading || roomRevalidating) && (!roomLoadingRoomId || roomLoadingRoomId === activeRoomId))
+    );
 
     // 2. Update subagent breadcrumb, mission control deck/drawer, subagent bar, activity banner, and stage header context radar strip in-place
     const bcSlot = hostEl.querySelector('#acSubagentBreadcrumbSlot');
@@ -42817,9 +43025,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       applyDefaultInspectorCollapseForRoom(swrActiveRoom);
       if (pageMode === 'chat' && __acHubSwrCache.messagesByRoom.has(activeRoomId)) {
         messages = __acHubSwrCache.messagesByRoom.get(activeRoomId) || [];
+        roomMessagesLoading = false;
+        roomRevalidating = true;
+        roomLoadingRoomId = activeRoomId;
         if (messages.length > 0) {
           seedSeenCollabMessagesForRoom(activeRoomId, messages);
         }
+      } else if (pageMode === 'chat' && activeRoomId) {
+        messages = [];
+        roomMessagesLoading = true;
+        roomRevalidating = true;
+        roomLoadingRoomId = activeRoomId;
+        roomSwapAnimPending = true;
       }
     }
   }
