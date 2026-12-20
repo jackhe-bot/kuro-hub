@@ -33,6 +33,92 @@ const LS_FAVORITES = 'homenet.iconhub.favorites';
 const LS_RECENT = 'homenet.iconhub.recent';
 const LS_DENSITY = 'homenet.iconhub.density';
 const LS_STAGE_BG = 'homenet.iconhub.stageBg';
+const LS_PAGE_SIZE = 'homenet.iconhub.pageSize';
+
+export const ICONHUB_PAGE_SIZES = [24, 48, 72, 96];
+export const DEFAULT_ICONHUB_PAGE_SIZE = 48;
+
+export function computeIconPageInfo(total, page = 1, size = DEFAULT_ICONHUB_PAGE_SIZE) {
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const numSize = Number(size);
+  const safeSize = ICONHUB_PAGE_SIZES.includes(numSize) ? numSize : DEFAULT_ICONHUB_PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(safeTotal / safeSize));
+  const safePage = Math.max(1, Math.min(pages, Math.floor(Number(page)) || 1));
+  const offset = (safePage - 1) * safeSize;
+  const from = safeTotal > 0 ? offset + 1 : 0;
+  const to = Math.min(offset + safeSize, safeTotal);
+  return { total: safeTotal, page: safePage, size: safeSize, pages, offset, from, to };
+}
+
+export function buildVisiblePageNumbers(cur, total) {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const out = [1];
+  const start = Math.max(2, cur - 1);
+  const end = Math.min(total - 1, cur + 1);
+  if (start > 2) out.push('…');
+  for (let i = start; i <= end; i++) out.push(i);
+  if (end < total - 1) out.push('…');
+  out.push(total);
+  return out;
+}
+
+export function renderIconPaginationHtml(p) {
+  if (!p || p.total <= 0) return '';
+  const nums = buildVisiblePageNumbers(p.page, p.pages);
+  const showNav = p.pages > 1;
+  return `
+    <nav class="list-pagination ih-pagination" aria-label="图标库分页">
+      <div class="ih-pg-summary">
+        <span>共 <strong class="mono">${p.total}</strong> 个图标</span>
+        <span class="ih-pg-dot" aria-hidden="true">·</span>
+        <span>第 <strong class="mono">${p.from}–${p.to}</strong> 个</span>
+        <span class="ih-pg-dot" aria-hidden="true">·</span>
+        <span>第 <strong class="mono">${p.page}/${p.pages}</strong> 页</span>
+      </div>
+      <div class="list-pagination-controls ih-pg-controls">
+        <span class="list-page-size-pills" role="group" aria-label="每页显示数量">
+          ${ICONHUB_PAGE_SIZES.map(
+            (n) =>
+              `<button type="button" class="list-page-size-btn ${n === p.size ? 'active' : ''}" data-ih-page-size="${n}" aria-pressed="${n === p.size ? 'true' : 'false'}">${n}/页</button>`
+          ).join('')}
+        </span>
+        ${
+          showNav
+            ? `
+          <div class="list-page-btns" role="group" aria-label="页码导航">
+            <button type="button" class="list-page-btn" data-ih-page="1" ${p.page === 1 ? 'disabled' : ''} aria-label="首页" title="首页">«</button>
+            <button type="button" class="list-page-btn" data-ih-page="${p.page - 1}" ${p.page === 1 ? 'disabled' : ''} aria-label="上一页" title="上一页">‹</button>
+            ${nums
+              .map((n) =>
+                n === '…'
+                  ? `<span class="list-page-ellipsis" aria-hidden="true">…</span>`
+                  : `<button type="button" class="list-page-btn ${n === p.page ? 'active' : ''}" data-ih-page="${n}" aria-current="${n === p.page ? 'page' : 'false'}">${n}</button>`
+              )
+              .join('')}
+            <button type="button" class="list-page-btn" data-ih-page="${p.page + 1}" ${p.page === p.pages ? 'disabled' : ''} aria-label="下一页" title="下一页">›</button>
+            <button type="button" class="list-page-btn" data-ih-page="${p.pages}" ${p.page === p.pages ? 'disabled' : ''} aria-label="末页" title="末页">»</button>
+          </div>
+          <form class="ih-pg-jump" id="ihPageJumpForm" aria-label="跳转页码">
+            <label class="ih-pg-jump-label" for="ihPageJumpInput">跳至</label>
+            <input
+              type="number"
+              class="ih-pg-jump-input"
+              id="ihPageJumpInput"
+              min="1"
+              max="${p.pages}"
+              value="${p.page}"
+              inputmode="numeric"
+              aria-label="目标页码"
+            />
+            <button type="submit" class="ih-pg-jump-btn">跳转</button>
+          </form>
+        `
+            : ''
+        }
+      </div>
+    </nav>
+  `;
+}
 
 const MAX_ICON_BYTES = 1536 * 1024;
 const DEFAULT_CATEGORIES = ['常用应用', '创作与工具', '设备管理', '存储与下载', '自定义图标'];
@@ -222,6 +308,18 @@ function saveStringPref(key, value) {
   } catch {
     // ignore
   }
+}
+
+function loadNumberPref(key, allowed, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null || raw === '') return fallback;
+    const num = Number(raw);
+    if (allowed.includes(num)) return num;
+  } catch {
+    // ignore
+  }
+  return fallback;
 }
 
 function isEditableElement(el) {
@@ -817,6 +915,8 @@ export async function renderView(hostEl, ctx) {
   let sortBy = 'updated'; // 'updated' | 'name' | 'recent' | 'size'
   let density = loadStringPref(LS_DENSITY, ['comfortable', 'compact'], 'comfortable');
   let stageBg = loadStringPref(LS_STAGE_BG, ['light', 'checker', 'dark'], 'checker');
+  let currentPage = 1;
+  let pageSize = loadNumberPref(LS_PAGE_SIZE, ICONHUB_PAGE_SIZES, DEFAULT_ICONHUB_PAGE_SIZE);
   let selectedSlug = null;
   let bulkMode = false;
   let bulkSelected = new Set();
@@ -997,6 +1097,7 @@ export async function renderView(hostEl, ctx) {
 
   function selectScope(nextScope) {
     activeScope = nextScope;
+    currentPage = 1;
     hostEl.querySelectorAll('.ih-nav-btn[data-scope]').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-scope') === activeScope);
     });
@@ -1521,17 +1622,76 @@ export async function renderView(hostEl, ctx) {
     if (cC) cC.textContent = String(customCount);
   }
 
+  function scrollGridToTop() {
+    const anchor = hostEl.querySelector('.ih-meta-row') || hostEl.querySelector('#ihGridHost');
+    if (anchor && typeof anchor.scrollIntoView === 'function') {
+      anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function renderPaginationBar(pageState) {
+    const pagerHost = hostEl.querySelector('#ihPaginationHost');
+    if (!pagerHost) return;
+    if (!pageState || pageState.total <= 0) {
+      pagerHost.innerHTML = '';
+      pagerHost.hidden = true;
+      return;
+    }
+    pagerHost.hidden = false;
+    pagerHost.innerHTML = renderIconPaginationHtml(pageState);
+
+    const goToPage = (targetPage) => {
+      const clamped = Math.max(1, Math.min(pageState.pages, Math.floor(Number(targetPage)) || 1));
+      if (clamped === currentPage) return;
+      currentPage = clamped;
+      renderResultsAndGrid();
+      scrollGridToTop();
+    };
+
+    pagerHost.querySelectorAll('[data-ih-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const target = Number(btn.getAttribute('data-ih-page'));
+        if (Number.isFinite(target)) goToPage(target);
+      });
+    });
+
+    pagerHost.querySelectorAll('[data-ih-page-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSize = Number(btn.getAttribute('data-ih-page-size'));
+        if (!ICONHUB_PAGE_SIZES.includes(nextSize) || nextSize === pageSize) return;
+        pageSize = nextSize;
+        currentPage = 1;
+        saveStringPref(LS_PAGE_SIZE, String(pageSize));
+        renderResultsAndGrid();
+        scrollGridToTop();
+      });
+    });
+
+    pagerHost.querySelector('#ihPageJumpForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = pagerHost.querySelector('#ihPageJumpInput');
+      const target = Number(input?.value);
+      if (Number.isFinite(target)) goToPage(target);
+    });
+  }
+
   function renderResultsAndGrid() {
     const gridEl = hostEl.querySelector('#ihGridHost');
     if (!gridEl) return;
 
     updateSourceTabCounts();
     const list = getFilteredSortedIcons();
+    const pageState = computeIconPageInfo(list.length, currentPage, pageSize);
+    currentPage = pageState.page;
+    const pageItems = list.slice(pageState.offset, pageState.offset + pageState.size);
 
     const countEl = hostEl.querySelector('#ihResultCount');
     if (countEl) {
       const hasExtraFilter = sourceFilter !== 'all' || formatFilter !== 'all' || Boolean(searchQuery.trim());
-      countEl.innerHTML = `显示 <strong>${list.length}</strong> 个图标${
+      countEl.innerHTML = `共 <strong>${list.length}</strong> 个图标${
+        list.length > 0 ? ` · 第 <strong>${pageState.page}/${pageState.pages}</strong> 页` : ''
+      }${
         hasExtraFilter ? `<span class="badge badge-info" style="font-size:10.5px;padding:1px 7px;">已筛选</span>` : ''
       }`;
     }
@@ -1572,11 +1732,12 @@ export async function renderView(hostEl, ctx) {
         </div>
       `;
       gridEl.querySelector('#ihEmptyResetBtn')?.addEventListener('click', clearAllFilters);
-      syncBulkBar(list);
+      renderPaginationBar(pageState);
+      syncBulkBar([]);
       return;
     }
 
-    gridEl.innerHTML = list
+    gridEl.innerHTML = pageItems
       .map((ic) => {
         const isSelected = selectedSlug === ic.slug;
         const isFav = favorites.has(ic.slug);
@@ -1647,7 +1808,7 @@ export async function renderView(hostEl, ctx) {
         else bulkSelected.delete(slug);
         const card = cb.closest('.ih-card');
         if (card) card.classList.toggle('is-bulk-checked', cb.checked);
-        syncBulkBar(list);
+        syncBulkBar(pageItems);
       });
     });
 
@@ -1663,7 +1824,7 @@ export async function renderView(hostEl, ctx) {
           const checked = bulkSelected.has(slug);
           if (cb) cb.checked = checked;
           card.classList.toggle('is-bulk-checked', checked);
-          syncBulkBar(list);
+          syncBulkBar(pageItems);
         } else {
           openInspectorFor(slug, { record: true });
         }
@@ -1678,13 +1839,15 @@ export async function renderView(hostEl, ctx) {
       });
     });
 
-    syncBulkBar(list);
+    renderPaginationBar(pageState);
+    syncBulkBar(pageItems);
   }
 
   function clearAllFilters() {
     sourceFilter = 'all';
     formatFilter = 'all';
     searchQuery = '';
+    currentPage = 1;
     const searchInput = hostEl.querySelector('#ihSearchInput');
     if (searchInput) searchInput.value = '';
     hostEl.querySelectorAll('.ih-source-tab').forEach((b) => {
@@ -2291,7 +2454,7 @@ export async function renderView(hostEl, ctx) {
               failCount > 0 ? 'warn' : 'ok'
             );
             if (lastSlug) selectedSlug = lastSlug;
-            await loadIcons({ preserveSelection: Boolean(lastSlug) });
+            await loadIcons({ preserveSelection: Boolean(lastSlug), locateSelected: Boolean(lastSlug) });
             return;
           }
 
@@ -2346,7 +2509,7 @@ export async function renderView(hostEl, ctx) {
             recordRecent(created.slug);
             selectedSlug = created.slug;
             toast(`图标「${created.name}」已入库，直链 ${created.url}`, 'ok');
-            await loadIcons({ preserveSelection: true });
+            await loadIcons({ preserveSelection: true, locateSelected: true });
           } catch (err) {
             toast(err?.message || '图标入库失败', 'danger');
             submitBtn.disabled = false;
@@ -2550,7 +2713,7 @@ export async function renderView(hostEl, ctx) {
 
           <!-- Results Meta Row -->
           <div class="ih-meta-row">
-            <div class="ih-result-count" id="ihResultCount">显示 <strong>0</strong> 个图标</div>
+            <div class="ih-result-count" id="ihResultCount">共 <strong>0</strong> 个图标</div>
             <div class="ih-meta-controls">
               <button
                 type="button"
@@ -2572,7 +2735,7 @@ export async function renderView(hostEl, ctx) {
             <div class="ih-bulk-left">
               <label class="ih-bulk-check-label">
                 <input type="checkbox" id="ihBulkSelectAll" />
-                <span>全选当前结果</span>
+                <span>全选当前页</span>
               </label>
               <span class="ih-bulk-selected-pill" id="ihBulkSelectedCount">已选 ${bulkSelected.size} 项</span>
             </div>
@@ -2596,6 +2759,8 @@ export async function renderView(hostEl, ctx) {
 
           <!-- Icon Grid -->
           <div class="ih-grid ${density === 'compact' ? 'is-compact' : ''} ${bulkMode ? 'is-bulk' : ''}" id="ihGridHost"></div>
+          <!-- Pagination Bar -->
+          <div class="ih-pagination-host" id="ihPaginationHost" hidden></div>
         </section>
 
         <!-- Responsive Inspector Scrim & Right Inspector -->
@@ -2621,10 +2786,12 @@ export async function renderView(hostEl, ctx) {
     const searchInput = hostEl.querySelector('#ihSearchInput');
     searchInput?.addEventListener('input', (e) => {
       searchQuery = e.target.value;
+      currentPage = 1;
       renderResultsAndGrid();
     });
     hostEl.querySelector('#ihSearchClearBtn')?.addEventListener('click', () => {
       searchQuery = '';
+      currentPage = 1;
       if (searchInput) {
         searchInput.value = '';
         searchInput.focus();
@@ -2652,6 +2819,7 @@ export async function renderView(hostEl, ctx) {
     hostEl.querySelectorAll('.ih-source-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
         sourceFilter = tab.getAttribute('data-source') || 'all';
+        currentPage = 1;
         hostEl.querySelectorAll('.ih-source-tab').forEach((b) => {
           b.classList.toggle('active', b.getAttribute('data-source') === sourceFilter);
         });
@@ -2672,6 +2840,7 @@ export async function renderView(hostEl, ctx) {
     hostEl.querySelectorAll('.ih-fmt-pill').forEach((pill) => {
       pill.addEventListener('click', () => {
         formatFilter = pill.getAttribute('data-format') || 'all';
+        currentPage = 1;
         hostEl.querySelectorAll('.ih-fmt-pill').forEach((b) => {
           b.classList.toggle('active', b.getAttribute('data-format') === formatFilter);
         });
@@ -2687,6 +2856,7 @@ export async function renderView(hostEl, ctx) {
     // Bind sort select
     hostEl.querySelector('#ihSortSelect')?.addEventListener('change', (e) => {
       sortBy = e.target.value || 'updated';
+      currentPage = 1;
       renderResultsAndGrid();
     });
 
@@ -2701,9 +2871,11 @@ export async function renderView(hostEl, ctx) {
       renderResultsAndGrid();
     });
 
-    // Bind bulk select-all
+    // Bind bulk select-all (current page)
     hostEl.querySelector('#ihBulkSelectAll')?.addEventListener('change', (e) => {
-      const visible = getFilteredSortedIcons();
+      const fullList = getFilteredSortedIcons();
+      const pageState = computeIconPageInfo(fullList.length, currentPage, pageSize);
+      const visible = fullList.slice(pageState.offset, pageState.offset + pageState.size);
       if (e.target.checked) {
         visible.forEach((ic) => bulkSelected.add(ic.slug));
       } else {
@@ -2811,7 +2983,7 @@ export async function renderView(hostEl, ctx) {
     }
   }
 
-  async function loadIcons({ preserveSelection = false, prefetched = null } = {}) {
+  async function loadIcons({ preserveSelection = false, locateSelected = false, prefetched = null } = {}) {
     const res = prefetched !== null ? prefetched : await apiGet('/api/iconhub/icons');
     if (destroyed) return;
     data = res || { icons: [], categories: [], total: 0, customCount: 0, builtinCount: 0 };
@@ -2820,6 +2992,13 @@ export async function renderView(hostEl, ctx) {
       selectedSlug = null;
     } else if (selectedSlug && !findIconBySlug(selectedSlug)) {
       selectedSlug = null;
+    }
+    if (locateSelected && selectedSlug) {
+      const fullList = getFilteredSortedIcons();
+      const idx = fullList.findIndex((ic) => ic.slug === selectedSlug);
+      if (idx >= 0) {
+        currentPage = Math.floor(idx / pageSize) + 1;
+      }
     }
     renderShell();
     linkageCtrl.refresh({ prefetchedIcons: data.icons || [] });
@@ -2875,6 +3054,11 @@ export async function renderView(hostEl, ctx) {
       const nextIcon = list[idx];
       if (!nextIcon) return;
       e.preventDefault();
+      const targetPage = Math.floor(idx / pageSize) + 1;
+      if (targetPage !== currentPage) {
+        currentPage = targetPage;
+        renderResultsAndGrid();
+      }
       if (!bulkMode) {
         openInspectorFor(nextIcon.slug, { record: false });
       }

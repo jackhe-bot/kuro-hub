@@ -1124,6 +1124,7 @@ async function handleSessionManage({
   const ts = nowIso();
   let nextTitle = String(targetRoom.name || '新对话').trim() || '新对话';
   let nextSettled = Boolean(targetRoom.settled);
+  let nextArchived = Boolean(targetRoom.archived);
   let extra = {};
 
   if (action === 'archive') {
@@ -1133,11 +1134,13 @@ async function handleSessionManage({
         error: `系统默认会话（${targetRoom.id}）不支持归档操作。`,
       };
     }
+    nextArchived = true;
     nextSettled = false;
     db.db
       .prepare('UPDATE agent_chat_rooms SET archived = 1, settled = 0, updated_at = ? WHERE id = ?')
       .run(ts, targetRoom.id);
   } else if (action === 'unarchive') {
+    nextArchived = false;
     db.db
       .prepare('UPDATE agent_chat_rooms SET archived = 0, updated_at = ? WHERE id = ?')
       .run(ts, targetRoom.id);
@@ -1192,12 +1195,14 @@ async function handleSessionManage({
   emitEvent?.('room_updated', {
     roomId: targetRoom.id,
     action: `session_${action}`,
+    archived: nextArchived,
     settled: nextSettled,
     at: ts,
   });
   emitEvent?.('rooms_changed', {
     roomId: targetRoom.id,
     action: `session_${action}`,
+    archived: nextArchived,
     settled: nextSettled,
     at: ts,
   });
@@ -1207,6 +1212,7 @@ async function handleSessionManage({
     roomId: targetRoom.id,
     title: nextTitle,
     action,
+    archived: nextArchived,
     settled: nextSettled,
     ...extra,
     link: formatSessionLink(targetRoom.id, nextTitle),

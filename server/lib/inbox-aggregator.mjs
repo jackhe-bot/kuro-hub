@@ -353,7 +353,7 @@ function archiveLinkedTrackingSession(db, roomId, ts) {
   return archivedRoomIds;
 }
 
-function deleteLinkedTrackingResources(
+export function deleteLinkedTrackingResources(
   db,
   { itemKey = '', linkedRoomId = '', linkedTodoId = '', investigations = [], ts = '' } = {}
 ) {
@@ -533,6 +533,14 @@ function deleteLinkedTrackingResources(
   if (deletedRoomIds.length > 0 || deletedTodoIds.length > 0) {
     try {
       if (deletedRoomIds.length > 0) {
+        for (const deletedId of deletedRoomIds) {
+          emitAgentChatEvent('room_deleted', {
+            roomId: deletedId,
+            action: 'deleted',
+            source: 'inbox_task_deleted',
+            at: effectiveTs,
+          });
+        }
         emitAgentChatEvent('rooms_changed', {
           roomId: cleanLinkedRoomId || deletedRoomIds[0],
           deletedRoomIds,

@@ -9571,6 +9571,34 @@ export function syncSubagentTerminalState(
   return updatedSubagent;
 }
 
+const RECENTLY_DELETED_SUBAGENT_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const recentlyDeletedSubagentIds = new Map(); // subagentId -> expiresAtMs
+
+export function markSubagentDeleted(subagentId, ttlMs = RECENTLY_DELETED_SUBAGENT_TTL_MS) {
+  const clean = String(subagentId || '').trim();
+  if (!clean) return;
+  const now = Date.now();
+  for (const [id, exp] of recentlyDeletedSubagentIds.entries()) {
+    if (exp <= now) recentlyDeletedSubagentIds.delete(id);
+  }
+  recentlyDeletedSubagentIds.set(
+    clean,
+    now + Math.max(1000, Number(ttlMs) || RECENTLY_DELETED_SUBAGENT_TTL_MS)
+  );
+}
+
+export function isSubagentRecentlyDeleted(subagentId) {
+  const clean = String(subagentId || '').trim();
+  if (!clean) return false;
+  const exp = recentlyDeletedSubagentIds.get(clean);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    recentlyDeletedSubagentIds.delete(clean);
+    return false;
+  }
+  return true;
+}
+
 export function syncObservedAcpSubagents(
   db,
   { parentRoomId, parentMessageId, dshTaskId = '', events = [], parentTerminal = false, ts = nowIso() } = {}
@@ -9596,6 +9624,9 @@ export function syncObservedAcpSubagents(
       .digest('hex')
       .slice(0, 12);
     const subagentId = `room-acp-${hash}`;
+    if (isSubagentRecentlyDeleted(subagentId)) {
+      continue;
+    }
     const effectiveState = item.state === 'readonly' || parentTerminal ? 'readonly' : 'running';
     const effectiveSummary = item.summary || (effectiveState === 'readonly' ? extractSubagentSummary(item.latestStep, 180) : '');
     const existingRow = db.db.prepare('SELECT * FROM agent_chat_rooms WHERE id = ?').get(subagentId);
@@ -35480,9 +35511,26 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Updated room "${name}" (archived=${archived}, settled=${settled}, permissionMode=${permissionMode}, members=[${memberRoleIds.join(',')}])`,
       });
 
-      emitAgentChatEvent('room_updated', { roomId, action: 'updated', settled, permissionMode, at: ts });
-      emitAgentChatEvent('rooms_changed', { roomId, action: 'updated', settled, permissionMode, at: ts });
-      sendJson(res, 200, { ok: true, room: getRoomById(db, roomId) });
+      const updatedRoom = getRoomById(db, roomId);
+      const nextArchivedFlag = Boolean(updatedRoom?.archived ?? archived);
+      emitAgentChatEvent('room_updated', {
+        roomId,
+        action: 'updated',
+        archived: nextArchivedFlag,
+        settled,
+        permissionMode,
+        room: updatedRoom,
+        at: ts,
+      });
+      emitAgentChatEvent('rooms_changed', {
+        roomId,
+        action: 'updated',
+        archived: nextArchivedFlag,
+        settled,
+        permissionMode,
+        at: ts,
+      });
+      sendJson(res, 200, { ok: true, room: updatedRoom });
       return true;
     }
 
@@ -35571,6 +35619,7 @@ export async function handleAgentChatRoutes(ctx) {
         await acpPool.evictSessionsByPrefix(`${targetRoom.id}:`);
 
         if (targetRoom.kind === 'subagent') {
+          markSubagentDeleted(targetRoom.id);
           deletedSubagentIds.push(targetRoom.id);
           emitAgentChatEvent('subagent_updated', {
             parentRoomId: targetRoom.parentRoomId || '',
@@ -35591,8 +35640,18 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Deleted room/session "${existing.name}" (kind=${existing.kind}, cascadedSubagents=${deletedSubagentIds.length}, artifacts preserved)`,
       });
 
-      emitAgentChatEvent('room_deleted', { roomId, action: 'deleted', at: ts });
-      emitAgentChatEvent('rooms_changed', { roomId, action: 'deleted', at: ts });
+      emitAgentChatEvent('room_deleted', {
+        roomId,
+        action: 'deleted',
+        deletedSubagentIds,
+        at: ts,
+      });
+      emitAgentChatEvent('rooms_changed', {
+        roomId,
+        action: 'deleted',
+        deletedSubagentIds,
+        at: ts,
+      });
       if (unlinkedScheduleRunCount > 0) {
         emitAgentChatEvent('schedules_changed', {
           action: 'followup_unlinked',

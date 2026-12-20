@@ -19258,7 +19258,7 @@ body.ac-pane-resizing-body * {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  z-index: 95;
+  z-index: 85;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;

@@ -8552,6 +8552,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const pid = norm.parentRoomId || activeSubagentParentId || '';
     if (!pid) return norm;
     norm.parentRoomId = pid;
+    if (norm.archived || rawSub.archived) {
+      removeSubagentRoom(norm.id, pid);
+      return null;
+    }
     const prevList = getSubagentsForParent(pid);
     const idx = prevList.findIndex((s) => s.id === norm.id);
     const merged = idx >= 0 ? { ...prevList[idx], ...norm } : norm;
@@ -10742,7 +10746,157 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  function broadcastChannelsSync(source = 'agent-chat') {
+  const RECENTLY_DELETED_ROOM_TTL_MS = 30000;
+  const recentlyDeletedRoomIds = new Map(); // roomId -> expiresAtMs
+
+  function rememberRecentlyDeletedRoom(roomId) {
+    const cleanId = String(roomId || '').trim();
+    if (!cleanId) return;
+    const now = Date.now();
+    for (const [id, exp] of recentlyDeletedRoomIds.entries()) {
+      if (exp <= now) recentlyDeletedRoomIds.delete(id);
+    }
+    recentlyDeletedRoomIds.set(cleanId, now + RECENTLY_DELETED_ROOM_TTL_MS);
+  }
+
+  function isRecentlyDeletedRoom(roomId) {
+    const cleanId = String(roomId || '').trim();
+    if (!cleanId) return false;
+    const exp = recentlyDeletedRoomIds.get(cleanId);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      recentlyDeletedRoomIds.delete(cleanId);
+      return false;
+    }
+    return true;
+  }
+
+  function isRoomNotFoundError(err) {
+    if (!err) return false;
+    if (Number(err.status) === 404) return true;
+    const msg = String(err.message || '');
+    return /\b404\b/.test(msg) || msg.includes('不存在');
+  }
+
+  function shouldRefreshCurrentGroupSessions() {
+    return Boolean(
+      sessionPopOpen ||
+        hostEl?.querySelector('#acSessionRailBody') ||
+        sessionPopData.groupId
+    );
+  }
+
+  function pruneDeletedRoomLocally(roomId, extraIds = []) {
+    const cleanRootId = String(roomId || '').trim();
+    const removeIds = new Set();
+    if (cleanRootId) removeIds.add(cleanRootId);
+    if (Array.isArray(extraIds)) {
+      for (const id of extraIds) {
+        const clean = String(id || '').trim();
+        if (clean) removeIds.add(clean);
+      }
+    }
+    if (!removeIds.size) return false;
+
+    for (const r of rooms) {
+      if (r && r.id && r.parentRoomId && removeIds.has(r.parentRoomId)) {
+        removeIds.add(r.id);
+      }
+    }
+    for (const pid of Array.from(removeIds)) {
+      const childSubs = subagentsByParent.get(pid);
+      if (Array.isArray(childSubs)) {
+        for (const sub of childSubs) {
+          if (sub?.id) removeIds.add(sub.id);
+        }
+      }
+    }
+
+    for (const rid of removeIds) {
+      rememberRecentlyDeletedRoom(rid);
+    }
+
+    let changed = false;
+
+    const nextRooms = rooms.filter(
+      (r) => r && !removeIds.has(r.id) && !(r.parentRoomId && removeIds.has(r.parentRoomId))
+    );
+    if (nextRooms.length !== rooms.length) {
+      rooms = nextRooms;
+      changed = true;
+    }
+
+    const filterSessionList = (list) =>
+      Array.isArray(list)
+        ? list.filter(
+            (s) => s && !removeIds.has(s.id) && !(s.parentRoomId && removeIds.has(s.parentRoomId))
+          )
+        : [];
+    const nextActive = filterSessionList(sessionPopData.active);
+    const nextArchived = filterSessionList(sessionPopData.archived);
+    const nextSessions = filterSessionList(sessionPopData.sessions);
+    if (
+      nextActive.length !== (sessionPopData.active || []).length ||
+      nextArchived.length !== (sessionPopData.archived || []).length ||
+      nextSessions.length !== (sessionPopData.sessions || []).length
+    ) {
+      sessionPopData = {
+        ...sessionPopData,
+        active: nextActive,
+        archived: nextArchived,
+        sessions: nextSessions,
+      };
+      changed = true;
+    }
+
+    if (__acHubSwrCache?.bootstrap) {
+      const boot = __acHubSwrCache.bootstrap;
+      if (Array.isArray(boot.rooms)) {
+        boot.rooms = boot.rooms.filter(
+          (r) => r && !removeIds.has(r.id) && !(r.parentRoomId && removeIds.has(r.parentRoomId))
+        );
+      }
+      if (boot.subagentsByParent && typeof boot.subagentsByParent === 'object') {
+        for (const rid of removeIds) {
+          delete boot.subagentsByParent[rid];
+        }
+        for (const [pid, list] of Object.entries(boot.subagentsByParent)) {
+          if (Array.isArray(list)) {
+            boot.subagentsByParent[pid] = list.filter((s) => s && !removeIds.has(s.id));
+          }
+        }
+      }
+    }
+
+    for (const rid of removeIds) {
+      if (subagentsByParent.delete(rid)) changed = true;
+      removeSubagentRoom(rid);
+      expandedSubagentParents.delete(rid);
+      collapsedSubagentParents.delete(rid);
+      parentScrollMemory.delete(rid);
+      unreadDoneSubagentIds.delete(rid);
+      collabSubagentMessagesById.delete(rid);
+      if (activeCollabSubagentId === rid) activeCollabSubagentId = '';
+
+      completedAlertSessionIds.delete(rid);
+      runningAlertSessionIds.delete(rid);
+      activeSseRunningMsgIdsByRoom.delete(rid);
+      visibleHistoryLimitByRoom.delete(rid);
+      pendingOptimisticByRoom.delete(rid);
+      __acHubSwrCache?.messagesByRoom?.delete(rid);
+      clearSavedRoomComposerDraft(rid);
+    }
+
+    for (const [grpId, savedRoomId] of Array.from(lastActiveSessionByGroup.entries())) {
+      if (removeIds.has(savedRoomId)) {
+        lastActiveSessionByGroup.delete(grpId);
+      }
+    }
+
+    return changed;
+  }
+
+  function broadcastChannelsSync(source = 'agent-chat', extraDetail = null) {
     const curRoom = activeRoom();
     const topLevelRooms = rooms.filter((r) => !isSubagentRoom(r));
     const effectiveRoom = getEffectiveParentRoom(curRoom) || curRoom;
@@ -10767,6 +10921,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           roles,
           activeRoomId: reportedActiveId,
           source,
+          ...(extraDetail && typeof extraDetail === 'object' ? extraDetail : {}),
         },
       })
     );
@@ -10863,6 +11018,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else {
           rooms = [...rooms, updated];
         }
+        const patchSessionEntry = (s) => (s && s.id === updated.id ? { ...s, ...updated } : s);
+        sessionPopData = {
+          ...sessionPopData,
+          active: (sessionPopData.active || []).map(patchSessionEntry),
+          archived: (sessionPopData.archived || []).map(patchSessionEntry),
+          sessions: (sessionPopData.sessions || []).map(patchSessionEntry),
+        };
         messages = messages.map((m) => {
           if (m?.spawnedChannel?.roomId === updated.id) {
             return {
@@ -10910,6 +11072,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else {
           rooms = [...rooms, updated];
         }
+        const patchSessionEntry = (s) => (s && s.id === updated.id ? { ...s, ...updated } : s);
+        sessionPopData = {
+          ...sessionPopData,
+          active: (sessionPopData.active || []).map(patchSessionEntry),
+          archived: (sessionPopData.archived || []).map(patchSessionEntry),
+          sessions: (sessionPopData.sessions || []).map(patchSessionEntry),
+        };
       }
       if (nextName) {
         messages = messages.map((m) => {
@@ -11106,9 +11275,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
         if (Array.isArray(boot?.rooms)) {
           const bootList = normalizeRoomsList(boot.rooms);
-          // Preserve any cached archived rooms that aren't in default bootstrap
+          // Preserve any cached archived rooms that aren't in default bootstrap (excluding recently deleted)
           const bootIds = new Set(bootList.map((r) => r.id));
-          const extraCached = rooms.filter((r) => !bootIds.has(r.id) && !isSubagentRoom(r));
+          const extraCached = rooms.filter(
+            (r) => r && r.archived && !bootIds.has(r.id) && !isSubagentRoom(r) && !isRecentlyDeletedRoom(r.id)
+          );
           rooms = [...bootList, ...extraCached];
         }
       } catch {
@@ -13575,19 +13746,35 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         okBtn?.addEventListener('click', async () => {
           okBtn.disabled = true;
           okBtn.textContent = '解散中…';
-          try {
-            await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
-            if (destroyed) return;
-            rooms = rooms.filter((r) => r.id !== roomId);
-            broadcastChannelsSync('agent-chat');
+          const finalizeDisband = async ({ extraSubagentIds = [], ghostNotFound = false } = {}) => {
+            pruneDeletedRoomLocally(roomId, extraSubagentIds);
+            broadcastChannelsSync('agent-chat', { deletedRoomId: roomId });
+            refreshSessionRailDom();
             const fallbackId =
               rooms.find((r) => isAssistantRoom(r) && !isInboxSessionRoom(r) && !isInboxBoundTaskRoom(r))?.id ||
               ASSISTANT_ROOM_ID;
             activeRoomId = '';
             close();
-            toast(`已解散频道 #${roomName}（历史产物已保留）`, 'info');
+            toast(
+              ghostNotFound
+                ? `频道 #${roomName} 已不存在，已从列表移除`
+                : `已解散频道 #${roomName}（历史产物已保留）`,
+              'info'
+            );
             await selectChannelInPlace(fallbackId, { focusComposer: false });
+            if (!destroyed && shouldRefreshCurrentGroupSessions()) {
+              await fetchSessionsForCurrentGroup({ silent: true });
+            }
+          };
+          try {
+            const res = await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
+            if (destroyed) return;
+            await finalizeDisband({ extraSubagentIds: res?.deletedSubagentIds || [], ghostNotFound: false });
           } catch (err) {
+            if (!destroyed && isRoomNotFoundError(err)) {
+              await finalizeDisband({ ghostNotFound: true });
+              return;
+            }
             okBtn.disabled = false;
             okBtn.textContent = '确认解散';
             toast(err?.message || '解散频道失败', 'danger');
@@ -14494,6 +14681,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   async function handleDeleteSubagent(subagentId) {
     const cleanId = String(subagentId || '').trim();
     if (!cleanId || subagentActionBusyId === cleanId) return;
+    if (sessionPopOpen) {
+      sessionPopOpen = false;
+      refreshSessionRailDom();
+    }
     const sub = getSubagentById(cleanId);
     const title = sub?.name || '子代理';
     const ok = await confirmAction({
@@ -14504,22 +14695,41 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
     if (!ok || destroyed) return;
     subagentActionBusyId = cleanId;
-    try {
-      await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}`);
-      if (destroyed) return;
-      const parentId = sub?.parentRoomId || activeSubagentParentId || '';
+    const parentId = sub?.parentRoomId || activeSubagentParentId || '';
+    const finalizeSubagentDelete = async ({ ghostNotFound = false } = {}) => {
       removeSubagentRoom(cleanId, parentId);
-      toast(`已删除子代理「${title}」`, 'ok');
+      pruneDeletedRoomLocally(cleanId);
+      toast(
+        ghostNotFound
+          ? `该子代理「${title}」已不存在，已从列表移除`
+          : `已删除子代理「${title}」`,
+        ghostNotFound ? 'info' : 'ok'
+      );
       if (activeRoomId === cleanId) {
         subagentActionBusyId = '';
         await returnToParentRoom();
+        if (!destroyed && shouldRefreshCurrentGroupSessions()) {
+          await fetchSessionsForCurrentGroup({ silent: true });
+        }
         return;
       }
       refreshSessionRailDom();
       if (parentId && activeRoomId === parentId) {
         updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
       }
+      if (shouldRefreshCurrentGroupSessions()) {
+        await fetchSessionsForCurrentGroup({ silent: true });
+      }
+    };
+    try {
+      await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}`);
+      if (destroyed) return;
+      await finalizeSubagentDelete({ ghostNotFound: false });
     } catch (err) {
+      if (!destroyed && isRoomNotFoundError(err)) {
+        await finalizeSubagentDelete({ ghostNotFound: true });
+        return;
+      }
       if (!destroyed) toast(err?.message || '删除子代理失败', 'danger');
     } finally {
       if (subagentActionBusyId === cleanId) subagentActionBusyId = '';
@@ -15185,7 +15395,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           if (!nextName) return;
           close();
           await handlePatchRoom(sessionId, { name: nextName }, `已将会话重命名为「${nextName}」`);
-          if (sessionPopOpen) fetchSessionsForCurrentGroup({ silent: true });
+          refreshSessionRailDom();
+          if (shouldRefreshCurrentGroupSessions()) {
+            fetchSessionsForCurrentGroup({ silent: true });
+          }
         });
       },
     });
@@ -15250,8 +15463,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const idx = rooms.findIndex((r) => r.id === updated.id);
         if (idx >= 0) rooms[idx] = { ...rooms[idx], ...updated };
         else rooms = [...rooms, updated];
+        const archivedFlag = Boolean(updated.archived);
+        const applyArch = (s) => (s && s.id === updated.id ? { ...s, ...updated, archived: archivedFlag } : s);
+        const nextSessions = (sessionPopData.sessions || []).map(applyArch);
+        let nextActive = (sessionPopData.active || []).map(applyArch);
+        let nextArchivedList = (sessionPopData.archived || []).map(applyArch);
+        if (archivedFlag) {
+          nextActive = nextActive.filter((s) => s && s.id !== updated.id);
+          if (!nextArchivedList.some((s) => s && s.id === updated.id)) {
+            nextArchivedList = [updated, ...nextArchivedList];
+          }
+        } else {
+          nextArchivedList = nextArchivedList.filter((s) => s && s.id !== updated.id);
+          if (!nextActive.some((s) => s && s.id === updated.id)) {
+            nextActive = [updated, ...nextActive];
+          }
+        }
+        sessionPopData = {
+          ...sessionPopData,
+          active: nextActive,
+          archived: nextArchivedList,
+          sessions: nextSessions,
+        };
       }
       broadcastChannelsSync('agent-chat');
+      refreshSessionRailDom();
       toast(nextArchived ? '会话已归档至归档箱' : '会话已恢复为活跃状态', 'ok');
 
       // When archiving the currently active session, smoothly switch to next active session in the group or create a fresh one
@@ -15286,12 +15522,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else {
           await handleCreateNewSession({});
         }
+        if (!destroyed && shouldRefreshCurrentGroupSessions()) {
+          await fetchSessionsForCurrentGroup({ silent: true });
+        }
         return;
       }
 
-      if (sessionPopOpen) {
+      if (shouldRefreshCurrentGroupSessions()) {
         await fetchSessionsForCurrentGroup({ silent: true });
       }
+      refreshSessionRailDom();
       render({ preserveFocus: true });
     } catch (err) {
       if (!destroyed) toast(err?.message || (nextArchived ? '归档会话失败' : '恢复会话失败'), 'danger');
@@ -15302,8 +15542,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   async function handleDeleteSession(sessionId) {
     if (!sessionId || sessionId === ASSISTANT_ROOM_ID || sessionActionBusy) return;
+    if (sessionPopOpen) {
+      sessionPopOpen = false;
+      refreshSessionRailDom();
+    }
     const target =
       sessionPopData.sessions.find((s) => s.id === sessionId) ||
+      sessionPopData.active.find((s) => s.id === sessionId) ||
+      sessionPopData.archived.find((s) => s.id === sessionId) ||
       rooms.find((r) => r.id === sessionId);
     const title = getSessionDisplayTitle(target);
     const ok = await confirmAction({
@@ -15315,12 +15561,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!ok || destroyed) return;
     const groupId = getRoomSessionGroupId(target);
     sessionActionBusy = true;
-    try {
-      await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(sessionId)}`);
-      if (destroyed) return;
-      rooms = rooms.filter((r) => r.id !== sessionId);
-      broadcastChannelsSync('agent-chat');
-      toast(`已删除会话「${title}」`, 'ok');
+    const finalizeLocalDelete = async ({ extraSubagentIds = [], ghostNotFound = false } = {}) => {
+      pruneDeletedRoomLocally(sessionId, extraSubagentIds);
+      broadcastChannelsSync('agent-chat', { deletedRoomId: sessionId });
+      refreshSessionRailDom();
+      toast(
+        ghostNotFound
+          ? `该会话「${title}」已不存在，已从列表移除`
+          : `已删除会话「${title}」`,
+        ghostNotFound ? 'info' : 'ok'
+      );
       if (sessionId === activeRoomId) {
         const fallback =
           rooms.find(
@@ -15343,13 +15593,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else {
           await fetchBootstrap({ silent: false });
         }
+        if (!destroyed && shouldRefreshCurrentGroupSessions()) {
+          await fetchSessionsForCurrentGroup({ silent: true });
+        }
         return;
       }
-      if (sessionPopOpen) {
+      if (shouldRefreshCurrentGroupSessions()) {
         await fetchSessionsForCurrentGroup({ silent: true });
       }
+      refreshSessionRailDom();
       render({ preserveFocus: true });
+    };
+    try {
+      const res = await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(sessionId)}`);
+      if (destroyed) return;
+      await finalizeLocalDelete({
+        extraSubagentIds: res?.deletedSubagentIds || [],
+        ghostNotFound: false,
+      });
     } catch (err) {
+      if (!destroyed && isRoomNotFoundError(err)) {
+        await finalizeLocalDelete({ ghostNotFound: true });
+        return;
+      }
       if (!destroyed) toast(err?.message || '删除会话失败', 'danger');
     } finally {
       sessionActionBusy = false;
@@ -40079,10 +40345,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (destroyed) return;
     const detail = e?.detail || {};
     if (detail.source === 'agent-chat') return;
+    const deletedId = String(detail.deletedRoomId || '').trim();
+    if (deletedId) {
+      pruneDeletedRoomLocally(deletedId, detail.deletedSubagentIds || []);
+    }
     if (detail.unreadSync && Array.isArray(detail.rooms) && detail.rooms.length) {
-      const incoming = normalizeRoomsList(detail.rooms);
+      const incoming = normalizeRoomsList(detail.rooms).filter(
+        (r) => r && r.id !== deletedId && !isRecentlyDeletedRoom(r.id)
+      );
       const incomingIds = new Set(incoming.map((r) => r.id));
-      const preservedArchived = rooms.filter((r) => r && r.archived && !incomingIds.has(r.id));
+      const preservedArchived = rooms.filter(
+        (r) =>
+          r &&
+          r.archived &&
+          !incomingIds.has(r.id) &&
+          r.id !== deletedId &&
+          !isRecentlyDeletedRoom(r.id)
+      );
       rooms = [...incoming, ...preservedArchived];
       if (pageMode === 'chat' && !loading) {
         refreshSessionRailDom();
@@ -40090,7 +40369,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return;
     }
     if (Array.isArray(detail.rooms) && detail.rooms.length) {
-      rooms = normalizeRoomsList(detail.rooms);
+      rooms = normalizeRoomsList(detail.rooms).filter(
+        (r) => r && r.id !== deletedId && !isRecentlyDeletedRoom(r.id)
+      );
     } else if (detail.room && detail.room.id) {
       const norm = normalizeRoomContract(detail.room);
       const idx = rooms.findIndex((r) => r.id === norm.id);
@@ -40511,14 +40792,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const subId = String(ev.subagentId || ev.subagent?.id || '').trim();
       const action = String(ev.action || '').trim().toLowerCase();
 
-      if (action === 'deleted' && subId) {
+      if ((action === 'deleted' || action === 'archived' || Boolean(ev.subagent?.archived)) && subId) {
         removeSubagentRoom(subId, parentId);
+        if (action === 'deleted') {
+          pruneDeletedRoomLocally(subId);
+        }
         if (activeCollabSubagentId === subId) {
           activeCollabSubagentId = '';
           collabSubagentMessagesById.delete(subId);
         }
         if (activeRoomId === subId) {
-          toast('该子代理已被移除，已返回父会话', 'info');
+          toast(
+            action === 'deleted' ? '该子代理已被移除，已返回父会话' : '该子代理已归档，已返回父会话',
+            'info'
+          );
           returnToParentRoom();
           return;
         }
@@ -40604,22 +40891,34 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     if (ev.type === 'room_deleted' || (ev.type === 'room_updated' && ev.action === 'deleted')) {
-      if (ev.roomId && ev.roomId === activeRoomId) {
-        if (isSubagentRoom(activeRoom())) {
+      const delRoomId = String(ev.roomId || '').trim();
+      const extraSubIds = Array.isArray(ev.deletedSubagentIds) ? ev.deletedSubagentIds : [];
+      const wasActiveSubagent = Boolean(delRoomId && delRoomId === activeRoomId && isSubagentRoom(activeRoom()));
+      if (delRoomId) {
+        const removed = pruneDeletedRoomLocally(delRoomId, extraSubIds);
+        if (removed) {
+          broadcastChannelsSync('agent-chat', { deletedRoomId: delRoomId });
+        }
+        refreshSessionRailDom();
+      }
+      if (delRoomId && delRoomId === activeRoomId) {
+        if (wasActiveSubagent) {
           toast('该子代理已被移除，已返回父会话', 'info');
-          returnToParentRoom();
+          Promise.resolve(returnToParentRoom()).finally(() => {
+            if (!destroyed && shouldRefreshCurrentGroupSessions()) {
+              fetchSessionsForCurrentGroup({ silent: true });
+            }
+          });
         } else {
-          fetchBootstrap({ silent: true });
+          Promise.resolve(fetchBootstrap({ silent: true })).finally(() => {
+            if (!destroyed && shouldRefreshCurrentGroupSessions()) {
+              fetchSessionsForCurrentGroup({ silent: true });
+            }
+          });
         }
         return;
       }
-      if (ev.roomId) {
-        const prevLen = rooms.length;
-        rooms = rooms.filter((r) => r.id !== ev.roomId);
-        if (rooms.length !== prevLen) {
-          broadcastChannelsSync('agent-chat');
-        }
-        refreshSessionRailDom();
+      if (delRoomId && shouldRefreshCurrentGroupSessions()) {
         fetchSessionsForCurrentGroup({ silent: true });
       }
       return;
@@ -40657,9 +40956,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         };
         const existingSub = getSubagentById(ev.roomId);
         if (existingSub || (normIncoming && isSubagentRoom(normIncoming))) {
-          upsertSubagentRoom(
-            patchRoomItem(existingSub || normIncoming || { id: ev.roomId, kind: 'subagent' })
-          );
+          if (hasArchivedFlag && nextArchivedVal) {
+            removeSubagentRoom(ev.roomId, existingSub?.parentRoomId || normIncoming?.parentRoomId || '');
+          } else {
+            upsertSubagentRoom(
+              patchRoomItem(existingSub || normIncoming || { id: ev.roomId, kind: 'subagent' })
+            );
+          }
         } else {
           let foundInRooms = false;
           rooms = rooms.map((r) => {
@@ -40673,12 +40976,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             rooms = [...rooms, normIncoming];
           }
         }
-        const updateSessionList = (list) => list.map(patchRoomItem);
+        const updateSessionList = (list) => (Array.isArray(list) ? list.map(patchRoomItem) : []);
+        let nextActiveSessions = updateSessionList(sessionPopData.active);
+        let nextArchivedSessions = updateSessionList(sessionPopData.archived);
+        const nextAllSessions = updateSessionList(sessionPopData.sessions);
+        if (hasArchivedFlag) {
+          const targetObj =
+            nextAllSessions.find((s) => s && s.id === ev.roomId) ||
+            rooms.find((r) => r && r.id === ev.roomId) ||
+            normIncoming;
+          if (nextArchivedVal) {
+            nextActiveSessions = nextActiveSessions.filter((s) => s && s.id !== ev.roomId);
+            if (targetObj && !nextArchivedSessions.some((s) => s && s.id === ev.roomId)) {
+              nextArchivedSessions = [{ ...targetObj, archived: true }, ...nextArchivedSessions];
+            }
+          } else {
+            nextArchivedSessions = nextArchivedSessions.filter((s) => s && s.id !== ev.roomId);
+            if (targetObj && !nextActiveSessions.some((s) => s && s.id === ev.roomId)) {
+              nextActiveSessions = [{ ...targetObj, archived: false }, ...nextActiveSessions];
+            }
+          }
+        }
         sessionPopData = {
           ...sessionPopData,
-          active: updateSessionList(sessionPopData.active),
-          archived: updateSessionList(sessionPopData.archived),
-          sessions: updateSessionList(sessionPopData.sessions),
+          active: nextActiveSessions,
+          archived: nextArchivedSessions,
+          sessions: nextAllSessions,
         };
         broadcastChannelsSync('agent-chat');
         refreshSessionRailDom();

@@ -1184,7 +1184,12 @@ async function refreshAiSummaryQuietly() {
             })
         ).filter((r) => !isSubagentRoom(r));
         const activeArchived = prevRooms.find(
-          (r) => r && r.archived && r.id === activeId && !rooms.some((nr) => nr.id === r.id)
+          (r) =>
+            r &&
+            r.archived &&
+            r.id === activeId &&
+            !isRecentlyDeletedRoom(r.id) &&
+            !rooms.some((nr) => nr.id === r.id)
         );
         if (activeArchived) {
           rooms.push(activeArchived);
@@ -2159,8 +2164,9 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
       confirmBtn?.addEventListener('click', async () => {
         confirmBtn.disabled = true;
         confirmBtn.textContent = '解散中…';
-        try {
-          await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
+        const finalizeDisband = (ghostNotFound = false) => {
+          rememberRecentlyDeletedRoom(roomId);
+          markUnreadRoomsLocalMutation();
           const curState = store.get();
           const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== roomId);
           const fallbackId =
@@ -2177,9 +2183,22 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
           );
           refreshSidebarChannelsDom();
           closeModal();
-          toast(`已解散频道 #${roomName}（历史产物已保留）`, 'info');
+          toast(
+            ghostNotFound
+              ? `频道 #${roomName} 已不存在，已从列表移除`
+              : `已解散频道 #${roomName}（历史产物已保留）`,
+            'info'
+          );
           handleSelectChannelFromShell(fallbackId, { focusComposer: false });
+        };
+        try {
+          await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
+          finalizeDisband(false);
         } catch (err) {
+          if (isRoomNotFoundError(err)) {
+            finalizeDisband(true);
+            return;
+          }
           confirmBtn.disabled = false;
           confirmBtn.textContent = '确认解散';
           toast(err?.message || '解散频道失败', 'danger');
@@ -3204,15 +3223,20 @@ function bindSidebarChannelsEvents(host) {
       const dmName = btn.getAttribute('data-dm-name') || '私聊';
       if (!dmRoomId) return;
       try {
+        let alreadyGone = false;
         try {
           await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(dmRoomId)}`);
         } catch (delErr) {
-          if (delErr?.status === 404 || delErr?.status === 405) {
+          if (isRoomNotFoundError(delErr)) {
+            alreadyGone = true;
+          } else if (delErr?.status === 405) {
             await patchChannelRoom(dmRoomId, { archived: true });
           } else {
             throw delErr;
           }
         }
+        rememberRecentlyDeletedRoom(dmRoomId);
+        markUnreadRoomsLocalMutation();
         const curState = store.get();
         const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== dmRoomId);
         const needSwitch = curState.activeChannelId === dmRoomId;
@@ -3225,7 +3249,7 @@ function bindSidebarChannelsEvents(host) {
         });
         window.dispatchEvent(
           new CustomEvent('homenet:channels-sync', {
-            detail: { rooms: nextRooms, source: 'shell' },
+            detail: { rooms: nextRooms, deletedRoomId: dmRoomId, source: 'shell' },
           })
         );
         if (needSwitch && curState.currentView === 'agent-chat') {
@@ -3236,7 +3260,7 @@ function bindSidebarChannelsEvents(host) {
           );
         }
         refreshSidebarChannelsDom();
-        toast(`已关闭与 ${dmName} 的私聊`, 'info');
+        toast(alreadyGone ? `与 ${dmName} 的私聊已不存在，已从列表移除` : `已关闭与 ${dmName} 的私聊`, 'info');
       } catch (err) {
         toast(err?.message || '关闭私聊失败', 'danger');
       }
@@ -6690,6 +6714,38 @@ function rememberSseCountedUnreadMsgId(msgId) {
   return false;
 }
 
+const RECENTLY_DELETED_ROOM_TTL_MS = 30000;
+const recentlyDeletedRoomIds = new Map();
+
+function rememberRecentlyDeletedRoom(roomId) {
+  const cleanId = String(roomId || '').trim();
+  if (!cleanId) return;
+  const now = Date.now();
+  for (const [id, exp] of recentlyDeletedRoomIds.entries()) {
+    if (exp <= now) recentlyDeletedRoomIds.delete(id);
+  }
+  recentlyDeletedRoomIds.set(cleanId, now + RECENTLY_DELETED_ROOM_TTL_MS);
+}
+
+function isRecentlyDeletedRoom(roomId) {
+  const cleanId = String(roomId || '').trim();
+  if (!cleanId) return false;
+  const exp = recentlyDeletedRoomIds.get(cleanId);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    recentlyDeletedRoomIds.delete(cleanId);
+    return false;
+  }
+  return true;
+}
+
+function isRoomNotFoundError(err) {
+  if (!err) return false;
+  if (Number(err.status) === 404) return true;
+  const msg = String(err.message || '');
+  return /\b404\b/.test(msg) || msg.includes('不存在');
+}
+
 function markUnreadRoomsLocalMutation() {
   unreadRoomsSyncEpoch += 1;
   if (unreadRoomsFetching) {
@@ -6697,7 +6753,7 @@ function markUnreadRoomsLocalMutation() {
   }
 }
 
-function applyOptimisticRoomsPatch(mutator, { syncExternal = false } = {}) {
+function applyOptimisticRoomsPatch(mutator, { syncExternal = false, deletedRoomId = '' } = {}) {
   const curState = store.get();
   const prevList = getEffectiveChannelsList(curState);
   const nextList = mutator(prevList);
@@ -6718,7 +6774,12 @@ function applyOptimisticRoomsPatch(mutator, { syncExternal = false } = {}) {
   if (syncExternal) {
     window.dispatchEvent(
       new CustomEvent('homenet:channels-sync', {
-        detail: { rooms: nextList, source: 'shell', unreadSync: true },
+        detail: {
+          rooms: nextList,
+          source: 'shell',
+          unreadSync: true,
+          ...(deletedRoomId ? { deletedRoomId } : {}),
+        },
       })
     );
   }
@@ -6820,8 +6881,10 @@ function handleAppSseEvent(payload) {
   // 1. Real-time optimistic unread / room-lifecycle patches + non-starving authoritative refresh
   if (evType === 'room_deleted' || (evType === 'room_updated' && payload.action === 'deleted')) {
     if (evRoomId) {
+      rememberRecentlyDeletedRoom(evRoomId);
       applyOptimisticRoomsPatch((curRooms) => curRooms.filter((r) => r && r.id !== evRoomId), {
         syncExternal: true,
+        deletedRoomId: evRoomId,
       });
     }
     scheduleDebouncedUnreadRefresh({ urgent: true });
@@ -7136,7 +7199,12 @@ async function refreshUnreadRoomsSummary({ allowHidden = false } = {}) {
         })
     ).filter((r) => !isSubagentRoom(r));
     const activeArchived = prevList.find(
-      (r) => r && r.archived && r.id === activeId && !nextList.some((nr) => nr.id === r.id)
+      (r) =>
+        r &&
+        r.archived &&
+        r.id === activeId &&
+        !isRecentlyDeletedRoom(r.id) &&
+        !nextList.some((nr) => nr.id === r.id)
     );
     if (activeArchived) {
       nextList.push(activeArchived);
@@ -7264,13 +7332,30 @@ window.addEventListener('homenet:theme-change', syncThemeToggleButton);
 window.addEventListener('homenet:channels-sync', (e) => {
   const detail = e?.detail || {};
   if (detail.source === 'shell') return;
+  const deletedRoomId = String(detail.deletedRoomId || '').trim();
+  if (deletedRoomId) {
+    rememberRecentlyDeletedRoom(deletedRoomId);
+  }
   markUnreadRoomsLocalMutation();
   const curState = store.get();
   if (Array.isArray(detail.rooms) && detail.rooms !== curState.channelsList) {
-    const syncedRooms = normalizeRoomsList(detail.rooms).filter((r) => !isSubagentRoom(r));
+    const syncedRooms = normalizeRoomsList(detail.rooms).filter(
+      (r) => !isSubagentRoom(r) && (!deletedRoomId || r.id !== deletedRoomId)
+    );
     const roomsRunningTotal = computeRoomsRunningTotal(syncedRooms);
+    const nextActivePatch =
+      deletedRoomId && curState.activeChannelId === deletedRoomId
+        ? {
+            activeChannelId:
+              (detail.activeRoomId && detail.activeRoomId !== deletedRoomId
+                ? detail.activeRoomId
+                : syncedRooms.find((r) => isAssistantRoom(r) && !isInboxRoom(r) && !isInboxBoundTaskRoom(r))?.id) ||
+              ASSISTANT_ROOM_ID,
+          }
+        : {};
     store.set({
       channelsList: syncedRooms,
+      ...nextActivePatch,
       ...(curState.aiSummary
         ? { aiSummary: { ...curState.aiSummary, runningCount: roomsRunningTotal } }
         : {}),

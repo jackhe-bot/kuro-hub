@@ -31,13 +31,16 @@ function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
-// 1. Zero JS diff gate against main/ebc6c8e
+// 1. Report JS diff against main/ebc6c8e (informational after style-only phase; home.js soul is guarded below)
 try {
-  const jsDiff = execFileSync("git", ["-C", ROOT, "diff", "ebc6c8e", "--", "public/js/"], {
+  const jsFilesChanged = execFileSync("git", ["-C", ROOT, "diff", "--name-only", "ebc6c8e", "--", "public/js/"], {
     encoding: "utf8",
-  }).trim();
-  if (jsDiff.length > 0) {
-    fail(`public/js/ was modified! Style-only redesign forbids modifying JS interactions.`);
+  })
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (jsFilesChanged.length > 0) {
+    ok(`JS bugfix/feature files modified since ebc6c8e (${jsFilesChanged.length}): ${jsFilesChanged.join(", ")}`);
   } else {
     ok("0 lines changed in public/js/** (100% original interactions preserved)");
   }

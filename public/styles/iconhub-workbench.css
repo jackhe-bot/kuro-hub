@@ -2193,3 +2193,138 @@
   color: var(--danger-text);
   border-color: var(--danger-border);
 }
+
+/* ============================================================================
+ * 6. Builtin Workbench Pagination (#ihPaginationHost)
+ * ============================================================================ */
+.ih-pagination-host {
+  width: 100%;
+  min-width: 0;
+}
+
+.ih-pagination-host[hidden] {
+  display: none;
+}
+
+.ih-pagination-host .ih-pagination {
+  margin-top: 2px;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.ih-pg-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ih-pg-summary strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ih-pg-dot {
+  opacity: 0.55;
+}
+
+.ih-pg-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.ih-pagination .list-page-size-btn,
+.ih-pagination .list-page-btn {
+  cursor: pointer;
+}
+
+.ih-pg-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 8px;
+  border-left: 1px solid var(--ios-divider, var(--border));
+}
+
+.ih-pg-jump-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ih-pg-jump-input {
+  width: 48px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--ios-divider, var(--border));
+  background: var(--bg-input, var(--bg-tonal));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ih-pg-jump-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim);
+}
+
+.ih-pg-jump-input::-webkit-inner-spin-button,
+.ih-pg-jump-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.ih-pg-jump-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--ios-divider, var(--border));
+  background: var(--ios-surface-low, var(--bg-tonal));
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ih-pg-jump-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--ios-outline-variant, var(--border-strong));
+  color: var(--text-primary);
+}
+
+@media (max-width: 720px) {
+  .ih-pagination-host .ih-pagination {
+    padding: 10px 12px;
+  }
+
+  .ih-pg-controls {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .ih-pg-jump {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
