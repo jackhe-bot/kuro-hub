@@ -1102,16 +1102,16 @@
 
 .ih-stage.stage-light {
   background: #FFFFFF;
-  border-color: rgba(20, 48, 34, 0.14);
+  border-color: rgba(15, 23, 42, 0.14);
 }
 
 .ih-stage.stage-dark {
   background: #0F1E16;
-  border-color: rgba(182, 224, 198, 0.14);
+  border-color: rgba(148, 179, 224, 0.14);
 }
 
 .ih-stage.stage-checker {
-  background-color: #FAF7F2;
+  background-color: #F6F8FC;
   background-image:
     linear-gradient(45deg, #E3DDD0 25%, transparent 25%),
     linear-gradient(-45deg, #E3DDD0 25%, transparent 25%),
@@ -1122,7 +1122,7 @@
 }
 
 [data-theme="dark"] .ih-stage.stage-checker {
-  background-color: #12231B;
+  background-color: #111A2E;
   background-image:
     linear-gradient(45deg, #1E392B 25%, transparent 25%),
     linear-gradient(-45deg, #1E392B 25%, transparent 25%),
@@ -1142,7 +1142,7 @@
   height: 72px;
   object-fit: contain;
   border-radius: 10px;
-  filter: drop-shadow(0 4px 10px rgba(20, 48, 34, 0.14));
+  filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.14));
 }
 
 .ih-stage-img-wrap .ih-img-fallback {
@@ -1167,8 +1167,8 @@
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
-  background: #14241C;
-  color: #FAF7F2;
+  background: #0F172A;
+  color: #F6F8FC;
 }
 
 .ih-stage-pill.is-source {
@@ -1184,9 +1184,9 @@
   right: 8px;
   width: 30px;
   height: 30px;
-  border: 1px solid rgba(20, 48, 34, 0.12);
+  border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 8px;
-  background: #FAF7F2;
+  background: #F6F8FC;
   color: #3D5447;
   font-size: 14px;
   display: grid;
@@ -1196,8 +1196,8 @@
 }
 
 .ih-stage.stage-dark .ih-stage-fav {
-  background: #172C22;
-  border-color: rgba(182, 224, 198, 0.16);
+  background: #16223B;
+  border-color: rgba(148, 179, 224, 0.16);
   color: #B6C9BE;
 }
 
@@ -1874,7 +1874,7 @@
   border: 1px solid var(--border);
   display: grid;
   place-items: center;
-  background-color: #FAF7F2;
+  background-color: #F6F8FC;
   background-image:
     linear-gradient(45deg, #E3DDD0 25%, transparent 25%),
     linear-gradient(-45deg, #E3DDD0 25%, transparent 25%),
@@ -1885,7 +1885,7 @@
 }
 
 [data-theme="dark"] .ih-paste-preview {
-  background-color: #12231B;
+  background-color: #111A2E;
   background-image:
     linear-gradient(45deg, #1E392B 25%, transparent 25%),
     linear-gradient(-45deg, #1E392B 25%, transparent 25%),

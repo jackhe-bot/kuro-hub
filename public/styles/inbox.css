@@ -2559,8 +2559,8 @@ ol.ibx-md-list > li::marker {
   margin-top: 15px;
   font-size: 11.5px;
   font-weight: 750;
-  background: #14241C;
-  color: #FAF7F2;
+  background: #0F172A;
+  color: #F6F8FC;
   border: 1px solid var(--g-border-strong);
   box-shadow: var(--shadow-xs);
 }

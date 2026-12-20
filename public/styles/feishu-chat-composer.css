@@ -21,7 +21,7 @@
   overflow-wrap: anywhere;
   line-height: 1.6;
   cursor: text;
-  caret-color: var(--g-primary, var(--accent, #C83A36)) !important;
+  caret-color: var(--g-primary, var(--accent, #2563EB)) !important;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -39,13 +39,13 @@
 .feishu-composer pre,
 .ac-rich-composer code,
 .ac-rich-composer pre {
-  caret-color: var(--g-primary, var(--accent, #C83A36)) !important;
+  caret-color: var(--g-primary, var(--accent, #2563EB)) !important;
 }
 
 /* Subtle conversion pulse so Markdown activation feels crisp & unmistakable */
 @keyframes fcBlockFlash {
   0% {
-    background-color: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
+    background-color: var(--g-primary-soft, rgba(37, 99, 235, 0.11));
     border-radius: 6px;
   }
   100% {
@@ -103,7 +103,7 @@
 
 .feishu-composer ol > li::marker,
 .ac-rich-composer ol > li::marker {
-  color: var(--g-primary, var(--accent, #C83A36));
+  color: var(--g-primary, var(--accent, #2563EB));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 0.92em;
   font-weight: 650;
@@ -112,7 +112,7 @@
 
 .feishu-composer ul:not(.ac-md-todo-list) > li::marker,
 .ac-rich-composer ul:not(.ac-md-todo-list) > li::marker {
-  color: var(--g-primary, var(--accent, #C83A36));
+  color: var(--g-primary, var(--accent, #2563EB));
   font-size: 1.08em;
 }
 
@@ -142,7 +142,7 @@
   height: 15px;
   margin-top: 3.5px;
   border-radius: 4px;
-  border: 1.5px solid color-mix(in srgb, var(--g-pine, var(--accent, #1E7A4E)) 58%, var(--g-border-strong, rgba(20, 48, 34, 0.17)));
+  border: 1.5px solid color-mix(in srgb, var(--g-pine, var(--accent, #0F766E)) 58%, var(--g-border-strong, rgba(15, 23, 42, 0.17)));
   background: var(--g-field, var(--bg-input-focus, #FFFFFF));
   flex-shrink: 0;
   cursor: pointer;
@@ -152,14 +152,14 @@
 
 .feishu-composer .ac-md-todo-box:hover,
 .ac-rich-composer .ac-md-todo-box:hover {
-  border-color: var(--g-pine, var(--accent, #1E7A4E));
-  background: var(--g-pine-soft, rgba(30, 122, 78, 0.11));
+  border-color: var(--g-pine, var(--accent, #0F766E));
+  background: var(--g-pine-soft, rgba(15, 118, 110, 0.11));
 }
 
 .feishu-composer li.ac-md-todo.is-done .ac-md-todo-box,
 .ac-rich-composer li.ac-md-todo.is-done .ac-md-todo-box {
-  background: var(--g-pine, var(--accent, #1E7A4E));
-  border-color: var(--g-pine, var(--accent, #1E7A4E));
+  background: var(--g-pine, var(--accent, #0F766E));
+  border-color: var(--g-pine, var(--accent, #0F766E));
 }
 
 .feishu-composer li.ac-md-todo.is-done .ac-md-todo-box::after,
@@ -197,9 +197,9 @@
 .ac-rich-composer blockquote.ac-md-quote {
   margin: 5px 0;
   padding: 5px 11px;
-  border-left: 3px solid var(--g-pine, var(--accent, #1E7A4E));
+  border-left: 3px solid var(--g-pine, var(--accent, #0F766E));
   border-radius: 0 8px 8px 0;
-  background: var(--g-pine-soft, rgba(30, 122, 78, 0.08));
+  background: var(--g-pine-soft, rgba(15, 118, 110, 0.08));
   color: var(--g-text-secondary, var(--text-secondary, #3D5447));
   font-size: inherit;
   line-height: 1.6;
@@ -215,7 +215,7 @@
   position: static;
   border: 0;
   padding: 0;
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
   letter-spacing: -0.014em;
 }
 
@@ -283,9 +283,9 @@
   padding: 1px 6px;
   margin: 0 1px;
   border-radius: 5px;
-  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
-  color: var(--accent-text, #A82B28);
-  border: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
+  background: var(--g-muted, var(--bg-tonal, #EFF3F9));
+  color: var(--accent-text, #1D4ED8);
+  border: 1px solid var(--g-border, rgba(15, 23, 42, 0.10));
 }
 
 /* ── Fenced Code Block Card ──────────────────────────────────────────────── */
@@ -297,9 +297,9 @@
   margin: 5px 0;
   padding: 8px 11px;
   border-radius: 8px;
-  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
-  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  background: var(--g-muted, var(--bg-tonal, #EFF3F9));
+  border: 1px solid var(--g-border-strong, rgba(15, 23, 42, 0.17));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.55;
@@ -340,7 +340,7 @@
   width: 1px;
   height: 14px;
   margin: 0 2px;
-  background: var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  background: var(--g-border-strong, rgba(15, 23, 42, 0.17));
   flex-shrink: 0;
 }
 
@@ -368,14 +368,14 @@
 }
 
 .fc-fmt-btn:hover {
-  background: var(--bg-hover, rgba(20, 48, 34, 0.05));
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  background: var(--bg-hover, rgba(15, 23, 42, 0.05));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
 }
 
 .fc-fmt-btn.is-active {
-  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
-  border-color: var(--g-primary-border, rgba(200, 58, 54, 0.28));
-  color: var(--g-primary, var(--accent, #C83A36));
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.11));
+  border-color: var(--g-primary-border, rgba(37, 99, 235, 0.28));
+  color: var(--g-primary, var(--accent, #2563EB));
 }
 
 .fc-fmt-badge {
@@ -386,9 +386,9 @@
   margin-left: 3px;
   padding: 0 7px;
   border-radius: 999px;
-  border: 1px solid var(--g-primary-border, rgba(200, 58, 54, 0.28));
-  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
-  color: var(--accent-text, #A82B28);
+  border: 1px solid var(--g-primary-border, rgba(37, 99, 235, 0.28));
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.11));
+  color: var(--accent-text, #1D4ED8);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -402,8 +402,8 @@
 }
 
 .fc-fmt-badge:hover {
-  background: color-mix(in srgb, var(--g-primary, var(--accent, #C83A36)) 18%, transparent);
-  border-color: color-mix(in srgb, var(--g-primary, var(--accent, #C83A36)) 44%, transparent);
+  background: color-mix(in srgb, var(--g-primary, var(--accent, #2563EB)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--g-primary, var(--accent, #2563EB)) 44%, transparent);
 }
 
 /* ── Drop-in `<textarea>` Wrapper Variants ───────────────────────────────── */
@@ -421,7 +421,7 @@
 .fc-ta-wrap.is-default,
 .fc-ta-wrap.is-compact {
   background: var(--g-field, var(--bg-input, #FFFFFF));
-  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  border: 1px solid var(--g-border-strong, rgba(15, 23, 42, 0.17));
   border-radius: var(--radius-ctrl, 8px);
   overflow: hidden;
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
@@ -434,8 +434,8 @@
 .fc-ta-wrap.is-default:focus-within,
 .fc-ta-wrap.is-compact:focus-within {
   background: var(--g-card, var(--bg-input-focus, #FFFFFF));
-  border-color: var(--g-primary, var(--accent, #C83A36));
-  box-shadow: 0 0 0 3px var(--g-primary-soft, rgba(200, 58, 54, 0.11));
+  border-color: var(--g-primary, var(--accent, #2563EB));
+  box-shadow: 0 0 0 3px var(--g-primary-soft, rgba(37, 99, 235, 0.11));
 }
 
 .fc-ta-wrap.is-default .fc-ta-editor {
@@ -444,7 +444,7 @@
   overflow-y: auto;
   padding: 10px 12px;
   font-size: 13.5px;
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
 }
 
 .fc-ta-wrap.is-compact .fc-ta-editor {
@@ -453,15 +453,15 @@
   overflow-y: auto;
   padding: 9px 11px;
   font-size: 13.5px;
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
 }
 
 .fc-ta-bar {
   display: flex;
   align-items: center;
   padding: 4px 8px;
-  border-top: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
-  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
+  border-top: 1px solid var(--g-border, rgba(15, 23, 42, 0.10));
+  background: var(--g-muted, var(--bg-tonal, #EFF3F9));
 }
 
 /* Seamless Embedded Chat Composer Variants (Drawer / Inbox / BTW) */
@@ -484,7 +484,7 @@
   padding: 7px 6px;
   font-size: 13.5px;
   line-height: 1.55;
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
 }
 
 /* Inbox Composer (#ibxAskInput) */
@@ -495,7 +495,7 @@
   padding: 6px 8px 4px;
   font-size: 13.5px;
   line-height: 1.58;
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
 }
 
 /* BTW Side-Chat Floating Input (#acBtwInput) */
@@ -506,15 +506,15 @@
   padding: 6px 8px;
   font-size: 13px;
   line-height: 1.55;
-  color: var(--g-foreground, var(--text-primary, #14241C));
+  color: var(--g-foreground, var(--text-primary, #0F172A));
   background: var(--g-field, var(--bg-input, #FFFFFF));
-  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  border: 1px solid var(--g-border-strong, rgba(15, 23, 42, 0.17));
   border-radius: var(--radius-ctrl, 8px);
 }
 
 .fc-ta-wrap.is-btw .fc-ta-editor:focus {
   background: var(--g-card, var(--bg-input-focus, #FFFFFF));
-  border-color: var(--g-primary, var(--accent, #C83A36)) !important;
+  border-color: var(--g-primary, var(--accent, #2563EB)) !important;
 }
 
 .fc-ta-wrap.is-disabled {
@@ -531,7 +531,7 @@
 [data-theme="dark"] .ac-rich-composer ol > li::marker,
 [data-theme="dark"] .feishu-composer ul:not(.ac-md-todo-list) > li::marker,
 [data-theme="dark"] .ac-rich-composer ul:not(.ac-md-todo-list) > li::marker {
-  color: var(--g-primary, #E0554B);
+  color: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] .feishu-composer blockquote,
@@ -543,15 +543,15 @@
 
 [data-theme="dark"] .feishu-composer code,
 [data-theme="dark"] .ac-rich-composer code {
-  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
-  color: var(--accent-text, #FF948C);
+  background: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
+  color: var(--accent-text, #93C5FD);
 }
 
 [data-theme="dark"] .feishu-composer pre,
 [data-theme="dark"] .ac-rich-composer pre {
   background: var(--g-stage, #07100B);
-  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  border-color: var(--g-border-strong, rgba(148, 179, 224, 0.20));
   color: var(--text-code, #E5EFE8);
 }
 
@@ -571,36 +571,36 @@
 [data-theme="dark"] .fc-ta-wrap.is-default,
 [data-theme="dark"] .fc-ta-wrap.is-compact {
   background: var(--g-field, #0F2018);
-  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  border-color: var(--g-border-strong, rgba(148, 179, 224, 0.20));
 }
 
 [data-theme="dark"] .fc-ta-wrap.is-default:focus-within,
 [data-theme="dark"] .fc-ta-wrap.is-compact:focus-within {
   background: var(--bg-input-focus, #152A20);
-  border-color: var(--g-primary, #E0554B);
+  border-color: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] .fc-ta-bar {
-  background: var(--g-muted, #162B21);
-  border-top-color: var(--g-border, rgba(182, 224, 198, 0.11));
+  background: var(--g-muted, #152036);
+  border-top-color: var(--g-border, rgba(148, 179, 224, 0.11));
 }
 
 [data-theme="dark"] .fc-ta-wrap.is-btw .fc-ta-editor {
   background: var(--g-field, #0F2018);
-  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  border-color: var(--g-border-strong, rgba(148, 179, 224, 0.20));
   color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] .fc-fmt-btn.is-active {
-  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
-  color: var(--accent-text, #FF948C);
+  background: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
+  color: var(--accent-text, #93C5FD);
 }
 
 [data-theme="dark"] .fc-fmt-badge {
-  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
-  color: var(--accent-text, #FF948C);
+  background: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
+  color: var(--accent-text, #93C5FD);
 }
 
 @media (max-width: 640px) {

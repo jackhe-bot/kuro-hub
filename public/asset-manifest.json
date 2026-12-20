@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-20T13:48:10.079Z",
+  "generatedAt": "2026-12-20T14:22:10.231Z",
   "totalFiles": 106,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -85,17 +85,17 @@
     "/portal-icons/icon-26.svg": "8dc85149",
     "/portal-icons/icon-27.svg": "27c3aeec",
     "/portal-icons/icon-30.svg": "6032cd09",
-    "/styles/agent-chat.css": "f2445784",
+    "/styles/agent-chat.css": "65885c7f",
     "/styles/app.css": "16e6feef",
-    "/styles/artifact-preview-modal.css": "662b4086",
-    "/styles/feishu-chat-composer.css": "28851884",
-    "/styles/feishu-md-editor.css": "ad96d55d",
-    "/styles/gen-ui.css": "dc9f56eb",
+    "/styles/artifact-preview-modal.css": "4e5eb3b0",
+    "/styles/feishu-chat-composer.css": "30ac5295",
+    "/styles/feishu-md-editor.css": "e670ab7d",
+    "/styles/gen-ui.css": "3940824c",
     "/styles/homepage-portal.css": "4f19ee8d",
-    "/styles/iconhub-embed-theme.css": "a394ec34",
-    "/styles/iconhub-workbench.css": "6d880ccf",
-    "/styles/inbox.css": "f4a4eeab",
-    "/styles/ios-glass.css": "8bc0e112",
+    "/styles/iconhub-embed-theme.css": "bb956aca",
+    "/styles/iconhub-workbench.css": "2056ea4a",
+    "/styles/inbox.css": "b9b95547",
+    "/styles/ios-glass.css": "ff5c0bb1",
     "/styles/logs-center.css": "3489803f",
     "/styles/manual-rules.css": "12341f3b",
     "/styles/mesh-routing.css": "d22281f3",
@@ -106,7 +106,7 @@
     "/styles/plugin-manager.css": "023e1930",
     "/styles/proactive-assistant.css": "a50a5f4f",
     "/styles/role-plugin-matrix.css": "fdbfcd09",
-    "/styles/tokens.css": "c84ff62f",
+    "/styles/tokens.css": "6c1b2bf3",
     "/vendor/kuro-md-editor.mjs": "84f523e3"
   }
 }

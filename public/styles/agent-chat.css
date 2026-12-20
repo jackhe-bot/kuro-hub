@@ -33869,38 +33869,38 @@ body.ac-pane-resizing-body * {
 /* A. T3 Christmas Eve × Gelatin Flat Surface Palette (Bridged to tokens.css) */
 body.is-ai-space-shell,
 body.is-agent-chat-view {
-  --ac-app-bg: var(--g-background, #FAF7F2);
-  --ac-sidebar-bg: var(--g-sidebar, #F1F6F2);
-  --ac-stage-bg: var(--g-background, #FAF7F2);
+  --ac-app-bg: var(--g-background, #F6F8FC);
+  --ac-sidebar-bg: var(--g-sidebar, #EEF3FA);
+  --ac-stage-bg: var(--g-background, #F6F8FC);
   --ac-card-bg: var(--g-card, #FFFFFF);
-  --ac-surface-subtle: var(--g-muted, #F3EFE7);
+  --ac-surface-subtle: var(--g-muted, #EFF3F9);
   --ac-surface-elev: var(--g-card, #FFFFFF);
-  --ac-border: var(--g-border, rgba(20, 48, 34, 0.10));
-  --ac-border-strong: var(--g-border-strong, rgba(20, 48, 34, 0.17));
-  --ac-user-bubble-bg: var(--g-primary, #C83A36);
-  --ac-table-head-bg: var(--g-muted, #F3EFE7);
-  --ac-text-1: var(--g-foreground, #14241C);
+  --ac-border: var(--g-border, rgba(15, 23, 42, 0.10));
+  --ac-border-strong: var(--g-border-strong, rgba(15, 23, 42, 0.17));
+  --ac-user-bubble-bg: var(--g-primary, #2563EB);
+  --ac-table-head-bg: var(--g-muted, #EFF3F9);
+  --ac-text-1: var(--g-foreground, #0F172A);
   --ac-text-2: var(--g-text-secondary, #3D5447);
   --ac-text-3: var(--g-muted-fg, #667C70);
-  --ac-accent: var(--g-primary, #C83A36);
+  --ac-accent: var(--g-primary, #2563EB);
 }
 
 [data-theme="dark"] body.is-ai-space-shell,
 [data-theme="dark"] body.is-agent-chat-view {
-  --ac-app-bg: var(--g-background, #0C1812);
-  --ac-sidebar-bg: var(--g-sidebar, #08120D);
-  --ac-stage-bg: var(--g-background, #0C1812);
-  --ac-card-bg: var(--g-card, #12231B);
-  --ac-surface-subtle: var(--g-muted, #162B21);
-  --ac-surface-elev: var(--g-card, #12231B);
-  --ac-border: var(--g-border, rgba(182, 224, 198, 0.11));
-  --ac-border-strong: var(--g-border-strong, rgba(182, 224, 198, 0.20));
-  --ac-user-bubble-bg: var(--g-primary, #E0554B);
-  --ac-table-head-bg: var(--g-muted, #162B21);
+  --ac-app-bg: var(--g-background, #0B1120);
+  --ac-sidebar-bg: var(--g-sidebar, #070D1A);
+  --ac-stage-bg: var(--g-background, #0B1120);
+  --ac-card-bg: var(--g-card, #111A2E);
+  --ac-surface-subtle: var(--g-muted, #152036);
+  --ac-surface-elev: var(--g-card, #111A2E);
+  --ac-border: var(--g-border, rgba(148, 179, 224, 0.11));
+  --ac-border-strong: var(--g-border-strong, rgba(148, 179, 224, 0.20));
+  --ac-user-bubble-bg: var(--g-primary, #3B82F6);
+  --ac-table-head-bg: var(--g-muted, #152036);
   --ac-text-1: var(--g-foreground, #F5F1E8);
   --ac-text-2: var(--g-text-secondary, #B6C9BE);
   --ac-text-3: var(--g-muted-fg, #819B8D);
-  --ac-accent: var(--g-primary, #E0554B);
+  --ac-accent: var(--g-primary, #3B82F6);
 }
 
 /* B. Restore Original Kuro Hub Ambient Canvas & Rounded Floating Card Shell (matches Panel 100%) */
@@ -34744,12 +34744,12 @@ body.is-agent-chat-view .ac-mc-card.is-collapsed .ac-mc-head.ac-mc-bar {
 /* E. Gelatin Crisp Flat Message Stream — Clean Solid Cards & Warm Holly User Capsule */
 body.is-agent-chat-view .ac-stream {
   padding: 16px 22px 24px;
-  background: var(--g-background, #FAF7F2);
+  background: var(--g-background, #F6F8FC);
   overflow-anchor: none;
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-stream {
-  background: var(--g-background, #0C1812);
+  background: var(--g-background, #0B1120);
 }
 
 body.is-agent-chat-view .ac-stream > .ac-msg,
@@ -34795,17 +34795,17 @@ body.is-agent-chat-view .ac-msg.agent:hover .ac-msg-bubble:not(.ac-reply-style-a
 /* Clean inner blocks inside solid agent card */
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-think-drawer,
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-quote-ref {
-  background: var(--g-muted, #F3EFE7);
+  background: var(--g-muted, #EFF3F9);
   border-color: var(--border, var(--g-border));
 }
 
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-inline-code {
-  background: var(--g-muted, #F3EFE7);
+  background: var(--g-muted, #EFF3F9);
   border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:not(.ac-reply-style-alert):not(.is-tone-danger):not(.is-tone-warn):not(.ac-gc-brief-card) {
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
   border: 1px solid var(--border, var(--g-border));
   box-shadow: var(--shadow-xs);
 }
@@ -34816,12 +34816,12 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-inline-code {
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-think-drawer,
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-quote-ref {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
   border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-inline-code {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
   border-color: var(--border, var(--g-border));
 }
 
@@ -34947,10 +34947,10 @@ body.is-agent-chat-view .ac-msg.user .ac-msg-col {
 body.is-agent-chat-view .ac-msg.user .ac-msg-bubble {
   max-width: 78%;
   width: fit-content;
-  background: linear-gradient(135deg, var(--g-primary, #C83A36) 0%, var(--g-primary-hover, #AE2E2B) 100%);
+  background: linear-gradient(135deg, var(--g-primary, #2563EB) 0%, var(--g-primary-hover, #1D4ED8) 100%);
   color: var(--g-primary-fg, #FFFDF9);
-  border: 1px solid color-mix(in srgb, var(--g-primary, #C83A36) 72%, var(--g-gold, #D4941E));
-  box-shadow: 0 4px 14px -6px var(--accent-glow, rgba(200, 58, 54, 0.30));
+  border: 1px solid color-mix(in srgb, var(--g-primary, #2563EB) 72%, var(--g-gold, #D4941E));
+  box-shadow: 0 4px 14px -6px var(--accent-glow, rgba(37, 99, 235, 0.30));
   border-radius: 16px 6px 16px 16px;
   padding: 11px 16px;
 }
@@ -35755,7 +35755,7 @@ body.is-agent-chat-view .ac-scroll-bottom-btn {
   transform: translateY(8px) scale(0.96) !important;
   background: var(--g-card, #FFFFFF);
   border: 1px solid var(--border-strong, var(--g-border-strong));
-  color: var(--g-foreground, #14241C);
+  color: var(--g-foreground, #0F172A);
   box-shadow: var(--shadow-popover);
 }
 
@@ -35768,27 +35768,27 @@ body.is-agent-chat-view .ac-workbench.has-right-pane .ac-scroll-bottom-btn {
 
 body.is-agent-chat-view .ac-scroll-bottom-btn.has-unread,
 body.is-agent-chat-view .ac-scroll-bottom-btn.is-streaming {
-  border-color: var(--g-primary-border, rgba(200, 58, 54, 0.28));
-  background: color-mix(in srgb, var(--g-primary, #C83A36) 10%, var(--g-card, #FFFFFF));
-  color: var(--accent-text, #A82B28);
+  border-color: var(--g-primary-border, rgba(37, 99, 235, 0.28));
+  background: color-mix(in srgb, var(--g-primary, #2563EB) 10%, var(--g-card, #FFFFFF));
+  color: var(--accent-text, #1D4ED8);
 }
 
 body.is-agent-chat-view .ac-scroll-bottom-btn:hover {
-  border-color: var(--g-primary, #C83A36);
+  border-color: var(--g-primary, #2563EB);
   box-shadow: var(--shadow-card-hover);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn {
-  background: var(--g-popover, #172C22);
-  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  background: var(--g-popover, #16223B);
+  border-color: var(--g-border-strong, rgba(148, 179, 224, 0.20));
   color: var(--g-foreground, #F5F1E8);
   box-shadow: var(--shadow-popover);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn.has-unread,
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn.is-streaming {
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
-  background: color-mix(in srgb, var(--g-primary, #E0554B) 22%, var(--g-card, #12231B));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 22%, var(--g-card, #111A2E));
   color: var(--g-foreground, #F5F1E8);
 }
 
@@ -36468,8 +36468,8 @@ body.is-agent-chat-view .ac-msg-text .ac-md-h3::before {
 }
 
 body.is-agent-chat-view .ac-inline-code {
-  background: var(--g-muted, #F3EFE7);
-  color: var(--g-foreground, #14241C);
+  background: var(--g-muted, #EFF3F9);
+  color: var(--g-foreground, #0F172A);
   border: 1px solid var(--border, var(--g-border));
   border-radius: 5px;
   padding: 1px 5px;
@@ -36479,7 +36479,7 @@ body.is-agent-chat-view .ac-inline-code {
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-inline-code {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
   color: var(--g-foreground, #F5F1E8);
   border-color: var(--border, var(--g-border));
 }
@@ -36608,7 +36608,7 @@ body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg {
 body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card {
   position: relative;
   overflow: hidden;
-  --ac-brief-stripe: var(--g-pine, #1E7A4E);
+  --ac-brief-stripe: var(--g-pine, #0F766E);
   padding: 11px 14px 11px 17px;
   border-radius: 6px 12px 12px 12px;
   background: var(--g-card, #FFFFFF);
@@ -36624,7 +36624,7 @@ body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card::before {
   top: 0;
   bottom: 0;
   width: 3.5px;
-  background: var(--ac-brief-stripe, var(--g-pine, #1E7A4E));
+  background: var(--ac-brief-stripe, var(--g-pine, #0F766E));
   pointer-events: none;
 }
 
@@ -36637,21 +36637,21 @@ body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-challenge .ac-gc-
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-approve .ac-gc-brief-card {
-  --ac-brief-stripe: var(--g-pine, #1E7A4E);
+  --ac-brief-stripe: var(--g-pine, #0F766E);
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-revision .ac-gc-brief-card {
-  --ac-brief-stripe: var(--g-primary, #C83A36);
+  --ac-brief-stripe: var(--g-primary, #2563EB);
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-synthesis .ac-gc-brief-card {
-  --ac-brief-stripe: var(--g-primary, #C83A36);
+  --ac-brief-stripe: var(--g-primary, #2563EB);
 }
 
 body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card.is-inspecting,
 body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
-  border-color: var(--g-primary-border, rgba(200, 58, 54, 0.28));
-  background: color-mix(in srgb, var(--g-primary, #C83A36) 6%, var(--g-card, #FFFFFF));
+  border-color: var(--g-primary-border, rgba(37, 99, 235, 0.28));
+  background: color-mix(in srgb, var(--g-primary, #2563EB) 6%, var(--g-card, #FFFFFF));
 }
 
 .ac-gc-brief-body {
@@ -36729,7 +36729,7 @@ body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card {
   --ac-brief-stripe: var(--g-pine, #36B87C);
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
   border-color: var(--border, var(--g-border));
 }
 
@@ -36746,26 +36746,26 @@ body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-revision .ac-gc-brief-card {
-  --ac-brief-stripe: var(--g-primary, #E0554B);
+  --ac-brief-stripe: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-synthesis .ac-gc-brief-card {
-  --ac-brief-stripe: var(--g-primary, #E0554B);
+  --ac-brief-stripe: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card.is-inspecting,
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
-  background: color-mix(in srgb, var(--g-primary, #E0554B) 12%, var(--g-card, #12231B));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 12%, var(--g-card, #111A2E));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-gc-inspect-btn {
-  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
-  color: var(--accent-text, #FF948C);
+  background: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  color: var(--accent-text, #93C5FD);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-gc-inspect-btn:hover {
-  background: color-mix(in srgb, var(--g-primary, #E0554B) 26%, transparent);
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 26%, transparent);
   color: var(--g-foreground, #F5F1E8);
 }
 
@@ -39886,7 +39886,7 @@ body.is-agent-chat-view .ac-think-card,
 .ac-digest-drawer-body .ac-think-card {
   position: relative;
   border-radius: 10px;
-  background: var(--g-muted, #F3EFE7);
+  background: var(--g-muted, #EFF3F9);
   border: 1px solid var(--border, var(--g-border));
   box-shadow: none;
   overflow: hidden;
@@ -39900,7 +39900,7 @@ body.is-agent-chat-view .ac-think-card:hover,
 
 body.is-agent-chat-view .ac-think-card.is-running,
 .ac-digest-drawer-body .ac-think-card.is-running {
-  border-color: var(--g-pine-border, rgba(30, 122, 78, 0.28));
+  border-color: var(--g-pine-border, rgba(15, 118, 110, 0.28));
   background: var(--g-card, #FFFFFF);
 }
 
@@ -39912,7 +39912,7 @@ body.is-agent-chat-view .ac-think-card.is-running::before,
   top: 0;
   bottom: 0;
   width: 3px;
-  background: var(--g-pine, #1E7A4E);
+  background: var(--g-pine, #0F766E);
   z-index: 1;
   pointer-events: none;
 }
@@ -39944,7 +39944,7 @@ body.is-agent-chat-view .ac-think-title,
 .ac-digest-drawer-body .ac-think-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--g-foreground, #14241C);
+  color: var(--g-foreground, #0F172A);
 }
 
 body.is-agent-chat-view .ac-think-badge.is-meta,
@@ -39960,9 +39960,9 @@ body.is-agent-chat-view .ac-think-badge.is-meta,
 
 body.is-agent-chat-view .ac-think-badge.is-busy,
 .ac-digest-drawer-body .ac-think-badge.is-busy {
-  background: var(--g-pine-soft, rgba(30, 122, 78, 0.11));
+  background: var(--g-pine-soft, rgba(15, 118, 110, 0.11));
   color: var(--g-pine-text, #145B39);
-  border: 1px solid var(--g-pine-border, rgba(30, 122, 78, 0.28));
+  border: 1px solid var(--g-pine-border, rgba(15, 118, 110, 0.28));
   padding: 1px 8px;
   border-radius: 999px;
 }
@@ -40030,14 +40030,14 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 .ac-mc-fold-sec.ac-mc-tools-sec {
-  background: var(--g-muted, #F3EFE7);
+  background: var(--g-muted, #EFF3F9);
   border: 1px solid var(--border, var(--g-border));
 }
 
 /* Dark Mode Overrides — T3 Christmas Pine Night */
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
   border: 1px solid var(--border, var(--g-border));
   box-shadow: none;
 }
@@ -40050,7 +40050,7 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card.is-running,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card.is-running {
   border-color: var(--g-pine-border, rgba(54, 184, 124, 0.36));
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card.is-running::before,
@@ -40070,7 +40070,7 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-badge.is-meta,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-badge.is-meta {
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
   color: var(--g-text-secondary, #B6C9BE);
   border-color: var(--border, var(--g-border));
 }
@@ -40094,7 +40094,7 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-tools-sec,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-tools-sec {
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
   border-color: var(--border, var(--g-border));
 }
 
@@ -40104,7 +40104,7 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 [data-theme="dark"] .ac-mc-fold-sec {
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
   border-color: var(--border, var(--g-border));
 }
 
@@ -40113,7 +40113,7 @@ body.is-agent-chat-view .ac-think-tools-toggle,
 }
 
 [data-theme="dark"] .ac-mc-fold-sec.ac-mc-tools-sec {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
   border-color: var(--border, var(--g-border));
 }
 
@@ -49649,7 +49649,7 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
   background: var(--g-card, #FFFFFF);
   border: 1px solid var(--border, var(--g-border));
   box-shadow: var(--shadow-card);
-  color: var(--g-foreground, #14241C);
+  color: var(--g-foreground, #0F172A);
   overflow: hidden;
   text-align: left;
   transition: border-color 160ms ease, box-shadow 160ms ease;
@@ -49667,7 +49667,7 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
   flex-wrap: wrap;
   gap: 8px 10px;
   padding: 11px 14px;
-  background: var(--g-muted, #F3EFE7);
+  background: var(--g-muted, #EFF3F9);
   border-bottom: 1px solid var(--border, var(--g-border));
 }
 
@@ -49680,9 +49680,9 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
   font-size: 11.5px;
   font-weight: 650;
   letter-spacing: 0.01em;
-  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
-  border: 1px solid var(--g-primary-border, rgba(200, 58, 54, 0.28));
-  color: var(--accent-text, #A82B28);
+  background: var(--g-primary-soft, rgba(37, 99, 235, 0.11));
+  border: 1px solid var(--g-primary-border, rgba(37, 99, 235, 0.28));
+  color: var(--accent-text, #1D4ED8);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -49877,7 +49877,7 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card .ac-md-table-wrap {
 /* Dark theme for .ac-sched-seed-card — T3 Christmas Pine Night */
 [data-theme="dark"] .ac-sched-seed-card,
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
   border-color: var(--border, var(--g-border));
   box-shadow: var(--shadow-card);
   color: var(--g-foreground, #F5F1E8);
@@ -49889,14 +49889,14 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card .ac-md-table-wrap {
 
 [data-theme="dark"] .ac-sched-seed-head,
 [data-theme="dark"] .ac-sched-seed-header {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
   border-bottom-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] .ac-sched-seed-badge {
-  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
-  color: var(--accent-text, #FF948C);
+  background: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
+  color: var(--accent-text, #93C5FD);
 }
 
 [data-theme="dark"] .ac-sched-seed-title {
@@ -50219,26 +50219,26 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:has(
 
 [data-theme="dark"] .ac-mermaid-card {
   border-color: var(--border, var(--g-border));
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
 }
 
 [data-theme="dark"] .ac-mermaid-bar {
   border-bottom-color: var(--border, var(--g-border));
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
 }
 
 [data-theme="dark"] .ac-mermaid-stage {
-  background: var(--g-card, #12231B);
+  background: var(--g-card, #111A2E);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape {
-  fill: var(--g-muted, #162B21);
-  stroke: var(--border-strong, rgba(182, 224, 198, 0.26));
+  fill: var(--g-muted, #152036);
+  stroke: var(--border-strong, rgba(148, 179, 224, 0.26));
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape.is-decision {
-  fill: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
-  stroke: var(--g-primary, #E0554B);
+  fill: var(--g-primary-soft, rgba(59, 130, 246, 0.18));
+  stroke: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape.is-round,
@@ -50260,8 +50260,8 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:has(
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-edge-bg {
-  fill: var(--g-sidebar, #08120D);
-  stroke: var(--border, rgba(182, 224, 198, 0.22));
+  fill: var(--g-sidebar, #070D1A);
+  stroke: var(--border, rgba(148, 179, 224, 0.22));
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-edge-txt {
@@ -50291,8 +50291,8 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:has(
 /* ============================================================================
  * T3 Christmas Eve × Gelatin Flat — AI Workbench Unified Theme Layer
  * Clean, restrained, solid-surface unification (zero backdrop-filter, zero !important abuse)
- * Light: Warm Snow Paper (#FAF7F2) · Pine Sidebar (#F1F6F2) · Holly Red (#C83A36) · Pine (#1E7A4E) · Gold (#D4941E)
- * Dark:  Deep Pine Forest (#0C1812) · Pine Shadow (#08120D) · Pine Card (#12231B) · Holly Berry (#E0554B) · Emerald (#36B87C)
+ * Light: Warm Snow Paper (#F6F8FC) · Pine Sidebar (#EEF3FA) · Holly Red (#2563EB) · Pine (#0F766E) · Gold (#D4941E)
+ * Dark:  Deep Pine Forest (#0B1120) · Pine Shadow (#070D1A) · Pine Card (#111A2E) · Holly Berry (#3B82F6) · Emerald (#36B87C)
  * ============================================================================ */
 
 /* 1. AI Workspace Shell & Flush Pine Sidebar */

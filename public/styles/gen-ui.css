@@ -6,13 +6,13 @@
 
 .gui-stack {
   --gui-surface: var(--g-card, #FFFFFF);
-  --gui-surface-low: var(--g-muted, #F3EFE7);
+  --gui-surface-low: var(--g-muted, #EFF3F9);
   --gui-surface-hover: var(--g-card, #FFFFFF);
-  --gui-border: var(--g-border, rgba(20, 48, 34, 0.10));
-  --gui-border-strong: var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  --gui-border: var(--g-border, rgba(15, 23, 42, 0.10));
+  --gui-border-strong: var(--g-border-strong, rgba(15, 23, 42, 0.17));
   --gui-specular: transparent;
-  --gui-shadow: var(--shadow-card, 0 1px 2px rgba(20, 48, 34, 0.04));
-  --gui-shadow-hover: var(--shadow-card-hover, 0 3px 10px -2px rgba(20, 48, 34, 0.09));
+  --gui-shadow: var(--shadow-card, 0 1px 2px rgba(15, 23, 42, 0.04));
+  --gui-shadow-hover: var(--shadow-card-hover, 0 3px 10px -2px rgba(15, 23, 42, 0.09));
   --gui-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   display: flex;
@@ -24,11 +24,11 @@
 }
 
 [data-theme="dark"] .gui-stack {
-  --gui-surface: var(--g-card, #12231B);
-  --gui-surface-low: var(--g-muted, #162B21);
-  --gui-surface-hover: var(--g-secondary, #1C3528);
-  --gui-border: var(--g-border, rgba(182, 224, 198, 0.11));
-  --gui-border-strong: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  --gui-surface: var(--g-card, #111A2E);
+  --gui-surface-low: var(--g-muted, #152036);
+  --gui-surface-hover: var(--g-secondary, #1C2A45);
+  --gui-border: var(--g-border, rgba(148, 179, 224, 0.11));
+  --gui-border-strong: var(--g-border-strong, rgba(148, 179, 224, 0.20));
   --gui-specular: transparent;
   --gui-shadow: var(--shadow-card, 0 1px 2px rgba(0, 0, 0, 0.25));
   --gui-shadow-hover: var(--shadow-card-hover, 0 4px 14px -4px rgba(0, 0, 0, 0.45));
@@ -70,13 +70,13 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
   box-shadow: none;
   border-radius: var(--radius-card, 12px);
   background: var(--g-card, #FFFFFF);
-  border: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
+  border: 1px solid var(--g-border, rgba(15, 23, 42, 0.10));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .gui-block,
 [data-theme="dark"] body.is-agent-chat-view .gui-stack.is-compact .gui-block {
-  background: var(--g-card, #12231B);
-  border-color: var(--g-border, rgba(182, 224, 198, 0.11));
+  background: var(--g-card, #111A2E);
+  border-color: var(--g-border, rgba(148, 179, 224, 0.11));
 }
 
 .gui-block-actions {
@@ -341,11 +341,11 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 .gui-svg-track {
-  fill: var(--g-secondary, #EAE4D8);
+  fill: var(--g-secondary, #E3EAF4);
 }
 
 [data-theme="dark"] .gui-svg-track {
-  fill: var(--g-secondary, #1C3528);
+  fill: var(--g-secondary, #1C2A45);
 }
 
 .gui-svg-bar {
@@ -392,7 +392,7 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 [data-theme="dark"] .gui-svg-pt-core {
-  fill: var(--chart-dot-fill, #12231B);
+  fill: var(--chart-dot-fill, #111A2E);
 }
 
 .gui-svg-donut-track {
@@ -592,11 +592,11 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
   text-align: left;
   border-bottom: 1px solid var(--gui-border);
   white-space: nowrap;
-  background: var(--g-muted, #F3EFE7);
+  background: var(--g-muted, #EFF3F9);
 }
 
 [data-theme="dark"] .gui-table thead th {
-  background: var(--g-muted, #162B21);
+  background: var(--g-muted, #152036);
 }
 
 .gui-table tbody td {
@@ -694,8 +694,8 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 .gui-cmp-card.is-recommended {
-  background: color-mix(in srgb, var(--g-primary, var(--accent, #C83A36)) 6%, var(--gui-surface));
-  border-color: var(--g-primary-border, var(--accent-border, rgba(200, 58, 54, 0.28)));
+  background: color-mix(in srgb, var(--g-primary, var(--accent, #2563EB)) 6%, var(--gui-surface));
+  border-color: var(--g-primary-border, var(--accent-border, rgba(37, 99, 235, 0.28)));
   box-shadow: var(--gui-shadow);
 }
 
@@ -1573,23 +1573,23 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 [data-theme="dark"] .gui-choice-opt.is-recommended {
-  background: color-mix(in srgb, var(--g-primary, #E0554B) 10%, var(--gui-surface-low));
-  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 10%, var(--gui-surface-low));
+  border-color: var(--g-primary-border, rgba(59, 130, 246, 0.40));
 }
 
 [data-theme="dark"] .gui-choice-opt.is-selected {
-  background: color-mix(in srgb, var(--g-primary, #E0554B) 16%, var(--gui-surface));
-  border-color: var(--g-primary, #E0554B);
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 16%, var(--gui-surface));
+  border-color: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] .gui-cmp-card.is-selected {
-  background: color-mix(in srgb, var(--g-primary, #E0554B) 14%, var(--gui-surface));
-  border-color: var(--g-primary, #E0554B);
+  background: color-mix(in srgb, var(--g-primary, #3B82F6) 14%, var(--gui-surface));
+  border-color: var(--g-primary, #3B82F6);
 }
 
 [data-theme="dark"] .gui-acted-badge {
-  background: var(--g-muted, #162B21);
-  border-color: var(--g-border, rgba(182, 224, 198, 0.11));
+  background: var(--g-muted, #152036);
+  border-color: var(--g-border, rgba(148, 179, 224, 0.11));
   color: var(--text-muted);
 }
 

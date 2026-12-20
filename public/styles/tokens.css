@@ -1,7 +1,7 @@
 /* ============================================================================
- * Kuro Hub — T3 Christmas Eve × Gelatin Flat Design Token System
- * Light: Christmas Snow Paper (Warm Snow × Evergreen Pine × Holly Crimson × Gold)
- * Dark:  Christmas Pine Night (Deep Forest Pine × Holly Berry × Festive Gold × Snow)
+ * Kuro Hub — Cobalt Blue × Gelatin Flat Design Token System
+ * Light: Cobalt Snow (Crisp Cool White × Vibrant Cobalt Blue × Emerald Teal)
+ * Dark:  Midnight Sapphire (Deep Slate Navy × Bright Sky Blue × Emerald)
  * Zero full-page wallpaper · Zero backdrop-blur · Crisp 1px hairlines · Full vibrancy
  * ============================================================================ */
 
@@ -9,57 +9,57 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  /* 1. Gelatin × T3 Christmas Core Surfaces (Light — Warm Snow Paper) */
-  --g-background: #FAF7F2;
-  --g-sidebar: #F1F6F2;
-  --g-sidebar-accent: #E3EFE7;
-  --g-sidebar-active: rgba(30, 122, 78, 0.12);
+  /* 1. Gelatin × Cobalt Core Surfaces (Light — Crisp Cool Snow) */
+  --g-background: #F6F8FC;
+  --g-sidebar: #EEF3FA;
+  --g-sidebar-accent: #E2EAF6;
+  --g-sidebar-active: rgba(37, 99, 235, 0.11);
   --g-card: #FFFFFF;
   --g-popover: #FFFFFF;
-  --g-muted: #F3EFE7;
-  --g-secondary: #EAE4D8;
+  --g-muted: #EFF3F9;
+  --g-secondary: #E3EAF4;
   --g-field: #FFFFFF;
-  --g-stage: #0F1E16;
+  --g-stage: #0B1120;
 
-  /* 2. Text Hierarchy (Deep Pine Ink) */
-  --g-foreground: #14241C;
-  --g-text-secondary: #3D5447;
-  --g-muted-fg: #667C70;
+  /* 2. Text Hierarchy (Deep Slate Ink) */
+  --g-foreground: #0F172A;
+  --g-text-secondary: #3B4D66;
+  --g-muted-fg: #64748B;
 
   /* 3. Hairline Borders & Rings */
-  --g-border: rgba(20, 48, 34, 0.10);
-  --g-border-subtle: rgba(20, 48, 34, 0.06);
-  --g-border-strong: rgba(20, 48, 34, 0.17);
-  --g-input: rgba(20, 48, 34, 0.16);
-  --g-ring: rgba(200, 58, 54, 0.34);
-  --g-overlay: rgba(12, 26, 19, 0.42);
+  --g-border: rgba(15, 23, 42, 0.09);
+  --g-border-subtle: rgba(15, 23, 42, 0.055);
+  --g-border-strong: rgba(15, 23, 42, 0.16);
+  --g-input: rgba(15, 23, 42, 0.15);
+  --g-ring: rgba(37, 99, 235, 0.34);
+  --g-overlay: rgba(11, 17, 32, 0.42);
 
-  /* 4. T3 Christmas Vibrant Brand Palette (Holly Crimson + Evergreen Pine + Festive Gold) */
-  --g-primary: #C83A36;
-  --g-primary-hover: #AE2E2B;
-  --g-primary-fg: #FFFDF9;
-  --g-primary-soft: rgba(200, 58, 54, 0.11);
-  --g-primary-border: rgba(200, 58, 54, 0.28);
+  /* 4. Vibrant Cobalt Blue Brand Palette (+ Emerald Secondary + Amber Accent) */
+  --g-primary: #2563EB;
+  --g-primary-hover: #1D4ED8;
+  --g-primary-fg: #FFFFFF;
+  --g-primary-soft: rgba(37, 99, 235, 0.10);
+  --g-primary-border: rgba(37, 99, 235, 0.28);
 
-  --g-pine: #1E7A4E;
-  --g-pine-hover: #17633F;
-  --g-pine-soft: rgba(30, 122, 78, 0.11);
-  --g-pine-border: rgba(30, 122, 78, 0.28);
-  --g-pine-text: #145B39;
+  --g-pine: #0F766E;
+  --g-pine-hover: #0D645D;
+  --g-pine-soft: rgba(15, 118, 110, 0.10);
+  --g-pine-border: rgba(15, 118, 110, 0.28);
+  --g-pine-text: #0B5D56;
 
-  --g-gold: #D4941E;
-  --g-gold-soft: rgba(212, 148, 30, 0.13);
-  --g-gold-border: rgba(212, 148, 30, 0.32);
-  --g-gold-text: #9A6408;
+  --g-gold: #D97706;
+  --g-gold-soft: rgba(217, 119, 6, 0.12);
+  --g-gold-border: rgba(217, 119, 6, 0.30);
+  --g-gold-text: #92400E;
 
-  --g-info: #2574C8;
-  --g-info-soft: rgba(37, 116, 200, 0.11);
-  --g-info-border: rgba(37, 116, 200, 0.28);
-  --g-info-text: #1B5AA0;
+  --g-info: #0284C7;
+  --g-info-soft: rgba(2, 132, 199, 0.10);
+  --g-info-border: rgba(2, 132, 199, 0.28);
+  --g-info-text: #0369A1;
 
-  --g-success: #1E8254;
-  --g-warning: #D48814;
-  --g-destructive: #D13438;
+  --g-success: #16A34A;
+  --g-warning: #D97706;
+  --g-destructive: #DC2626;
 
   /* 5. Legacy Canvas & Surface Bridge (Zero Wallpaper, Zero Blur) */
   --bg-canvas: var(--g-background);
@@ -70,12 +70,12 @@
   --bg-elevated: var(--g-secondary);
   --bg-glass: var(--g-card);
   --bg-glass-strong: var(--g-popover);
-  --bg-hover: rgba(20, 48, 34, 0.05);
-  --bg-active: rgba(200, 58, 54, 0.11);
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(37, 99, 235, 0.10);
   --bg-input: var(--g-field);
   --bg-input-focus: var(--g-card);
-  --bg-code: #102018;
-  --text-code: #EAF2EC;
+  --bg-code: #0F172A;
+  --text-code: #E2E8F0;
 
   /* Zero Blur Kill Switch */
   --glass-blur: none;
@@ -91,44 +91,44 @@
   --text-primary: var(--g-foreground);
   --text-secondary: var(--g-text-secondary);
   --text-muted: var(--g-muted-fg);
-  --text-inverse: #FFFDF9;
+  --text-inverse: #FFFFFF;
 
-  /* Primary Accent — T3 Christmas Holly Crimson (Vibrant Focal Anchor!) */
+  /* Primary Accent — Vibrant Cobalt Blue */
   --accent: var(--g-primary);
-  --accent-bright: var(--g-gold);
+  --accent-bright: #3B82F6;
   --accent-hover: var(--g-primary-hover);
   --accent-dim: var(--g-primary-soft);
-  --accent-glow: rgba(200, 58, 54, 0.20);
+  --accent-glow: rgba(37, 99, 235, 0.20);
   --accent-border: var(--g-primary-border);
-  --accent-text: #A82B28;
+  --accent-text: #1D4ED8;
 
   /* Rich Semantic Module Palette (Keeps Home KPIs, Rings & Badges Alive) */
-  --indigo: #6354C9;
-  --indigo-dim: rgba(99, 84, 201, 0.11);
-  --indigo-border: rgba(99, 84, 201, 0.26);
-  --indigo-text: #4B3DAA;
+  --indigo: #4F46E5;
+  --indigo-dim: rgba(79, 70, 229, 0.10);
+  --indigo-border: rgba(79, 70, 229, 0.26);
+  --indigo-text: #4338CA;
 
   --ok: var(--g-success);
-  --ok-dim: rgba(30, 130, 84, 0.12);
-  --ok-border: rgba(30, 130, 84, 0.28);
-  --ok-text: #156640;
+  --ok-dim: rgba(22, 163, 74, 0.11);
+  --ok-border: rgba(22, 163, 74, 0.28);
+  --ok-text: #15803D;
 
-  --teal: #1289A7;
-  --teal-dim: rgba(18, 137, 167, 0.11);
-  --teal-border: rgba(18, 137, 167, 0.28);
-  --teal-text: #0C657D;
+  --teal: #0891B2;
+  --teal-dim: rgba(8, 145, 178, 0.10);
+  --teal-border: rgba(8, 145, 178, 0.28);
+  --teal-text: #0E7490;
 
   --warn: var(--g-warning);
-  --warn-dim: rgba(212, 136, 20, 0.13);
-  --warn-border: rgba(212, 136, 20, 0.30);
-  --warn-text: #965C05;
+  --warn-dim: rgba(217, 119, 6, 0.12);
+  --warn-border: rgba(217, 119, 6, 0.30);
+  --warn-text: #B45309;
 
   --danger: var(--g-destructive);
-  --danger-dim: rgba(209, 52, 56, 0.12);
-  --danger-border: rgba(209, 52, 56, 0.28);
-  --danger-text: #A82024;
+  --danger-dim: rgba(220, 38, 38, 0.10);
+  --danger-border: rgba(220, 38, 38, 0.28);
+  --danger-text: #B91C1C;
 
-  --neutral-dim: rgba(20, 48, 34, 0.07);
+  --neutral-dim: rgba(15, 23, 42, 0.065);
   --neutral-text: var(--g-text-secondary);
 
   /* Legacy --ios-* Bridge (Solid Flat Gelatin Surfaces, Zero Wallpaper) */
@@ -139,47 +139,47 @@
   --ios-surface-glass-strong: var(--g-popover);
   --ios-surface-low: var(--g-muted);
   --ios-surface-container: var(--g-secondary);
-  --ios-surface-high: #E2DACB;
+  --ios-surface-high: #D9E2F0;
   --ios-divider: var(--g-border);
   --ios-outline-variant: var(--g-border-strong);
   --ios-specular-top: transparent;
   --ios-seg-track: var(--g-secondary);
   --ios-seg-thumb: var(--g-card);
-  --ios-seg-shadow: 0 1px 2px rgba(20, 48, 34, 0.10);
-  --ios-ring-track: #E7E2D6;
-  --ios-ring-missing: #C6C1B5;
+  --ios-seg-shadow: 0 1px 2px rgba(15, 23, 42, 0.09);
+  --ios-ring-track: #E2E8F0;
+  --ios-ring-missing: #CBD5E1;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ios-wallpaper: none;
   --ios-wallpaper-veil: none;
   --ios-ambient-canvas: none;
   --ios-glass-chrome-shadow: none;
-  --ios-card-elev-shadow: 0 1px 2px rgba(20, 48, 34, 0.04);
-  --ios-card-hover-shadow: 0 3px 10px -2px rgba(20, 48, 34, 0.09);
+  --ios-card-elev-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --ios-card-hover-shadow: 0 3px 10px -2px rgba(15, 23, 42, 0.09);
 
   /* Toast */
-  --toast-bg: #14241C;
-  --toast-text: #FAF7F2;
-  --toast-border: rgba(230, 191, 82, 0.26);
+  --toast-bg: #0F172A;
+  --toast-text: #F8FAFC;
+  --toast-border: rgba(96, 165, 250, 0.28);
 
   /* Chart & Topology Live Variables */
-  --chart-grid: rgba(20, 48, 34, 0.075);
-  --chart-axis: #667C70;
-  --chart-line-up: #1E7A4E;
+  --chart-grid: rgba(15, 23, 42, 0.075);
+  --chart-axis: #64748B;
+  --chart-line-up: #2563EB;
   --chart-dot-fill: #FFFFFF;
-  --topo-stage-bg: #F6F2EA;
-  --topo-grid: rgba(20, 48, 34, 0.045);
+  --topo-stage-bg: #F1F5FB;
+  --topo-grid: rgba(37, 99, 235, 0.055);
   --topo-node-bg: #FFFFFF;
-  --topo-node-sub-bg: #F3EFE7;
-  --topo-pipe: rgba(20, 48, 34, 0.14);
-  --topo-shadow-color: rgba(20, 48, 34, 0.08);
+  --topo-node-sub-bg: #EFF3F9;
+  --topo-pipe: rgba(15, 23, 42, 0.14);
+  --topo-shadow-color: rgba(15, 23, 42, 0.08);
 
   /* Minimal Crisp Elevation */
-  --shadow-xs: 0 1px 2px rgba(20, 48, 34, 0.05);
-  --shadow-card: 0 1px 2px rgba(20, 48, 34, 0.04);
-  --shadow-card-hover: 0 3px 10px -2px rgba(20, 48, 34, 0.09);
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-card-hover: 0 3px 10px -2px rgba(15, 23, 42, 0.09);
   --shadow-sidebar: none;
-  --shadow-popover: 0 6px 20px -4px rgba(20, 48, 34, 0.14), 0 1px 3px rgba(20, 48, 34, 0.06);
-  --shadow-drawer: -8px 0 28px -6px rgba(20, 48, 34, 0.14);
+  --shadow-popover: 0 6px 20px -4px rgba(15, 23, 42, 0.13), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-drawer: -8px 0 28px -6px rgba(15, 23, 42, 0.14);
   --scrim-bg: var(--g-overlay);
 
   /* Font Stacks */
@@ -214,62 +214,62 @@
 }
 
 /* ============================================================================
- * Dark Mode — T3 Christmas Pine Night (Deep Evergreen × Holly Red × Festive Gold)
+ * Dark Mode — Midnight Sapphire (Deep Navy Slate × Bright Sky Blue × Emerald)
  * ============================================================================ */
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 1. Deep Pine Forest Surfaces */
-  --g-background: #0C1812;
-  --g-sidebar: #08120D;
-  --g-sidebar-accent: #14281E;
-  --g-sidebar-active: rgba(224, 85, 75, 0.16);
-  --g-card: #12231B;
-  --g-popover: #172C22;
-  --g-muted: #162B21;
-  --g-secondary: #1C3528;
-  --g-field: #0F2018;
-  --g-stage: #07100B;
+  /* 1. Deep Midnight Navy Surfaces */
+  --g-background: #0B1120;
+  --g-sidebar: #070D1A;
+  --g-sidebar-accent: #131E34;
+  --g-sidebar-active: rgba(59, 130, 246, 0.18);
+  --g-card: #111A2E;
+  --g-popover: #16223B;
+  --g-muted: #152036;
+  --g-secondary: #1C2A45;
+  --g-field: #0E172A;
+  --g-stage: #060B16;
 
-  /* 2. Warm Snow Typography */
-  --g-foreground: #F5F1E8;
-  --g-text-secondary: #B6C9BE;
-  --g-muted-fg: #819B8D;
+  /* 2. Crisp Cool White Typography */
+  --g-foreground: #F1F5F9;
+  --g-text-secondary: #B4C2D9;
+  --g-muted-fg: #7C8EA8;
 
-  /* 3. Pine-Tinted Hairlines */
-  --g-border: rgba(182, 224, 198, 0.11);
-  --g-border-subtle: rgba(182, 224, 198, 0.06);
-  --g-border-strong: rgba(182, 224, 198, 0.20);
-  --g-input: rgba(182, 224, 198, 0.18);
-  --g-ring: rgba(224, 85, 75, 0.45);
-  --g-overlay: rgba(4, 10, 7, 0.66);
+  /* 3. Sapphire-Tinted Hairlines */
+  --g-border: rgba(148, 179, 224, 0.12);
+  --g-border-subtle: rgba(148, 179, 224, 0.065);
+  --g-border-strong: rgba(148, 179, 224, 0.22);
+  --g-input: rgba(148, 179, 224, 0.19);
+  --g-ring: rgba(59, 130, 246, 0.48);
+  --g-overlay: rgba(3, 7, 16, 0.68);
 
-  /* 4. Vibrant Dark Holiday Accents (Holly Berry Red + Festive Gold + Pine Emerald) */
-  --g-primary: #E0554B;
-  --g-primary-hover: #EC665C;
-  --g-primary-fg: #FFFDF9;
-  --g-primary-soft: rgba(224, 85, 75, 0.18);
-  --g-primary-border: rgba(224, 85, 75, 0.40);
+  /* 4. Vibrant Dark Blue Accents (Bright Sky Blue + Teal Emerald + Amber) */
+  --g-primary: #3B82F6;
+  --g-primary-hover: #60A5FA;
+  --g-primary-fg: #FFFFFF;
+  --g-primary-soft: rgba(59, 130, 246, 0.18);
+  --g-primary-border: rgba(59, 130, 246, 0.42);
 
-  --g-pine: #36B87C;
-  --g-pine-hover: #46C98C;
-  --g-pine-soft: rgba(54, 184, 124, 0.16);
-  --g-pine-border: rgba(54, 184, 124, 0.36);
-  --g-pine-text: #7BE4B0;
+  --g-pine: #2DD4BF;
+  --g-pine-hover: #5EEAD4;
+  --g-pine-soft: rgba(45, 212, 191, 0.16);
+  --g-pine-border: rgba(45, 212, 191, 0.36);
+  --g-pine-text: #99F6E4;
 
-  --g-gold: #E6BF52;
-  --g-gold-soft: rgba(230, 191, 82, 0.16);
-  --g-gold-border: rgba(230, 191, 82, 0.36);
-  --g-gold-text: #F6DA84;
+  --g-gold: #FBBF24;
+  --g-gold-soft: rgba(251, 191, 36, 0.16);
+  --g-gold-border: rgba(251, 191, 36, 0.36);
+  --g-gold-text: #FDE68A;
 
-  --g-info: #53A8FF;
-  --g-info-soft: rgba(83, 168, 255, 0.16);
-  --g-info-border: rgba(83, 168, 255, 0.36);
-  --g-info-text: #8CC5FF;
+  --g-info: #38BDF8;
+  --g-info-soft: rgba(56, 189, 248, 0.16);
+  --g-info-border: rgba(56, 189, 248, 0.36);
+  --g-info-text: #7DD3FC;
 
-  --g-success: #38C682;
-  --g-warning: #E8B84B;
-  --g-destructive: #F25C54;
+  --g-success: #34D399;
+  --g-warning: #FBBF24;
+  --g-destructive: #F87171;
 
   /* 5. Legacy Canvas & Surface Bridge */
   --bg-canvas: var(--g-background);
@@ -280,12 +280,12 @@
   --bg-elevated: var(--g-secondary);
   --bg-glass: var(--g-card);
   --bg-glass-strong: var(--g-popover);
-  --bg-hover: rgba(182, 224, 198, 0.065);
-  --bg-active: rgba(224, 85, 75, 0.18);
+  --bg-hover: rgba(148, 179, 224, 0.075);
+  --bg-active: rgba(59, 130, 246, 0.18);
   --bg-input: var(--g-field);
-  --bg-input-focus: #152A20;
-  --bg-code: #08120D;
-  --text-code: #E5EFE8;
+  --bg-input-focus: #14213B;
+  --bg-code: #070D1A;
+  --text-code: #E2E8F0;
 
   --glass-blur: none;
   --glass-blur-sm: none;
@@ -298,27 +298,27 @@
   --text-primary: var(--g-foreground);
   --text-secondary: var(--g-text-secondary);
   --text-muted: var(--g-muted-fg);
-  --text-inverse: #0C1812;
+  --text-inverse: #0B1120;
 
-  /* Primary Accent — Bright Holly Berry Red + Gold Highlight */
+  /* Primary Accent — Bright Sapphire Blue */
   --accent: var(--g-primary);
-  --accent-bright: var(--g-gold);
+  --accent-bright: #60A5FA;
   --accent-hover: var(--g-primary-hover);
   --accent-dim: var(--g-primary-soft);
-  --accent-glow: rgba(224, 85, 75, 0.30);
+  --accent-glow: rgba(59, 130, 246, 0.32);
   --accent-border: var(--g-primary-border);
-  --accent-text: #FF948C;
+  --accent-text: #93C5FD;
 
   /* Dark High-Contrast Semantic Palette */
-  --indigo: #8E84F5;
-  --indigo-dim: rgba(142, 132, 245, 0.18);
-  --indigo-border: rgba(142, 132, 245, 0.38);
-  --indigo-text: #BEB8FF;
+  --indigo: #818CF8;
+  --indigo-dim: rgba(129, 140, 248, 0.18);
+  --indigo-border: rgba(129, 140, 248, 0.38);
+  --indigo-text: #C7D2FE;
 
   --ok: var(--g-success);
-  --ok-dim: rgba(56, 198, 130, 0.16);
-  --ok-border: rgba(56, 198, 130, 0.36);
-  --ok-text: #7BE4B0;
+  --ok-dim: rgba(52, 211, 153, 0.16);
+  --ok-border: rgba(52, 211, 153, 0.36);
+  --ok-text: #6EE7B7;
 
   --teal: #38BDF8;
   --teal-dim: rgba(56, 189, 248, 0.16);
@@ -326,19 +326,19 @@
   --teal-text: #7DD3FC;
 
   --warn: var(--g-warning);
-  --warn-dim: rgba(232, 184, 75, 0.16);
-  --warn-border: rgba(232, 184, 75, 0.38);
-  --warn-text: #F6DA84;
+  --warn-dim: rgba(251, 191, 36, 0.16);
+  --warn-border: rgba(251, 191, 36, 0.38);
+  --warn-text: #FDE68A;
 
   --danger: var(--g-destructive);
-  --danger-dim: rgba(242, 92, 84, 0.18);
-  --danger-border: rgba(242, 92, 84, 0.40);
-  --danger-text: #FF9690;
+  --danger-dim: rgba(248, 113, 113, 0.18);
+  --danger-border: rgba(248, 113, 113, 0.40);
+  --danger-text: #FCA5A5;
 
-  --neutral-dim: rgba(182, 224, 198, 0.08);
+  --neutral-dim: rgba(148, 179, 224, 0.09);
   --neutral-text: var(--g-text-secondary);
 
-  /* Legacy --ios-* Bridge (Deep Pine Flat Surfaces) */
+  /* Legacy --ios-* Bridge (Deep Midnight Navy Flat Surfaces) */
   --ios-bg: var(--g-background);
   --ios-surface: var(--g-card);
   --ios-surface-glass: var(--g-card);
@@ -346,45 +346,45 @@
   --ios-surface-glass-strong: var(--g-popover);
   --ios-surface-low: var(--g-muted);
   --ios-surface-container: var(--g-secondary);
-  --ios-surface-high: #244334;
+  --ios-surface-high: #233556;
   --ios-divider: var(--g-border);
   --ios-outline-variant: var(--g-border-strong);
   --ios-specular-top: transparent;
   --ios-seg-track: var(--g-secondary);
-  --ios-seg-thumb: #244434;
+  --ios-seg-thumb: #233556;
   --ios-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  --ios-ring-track: #1F3B2D;
-  --ios-ring-missing: #4B6A5A;
+  --ios-ring-track: #1E2C47;
+  --ios-ring-missing: #475C80;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ios-wallpaper: none;
   --ios-wallpaper-veil: none;
   --ios-ambient-canvas: none;
   --ios-glass-chrome-shadow: none;
-  --ios-card-elev-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --ios-card-hover-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+  --ios-card-elev-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --ios-card-hover-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.48);
 
-  --toast-bg: #1B3427;
-  --toast-text: #F5F1E8;
-  --toast-border: rgba(230, 191, 82, 0.30);
+  --toast-bg: #172542;
+  --toast-text: #F1F5F9;
+  --toast-border: rgba(96, 165, 250, 0.34);
 
   /* Chart & Topology Live Variables */
-  --chart-grid: rgba(182, 224, 198, 0.075);
-  --chart-axis: #819B8D;
-  --chart-line-up: #38C682;
-  --chart-dot-fill: #12231B;
-  --topo-stage-bg: #0E1D15;
-  --topo-grid: rgba(182, 224, 198, 0.04);
-  --topo-node-bg: #152920;
-  --topo-node-sub-bg: #0F2018;
-  --topo-pipe: rgba(182, 224, 198, 0.16);
-  --topo-shadow-color: rgba(0, 0, 0, 0.42);
+  --chart-grid: rgba(148, 179, 224, 0.08);
+  --chart-axis: #7C8EA8;
+  --chart-line-up: #3B82F6;
+  --chart-dot-fill: #111A2E;
+  --topo-stage-bg: #0D1526;
+  --topo-grid: rgba(96, 165, 250, 0.055);
+  --topo-node-bg: #142038;
+  --topo-node-sub-bg: #0E172A;
+  --topo-pipe: rgba(148, 179, 224, 0.16);
+  --topo-shadow-color: rgba(0, 0, 0, 0.45);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.30);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-card-hover: 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 4px 14px -4px rgba(0, 0, 0, 0.48);
   --shadow-sidebar: none;
-  --shadow-popover: 0 8px 24px -4px rgba(0, 0, 0, 0.55);
-  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.62);
+  --shadow-popover: 0 8px 24px -4px rgba(0, 0, 0, 0.56);
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.64);
   --scrim-bg: var(--g-overlay);
 }
 

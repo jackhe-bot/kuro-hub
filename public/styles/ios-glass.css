@@ -1590,7 +1590,7 @@ body {
   border-radius: 10px;
   background: rgba(12, 24, 18, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #FAF7F2;
+  color: #F6F8FC;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3334,7 +3334,7 @@ body,
 }
 
 [data-theme="dark"] .mesh-tab-cnt {
-  background: rgba(182, 224, 198, 0.09);
+  background: rgba(148, 179, 224, 0.09);
   color: var(--g-muted-fg);
 }
 

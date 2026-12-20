@@ -538,7 +538,7 @@ function tryServeLocalIconFallback(req, res, db, config, pathname) {
 function injectEmbedHtml(rawHtml) {
   let html = String(rawHtml || '');
   const baseTag = '<base href="/iconhub-embed/">';
-  const themeLink = '<link rel="stylesheet" href="/styles/iconhub-embed-theme.css?v=20261220v1">';
+  const themeLink = '<link rel="stylesheet" href="/styles/iconhub-embed-theme.css?v=20261220v2">';
   const bridgeScript = '<script src="/js/iconhub-embed-bridge.js?v=20261220v1"></script>';
 
   if (/<head(?:\s[^>]*)?>/i.test(html)) {
