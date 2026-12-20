@@ -50776,12 +50776,12 @@ body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
   display: none;
 }
 
-/* 3. Paseo-Style Right-Side Long-Conversation Outline Rail */
+/* 3. Paseo-Style Right-Side Long-Conversation Outline Rail (anchored bottom-right so it never clips top-right card actions) */
 .ac-outline-rail {
   position: absolute;
-  top: 52px;
-  right: 18px;
-  max-height: calc(100% - 116px);
+  bottom: 54px;
+  right: 16px;
+  max-height: min(360px, calc(100% - 96px));
   display: none;
   flex-direction: column;
   z-index: 12;

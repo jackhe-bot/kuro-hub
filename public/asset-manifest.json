@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-20T14:22:10.231Z",
+  "generatedAt": "2026-12-20T14:22:40.044Z",
   "totalFiles": 106,
   "assets": {
     "/favicon.svg": "eab59c1b",
@@ -85,7 +85,7 @@
     "/portal-icons/icon-26.svg": "8dc85149",
     "/portal-icons/icon-27.svg": "27c3aeec",
     "/portal-icons/icon-30.svg": "6032cd09",
-    "/styles/agent-chat.css": "65885c7f",
+    "/styles/agent-chat.css": "2568443a",
     "/styles/app.css": "16e6feef",
     "/styles/artifact-preview-modal.css": "4e5eb3b0",
     "/styles/feishu-chat-composer.css": "30ac5295",
