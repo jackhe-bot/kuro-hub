@@ -1212,7 +1212,7 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
 
 /* ============================================================================
  * 4. Role-Zoned Interactive Mesh Topology SVG (Used by views/mesh.js)
- *    Ubiquiti UniFi × Tailscale · viewBox 0 0 980 430
+ *    T3 Christmas × Gelatin Flat · Dynamic Anti-Overlap viewBox (1040 × H)
  * ============================================================================ */
 export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
   if (!containerEl) return;
@@ -1221,40 +1221,107 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
   let motionPaused = prefersReducedMotion();
 
   const paint = () => {
-    const p = readThemePalette();
-    const list = Array.isArray(nodes) ? nodes : [];
-    const onSelectNode = typeof opts.onSelectNode === 'function' ? opts.onSelectNode : () => {};
-    const controlHost = extractHost(opts.controlUrl) || 'Tailnet DERP Core';
+    const basePalette = readThemePalette();
+    const cs = getComputedStyle(document.documentElement);
+    const readCss = (names, fallback) => {
+      for (const name of names) {
+        const val = cs.getPropertyValue(name).trim();
+        if (val) return val;
+      }
+      return fallback;
+    };
 
-    const W = 980;
-    const H = 430;
-    const cx = 490;
-    const cy = 194;
-    const NW = 172;
-    const NH = 56;
+    const isDark = basePalette.isDark;
+    const p = {
+      ...basePalette,
+      accent: readCss(['--accent'], basePalette.accent),
+      ok: readCss(['--ok'], basePalette.ok),
+      okText: readCss(['--ok-text'], isDark ? '#7BE4B0' : '#156640'),
+      warn: readCss(['--warn'], basePalette.warn),
+      warnText: readCss(['--warn-text'], isDark ? '#F6DA84' : '#965C05'),
+      danger: readCss(['--danger'], basePalette.danger),
+      teal: readCss(['--teal'], basePalette.teal),
+      tealText: readCss(['--teal-text'], isDark ? '#7DD3FC' : '#0C657D'),
+      text1: readCss(['--text-1', '--text-primary'], basePalette.textPrimary),
+      text2: readCss(['--text-2', '--text-secondary'], basePalette.textSecondary),
+      textMuted: readCss(['--text-muted'], basePalette.textMuted),
+      border: readCss(['--border'], basePalette.border),
+      borderStrong: readCss(['--border-strong'], basePalette.borderStrong),
+      bgCard: readCss(['--topo-node-bg', '--bg-card'], basePalette.topoNodeBg),
+      bgSub: readCss(['--topo-node-sub-bg', '--bg-tonal'], basePalette.topoNodeSubBg),
+      topoGrid: readCss(['--topo-grid'], basePalette.topoGrid),
+      topoPipe: readCss(['--topo-pipe'], basePalette.topoPipe),
+      topoShadow: readCss(['--topo-shadow-color'], basePalette.topoShadow),
+    };
+
+    const list = Array.isArray(nodes) ? nodes : [];
+    const onNodeClick =
+      typeof opts.onSelectNode === 'function'
+        ? opts.onSelectNode
+        : typeof opts.onNodeClick === 'function'
+          ? opts.onNodeClick
+          : () => {};
+    const controlHost = extractHost(opts.controlUrl) || 'Tailnet DERP Core';
     const uid = `mesh_${Math.random().toString(36).slice(2, 8)}`;
 
-    const onlineCount = list.filter((n) => n.online).length;
+    const getApprovedRoutes = (n) => (Array.isArray(n?.approvedRoutes) ? n.approvedRoutes : []);
+    const getPendingRoutes = (n) => (Array.isArray(n?.pendingRoutes) ? n.pendingRoutes : []);
+    const isExitNodeFlag = (n) =>
+      Boolean(
+        n?.isExitNode ||
+          n?.hasExitNode ||
+          n?.exitNodeApproved ||
+          getApprovedRoutes(n).some(isExitRoute) ||
+          getPendingRoutes(n).some(isExitRoute)
+      );
     const hasAnyRoute = (n) =>
-      (n.approvedRoutes?.length || 0) > 0 ||
-      (n.pendingRoutes?.length || 0) > 0 ||
-      Boolean(n.hasExitNode);
+      getApprovedRoutes(n).length > 0 || getPendingRoutes(n).length > 0 || isExitNodeFlag(n);
+
+    const onlineCount = list.filter((n) => n.online).length;
     const routeNodeCount = list.filter(hasAnyRoute).length;
 
-    // Smart Role Classification
+    // Business-attribute-first role classification with safe name heuristics
     const classifyRole = (n) => {
-      const hay = [n.givenName, n.name, ...(Array.isArray(n.tags) ? n.tags : [])]
+      const hay = [n.givenName, n.name, n.hostname, ...(Array.isArray(n.tags) ? n.tags : [])]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
 
-      const explicitGateway = /gateway|net-core|nas|router|openwrt|istore|pve|lan-gateway/.test(hay);
-      const explicitCloud = /vps|server|beijing|hong-kong|silicon-valley|tokyo|cloud|edge-vps|tag:vps|tag:server/.test(hay);
+      const approved = getApprovedRoutes(n);
+      const pending = getPendingRoutes(n);
+      const nodeHasExit = isExitNodeFlag(n);
+      const nodeHasRoute = approved.length > 0 || pending.length > 0 || nodeHasExit;
+      const hasLanRoute =
+        approved.some((r) => !isExitRoute(r)) || pending.some((r) => !isExitRoute(r));
+      const hasLinkedVps = Boolean(n?.linkedVps);
+
+      const cloudTokenRe =
+        /(^|[^a-z])(vps|cloud|hk|jp|sg|us|server|relay|edge|beijing|hong-kong|silicon-valley|tokyo|oracle|aws|gcp|aliyun|tencent)(?=[0-9]|[^a-z]|$)/;
+      const cloudLooseRe =
+        /vps|cloud|server|relay|beijing|hong-kong|silicon-valley|tokyo|tag:vps|tag:server/;
+      const isCloudLike = hasLinkedVps || cloudTokenRe.test(hay) || cloudLooseRe.test(hay);
+      const isGatewayName =
+        /(gateway|net-core|nas|router|openwrt|istore|pve|lan-gateway|subnet)/.test(hay);
       const isMobile = /phone|mobile|iphone|ipad|android|pixel|ios/.test(hay);
 
-      if (explicitGateway) return { zone: 'gateway', roleLabel: '子网网关', icon: 'router', color: p.ok };
-      if (explicitCloud) return { zone: 'cloud', roleLabel: '云端节点', icon: 'server', color: p.teal };
-      if (hasAnyRoute(n)) return { zone: 'gateway', roleLabel: '子网网关', icon: 'router', color: p.ok };
+      // 1) Gateways (left column): any subnet/exit router goes left so outward route bubbles stay unified
+      if (nodeHasRoute) {
+        return {
+          zone: 'gateway',
+          roleLabel: nodeHasExit && !hasLanRoute ? '出口网关' : '子网网关',
+          icon: 'router',
+          color: p.ok,
+        };
+      }
+      // 2) Cloud VPS / relay nodes (right column)
+      if (isCloudLike) {
+        return { zone: 'cloud', roleLabel: '云端节点', icon: 'server', color: p.teal };
+      }
+      // 3) Named LAN gateways without advertised routes yet
+      if (isGatewayName) {
+        return { zone: 'gateway', roleLabel: '子网网关', icon: 'router', color: p.ok };
+      }
+      // 4) Personal endpoints (bottom multi-row grid)
       return {
         zone: 'client',
         roleLabel: isMobile ? '移动终端' : '工作站',
@@ -1275,59 +1342,94 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
       else clients.push(item);
     });
 
-    // Distribute positions cleanly without overlap
-    const spreadY = (count, minY, maxY, centerY) => {
+    // Dynamic anti-overlap geometry calculation
+    const vbWidth = 1040;
+    const cx = vbWidth / 2; // 520
+
+    const SIDE_NW = 192;
+    const SIDE_NH = 58;
+    const SIDE_STEP_Y = 78;
+
+    const CLIENT_COLS = 4;
+    const CLIENT_W = 180;
+    const CLIENT_H = 58;
+    const CLIENT_GAP_X = 24;
+    const CLIENT_STEP_Y = 76;
+
+    const topPadding = 52;
+    const bottomPadding = 44;
+    const sideRows = Math.max(gateways.length, clouds.length, 1);
+    const rawSideHeight = SIDE_NH + (sideRows - 1) * SIDE_STEP_Y;
+    const baseSideAreaHeight = Math.max(216, rawSideHeight + 24);
+
+    const clientRows = clients.length > 0 ? Math.ceil(clients.length / CLIENT_COLS) : 0;
+    const midGap = clientRows > 0 ? 44 : 0;
+    const clientAreaHeight =
+      clientRows > 0 ? midGap + CLIENT_H + (clientRows - 1) * CLIENT_STEP_Y : 16;
+
+    const naturalHeight = topPadding + baseSideAreaHeight + clientAreaHeight + bottomPadding;
+    const vbHeight = Math.max(460, naturalHeight);
+    const extraHeight = vbHeight - naturalHeight;
+
+    const sideAreaHeight = baseSideAreaHeight + Math.round(extraHeight * 0.55);
+    const sideCenterY = topPadding + sideAreaHeight / 2;
+    const cy = sideCenterY - 8; // Accounts for control domain pill hanging below center hub
+
+    const stackColumnYs = (count, centerY, stepY) => {
       if (count <= 0) return [];
-      if (count === 1) return [centerY];
-      if (count === 2) return [centerY - 64, centerY + 64];
-      const step = (maxY - minY) / (count - 1);
-      return Array.from({ length: count }, (_, i) => minY + i * step);
+      const totalSpan = (count - 1) * stepY;
+      const startY = centerY - totalSpan / 2;
+      return Array.from({ length: count }, (_, i) => startY + i * stepY);
     };
 
-    const gwYs = spreadY(gateways.length, 82, 294, 188);
+    const gwX = 304; // Card [208..400], left satellite lane [14..180], hub gap 66px
+    const clX = 736; // Card [640..832], right P2P lane [832..1026], symmetric
+
+    const gwYs = stackColumnYs(gateways.length, sideCenterY, SIDE_STEP_Y);
     gateways.forEach((item, i) => {
-      item.x = 258;
+      item.x = gwX;
       item.y = gwYs[i];
+      item.cardW = SIDE_NW;
+      item.cardH = SIDE_NH;
     });
 
-    const clYs = spreadY(clouds.length, 82, 294, 188);
+    const clYs = stackColumnYs(clouds.length, sideCenterY, SIDE_STEP_Y);
     clouds.forEach((item, i) => {
-      item.x = clouds.length === 3 && i === 1 ? 736 : 722;
+      item.x = clX;
       item.y = clYs[i];
+      item.cardW = SIDE_NW;
+      item.cardH = SIDE_NH;
     });
 
-    const spreadClientX = (count) => {
-      if (count <= 0) return [];
-      if (count === 1) return [{ x: 490, y: 356 }];
-      if (count === 2) return [{ x: 362, y: 356 }, { x: 618, y: 356 }];
-      if (count === 3) return [{ x: 266, y: 356 }, { x: 490, y: 356 }, { x: 714, y: 356 }];
-      if (count === 4) return [{ x: 192, y: 356 }, { x: 390, y: 356 }, { x: 588, y: 356 }, { x: 786, y: 356 }];
-      const span = 760;
-      const start = 110;
-      return Array.from({ length: count }, (_, i) => ({
-        x: start + (i / (count - 1)) * span,
-        y: i % 2 === 0 ? 344 : 374,
-      }));
-    };
-
-    const cliPos = spreadClientX(clients.length);
-    clients.forEach((item, i) => {
-      item.x = cliPos[i].x;
-      item.y = cliPos[i].y;
-    });
+    const clientStartY =
+      topPadding + sideAreaHeight + midGap + Math.round(extraHeight * 0.45) + CLIENT_H / 2;
+    for (let r = 0; r < clientRows; r += 1) {
+      const rowItems = clients.slice(r * CLIENT_COLS, (r + 1) * CLIENT_COLS);
+      const rowWidth =
+        rowItems.length * CLIENT_W + Math.max(0, rowItems.length - 1) * CLIENT_GAP_X;
+      const rowStartX = (vbWidth - rowWidth) / 2 + CLIENT_W / 2;
+      const rowY = clientStartY + r * CLIENT_STEP_Y;
+      rowItems.forEach((item, col) => {
+        item.x = rowStartX + col * (CLIENT_W + CLIENT_GAP_X);
+        item.y = rowY;
+        item.cardW = CLIENT_W;
+        item.cardH = CLIENT_H;
+        item.row = r;
+      });
+    }
 
     const positioned = [...gateways, ...clouds, ...clients];
 
-    // Build Spoke Tunnels from Coordinator perimeter to Node nearest anchor
+    // Build Spoke Tunnels from Coordinator perimeter to each node's nearest anchor
     const spokesSvg = positioned
       .map((item) => {
-        const { node, idx, zone, x, y, color } = item;
+        const { node, idx, zone, x, y, cardW, cardH, color } = item;
         const isOnline = Boolean(node.online);
         let tx = x;
         let ty = y;
-        if (zone === 'gateway') tx = x + NW / 2;
-        else if (zone === 'cloud') tx = x - NW / 2;
-        else ty = y - NH / 2;
+        if (zone === 'gateway') tx = x + cardW / 2;
+        else if (zone === 'cloud') tx = x - cardW / 2;
+        else ty = y - cardH / 2;
 
         const dx = tx - cx;
         const dy = ty - cy;
@@ -1336,9 +1438,9 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
         const sy = cy + (dy / dist) * 48;
 
         const c1x = sx + dx * 0.34;
-        const c1y = zone === 'client' ? sy + dy * 0.45 : sy;
+        const c1y = zone === 'client' ? sy + dy * 0.44 : sy;
         const c2x = tx - dx * 0.34;
-        const c2y = zone === 'client' ? ty - dy * 0.25 : ty;
+        const c2y = zone === 'client' ? ty - dy * 0.26 : ty;
         const d = `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
         const pathId = `${uid}_spoke_${idx}`;
         const strokeCol = isOnline ? color : p.topoPipe;
@@ -1347,27 +1449,27 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
           <g class="topo-el topo-spoke" data-mesh-link="${idx}" data-online="${isOnline ? '1' : '0'}" data-route="${item.hasRoute ? '1' : '0'}">
             ${
               isOnline
-                ? `<path d="${d}" stroke="${strokeCol}" stroke-opacity="${p.isDark ? '0.16' : '0.14'}" stroke-width="5.5" fill="none"/>`
+                ? `<path d="${d}" stroke="${strokeCol}" stroke-opacity="${isDark ? '0.15' : '0.12'}" stroke-width="5" fill="none"/>`
                 : ''
             }
-            <path id="${pathId}" class="topo-link-core" d="${d}" stroke="${strokeCol}" stroke-opacity="${isOnline ? '0.68' : '0.45'}" stroke-width="${isOnline ? '1.8' : '1.3'}" ${isOnline ? '' : 'stroke-dasharray="4 5"'} fill="none"/>
+            <path id="${pathId}" class="topo-link-core" d="${d}" stroke="${strokeCol}" stroke-opacity="${isOnline ? '0.72' : '0.46'}" stroke-width="${isOnline ? '1.8' : '1.3'}" ${isOnline ? '' : 'stroke-dasharray="4 5"'} fill="none"/>
             ${isOnline ? packetOrbMarkup(pathId, strokeCol, 2.8 + (idx % 3) * 0.45, (idx * 0.35) % 1.8, 2.4, motionPaused) : ''}
           </g>
         `;
       })
       .join('');
 
-    // Build P2P WireGuard Arcs between Online Cloud VPS Nodes
+    // Build P2P WireGuard Arcs in the dedicated right gutter beside Online Cloud Nodes
     const onlineClouds = clouds.filter((c) => c.node.online);
     const p2pArcs = [];
-    for (let i = 0; i < onlineClouds.length - 1; i++) {
+    for (let i = 0; i < onlineClouds.length - 1; i += 1) {
       const a = onlineClouds[i];
       const b = onlineClouds[i + 1];
-      const ax = a.x + 12;
-      const ay = a.y + NH / 2;
-      const bx = b.x + 12;
-      const by = b.y - NH / 2;
-      const ctrlX = Math.max(a.x, b.x) + 64;
+      const ax = a.x + a.cardW / 2;
+      const ay = a.y + 8;
+      const bx = b.x + b.cardW / 2;
+      const by = b.y - 8;
+      const ctrlX = Math.max(ax, bx) + 60;
       const midY = (ay + by) / 2;
       const d = `M ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${ctrlX.toFixed(1)} ${midY.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
       p2pArcs.push({
@@ -1377,7 +1479,7 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
         aRoute: a.hasRoute,
         bRoute: b.hasRoute,
         d,
-        lx: ctrlX - 18,
+        lx: ctrlX + 6,
         ly: midY,
       });
     }
@@ -1386,107 +1488,148 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
       .map(
         (arc, i) => `
         <g class="topo-el topo-p2p" data-p2p-nodes="${arc.aIdx} ${arc.bIdx}" data-online="1" data-route="${arc.aRoute && arc.bRoute ? '1' : '0'}">
-          <path id="${arc.id}" class="topo-link-core topo-bridge-flow" d="${arc.d}" stroke="${p.teal}" stroke-opacity="${p.isDark ? '0.62' : '0.58'}" stroke-width="1.5" fill="none"/>
-          <rect x="${(arc.lx - 26).toFixed(1)}" y="${(arc.ly - 9).toFixed(1)}" width="52" height="18" rx="9" fill="${p.topoNodeBg}" stroke="${p.teal}" stroke-opacity="0.42"/>
-          <text x="${arc.lx.toFixed(1)}" y="${(arc.ly + 3.2).toFixed(1)}" text-anchor="middle" fill="${p.teal}" font-size="8.2" font-weight="700" font-family="var(--font-mono)">P2P WG</text>
+          <path id="${arc.id}" class="topo-link-core topo-bridge-flow" d="${arc.d}" stroke="${p.teal}" stroke-opacity="${isDark ? '0.65' : '0.6'}" stroke-width="1.6" fill="none"/>
+          <rect x="${(arc.lx - 30).toFixed(1)}" y="${(arc.ly - 10).toFixed(1)}" width="60" height="20" rx="10" fill="${p.bgCard}" stroke="${p.teal}" stroke-opacity="0.48" stroke-width="1.1"/>
+          <text x="${arc.lx.toFixed(1)}" y="${(arc.ly + 3.4).toFixed(1)}" text-anchor="middle" fill="${p.tealText}" font-size="9.5" font-weight="700" font-family="var(--font-mono)">P2P WG</text>
           ${packetOrbMarkup(arc.id, p.teal, 3.4, i * 0.7, 2.0, motionPaused)}
         </g>
       `
       )
       .join('');
 
-    // Build Outward Subnet / Exit Satellite Bubbles for Nodes with Routes
+    // Build Outward Subnet / Exit Satellite Bubbles (max 2 bubbles + compact "+N 路由" badge, strictly within row height)
     const satelliteBubblesSvg = positioned
       .map((item) => {
-        const { node, idx, zone, x, y } = item;
-        const approved = Array.isArray(node.approvedRoutes) ? node.approvedRoutes : [];
-        const pending = Array.isArray(node.pendingRoutes) ? node.pendingRoutes : [];
-        if (!approved.length && !pending.length && !node.hasExitNode) return '';
+        const { node, idx, zone, x, y, cardW } = item;
+        const approved = getApprovedRoutes(node);
+        const pending = getPendingRoutes(node);
+        const nodeHasExit = isExitNodeFlag(node);
+        if (!approved.length && !pending.length && !nodeHasExit) return '';
 
         const items = [];
         const approvedLan = approved.filter((r) => !isExitRoute(r));
         const approvedExit = approved.some(isExitRoute) || Boolean(node.exitNodeApproved);
         const pendingLan = pending.filter((r) => !isExitRoute(r));
-        const pendingExit = pending.some(isExitRoute) || (Boolean(node.hasExitNode) && !approvedExit);
+        const pendingExit = pending.some(isExitRoute) || (nodeHasExit && !approvedExit);
 
         approvedLan.forEach((r) => items.push({ text: `LAN ${r}`, approved: true }));
         if (approvedExit) items.push({ text: 'Exit Node', approved: true });
         pendingLan.forEach((r) => items.push({ text: r, approved: false }));
         if (pendingExit) items.push({ text: 'Exit Node', approved: false });
 
-        const shown = items.slice(0, 2);
-        if (!shown.length) return '';
+        if (!items.length) return '';
 
-        const isLeft = zone === 'gateway';
-        const bw = 148;
-        const bh = 26;
-        const bx = isLeft ? 10 : 822;
-        const anchorCardX = isLeft ? x - NW / 2 : x + NW / 2;
+        const shown = items.slice(0, 2);
+        const overflowCount = Math.max(0, items.length - shown.length);
+
+        const isLeft = zone !== 'cloud';
+        const bw = 166;
+        const bx = isLeft ? 14 : vbWidth - 14 - bw;
+        const anchorCardX = isLeft ? x - cardW / 2 : x + cardW / 2;
         const anchorBubbleX = isLeft ? bx + bw : bx;
 
-        return shown
+        // Strictly bounded inside [y - 34, y + 34] so neighboring rows (step 78px) never collide
+        const bh = overflowCount > 0 ? 22 : 24;
+        const centers =
+          overflowCount > 0
+            ? [y - 23, y + 2]
+            : shown.length === 1
+              ? [y]
+              : [y - 15, y + 15];
+
+        const bubblesMarkup = shown
           .map((sb, sIdx) => {
-            const offsetY = shown.length === 1 ? 0 : sIdx === 0 ? -18 : 18;
-            const by = y + offsetY - bh / 2;
+            const centerY = centers[sIdx];
+            const by = centerY - bh / 2;
             const midX = (anchorCardX + anchorBubbleX) / 2;
-            const d = `M ${anchorCardX.toFixed(1)} ${y.toFixed(1)} C ${midX.toFixed(1)} ${y.toFixed(1)}, ${midX.toFixed(1)} ${(by + bh / 2).toFixed(1)}, ${anchorBubbleX.toFixed(1)} ${(by + bh / 2).toFixed(1)}`;
+            const d = `M ${anchorCardX.toFixed(1)} ${y.toFixed(1)} C ${midX.toFixed(1)} ${y.toFixed(1)}, ${midX.toFixed(1)} ${centerY.toFixed(1)}, ${anchorBubbleX.toFixed(1)} ${centerY.toFixed(1)}`;
             const col = sb.approved ? p.ok : p.warn;
-            const labelMax = sb.approved ? 19 : 16;
+            const textCol = sb.approved ? p.okText : p.warnText;
+            const labelMax = sb.approved ? 20 : 15;
 
             return `
               <g class="topo-el topo-satellite" data-mesh-sat="${idx}" data-online="${node.online ? '1' : '0'}" data-route="1">
-                <path d="${d}" stroke="${col}" stroke-width="1.6" stroke-opacity="0.82" ${sb.approved ? '' : 'stroke-dasharray="4 3"'} fill="none"/>
+                <path d="${d}" stroke="${col}" stroke-width="1.5" stroke-opacity="0.82" ${sb.approved ? '' : 'stroke-dasharray="4 3"'} fill="none"/>
                 <circle cx="${anchorCardX.toFixed(1)}" cy="${y.toFixed(1)}" r="2.8" fill="${col}"/>
-                <rect x="${bx}" y="${by.toFixed(1)}" width="${bw}" height="${bh}" rx="13" fill="${col}" fill-opacity="${p.isDark ? '0.16' : '0.11'}" stroke="${col}" stroke-opacity="${sb.approved ? '0.52' : '0.62'}" ${sb.approved ? '' : 'stroke-dasharray="4 3"'} stroke-width="1.2"/>
+                <rect x="${bx}" y="${by.toFixed(1)}" width="${bw}" height="${bh}" rx="${(bh / 2).toFixed(1)}" fill="${col}" fill-opacity="${isDark ? '0.16' : '0.10'}" stroke="${col}" stroke-opacity="${sb.approved ? '0.52' : '0.64'}" ${sb.approved ? '' : 'stroke-dasharray="4 3"'} stroke-width="1.15"/>
                 ${
                   sb.approved
-                    ? `<circle cx="${bx + 12}" cy="${(by + bh / 2).toFixed(1)}" r="3" fill="${col}"/>
-                       <text x="${bx + 21}" y="${(by + bh / 2 + 3.4).toFixed(1)}" fill="${p.isDark ? '#6EE78F' : '#15803D'}" font-size="9.2" font-weight="650" font-family="var(--font-mono)">${esc(trimLabel(sb.text, labelMax))}</text>`
-                    : `<rect x="${bx + 6}" y="${(by + 5).toFixed(1)}" width="28" height="16" rx="8" fill="${p.warn}" fill-opacity="${p.isDark ? '0.28' : '0.2'}"/>
-                       <text x="${bx + 20}" y="${(by + 15.8).toFixed(1)}" text-anchor="middle" fill="${p.isDark ? '#FFD166' : '#B45309'}" font-size="8.2" font-weight="700" font-family="var(--font-sans)">待审</text>
-                       <text x="${bx + 39}" y="${(by + bh / 2 + 3.2).toFixed(1)}" fill="${p.isDark ? '#FFD166' : '#B45309'}" font-size="8.8" font-weight="650" font-family="var(--font-mono)">${esc(trimLabel(sb.text, labelMax))}</text>`
+                    ? `<circle cx="${bx + 12}" cy="${centerY.toFixed(1)}" r="3" fill="${col}"/>
+                       <text x="${bx + 21}" y="${(centerY + 3.5).toFixed(1)}" fill="${textCol}" font-size="10" font-weight="650" font-family="var(--font-mono)">${esc(trimLabel(sb.text, labelMax))}</text>`
+                    : `<rect x="${bx + 6}" y="${(by + (bh - 16) / 2).toFixed(1)}" width="30" height="16" rx="8" fill="${p.warn}" fill-opacity="${isDark ? '0.26' : '0.18'}"/>
+                       <text x="${bx + 21}" y="${(centerY + 3.2).toFixed(1)}" text-anchor="middle" fill="${textCol}" font-size="9" font-weight="700" font-family="var(--font-sans)">待审</text>
+                       <text x="${bx + 41}" y="${(centerY + 3.5).toFixed(1)}" fill="${textCol}" font-size="10" font-weight="650" font-family="var(--font-mono)">${esc(trimLabel(sb.text, labelMax))}</text>`
                 }
               </g>
             `;
           })
           .join('');
+
+        let overflowMarkup = '';
+        if (overflowCount > 0) {
+          const badgeText = `+${overflowCount} 路由`;
+          const badgeW = Math.min(bw, Math.max(66, badgeText.length * 8.5 + 18));
+          const badgeH = 18;
+          const badgeCenterY = y + 25;
+          const badgeY = badgeCenterY - badgeH / 2;
+          const badgeX = isLeft ? bx + bw - badgeW : bx;
+          overflowMarkup = `
+            <g class="topo-el topo-satellite" data-mesh-sat="${idx}" data-online="${node.online ? '1' : '0'}" data-route="1">
+              <rect x="${badgeX.toFixed(1)}" y="${badgeY.toFixed(1)}" width="${badgeW.toFixed(1)}" height="${badgeH}" rx="9" fill="${p.bgCard}" stroke="${p.borderStrong}" stroke-width="1.1"/>
+              <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeCenterY + 3.5).toFixed(1)}" text-anchor="middle" fill="${p.text2}" font-size="10" font-weight="650" font-family="var(--font-mono)">${esc(badgeText)}</text>
+            </g>
+          `;
+        }
+
+        return bubblesMarkup + overflowMarkup;
       })
       .join('');
 
-    // Build Role-Zoned Node Cards (172 × 56 — Zero Truncation!)
+    // Build Role-Zoned Node Cards (Gelatin Flat · Crisp Typography)
     const nodeCardsSvg = positioned
       .map((item) => {
-        const { node, idx, x, y, icon, color, roleLabel, hasRoute } = item;
+        const { node, idx, x, y, cardW, cardH, icon, color, roleLabel, hasRoute } = item;
         const isOnline = Boolean(node.online);
         const name = String(node.givenName || node.name || `node-${idx + 1}`);
-        const ip = node.ipv4 || node.ip || '100.64.x.x';
-        const hasPending = (node.pendingRoutes?.length || 0) > 0;
+        const ip = String(node.ipv4 || node.ip || '100.64.x.x');
+        const hasPending = getPendingRoutes(node).length > 0;
         const strokeCol = !isOnline ? p.borderStrong : hasPending ? p.warn : color;
         const iconCol = isOnline ? color : p.textMuted;
+        const titleMaxChars = cardW >= 190 ? 15 : 13;
+        const compactRole =
+          !isOnline
+            ? '离线'
+            : cardW <= 184 && ip.length >= 13
+              ? roleLabel === '移动终端'
+                ? '移动'
+                : roleLabel === '工作站'
+                  ? '终端'
+                  : roleLabel
+              : roleLabel;
 
         return `
           <g class="topo-el topo-node" data-mesh-idx="${idx}" data-online="${isOnline ? '1' : '0'}" data-route="${hasRoute ? '1' : '0'}" transform="translate(${x.toFixed(1)}, ${y.toFixed(1)})" filter="url(#${uid}_shadow)">
-            <rect class="topo-node-box" x="${-NW / 2}" y="${-NH / 2}" width="${NW}" height="${NH}" rx="14" fill="${p.topoNodeBg}" stroke="${strokeCol}" stroke-opacity="${isOnline ? '0.55' : '0.65'}" stroke-width="1.3"/>
-            <!-- Pastel Role Icon Tile -->
-            <rect x="${-NW / 2 + 9}" y="-15" width="30" height="30" rx="9" fill="${iconCol}" fill-opacity="${isOnline ? (p.isDark ? '0.2' : '0.12') : '0.1'}"/>
-            ${svgIconMarkup(icon, iconCol, -NW / 2 + 16.5, -7.5, 15)}
-            <!-- Node Name & Tailscale IP (122px clear width) -->
-            <text x="${-NW / 2 + 47}" y="-4" fill="${isOnline ? p.textPrimary : p.textSecondary}" font-size="11.5" font-weight="650" font-family="var(--font-sans)">${esc(trimLabel(name, 16))}</text>
-            <text x="${-NW / 2 + 47}" y="13" fill="${p.textMuted}" font-size="9.5" font-family="var(--font-mono)">${esc(ip)}</text>
-            <!-- Status Dot + Role Micro-Indicator -->
+            <rect class="topo-node-box" x="${-cardW / 2}" y="${-cardH / 2}" width="${cardW}" height="${cardH}" rx="12" fill="${p.bgCard}" stroke="${strokeCol}" stroke-opacity="${isOnline ? '0.62' : '0.68'}" stroke-width="1.25"/>
+            <!-- Flat Role Icon Tile -->
+            <rect x="${-cardW / 2 + 10}" y="-16" width="32" height="32" rx="8" fill="${iconCol}" fill-opacity="${isOnline ? (isDark ? '0.18' : '0.11') : '0.1'}"/>
+            ${svgIconMarkup(icon, iconCol, -cardW / 2 + 18, -8, 16)}
+            <!-- Node Name (12.5px bold) & Tailscale IP (10.5px mono) -->
+            <text x="${-cardW / 2 + 50}" y="-5" fill="${isOnline ? p.text1 : p.text2}" font-size="12.5" font-weight="700" font-family="var(--font-sans)">${esc(trimLabel(name, titleMaxChars))}</text>
+            <text x="${-cardW / 2 + 50}" y="14" fill="${p.textMuted}" font-size="10.5" font-family="var(--font-mono)">${esc(trimLabel(ip, 15))}</text>
+            <!-- Online Pulse Dot + Role Micro-Indicator -->
             ${
               isOnline
-                ? `<circle cx="${NW / 2 - 14}" cy="-13" r="6.5" fill="${p.ok}" fill-opacity="0.2" class="topo-pulse-ring"/>
-                   <circle cx="${NW / 2 - 14}" cy="-13" r="3.4" fill="${p.ok}"/>`
-                : `<circle cx="${NW / 2 - 14}" cy="-13" r="3.4" fill="${p.textMuted}" fill-opacity="0.55"/>`
+                ? `<circle cx="${cardW / 2 - 14}" cy="-13" r="6" fill="${p.ok}" fill-opacity="0.2" class="topo-pulse-ring"/>
+                   <circle cx="${cardW / 2 - 14}" cy="-13" r="3.2" fill="${p.ok}"/>`
+                : `<circle cx="${cardW / 2 - 14}" cy="-13" r="3.2" fill="${p.textMuted}" fill-opacity="0.55"/>`
             }
-            <text x="${NW / 2 - 10}" y="13" text-anchor="end" fill="${isOnline ? iconCol : p.textMuted}" font-size="8.4" font-weight="600" font-family="var(--font-sans)" opacity="0.88">${esc(isOnline ? roleLabel : '离线')}</text>
+            <text x="${cardW / 2 - 10}" y="14" text-anchor="end" fill="${isOnline ? iconCol : p.textMuted}" font-size="9.5" font-weight="600" font-family="var(--font-sans)" opacity="0.9">${esc(compactRole)}</text>
           </g>
         `;
       })
       .join('');
 
-    const hostPillW = Math.min(186, Math.max(108, controlHost.length * 6.4 + 22));
+    const hostPillW = Math.min(204, Math.max(118, controlHost.length * 6.8 + 26));
     const pauseIcon = motionPaused
       ? `<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>已暂停</span>`
       : `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4.2" height="16" rx="1.2"/><rect x="13.8" y="4" width="4.2" height="16" rx="1.2"/></svg><span>动效中</span>`;
@@ -1525,33 +1668,33 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
         </div>
 
         <div class="topo-svg-wrap">
-          <svg class="topo-svg" id="${uid}_svg" viewBox="0 0 ${W} ${H}" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <svg class="topo-svg" id="${uid}_svg" viewBox="0 0 ${vbWidth} ${vbHeight}" fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <pattern id="${uid}_dots" width="22" height="22" patternUnits="userSpaceOnUse">
-                <circle cx="11" cy="11" r="1" fill="${p.topoGrid}" opacity="2.2"/>
+                <circle cx="11" cy="11" r="1" fill="${p.topoGrid}" opacity="1.8"/>
               </pattern>
               <radialGradient id="${uid}_radarGlow" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stop-color="${p.accent}" stop-opacity="${p.isDark ? '0.22' : '0.13'}"/>
-                <stop offset="60%" stop-color="${p.accent}" stop-opacity="${p.isDark ? '0.06' : '0.04'}"/>
+                <stop offset="0%" stop-color="${p.accent}" stop-opacity="${isDark ? '0.18' : '0.10'}"/>
+                <stop offset="60%" stop-color="${p.accent}" stop-opacity="${isDark ? '0.05' : '0.03'}"/>
                 <stop offset="100%" stop-color="${p.accent}" stop-opacity="0"/>
               </radialGradient>
-              <filter id="${uid}_shadow" x="-16%" y="-18%" width="132%" height="142%">
-                <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="${p.topoShadow}" flood-opacity="1"/>
+              <filter id="${uid}_shadow" x="-12%" y="-14%" width="124%" height="132%">
+                <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="${p.topoShadow}" flood-opacity="0.85"/>
               </filter>
             </defs>
 
-            <rect width="${W}" height="${H}" fill="url(#${uid}_dots)"/>
+            <rect width="${vbWidth}" height="${vbHeight}" fill="url(#${uid}_dots)"/>
 
             <!-- Concentric Soft Radar Rings -->
             <circle cx="${cx}" cy="${cy}" r="168" fill="url(#${uid}_radarGlow)"/>
-            <circle cx="${cx}" cy="${cy}" r="144" stroke="${p.accent}" stroke-opacity="0.1" stroke-dasharray="3 7"/>
-            <circle cx="${cx}" cy="${cy}" r="98" stroke="${p.accent}" stroke-opacity="0.14" stroke-dasharray="4 6"/>
-            <circle cx="${cx}" cy="${cy}" r="66" stroke="${p.accent}" stroke-opacity="0.22"/>
+            <circle cx="${cx}" cy="${cy}" r="144" stroke="${p.accent}" stroke-opacity="0.10" stroke-dasharray="3 7"/>
+            <circle cx="${cx}" cy="${cy}" r="98" stroke="${p.accent}" stroke-opacity="0.15" stroke-dasharray="4 6"/>
+            <circle cx="${cx}" cy="${cy}" r="66" stroke="${p.accent}" stroke-opacity="0.24"/>
 
             <!-- Zone Micro-Headers -->
-            <text x="20" y="23" fill="${p.textMuted}" font-size="9.5" font-weight="600" font-family="var(--font-mono)" letter-spacing="0.6">SUBNET GATEWAYS · 子网路由网关</text>
-            <text x="${W - 20}" y="23" text-anchor="end" fill="${p.textMuted}" font-size="9.5" font-weight="600" font-family="var(--font-mono)" letter-spacing="0.6">CLOUD VPS · 云端节点</text>
-            <text x="${cx}" y="${H - 12}" text-anchor="middle" fill="${p.textMuted}" font-size="9.5" font-weight="600" font-family="var(--font-mono)" letter-spacing="0.6">PERSONAL ENDPOINTS · 个人工作站与移动终端</text>
+            <text x="20" y="25" fill="${p.textMuted}" font-size="10.5" font-weight="600" font-family="var(--font-mono)" letter-spacing="0.5">SUBNET GATEWAYS · 子网 / 出口网关 (${gateways.length})</text>
+            <text x="${vbWidth - 20}" y="25" text-anchor="end" fill="${p.textMuted}" font-size="10.5" font-weight="600" font-family="var(--font-mono)" letter-spacing="0.5">CLOUD VPS · 云端节点 (${clouds.length})</text>
+            <text x="${cx}" y="${vbHeight - 14}" text-anchor="middle" fill="${p.textMuted}" font-size="10.5" font-weight="600" font-family="var(--font-mono)" letter-spacing="0.5">PERSONAL ENDPOINTS · 个人工作站与移动终端 (${clients.length})</text>
 
             <!-- Tunnels, P2P Arcs & Outward Subnet Satellite Bubbles -->
             ${spokesSvg}
@@ -1560,15 +1703,15 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
 
             <!-- Center Headscale Coordinator & DERP Core -->
             <g class="topo-el is-hub" transform="translate(${cx}, ${cy})" filter="url(#${uid}_shadow)">
-              <circle r="54" fill="${p.accent}" fill-opacity="${p.isDark ? '0.11' : '0.07'}" stroke="${p.accent}" stroke-opacity="0.3" stroke-width="1.3"/>
+              <circle r="54" fill="${p.accent}" fill-opacity="${isDark ? '0.11' : '0.07'}" stroke="${p.accent}" stroke-opacity="0.32" stroke-width="1.25"/>
               <circle r="49" fill="none" stroke="${p.accent}" stroke-opacity="0.45" stroke-width="1.5" class="topo-pulse-ring"/>
-              <circle r="44" fill="${p.topoNodeBg}" stroke="${p.accent}" stroke-width="2"/>
+              <circle r="44" fill="${p.bgCard}" stroke="${p.accent}" stroke-width="2"/>
               ${svgIconMarkup('mesh', p.accent, -9, -31, 18)}
-              <text x="0" y="6" text-anchor="middle" fill="${p.accent}" font-size="10.2" font-weight="750" font-family="var(--font-mono)" letter-spacing="0.4">HEADSCALE</text>
-              <text x="0" y="20" text-anchor="middle" fill="${onlineCount > 0 ? p.ok : p.textMuted}" font-size="8.8" font-weight="700" font-family="var(--font-mono)">${onlineCount}/${list.length} ONLINE</text>
+              <text x="0" y="6" text-anchor="middle" fill="${p.accent}" font-size="11" font-weight="750" font-family="var(--font-mono)" letter-spacing="0.4">HEADSCALE</text>
+              <text x="0" y="21" text-anchor="middle" fill="${onlineCount > 0 ? p.okText : p.textMuted}" font-size="9.8" font-weight="700" font-family="var(--font-mono)">${onlineCount}/${list.length} ONLINE</text>
               <!-- Compact Control Domain Capsule -->
-              <rect x="${(-hostPillW / 2).toFixed(1)}" y="52" width="${hostPillW.toFixed(1)}" height="21" rx="10.5" fill="${p.topoNodeBg}" stroke="${p.borderStrong}" stroke-width="1"/>
-              <text x="0" y="65.8" text-anchor="middle" fill="${p.textSecondary}" font-size="9.2" font-weight="600" font-family="var(--font-mono)">${esc(trimLabel(controlHost, 24))}</text>
+              <rect x="${(-hostPillW / 2).toFixed(1)}" y="52" width="${hostPillW.toFixed(1)}" height="22" rx="11" fill="${p.bgCard}" stroke="${p.borderStrong}" stroke-width="1.1"/>
+              <text x="0" y="66.6" text-anchor="middle" fill="${p.text2}" font-size="10" font-weight="600" font-family="var(--font-mono)">${esc(trimLabel(controlHost, 24))}</text>
             </g>
 
             <!-- Role-Zoned Node Cards -->
@@ -1638,7 +1781,7 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
       const node = item?.node;
       if (!node) return;
 
-      el.addEventListener('click', () => onSelectNode(node));
+      el.addEventListener('click', () => onNodeClick(node));
 
       el.addEventListener('mouseenter', () => {
         svgEl.classList.add('is-spotlighting');
@@ -1658,13 +1801,14 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
       });
 
       el.addEventListener('mousemove', (e) => {
-        const approved = Array.isArray(node.approvedRoutes) ? node.approvedRoutes : [];
-        const pending = Array.isArray(node.pendingRoutes) ? node.pendingRoutes : [];
+        const approved = getApprovedRoutes(node);
+        const pending = getPendingRoutes(node);
         const tags = Array.isArray(node.tags) ? node.tags : [];
         const rows = [
           ['在线状态', node.online ? '在线 · WireGuard 就绪' : '离线'],
           ['所属用户', node.user || 'default'],
         ];
+        if (node.linkedVps?.name) rows.push(['关联 VPS', node.linkedVps.name]);
         if (approved.length) rows.push(['已批路由', approved.join(', ')]);
         if (pending.length) rows.push(['待审路由', pending.join(', ')]);
         if (tags.length) rows.push(['ACL 标签', tags.join(', ')]);
@@ -1673,7 +1817,7 @@ export function renderMeshTopology(containerEl, nodes = [], opts = {}) {
           tag: item.roleLabel,
           meta: node.ipv4 || node.ip || '—',
           rows,
-          foot: '点击定位设备卡片 / 管理路由 →',
+          foot: '点击打开节点详情与分流规则 →',
         });
         positionTooltip(stage, tip, e);
       });

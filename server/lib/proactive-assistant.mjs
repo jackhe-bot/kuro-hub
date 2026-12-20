@@ -7274,12 +7274,83 @@ const GMAIL_SERVICE_ALERT_RE =
 const GMAIL_URGENT_DIRECT_RE =
   /(?:urgent|action required|please reply|contract|offer letter|interview|approval required|合同|面试|报价单|请回复|审批|紧急)/i;
 
+export const KURO_SELF_EMAIL_SUBJECT_RE = /^\s*\[Kuro\s*Hub(?:\s+[^\]]+)?\]/i;
+
+export function isKuroSelfGeneratedEmail(input = {}) {
+  if (!input || typeof input !== 'object') {
+    const raw = String(input || '').trim();
+    if (!raw) return false;
+    const unwrapped = raw.replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '').trim();
+    return KURO_SELF_EMAIL_SUBJECT_RE.test(raw) || KURO_SELF_EMAIL_SUBJECT_RE.test(unwrapped);
+  }
+
+  const headers = input.headers && typeof input.headers === 'object' ? input.headers : null;
+  if (headers) {
+    for (const [hk, hv] of Object.entries(headers)) {
+      if (String(hk || '').trim().toLowerCase() === 'x-kuro-hub-source' && String(hv || '').trim()) {
+        return true;
+      }
+    }
+  }
+  if (String(input.xKuroHubSource || input['X-Kuro-Hub-Source'] || '').trim()) {
+    return true;
+  }
+
+  const subjectCandidates = [
+    input.subject,
+    input.emailMeta?.subject,
+    input.meta?.subject,
+    input.meta?.emailMeta?.subject,
+  ];
+  for (const cand of subjectCandidates) {
+    const text = String(cand || '').trim();
+    if (!text) continue;
+    const unwrapped = text.replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '').trim();
+    if (KURO_SELF_EMAIL_SUBJECT_RE.test(text) || KURO_SELF_EMAIL_SUBJECT_RE.test(unwrapped)) {
+      return true;
+    }
+  }
+
+  const titleCandidates = [input.title, input.dotReport?.title];
+  for (const cand of titleCandidates) {
+    const text = String(cand || '').trim();
+    if (!text) continue;
+    const unwrapped = text.replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '').trim();
+    if (KURO_SELF_EMAIL_SUBJECT_RE.test(text) || KURO_SELF_EMAIL_SUBJECT_RE.test(unwrapped)) {
+      return true;
+    }
+    if (/[:：]\s*\[Kuro\s*Hub(?:\s+[^\]]+)?\]/i.test(text)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function evaluateGmailSignal(
   msg = {},
   { concerns = [], cfg = DEFAULT_PROACTIVE_CONFIG, matchedConcerns = null, customFocused = null } = {}
 ) {
   const from = String(msg.from || msg.sender || '').trim();
   const subject = String(msg.subject || '').trim();
+
+  // Always suppress Kuro Hub's own self-sent inspection/system emails before any concern/signal rule
+  if (
+    isKuroSelfGeneratedEmail({
+      subject,
+      from,
+      headers: msg.headers,
+      xKuroHubSource: msg.xKuroHubSource || msg['X-Kuro-Hub-Source'],
+    })
+  ) {
+    return {
+      ignore: true,
+      highSignal: false,
+      category: 'kuro_self_alert',
+      reason: 'Kuro Hub 自身发出的巡检/系统邮件，防自循环静默忽略',
+    };
+  }
+
   const snippet = String(msg.snippet || msg.summary || '').trim();
   const body = String(msg.body || msg.bodyExcerpt || '').trim();
   const fullText = `${from} ${subject} ${snippet} ${body}`.trim();

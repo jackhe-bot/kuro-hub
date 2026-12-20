@@ -8,6 +8,7 @@ import {
   cleanDotTitle,
   cleanHumanSummary,
   formatDotReportMarkdown,
+  formatEmailNarrative,
   mapDotSourceLabel,
   normalizeSeverity,
   sanitizeNextStepSuggestions,
@@ -22,6 +23,7 @@ import {
 import {
   ASSISTANT_INBOX_ROOM_ID,
   ASSISTANT_ROOM_ID,
+  KURO_SELF_EMAIL_SUBJECT_RE,
   buildProactivePromptContext,
   callLowCostTriageModel,
   checkOverdueOpenLoops,
@@ -31,6 +33,7 @@ import {
   getProactiveConfig,
   isEmailIgnored,
   isInDndWindow,
+  isKuroSelfGeneratedEmail,
   listConcerns,
   listProposals,
   recordIgnoredEmail,
@@ -123,6 +126,278 @@ function splitRawRecords(rawDetail) {
     .map((line) => line.trim())
     .filter(Boolean)
     .slice(0, 20);
+}
+
+function shortSha1Hex(input, len = 12) {
+  return crypto.createHash('sha1').update(String(input || '')).digest('hex').slice(0, len);
+}
+
+function stripGmailGroupNoise(text) {
+  return String(text || '')
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?/g, ' ')
+    .replace(/\d{4}[-/]\d{1,2}[-/]\d{1,2}/g, ' ')
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/gi, ' ')
+    .replace(/\(\s*\)|\[\s*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeGmailEventItemKey(row) {
+  if (!row || typeof row !== 'object') return '';
+  const meta = parseJsonSafe(row.meta_json, {}) || {};
+  const rawSummary = String(row.summary || '').trim();
+  const narrative = formatEmailNarrative({
+    from: meta?.from || meta?.sender || '',
+    subject: meta?.subject || '',
+    snippet: meta?.snippet || '',
+    body: meta?.bodyExcerpt || '',
+    rawSummary,
+    date: meta?.receivedAt || row.created_at || '',
+  });
+  const rawEntityId = String(row.entity_id || '').trim();
+  const gmailMessageId =
+    String(meta?.gmailMessageId || '').trim() ||
+    (rawEntityId && !/^\d+$/.test(rawEntityId) ? rawEntityId : '');
+  const threadId = String(meta?.threadId || '').trim();
+  const normalizedSubject = stripGmailGroupNoise(
+    narrative.subject.replace(/^(?:(?:re|fwd|fw|回复|转发)\s*[:：]\s*)+/i, '')
+  ).toLowerCase();
+  const normalizedSender = String(
+    narrative.senderDomain || narrative.senderEmail || narrative.senderReadable || ''
+  )
+    .trim()
+    .toLowerCase();
+  const groupSeed = threadId
+    ? `thread:${threadId}`
+    : gmailMessageId
+      ? `msg:${gmailMessageId}`
+      : `${normalizedSender}|${normalizedSubject || rawSummary.toLowerCase()}`;
+  return `evt:gmail:${shortSha1Hex(groupSeed, 12)}`;
+}
+
+function extractGmailEventRecord(row, fallbackItem = null) {
+  const meta = parseJsonSafe(row?.meta_json, {}) || {};
+  const rawEntityId = String(row?.entity_id || '').trim();
+  const gmailMessageId =
+    String(meta.gmailMessageId || meta.messageId || '').trim() ||
+    (rawEntityId && !/^\d+$/.test(rawEntityId) ? rawEntityId : '');
+  const gmailUid =
+    String(meta.gmailUid || meta.uid || meta.imapUid || '').trim() ||
+    (rawEntityId && /^\d+$/.test(rawEntityId) ? rawEntityId : '');
+  const dedupeKey =
+    String(row?.dedupe_key || meta.dedupeKey || '').trim() ||
+    (gmailUid ? `gmail:${gmailUid}` : gmailMessageId ? `gmail:${gmailMessageId}` : '');
+  const from = String(meta.from || meta.sender || fallbackItem?.emailMeta?.from || fallbackItem?.sender || '').trim();
+  const subject = String(meta.subject || fallbackItem?.emailMeta?.subject || fallbackItem?.title || '').trim();
+  const date = String(meta.receivedAt || row?.created_at || fallbackItem?.createdAt || '').trim();
+  const fingerprint =
+    String(meta.fingerprint || '').trim() ||
+    (from || subject || date ? computeEmailFingerprint({ from, subject, date }) : '');
+  return {
+    eventId: String(row?.id || '').trim(),
+    gmailMessageId,
+    gmailUid,
+    dedupeKey,
+    fingerprint,
+    threadId: String(meta.threadId || '').trim(),
+    from,
+    subject,
+    date,
+  };
+}
+
+function collectGmailGroupEventRows(db, itemKey, item = null) {
+  const matchedById = new Map();
+  if (!db?.db) return [];
+
+  const seedIdSet = new Set();
+  if (Array.isArray(item?.eventIds)) {
+    for (const id of item.eventIds) {
+      const clean = String(id || '').trim();
+      if (clean) seedIdSet.add(clean);
+    }
+  }
+  if (item?.eventId) {
+    const clean = String(item.eventId).trim();
+    if (clean) seedIdSet.add(clean);
+  }
+  if (item?.meta?.eventId) {
+    const clean = String(item.meta.eventId).trim();
+    if (clean) seedIdSet.add(clean);
+  }
+
+  if (seedIdSet.size > 0) {
+    try {
+      const ids = [...seedIdSet];
+      const ph = ids.map(() => '?').join(', ');
+      const rows = db.db
+        .prepare(
+          `SELECT id, source, summary, dedupe_key, entity_id, meta_json, created_at, status
+           FROM assistant_events
+           WHERE id IN (${ph})`
+        )
+        .all(...ids);
+      for (const r of rows) {
+        if (r?.id) matchedById.set(String(r.id), r);
+      }
+    } catch {
+      // ignore if assistant_events unavailable
+    }
+  }
+
+  const targetThreadId = String(item?.emailMeta?.threadId || item?.meta?.threadId || '').trim();
+  const targetDedupeKey = String(item?.emailMeta?.dedupeKey || '').trim();
+  const matchByKey = String(itemKey || '').startsWith('evt:gmail:');
+
+  if (matchByKey || targetThreadId || targetDedupeKey) {
+    try {
+      const candidateRows = db.db
+        .prepare(
+          `SELECT id, source, summary, dedupe_key, entity_id, meta_json, created_at, status
+           FROM assistant_events
+           WHERE source = 'gmail' AND status != 'ignored'
+           ORDER BY created_at DESC
+           LIMIT 500`
+        )
+        .all();
+      for (const r of candidateRows) {
+        const rid = String(r?.id || '').trim();
+        if (!rid || matchedById.has(rid)) continue;
+        const rMeta = parseJsonSafe(r.meta_json, {}) || {};
+        const rThreadId = String(rMeta.threadId || '').trim();
+        const rDedupeKey = String(r.dedupe_key || '').trim();
+        if (
+          (matchByKey && computeGmailEventItemKey(r) === itemKey) ||
+          (targetThreadId && rThreadId && rThreadId === targetThreadId) ||
+          (targetDedupeKey && rDedupeKey && rDedupeKey === targetDedupeKey)
+        ) {
+          matchedById.set(rid, r);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return [...matchedById.values()];
+}
+
+function collectGmailSyncTargets(item, groupRows = []) {
+  const targets = [];
+  const seen = new Set();
+  const pushTarget = (gmailMessageId, gmailUid) => {
+    const cleanMsgId = String(gmailMessageId || '').trim();
+    const cleanUid = String(gmailUid || '').trim();
+    const idKey = cleanMsgId || cleanUid;
+    if (!idKey || seen.has(idKey)) return;
+    seen.add(idKey);
+    targets.push({ gmailMessageId: cleanMsgId, gmailUid: cleanUid });
+  };
+
+  pushTarget(
+    item?.gmailMessageId || item?.emailMeta?.gmailMessageId || '',
+    item?.gmailUid || item?.emailMeta?.gmailUid || ''
+  );
+  for (const row of groupRows) {
+    const rec = extractGmailEventRecord(row, item);
+    pushTarget(rec.gmailMessageId, rec.gmailUid);
+  }
+  return targets;
+}
+
+async function syncGmailGroupAction(
+  db,
+  { action = 'mark_read', targets = [], gmailCaller = null, gmailCapabilities = null } = {}
+) {
+  const cleanAction = action === 'trash' ? 'ignore_delete' : action;
+  const safeTargets = Array.isArray(targets)
+    ? targets.filter((t) => String(t?.gmailMessageId || t?.gmailUid || '').trim())
+    : [];
+
+  if (safeTargets.length === 0) {
+    try {
+      return await syncGmailInboxItemAction(db, {
+        action: cleanAction,
+        gmailMessageId: '',
+        gmailUid: '',
+        gmailCaller,
+        gmailCapabilities,
+      });
+    } catch (err) {
+      return {
+        attempted: false,
+        ok: false,
+        skipped: true,
+        degraded: true,
+        action: cleanAction,
+        messageId: '',
+        reason: `Gmail 远端同步异常（${err?.message || '未知错误'}），已在本地完成处理`,
+      };
+    }
+  }
+
+  const caps = gmailCapabilities || gmailCaller?.capabilities || null;
+  const hasRemoteWriteCap =
+    cleanAction === 'mark_read'
+      ? Boolean(
+          (caps && typeof caps === 'object' && String(caps.markReadTool || caps.mark_read || '').trim()) ||
+            typeof gmailCaller?.markRead === 'function'
+        )
+      : cleanAction === 'ignore_delete'
+        ? Boolean(
+            (caps &&
+              typeof caps === 'object' &&
+              String(caps.trashTool || caps.trash || caps.ignore_delete || '').trim()) ||
+              typeof gmailCaller?.trashMessage === 'function' ||
+              typeof gmailCaller?.trash === 'function'
+          )
+        : false;
+
+  const targetsToRun = hasRemoteWriteCap ? safeTargets : [safeTargets[0]];
+  const results = [];
+  for (const t of targetsToRun) {
+    try {
+      const res = await syncGmailInboxItemAction(db, {
+        action: cleanAction,
+        gmailMessageId: t.gmailMessageId,
+        gmailUid: t.gmailUid,
+        gmailCaller,
+        gmailCapabilities,
+      });
+      results.push(res);
+    } catch (err) {
+      results.push({
+        attempted: true,
+        ok: false,
+        degraded: true,
+        action: cleanAction,
+        messageId: String(t.gmailMessageId || t.gmailUid || ''),
+        reason: `Gmail 远端同步异常（${err?.message || '未知错误'}），已在本地完成处理`,
+      });
+    }
+  }
+
+  if (results.length === 1) {
+    return results[0];
+  }
+
+  const okCount = results.filter((r) => r?.ok).length;
+  const anyAttempted = results.some((r) => r?.attempted);
+  const allOk = okCount === results.length;
+  const firstRes = results[0] || {};
+  const firstErr = results.find((r) => !r?.ok);
+  return {
+    ...firstRes,
+    attempted: anyAttempted,
+    ok: allOk,
+    degraded: !allOk,
+    action: cleanAction,
+    messageId: firstRes.messageId || String(safeTargets[0]?.gmailMessageId || safeTargets[0]?.gmailUid || ''),
+    syncedCount: okCount,
+    totalCount: results.length,
+    reason: allOk ? firstRes.reason : firstErr?.reason || firstRes.reason,
+  };
 }
 
 // =============================================================================
@@ -1122,6 +1397,33 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
       continue;
     }
 
+    // Filter out Kuro Hub self-generated alert emails and previously ignored Gmail items
+    if (itemSource === 'gmail') {
+      if (
+        isKuroSelfGeneratedEmail({
+          subject: n.emailMeta?.subject || '',
+          title: n.title || '',
+          headers: n.emailMeta?.headers || null,
+        })
+      ) {
+        continue;
+      }
+      if (
+        isEmailIgnored(db, {
+          itemKey: n.key,
+          gmailMessageId: n.gmailMessageId || n.emailMeta?.gmailMessageId || '',
+          gmailUid: n.gmailUid || n.emailMeta?.gmailUid || '',
+          dedupeKey: n.emailMeta?.dedupeKey || '',
+          fingerprint: n.emailMeta?.fingerprint || '',
+          from: n.emailMeta?.from || n.sender || '',
+          subject: n.emailMeta?.subject || n.title || '',
+          date: n.emailMeta?.receivedAt || n.createdAt || '',
+        })
+      ) {
+        continue;
+      }
+    }
+
     const resolvedStatus =
       n.resolvedStatus === 'done' || n.resolvedStatus === 'dismissed' ? n.resolvedStatus : '';
     const status = resolvedStatus || 'pending';
@@ -1238,6 +1540,31 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
     if (evtSource === 'chat' || evtSource === 'briefing' || evtSource === 'dnd') continue;
     const evtMeta = parseJsonSafe(row.meta_json, null);
     if (!evtMeta || typeof evtMeta !== 'object') continue;
+    if (evtSource === 'gmail') {
+      if (
+        isKuroSelfGeneratedEmail({
+          subject: evtMeta.subject || '',
+          title: cleanDotTitle(evtMeta.subject || row.summary || ''),
+          headers: evtMeta.headers || null,
+        })
+      ) {
+        continue;
+      }
+      if (
+        isEmailIgnored(db, {
+          itemKey: `evt:auto:${eid}`,
+          gmailMessageId: evtMeta.gmailMessageId || '',
+          gmailUid: evtMeta.gmailUid || '',
+          dedupeKey: row.dedupe_key || evtMeta.dedupeKey || '',
+          fingerprint: evtMeta.fingerprint || '',
+          from: evtMeta.from || evtMeta.sender || '',
+          subject: evtMeta.subject || '',
+          date: evtMeta.receivedAt || row.created_at || '',
+        })
+      ) {
+        continue;
+      }
+    }
     const autoReceipt = evtMeta.autoReceipt && typeof evtMeta.autoReceipt === 'object' ? evtMeta.autoReceipt : null;
     const autoExecuted = Boolean(evtMeta.autoExecuted || autoReceipt);
     if (!autoExecuted) continue;
@@ -1371,6 +1698,22 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
       continue;
     }
 
+    // Filter out Kuro Hub self-generated inspection/system emails from historical room-chief-inbox cards
+    if (msgSource === 'gmail') {
+      const linkedEvtRow = meta.eventId ? coveredEventsMap.get(String(meta.eventId).trim()) : null;
+      const linkedEvtMeta = linkedEvtRow ? parseJsonSafe(linkedEvtRow.meta_json, {}) || {} : {};
+      if (
+        isKuroSelfGeneratedEmail({
+          subject: meta.subject || meta.emailMeta?.subject || linkedEvtMeta.subject || '',
+          title: dotReport.title || '',
+          headers: meta.headers || meta.emailMeta?.headers || linkedEvtMeta.headers || null,
+        }) ||
+        (linkedEvtRow?.summary && KURO_SELF_EMAIL_SUBJECT_RE.test(String(linkedEvtRow.summary).trim()))
+      ) {
+        continue;
+      }
+    }
+
     // 1. Exact notificationKey match
     const explicitNotifKey = String(meta.notificationKey || '').trim();
     if (explicitNotifKey && itemsByKey.has(explicitNotifKey)) {
@@ -1413,7 +1756,11 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
         itemKey: explicitNotifKey || `msg:${msg.id}`,
         gmailMessageId: meta.gmailMessageId || meta.emailMeta?.gmailMessageId || '',
         gmailUid: meta.gmailUid || meta.emailMeta?.gmailUid || '',
-        subject: dotReport.title || '',
+        dedupeKey: meta.dedupeKey || meta.emailMeta?.dedupeKey || '',
+        fingerprint: meta.fingerprint || meta.emailMeta?.fingerprint || '',
+        from: meta.from || meta.emailMeta?.from || dotReport.target || '',
+        subject: meta.subject || meta.emailMeta?.subject || dotReport.title || '',
+        date: meta.receivedAt || meta.emailMeta?.receivedAt || msg.created_at || '',
       })
     ) {
       continue;
@@ -1572,6 +1919,12 @@ export function buildUnifiedInboxFeed(db, { includeResolved = true, limit = 100 
     let taskState = 'none';
     if (isResolved) {
       taskState = linkedRoomId || linkedTodoId ? 'done' : 'none';
+    } else if (
+      taskRowStatus === 'dismissed' &&
+      !isStrictlyNewerTs(item.createdAt, taskRow?.updated_at)
+    ) {
+      effectiveStatus = 'dismissed';
+      taskState = 'none';
     } else if (taskRowStatus === 'in_progress' || (linkedRoomId && linkedSession?.exists && !linkedSession.archived)) {
       effectiveStatus = 'in_progress';
       taskState = 'in_progress';
@@ -2109,19 +2462,28 @@ export async function applyInboxItemAction(
 
         const item = preItemMap.get(k);
         if (item?.source === 'gmail' || k.startsWith('evt:gmail:')) {
-          gmailSync = await syncGmailInboxItemAction(db, {
+          const groupRows = collectGmailGroupEventRows(db, k, item);
+          const syncTargets = collectGmailSyncTargets(item, groupRows);
+          gmailSync = await syncGmailGroupAction(db, {
             action: 'mark_read',
-            gmailMessageId: item?.gmailMessageId || item?.emailMeta?.gmailMessageId || '',
-            gmailUid: item?.gmailUid || item?.emailMeta?.gmailUid || '',
+            targets: syncTargets,
             gmailCaller,
             gmailCapabilities,
           });
         }
       }
     } else if (canonicalAction === 'ignore_delete') {
-      const updTaskStmt = db.db.prepare(
-        "UPDATE inbox_item_state SET status = 'dismissed', linked_room_id = '', linked_todo_id = '', meta_json = ?, updated_at = ? WHERE item_key = ?"
-      );
+      const upsertDismissedTaskStmt = db.db.prepare(`
+        INSERT INTO inbox_item_state (
+          item_key, status, linked_room_id, linked_todo_id, meta_json, updated_at
+        ) VALUES (?, 'dismissed', '', '', ?, ?)
+        ON CONFLICT(item_key) DO UPDATE SET
+          status = 'dismissed',
+          linked_room_id = '',
+          linked_todo_id = '',
+          meta_json = excluded.meta_json,
+          updated_at = excluded.updated_at
+      `);
       for (const k of keys) {
         const taskRow = taskRowsByKey.get(k);
         const item = preItemMap.get(k);
@@ -2134,54 +2496,112 @@ export async function applyInboxItemAction(
         });
         deletedRoomIds.push(...cleanup.deletedRoomIds);
         deletedTodoIds.push(...cleanup.deletedTodoIds);
-        if (taskRow) {
-          updTaskStmt.run(buildResolvedMetaJson(taskRow), ts, k);
-        }
+        upsertDismissedTaskStmt.run(k, buildResolvedMetaJson(taskRow), ts);
 
         const isGmail = item?.source === 'gmail' || k.startsWith('evt:gmail:');
         if (isGmail) {
           const emailMeta = item?.emailMeta || {};
-          const gmailMessageId = String(item?.gmailMessageId || emailMeta.gmailMessageId || '').trim();
-          const gmailUid = String(item?.gmailUid || emailMeta.gmailUid || '').trim();
-          const dedupeKey = String(emailMeta.dedupeKey || '').trim();
-          const fingerprint =
+          const primaryMsgId = String(item?.gmailMessageId || emailMeta.gmailMessageId || '').trim();
+          const primaryUid = String(item?.gmailUid || emailMeta.gmailUid || '').trim();
+          const primaryDedupeKey =
+            String(emailMeta.dedupeKey || '').trim() ||
+            (primaryUid ? `gmail:${primaryUid}` : primaryMsgId ? `gmail:${primaryMsgId}` : '');
+          const primaryFrom = String(emailMeta.from || item?.sender || '').trim();
+          const primarySubject = String(emailMeta.subject || item?.title || '').trim();
+          const primaryDate = String(emailMeta.receivedAt || item?.createdAt || '').trim();
+          const primaryFingerprint =
             String(emailMeta.fingerprint || '').trim() ||
-            computeEmailFingerprint({
-              from: emailMeta.from || item?.sender || '',
-              subject: emailMeta.subject || item?.title || '',
-              date: emailMeta.receivedAt || item?.createdAt || '',
-            });
+            (primaryFrom || primarySubject || primaryDate
+              ? computeEmailFingerprint({
+                  from: primaryFrom,
+                  subject: primarySubject,
+                  date: primaryDate,
+                })
+              : '');
 
-          recordIgnoredEmail(db, {
-            itemKey: k,
-            gmailMessageId,
-            gmailUid,
-            dedupeKey,
-            fingerprint,
-            reason: 'user_ignore_delete',
+          const groupRows = collectGmailGroupEventRows(db, k, item);
+          const ignoreEntries = [];
+          const seenIgnoreSig = new Set();
+          const pushIgnoreEntry = ({ gmailMessageId = '', gmailUid = '', dedupeKey = '', fingerprint = '' }) => {
+            const cleanMsgId = String(gmailMessageId || '').trim();
+            const cleanUid = String(gmailUid || '').trim();
+            const cleanDedupe = String(dedupeKey || '').trim();
+            const cleanFp = String(fingerprint || '').trim();
+            const sig = `${cleanMsgId}|${cleanUid}|${cleanDedupe}|${cleanFp}`;
+            if (seenIgnoreSig.has(sig)) return;
+            seenIgnoreSig.add(sig);
+            ignoreEntries.push({
+              gmailMessageId: cleanMsgId,
+              gmailUid: cleanUid,
+              dedupeKey: cleanDedupe,
+              fingerprint: cleanFp,
+            });
+          };
+
+          // Always include primary item metadata
+          pushIgnoreEntry({
+            gmailMessageId: primaryMsgId,
+            gmailUid: primaryUid,
+            dedupeKey: primaryDedupeKey,
+            fingerprint: primaryFingerprint,
           });
 
-          // Mark associated assistant_events rows ignored so they disappear from queue completely
-          const evtIds = Array.isArray(item?.eventIds) && item.eventIds.length > 0
-            ? item.eventIds
-            : item?.eventId
-              ? [item.eventId]
-              : [];
-          if (evtIds.length > 0) {
+          // Include every aggregated sub-event's identifiers so none can resurface or be re-scanned
+          const allEvtIdSet = new Set();
+          if (Array.isArray(item?.eventIds)) {
+            for (const eid of item.eventIds) {
+              const clean = String(eid || '').trim();
+              if (clean) allEvtIdSet.add(clean);
+            }
+          }
+          if (item?.eventId) {
+            const clean = String(item.eventId).trim();
+            if (clean) allEvtIdSet.add(clean);
+          }
+          if (item?.meta?.eventId) {
+            const clean = String(item.meta.eventId).trim();
+            if (clean) allEvtIdSet.add(clean);
+          }
+
+          for (const row of groupRows) {
+            const rec = extractGmailEventRecord(row, item);
+            if (rec.eventId) allEvtIdSet.add(rec.eventId);
+            pushIgnoreEntry({
+              gmailMessageId: rec.gmailMessageId,
+              gmailUid: rec.gmailUid,
+              dedupeKey: rec.dedupeKey,
+              fingerprint: rec.fingerprint,
+            });
+          }
+
+          for (const entry of ignoreEntries) {
+            recordIgnoredEmail(db, {
+              itemKey: k,
+              gmailMessageId: entry.gmailMessageId,
+              gmailUid: entry.gmailUid,
+              dedupeKey: entry.dedupeKey,
+              fingerprint: entry.fingerprint,
+              reason: 'user_ignore_delete',
+            });
+          }
+
+          // Mark ALL associated assistant_events rows ignored so none remain in queue
+          const allEvtIds = [...allEvtIdSet];
+          if (allEvtIds.length > 0) {
             try {
-              const ph = evtIds.map(() => '?').join(', ');
+              const ph = allEvtIds.map(() => '?').join(', ');
               db.db
                 .prepare(`UPDATE assistant_events SET status = 'ignored', processed_at = ? WHERE id IN (${ph})`)
-                .run(ts, ...evtIds);
+                .run(ts, ...allEvtIds);
             } catch {
               // ignore
             }
           }
 
-          gmailSync = await syncGmailInboxItemAction(db, {
+          const syncTargets = collectGmailSyncTargets(item, groupRows);
+          gmailSync = await syncGmailGroupAction(db, {
             action: 'ignore_delete',
-            gmailMessageId,
-            gmailUid,
+            targets: syncTargets,
             gmailCaller,
             gmailCapabilities,
           });

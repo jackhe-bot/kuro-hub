@@ -3233,51 +3233,133 @@ body,
   min-height: auto;
 }
 
-/* Headscale Mesh Main Tab Segmented Control */
+/* Headscale Mesh Main Tab Segmented Control (T3 Christmas × Gelatin Flat) */
 .mesh-main-tabs {
-  height: 36px;
-  padding: 3px;
-  border-radius: 12px;
-}
-
-.mesh-main-tabs .ios-seg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
+  gap: 3px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--g-muted);
+  border: 1px solid var(--border);
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
+.mesh-main-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.mesh-main-tabs .mesh-main-tab,
+.mesh-main-tabs .ios-seg-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--g-text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.mesh-main-tabs .mesh-main-tab:hover,
+.mesh-main-tabs .ios-seg-btn:hover {
+  color: var(--g-foreground);
+  background: var(--bg-hover);
+}
+
+.mesh-main-tabs .mesh-main-tab.active,
+.mesh-main-tabs .ios-seg-btn.active {
+  background: var(--g-card);
+  color: var(--g-foreground);
+  font-weight: 650;
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-xs);
+}
+
+[data-theme="dark"] .mesh-main-tabs .mesh-main-tab.active,
+[data-theme="dark"] .mesh-main-tabs .ios-seg-btn.active {
+  background: var(--g-secondary);
+  color: var(--g-foreground);
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-xs);
+}
+
+.mesh-main-tabs .mesh-main-tab:focus-visible,
+.mesh-main-tabs .ios-seg-btn:focus-visible {
+  outline: 2px solid var(--g-primary);
+  outline-offset: -2px;
+}
+
+.mesh-main-tabs .mesh-main-tab svg,
 .mesh-main-tabs .ios-seg-btn svg {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
+  opacity: 0.84;
+}
+
+.mesh-main-tabs .mesh-main-tab.active svg,
+.mesh-main-tabs .ios-seg-btn.active svg {
+  opacity: 1;
+  color: var(--g-primary);
 }
 
 .mesh-tab-cnt {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ios-surface-container) 80%, transparent);
-  color: var(--text-muted);
+  background: var(--g-secondary);
+  color: var(--g-muted-fg);
+  font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1;
 }
 
+[data-theme="dark"] .mesh-tab-cnt {
+  background: rgba(182, 224, 198, 0.09);
+  color: var(--g-muted-fg);
+}
+
+.mesh-main-tabs .mesh-main-tab.active .mesh-tab-cnt,
 .mesh-main-tabs .ios-seg-btn.active .mesh-tab-cnt {
-  background: var(--accent-dim);
+  background: var(--g-primary-soft);
   color: var(--accent-text);
+}
+
+.mesh-tab-cnt.is-warn,
+.mesh-main-tabs .ios-seg-btn.active .mesh-tab-cnt.is-warn,
+.mesh-drawer-tabs .ios-seg-btn.active .mesh-tab-cnt.is-warn {
+  background: var(--warn-dim);
+  color: var(--warn-text);
 }
 
 .mesh-tab-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+  min-width: 0;
+}
+
+.mesh-tab-panel[hidden] {
+  display: none !important;
 }
 
 /* ============================================================================
