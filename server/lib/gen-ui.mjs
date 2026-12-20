@@ -1243,9 +1243,21 @@ export function extractGenUiFromText(rawText) {
   const rawBlocks = [];
   let hadFence = false;
 
-  const stripped = text.replace(fenceRe, (_match, inner) => {
+  let stripped = text.replace(fenceRe, (_match, inner) => {
     hadFence = true;
     rawBlocks.push(...tryParseGenUiJson(inner));
+    return '';
+  });
+
+  // Also rescue LLMs (e.g. DeepSeek) that emit valid Gen-UI payloads inside ```json ... ``` fences
+  const jsonFenceRe = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi;
+  stripped = stripped.replace(jsonFenceRe, (match, inner) => {
+    const parsed = tryParseGenUiJson(inner);
+    if (!parsed.length) return match;
+    const valid = sanitizeGenUiBlocks(parsed);
+    if (!valid.length) return match;
+    hadFence = true;
+    rawBlocks.push(...parsed);
     return '';
   });
 
