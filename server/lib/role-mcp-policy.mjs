@@ -106,6 +106,7 @@ export const ALL_EXTERNAL_MCPS = Object.freeze([
   'gitlab',
   'github',
   'gmail',
+  'media-hub',
 ]);
 
 export const CANONICAL_EXTERNAL_MCP_META = Object.freeze({
@@ -153,6 +154,17 @@ export const CANONICAL_EXTERNAL_MCP_META = Object.freeze({
     source: '12 号机 DSH',
     defaultRoles: Object.freeze(['chief', 'office']),
   }),
+  'media-hub': Object.freeze({
+    id: 'media-hub',
+    key: 'media-hub',
+    name: '影音中枢（Media Hub）',
+    kind: 'external_mcp',
+    category: '个人空间',
+    tone: 'indigo',
+    description: 'MoviePilot / qBittorrent / Emby / OpenList 跨端库存盘点、海报搜片与下载调度',
+    source: 'Kuro Hub 内置插件',
+    defaultRoles: Object.freeze(['chief', 'operator', 'researcher']),
+  }),
 });
 
 const CORE_HUB_SCOPE_SET = new Set(CORE_HUB_SCOPES);
@@ -189,7 +201,7 @@ export const DEFAULT_ROLE_MCP_POLICY = Object.freeze({
   chief: buildFrozenRoleEntry({
     coreScopes: ['read', 'write'],
     builtinPlugins: ['personal_notes', 'personal_ledger'],
-    externalMcps: ['fnos', 'gitlab', 'github', 'gmail'],
+    externalMcps: ['fnos', 'gitlab', 'github', 'gmail', 'media-hub'],
   }),
   guardian: buildFrozenRoleEntry({
     coreScopes: ['read', 'write', 'vault_lease'],
@@ -204,7 +216,7 @@ export const DEFAULT_ROLE_MCP_POLICY = Object.freeze({
   operator: buildFrozenRoleEntry({
     coreScopes: ['read', 'write', 'high_risk'],
     builtinPlugins: [],
-    externalMcps: ['fnos', 'gitlab', 'github'],
+    externalMcps: ['fnos', 'gitlab', 'github', 'media-hub'],
   }),
   developer: buildFrozenRoleEntry({
     coreScopes: ['read'],
@@ -219,7 +231,7 @@ export const DEFAULT_ROLE_MCP_POLICY = Object.freeze({
   researcher: buildFrozenRoleEntry({
     coreScopes: [],
     builtinPlugins: [],
-    externalMcps: ['github'],
+    externalMcps: ['github', 'media-hub'],
   }),
   creator: buildFrozenRoleEntry({
     coreScopes: [],

@@ -325,7 +325,7 @@ function normalizePermissionMode(raw) {
 
 const KURO_HUB_SYSTEM_MANIFEST =
   '[Kuro Hub 系统架构自述] Kuro Hub 是用户的实时家庭网络中枢控制平面（Node.js + SQLite），统一接入 Proxmox VE (PVE)、Headscale Mesh 与 Split DNS、OpenLucky 反向代理 / SSL / WAF、Service Gateway 局域网免密门户、VPS 节点与 Clash/Mihomo 订阅、Homepage 导航门户、安全异常日志、个人随手记/往来账，以及 12 号机 DSH 与 LiteLLM 模型网关。\n' +
-  '- 领域指代消歧：当用户在本系统提到“订阅 / 我的订阅 / 订阅情况 / 节点 / 流量”而未指明其他服务时，默认指 **Kuro Hub 管理的 Clash/Mihomo 代理订阅与 VPS 节点**。\n' +
+  '- 领域指代消歧：当用户在本系统提到“订阅 / 我的订阅 / 订阅情况 / 节点 / 流量”而未指明其他服务且无影视上下文时，默认指 **Kuro Hub 管理的 Clash/Mihomo 代理订阅与 VPS 节点**；当对话包含电影、剧集、番剧、追剧、洗版、4K、蓝光、豆瓣、TMDB、Emby、MoviePilot(MP)、qBittorrent(qB) 等影视语义时，“订阅”明确指 **MoviePilot 影视订阅**，优先调用 `media__*` 影视工具，并优先输出 `media_cards` 海报卡展示结果。\n' +
   '- 数据获取与安全约束：优先调用本机直连只读工具（`hub_subscriptions_list` / `hub_vps_nodes_list` / `hub_system_overview`）直接获取真实数据；严禁编造数字，严禁向用户泄露原始订阅 token/uuid/密钥。\n' +
   '- 技能中心与自身凭据铁律：严禁向用户索要 `kuro_hub_admin_token`、`homenet_admin_token` 或任何 Kuro Hub 自身管理/会话凭据去调用本系统 `/api/agent-chat/*` 内部接口；更新技能请直接调用原生内置工具 `skill_upsert`，若当前角色无写权限请整理好完整内容并通过 `capability_handoff` 交接给 `@群管家` 执行。\n' +
   '- 工作区媒体与网页回传：当你在工作区（如 /var/lib/dsh-agy/workspace/...）生成了截图、图片（PNG/JPG/WebP/GIF/SVG）、视频、音频或交互式 HTML 网页（如 Archify 流程图/仪表盘）需要给用户验收时，直接在回复中用 Markdown 引用其绝对路径（如 ![电视截图](/var/lib/dsh-agy/workspace/tv/cur.png) 或 [交互流程图](file:///var/lib/dsh-agy/workspace/archify/flow.html)），或直接输出完整的 ```html / ```svg / ```mermaid 代码块；Kuro Hub 会自动入库并在对话气泡及右侧作战台直接内联渲染图片、可交互沙箱网页与流程图。';
@@ -376,7 +376,7 @@ const SENSITIVE_CREDENTIAL_DIRECT_RE =
   /(?:vault:\/\/[a-z0-9_.:-]+|密钥库|保险库|密文库|敏感凭据|凭据托管|访问密钥|私有密钥|私钥|口令|密码|密钥|秘钥|凭据|凭证|api[\s_-]*key|access[\s_-]*key|secret[\s_-]*key|private[\s_-]*key|ssh[\s_-]*key|auth[\s_-]*token|bearer\s+token|bot[\s_-]*token|api[\s_-]*token|personal\s+access\s+token|client[\s_-]*secret|\b(?:ak\s*[/\\&+]\s*sk|accesskey|secretkey)\b|\b(?:password|passwd|passphrase|credentials?|cookies?)\b|(?:github|gitlab|gitee).{0,16}\bpat\b|\bpat\b.{0,16}(?:令牌|token|密钥|凭据|配置|录入))/i;
 
 const SENSITIVE_SERVICE_CRED_RE =
-  /(?:(?:阿里云|aliyun|cloudflare|\bcf\b|github|gitlab|tmdb|telegram|\btg\b|unraid|proxmox|\bpve\b|nas|docker\s*hub|openai|litellm|deepseek|anthropic|gemini|mysql|postgres|redis|ssh).{0,24}(?:token|令牌|鉴权|授权|登录|secret|\bak\b|\bsk\b|key)|(?:token|令牌|鉴权|授权|secret).{0,24}(?:阿里云|aliyun|cloudflare|\bcf\b|github|gitlab|tmdb|telegram|\btg\b|unraid|proxmox|\bpve\b|nas|docker\s*hub|openai|litellm|deepseek|anthropic|gemini|mysql|postgres|redis|ssh))/i;
+  /(?:(?:阿里云|aliyun|cloudflare|\bcf\b|github|gitlab|tmdb|telegram|\btg\b|unraid|proxmox|\bpve\b|nas|docker\s*hub|openai|litellm|deepseek|anthropic|gemini|mysql|postgres|redis|ssh|moviepilot|emby|jellyfin|qbittorrent|openlist|alist|searxng|tavily|brave).{0,24}(?:token|令牌|鉴权|授权|登录|secret|\bak\b|\bsk\b|key)|(?:token|令牌|鉴权|授权|secret).{0,24}(?:阿里云|aliyun|cloudflare|\bcf\b|github|gitlab|tmdb|telegram|\btg\b|unraid|proxmox|\bpve\b|nas|docker\s*hub|openai|litellm|deepseek|anthropic|gemini|mysql|postgres|redis|ssh|moviepilot|emby|jellyfin|qbittorrent|openlist|alist|searxng|tavily|brave))/i;
 
 const SENSITIVE_ACTION_TOKEN_RE =
   /(?:补录|录入|填入|存入|托管|轮换|重置|修改|更新|配置|读取|获取|申请).{0,16}(?:token|令牌|key|鉴权|登录信息)/i;
@@ -464,7 +464,7 @@ export function buildSensitiveCredentialIronLawPrompt({
 }
 
 const GEN_UI_TRIGGER_RE =
-  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu|vnc|novnc|控制台|终端|terminal|虚拟机|vmid|lxc|容器|关机|重启|开机|复位|跳转)/i;
+  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu|vnc|novnc|控制台|终端|terminal|虚拟机|vmid|lxc|容器|关机|重启|开机|复位|跳转|电影|剧集|电视剧|番剧|动漫|综艺|纪录片|选片|找片|搜片|片源|海报|豆瓣|tmdb|imdb|emby|moviepilot|\bmp\b|qbittorrent|\bqb\b|openlist|库存|洗版|蓝光|remux|4k|杜比|追剧|想看)/i;
 
 const CAPABILITY_INQUIRY_RE =
   /^(?:你|小黑|群管家|系统|这里|助手)?(?:可以|能不能|能否|支持|会|是否可以|是否支持|可不可以|怎么|如何).{0,56}(?:吗|么|呢|？|\?)?$/i;
@@ -19955,7 +19955,11 @@ async function dispatchRoleMessagesInRoom({
         : '';
     const contextMessages = baseExistingMessages.filter((m) => m && m.id !== userMsgId);
     const roleCanAccessHub = isRoleAllowedForHubData(db, targetRoleId);
-    const effectiveCopilotCtxForRole = roleCanAccessHub ? copilotCtx : null;
+    const effectiveCopilotCtxForRole = roleCanAccessHub
+      ? copilotCtx
+      : copilotCtx?.pluginHost
+        ? { pluginHost: copilotCtx.pluginHost }
+        : null;
     const effectivePageContextForRole = roleCanAccessHub ? pageContext : null;
     const effectivePageSnapshotForRole = roleCanAccessHub ? activePageSnapshot : null;
     let proactiveBrainText = '';
@@ -25286,6 +25290,7 @@ function buildCopilotCtx(ctx, actor = 'admin') {
     dsh: ctx.dsh,
     scheduler: ctx.scheduler,
     personalLock: ctx.personalLock,
+    pluginHost: ctx.pluginHost || null,
     user: ctx.user || null,
     actor,
   };
@@ -29727,12 +29732,141 @@ function scheduleModelGatewayExecution(
         roomKind: room?.kind || 'assistant',
       })
     : null;
-  const gatewayTools = [
+  const baseGatewayTools = [
     ...(sessionToolsEnabled ? effectiveSessionToolDefs : []),
     ...(hubReadToolsEnabled ? HUB_READ_TOOL_OPENAI_DEFS : []),
     ...(skillToolsEnabled ? effectiveSkillToolDefs : []),
     ...(memoryToolsEnabled ? effectiveMemoryToolDefs : []),
   ];
+  const pluginMcpHub =
+    !isSocialFastChat &&
+    copilotCtx?.pluginHost?.mcpHub &&
+    typeof copilotCtx.pluginHost.mcpHub.listEffectiveTools === 'function' &&
+    typeof copilotCtx.pluginHost.mcpHub.callTool === 'function'
+      ? copilotCtx.pluginHost.mcpHub
+      : null;
+  const pluginAllowedScopes = callerRolePolicy ? new Set() : null;
+  if (callerRolePolicy && pluginAllowedScopes) {
+    for (const pid of callerRolePolicy.plugins || []) {
+      const cleanPid = String(pid || '').trim().toLowerCase();
+      if (!cleanPid) continue;
+      pluginAllowedScopes.add(cleanPid);
+      pluginAllowedScopes.add(`plugin:${cleanPid}`);
+    }
+    for (const sc of callerRolePolicy.homenetScopes || []) {
+      const cleanSc = String(sc || '').trim().toLowerCase();
+      if (cleanSc) pluginAllowedScopes.add(cleanSc);
+    }
+  }
+  const pluginToolMap = new Map();
+  const pluginToolDefs = [];
+  if (pluginMcpHub) {
+    const SAFE_OPENAI_TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+    const existingToolNames = new Set(
+      baseGatewayTools.map((def) => String(def?.function?.name || '').trim()).filter(Boolean)
+    );
+    const sanitizePluginSchema = (rawSchema) => {
+      if (!rawSchema || typeof rawSchema !== 'object' || Array.isArray(rawSchema)) {
+        return { type: 'object', properties: {} };
+      }
+      const cleanProps = {};
+      const rawProps =
+        rawSchema.properties && typeof rawSchema.properties === 'object' && !Array.isArray(rawSchema.properties)
+          ? rawSchema.properties
+          : {};
+      let propCount = 0;
+      for (const [k, v] of Object.entries(rawProps)) {
+        if (propCount >= 24) break;
+        const propKey = String(k || '').trim();
+        if (!propKey || propKey === '__proto__' || propKey === 'constructor' || propKey === 'prototype') continue;
+        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+        const propObj = {
+          type: typeof v.type === 'string' && v.type.trim() ? v.type.trim() : 'string',
+        };
+        if (typeof v.description === 'string' && v.description.trim()) {
+          propObj.description = v.description.trim().slice(0, 200);
+        }
+        if (Array.isArray(v.enum) && v.enum.length > 0) {
+          propObj.enum = v.enum.slice(0, 20);
+        }
+        if (v.items && typeof v.items === 'object' && !Array.isArray(v.items)) {
+          propObj.items = {
+            type: typeof v.items.type === 'string' && v.items.type.trim() ? v.items.type.trim() : 'string',
+          };
+        }
+        if (v.default !== undefined && (typeof v.default === 'string' || typeof v.default === 'number' || typeof v.default === 'boolean')) {
+          propObj.default = v.default;
+        }
+        cleanProps[propKey] = propObj;
+        propCount += 1;
+      }
+      const required = Array.isArray(rawSchema.required)
+        ? rawSchema.required
+            .map((r) => String(r || '').trim())
+            .filter((r) => r && Object.prototype.hasOwnProperty.call(cleanProps, r))
+            .slice(0, 16)
+        : [];
+      const schema = {
+        type: 'object',
+        properties: cleanProps,
+        ...(required.length > 0 ? { required } : {}),
+      };
+      try {
+        if (JSON.stringify(schema).length > 4096) {
+          return { type: 'object', properties: {} };
+        }
+      } catch {
+        return { type: 'object', properties: {} };
+      }
+      return schema;
+    };
+
+    try {
+      const effectivePluginTools = pluginMcpHub.listEffectiveTools({
+        roleId: callerRoleKey || 'chief',
+        allowedScopes: pluginAllowedScopes,
+      });
+      for (const dt of Array.isArray(effectivePluginTools) ? effectivePluginTools : []) {
+        if (pluginToolDefs.length >= 32) break;
+        const fnName = String(dt?.fullName || dt?.name || '').trim();
+        if (!fnName || !SAFE_OPENAI_TOOL_NAME_RE.test(fnName)) continue;
+        if (existingToolNames.has(fnName) || pluginToolMap.has(fnName)) continue;
+
+        const riskLevel = String(dt?.riskLevel || 'low').trim().toLowerCase();
+        const approvalMode = String(dt?.approvalMode || 'auto').trim().toLowerCase();
+        const requiresApproval =
+          approvalMode === 'confirm' || riskLevel === 'high' || riskLevel === 'critical';
+        const isSandboxAllowed = riskLevel === 'low' && approvalMode === 'auto';
+
+        pluginToolMap.set(fnName, {
+          fullName: fnName,
+          pluginId: String(dt?.pluginId || '').trim(),
+          namespace: String(dt?.namespace || '').trim(),
+          title: String(dt?.title || fnName).trim(),
+          riskLevel,
+          approvalMode,
+          requiresApproval,
+        });
+
+        if (roomPermissionMode === 'sandbox' && !isSandboxAllowed) {
+          continue;
+        }
+
+        existingToolNames.add(fnName);
+        pluginToolDefs.push({
+          type: 'function',
+          function: {
+            name: fnName,
+            description: String(dt?.description || dt?.title || fnName).trim().slice(0, 512),
+            parameters: sanitizePluginSchema(dt?.inputSchema),
+          },
+        });
+      }
+    } catch {
+      // Non-fatal: plugin MCP discovery errors never block core builtin_loop tools
+    }
+  }
+  const gatewayTools = [...baseGatewayTools, ...pluginToolDefs];
   const controller = new AbortController();
   activeGatewayControllers.set(messageId, controller);
   activeInProcessStartTimes.set(messageId, Date.now());
@@ -29764,7 +29898,7 @@ function scheduleModelGatewayExecution(
       // Execute safe write actions & gather real panel snapshots on demand using clean userContent
       let safeWriteResult = null;
       const snapshots = [];
-      if (!isSocialFastChat && copilotCtx) {
+      if (!isSocialFastChat && allowHubData && copilotCtx) {
         const safeWriteSpec =
           roomPermissionMode === 'sandbox' ? null : detectSafeWriteAction(userContent, pageContext);
         if (safeWriteSpec) {
@@ -29854,6 +29988,19 @@ function scheduleModelGatewayExecution(
       }
       if (allowHubData && !isSocialFastChat) {
         staticSysLines.push(buildHubReadToolManifestPrompt());
+      }
+      if (pluginMcpHub && pluginToolDefs.length > 0 && typeof pluginMcpHub.getSystemHints === 'function') {
+        try {
+          const pluginHints = pluginMcpHub.getSystemHints({
+            roleId: callerRoleKey || 'chief',
+            allowedScopes: pluginAllowedScopes,
+          });
+          if (Array.isArray(pluginHints) && pluginHints.length > 0) {
+            staticSysLines.push(`[已授权插件工具指引]\n${pluginHints.join('\n')}`);
+          }
+        } catch {
+          // ignore plugin systemHint errors
+        }
       }
       if (skillWriteToolsEnabled) {
         staticSysLines.push(
@@ -30465,6 +30612,249 @@ function scheduleModelGatewayExecution(
               )
             );
 
+            const builtinToolExecutor = async ({ toolName: fnName, args: parsedArgs }) => {
+              const traceAt = nowIso();
+              if (pluginMcpHub && pluginToolMap.has(fnName)) {
+                const pluginTool = pluginToolMap.get(fnName);
+                const toolStartedAt = Date.now();
+                if (
+                  roomPermissionMode === 'sandbox' &&
+                  (pluginTool.riskLevel !== 'low' || pluginTool.approvalMode !== 'auto')
+                ) {
+                  const blockedRes = {
+                    ok: false,
+                    error: `当前会话处于沙箱只读模式，禁止调用非只读或需审批的插件工具 (${fnName})。`,
+                  };
+                  return {
+                    result: blockedRes,
+                    trace: {
+                      id: generateId('tr'),
+                      tool: fnName,
+                      name: pluginTool.title || fnName,
+                      status: 'error',
+                      elapsedMs: 0,
+                      output: blockedRes.error,
+                      at: traceAt,
+                    },
+                  };
+                }
+                try {
+                  const callRes = await pluginMcpHub.callTool(fnName, parsedArgs, {
+                    pluginId: pluginTool.pluginId,
+                    roleId: callerRoleKey || 'chief',
+                    actorRole: callerRoleKey || 'chief',
+                    allowedScopes: pluginAllowedScopes,
+                    db,
+                    vault: resolvedVault,
+                    roomId: room?.id || roomId || '',
+                    actor: role?.id || 'agent',
+                    permissionMode: roomPermissionMode,
+                    maxOutputChars: 12000,
+                  });
+                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                  const rawText =
+                    Array.isArray(callRes?.content) && callRes.content.length > 0
+                      ? callRes.content
+                          .map((c) => (typeof c?.text === 'string' ? c.text : JSON.stringify(c)))
+                          .join('\n')
+                      : JSON.stringify(callRes?.result ?? callRes ?? {});
+                  const safeText = redactSecrets(String(rawText || '')).slice(0, 12000);
+                  const isOk = callRes?.ok !== false;
+                  return {
+                    result: isOk ? safeText : { ok: false, error: safeText },
+                    trace: {
+                      id: generateId('tr'),
+                      tool: fnName,
+                      name: pluginTool.title || fnName,
+                      status: isOk ? 'ok' : 'error',
+                      elapsedMs,
+                      output: isOk
+                        ? `${pluginTool.title || fnName} 执行完成（${elapsedMs}ms）`
+                        : `${pluginTool.title || fnName} 失败：${safeText.slice(0, 140)}（${elapsedMs}ms）`,
+                      at: traceAt,
+                    },
+                  };
+                } catch (err) {
+                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                  const errMsg = redactSecrets(String(err?.message || err || '插件工具执行失败')).slice(0, 300);
+                  return {
+                    result: { ok: false, error: errMsg },
+                    trace: {
+                      id: generateId('tr'),
+                      tool: fnName,
+                      name: pluginTool.title || fnName,
+                      status: 'error',
+                      elapsedMs,
+                      output: `${pluginTool.title || fnName} 异常：${errMsg.slice(0, 140)}（${elapsedMs}ms）`,
+                      at: traceAt,
+                    },
+                  };
+                }
+              }
+              if (isDshDelegateToolName(fnName)) {
+                const toolStartedAt = Date.now();
+                const toolRes =
+                  roomPermissionMode === 'sandbox'
+                    ? { ok: false, error: '当前会话处于沙箱只读模式，禁止委派远程宿主机执行器。' }
+                    : await executeDshDelegateTool(parsedArgs, {
+                        dsh,
+                        defaultRole: role?.id || 'developer',
+                        signal: controller.signal,
+                      });
+                const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                return {
+                  result: toolRes,
+                  trace: {
+                    id: generateId('tr'),
+                    tool: fnName,
+                    name: 'DSH 重型委派',
+                    status: toolRes?.ok ? 'ok' : 'error',
+                    elapsedMs,
+                    output: toolRes?.ok
+                      ? `${toolRes.summary || 'DSH 委派完成'}（${elapsedMs}ms）`
+                      : `DSH 委派失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                    at: traceAt,
+                  },
+                };
+              }
+              if (memToolExec && memToolExec.canHandle(fnName)) {
+                const toolStartedAt = Date.now();
+                const toolRes =
+                  roomPermissionMode === 'sandbox' && fnName !== 'memory_search'
+                    ? {
+                        ok: false,
+                        error: '当前会话处于沙箱只读模式，仅允许调用 memory_search 检索记忆。',
+                      }
+                    : await memToolExec.execute(fnName, parsedArgs);
+                const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                const memLabelMap = {
+                  memory_save: '写入长期记忆',
+                  memory_search: '检索长期记忆',
+                  memory_delete: '删除过时记忆',
+                };
+                const toolLabel = memLabelMap[fnName] || fnName;
+                return {
+                  result: toolRes,
+                  trace: {
+                    id: generateId('tr'),
+                    tool: fnName,
+                    name: toolLabel,
+                    status: toolRes?.ok !== false ? 'ok' : 'error',
+                    elapsedMs,
+                    output:
+                      toolRes?.ok !== false
+                        ? `${toolLabel}：${String(toolRes?.summary || toolRes?.message || '完成')}（${elapsedMs}ms）`
+                        : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                    at: traceAt,
+                  },
+                };
+              }
+              if (isSkillToolName(fnName)) {
+                const toolStartedAt = Date.now();
+                const toolRes = skillToolsEnabled
+                  ? executeSkillTool(fnName, parsedArgs, {
+                      db,
+                      roleId: role?.id || '',
+                      coreScopes: callerCoreScopes,
+                      roomPermissionMode,
+                      actor: role?.id || 'agent',
+                    })
+                  : {
+                      ok: false,
+                      error: `权限不足：当前上下文未启用技能工具 (${fnName})。`,
+                    };
+                const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                const toolLabel = getSkillToolLabel(fnName);
+                return {
+                  result: toolRes,
+                  trace: {
+                    id: generateId('tr'),
+                    tool: fnName,
+                    name: toolLabel,
+                    status: toolRes?.ok ? 'ok' : 'error',
+                    elapsedMs,
+                    output: toolRes?.ok
+                      ? `${toolLabel}：${String(toolRes.summary || '加载完成')}（${elapsedMs}ms）`
+                      : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                    at: traceAt,
+                  },
+                };
+              }
+              if (isHubReadToolName(fnName)) {
+                const toolStartedAt = Date.now();
+                const toolRes = hubReadToolsEnabled
+                  ? await executeHubReadTool(fnName, parsedArgs, {
+                      db,
+                      copilotCtx,
+                      roleId: role?.id || 'chief',
+                    })
+                  : {
+                      ok: false,
+                      error: `权限不足：当前上下文未启用 Kuro Hub 只读工具 (${fnName})。`,
+                    };
+                const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
+                const toolLabel = getHubReadToolLabel(fnName);
+                return {
+                  result: toolRes,
+                  trace: {
+                    id: generateId('tr'),
+                    tool: fnName,
+                    name: toolLabel,
+                    status: toolRes?.ok ? 'ok' : 'error',
+                    elapsedMs,
+                    output: toolRes?.ok
+                      ? `${toolLabel}：${String(toolRes.summary || '查询完成')}（${elapsedMs}ms）`
+                      : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
+                    at: traceAt,
+                  },
+                };
+              }
+              const toolRes =
+                roomPermissionMode === 'sandbox' && !SANDBOX_READONLY_SESSION_TOOLS.has(fnName)
+                  ? {
+                      ok: false,
+                      error: '当前会话处于沙箱只读模式，仅允许调用 session_list / session_read 只读工具。',
+                    }
+                  : await executeSessionTool({
+                      db,
+                      dsh,
+                      callerRoom: room,
+                      callerRole: role,
+                      toolName: fnName,
+                      args: parsedArgs,
+                      emitEvent: emitAgentChatEvent,
+                      dispatchMessage: (p) =>
+                        dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
+                      stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
+                    });
+              return {
+                result: toolRes,
+                trace: {
+                  id: generateId('tr'),
+                  tool: fnName || 'session_tool',
+                  name: fnName || 'session_tool',
+                  status: toolRes?.ok ? 'ok' : 'error',
+                  output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
+                  at: traceAt,
+                },
+              };
+            };
+            builtinToolExecutor.inspect = async (fnName) => {
+              const pluginTool = pluginToolMap.get(fnName);
+              if (pluginTool && pluginTool.requiresApproval) {
+                return {
+                  requiresApproval: true,
+                  label: pluginTool.title || fnName,
+                  risk:
+                    pluginTool.riskLevel === 'critical' || pluginTool.riskLevel === 'high'
+                      ? 'high_risk'
+                      : 'medium_risk',
+                  summary: `调用插件工具「${pluginTool.title || fnName}」（${pluginTool.pluginId || 'plugin'} · 风险: ${pluginTool.riskLevel}）`,
+                };
+              }
+              return null;
+            };
+
             const loopOut = await runAgentLoop({
               roomId,
               messageId,
@@ -30643,156 +31033,7 @@ function scheduleModelGatewayExecution(
                 }
                 return stepRes;
               },
-              toolExecutor: async ({ toolName: fnName, args: parsedArgs }) => {
-                const traceAt = nowIso();
-                if (isDshDelegateToolName(fnName)) {
-                  const toolStartedAt = Date.now();
-                  const toolRes =
-                    roomPermissionMode === 'sandbox'
-                      ? { ok: false, error: '当前会话处于沙箱只读模式，禁止委派远程宿主机执行器。' }
-                      : await executeDshDelegateTool(parsedArgs, {
-                          dsh,
-                          defaultRole: role?.id || 'developer',
-                          signal: controller.signal,
-                        });
-                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
-                  return {
-                    result: toolRes,
-                    trace: {
-                      id: generateId('tr'),
-                      tool: fnName,
-                      name: 'DSH 重型委派',
-                      status: toolRes?.ok ? 'ok' : 'error',
-                      elapsedMs,
-                      output: toolRes?.ok
-                        ? `${toolRes.summary || 'DSH 委派完成'}（${elapsedMs}ms）`
-                        : `DSH 委派失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
-                      at: traceAt,
-                    },
-                  };
-                }
-                if (memToolExec && memToolExec.canHandle(fnName)) {
-                  const toolStartedAt = Date.now();
-                  const toolRes =
-                    roomPermissionMode === 'sandbox' && fnName !== 'memory_search'
-                      ? {
-                          ok: false,
-                          error: '当前会话处于沙箱只读模式，仅允许调用 memory_search 检索记忆。',
-                        }
-                      : await memToolExec.execute(fnName, parsedArgs);
-                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
-                  const memLabelMap = {
-                    memory_save: '写入长期记忆',
-                    memory_search: '检索长期记忆',
-                    memory_delete: '删除过时记忆',
-                  };
-                  const toolLabel = memLabelMap[fnName] || fnName;
-                  return {
-                    result: toolRes,
-                    trace: {
-                      id: generateId('tr'),
-                      tool: fnName,
-                      name: toolLabel,
-                      status: toolRes?.ok !== false ? 'ok' : 'error',
-                      elapsedMs,
-                      output:
-                        toolRes?.ok !== false
-                          ? `${toolLabel}：${String(toolRes?.summary || toolRes?.message || '完成')}（${elapsedMs}ms）`
-                          : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
-                      at: traceAt,
-                    },
-                  };
-                }
-                if (isSkillToolName(fnName)) {
-                  const toolStartedAt = Date.now();
-                  const toolRes = skillToolsEnabled
-                    ? executeSkillTool(fnName, parsedArgs, {
-                        db,
-                        roleId: role?.id || '',
-                        coreScopes: callerCoreScopes,
-                        roomPermissionMode,
-                        actor: role?.id || 'agent',
-                      })
-                    : {
-                        ok: false,
-                        error: `权限不足：当前上下文未启用技能工具 (${fnName})。`,
-                      };
-                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
-                  const toolLabel = getSkillToolLabel(fnName);
-                  return {
-                    result: toolRes,
-                    trace: {
-                      id: generateId('tr'),
-                      tool: fnName,
-                      name: toolLabel,
-                      status: toolRes?.ok ? 'ok' : 'error',
-                      elapsedMs,
-                      output: toolRes?.ok
-                        ? `${toolLabel}：${String(toolRes.summary || '加载完成')}（${elapsedMs}ms）`
-                        : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
-                      at: traceAt,
-                    },
-                  };
-                }
-                if (isHubReadToolName(fnName)) {
-                  const toolStartedAt = Date.now();
-                  const toolRes = hubReadToolsEnabled
-                    ? await executeHubReadTool(fnName, parsedArgs, {
-                        db,
-                        copilotCtx,
-                        roleId: role?.id || 'chief',
-                      })
-                    : {
-                        ok: false,
-                        error: `权限不足：当前上下文未启用 Kuro Hub 只读工具 (${fnName})。`,
-                      };
-                  const elapsedMs = Math.max(0, Date.now() - toolStartedAt);
-                  const toolLabel = getHubReadToolLabel(fnName);
-                  return {
-                    result: toolRes,
-                    trace: {
-                      id: generateId('tr'),
-                      tool: fnName,
-                      name: toolLabel,
-                      status: toolRes?.ok ? 'ok' : 'error',
-                      elapsedMs,
-                      output: toolRes?.ok
-                        ? `${toolLabel}：${String(toolRes.summary || '查询完成')}（${elapsedMs}ms）`
-                        : `${toolLabel} 失败：${String(toolRes?.error || '未知错误').slice(0, 140)}（${elapsedMs}ms）`,
-                      at: traceAt,
-                    },
-                  };
-                }
-                const toolRes =
-                  roomPermissionMode === 'sandbox' && !SANDBOX_READONLY_SESSION_TOOLS.has(fnName)
-                    ? {
-                        ok: false,
-                        error: '当前会话处于沙箱只读模式，仅允许调用 session_list / session_read 只读工具。',
-                      }
-                    : await executeSessionTool({
-                        db,
-                        dsh,
-                        callerRoom: room,
-                        callerRole: role,
-                        toolName: fnName,
-                        args: parsedArgs,
-                        emitEvent: emitAgentChatEvent,
-                        dispatchMessage: (p) =>
-                          dispatchSessionMessageFromTool({ db, dsh, copilotCtx, ...p }),
-                        stopRoom: (rid) => stopRoomInFlightTasks(db, dsh, rid),
-                      });
-                return {
-                  result: toolRes,
-                  trace: {
-                    id: generateId('tr'),
-                    tool: fnName || 'session_tool',
-                    name: fnName || 'session_tool',
-                    status: toolRes?.ok ? 'ok' : 'error',
-                    output: formatSessionToolTraceSummary(fnName, parsedArgs, toolRes),
-                    at: traceAt,
-                  },
-                };
-              },
+              toolExecutor: builtinToolExecutor,
             });
 
             if (loopOut.aborted) {

@@ -37,6 +37,8 @@ const ICONS = {
     '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
   power:
     '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
+  film:
+    '<svg class="gui-ic gui-media-film-ic" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2.5"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg>',
 };
 
 const VALID_TONES = new Set(['accent', 'ok', 'warn', 'danger', 'indigo', 'teal', 'neutral']);
@@ -1965,6 +1967,186 @@ function syncChecklistBlockState(block) {
 }
 
 /* ============================================================================
+ * 9. Media Cards Block (Poster Gallery / Inventory / Ratings / Actions)
+ * ============================================================================ */
+const MEDIA_INVENTORY_STATE_TONE = Object.freeze({
+  owned_best: 'ok',
+  owned_upgradeable: 'teal',
+  downloading: 'accent',
+  subscribed: 'indigo',
+  cloud_ready: 'warn',
+  missing: 'neutral',
+});
+
+const MEDIA_TYPE_LABELS = Object.freeze({
+  movie: '电影',
+  tv: '剧集',
+});
+
+function isSafeMediaPosterUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > 512) return '';
+  if (/[\s"'<>\\]/.test(s) || s.includes('..')) return '';
+  if (
+    s.startsWith('/api/media-hub/poster?') ||
+    s.startsWith('/api/plugins/media-hub/poster?') ||
+    (s.startsWith('/i/') && s.length > 3)
+  ) {
+    return s;
+  }
+  return '';
+}
+
+function renderMediaCardsBlock(block, idx = 0, renderOpts = {}) {
+  const rawItems = Array.isArray(block.items)
+    ? block.items
+    : Array.isArray(block.cards)
+      ? block.cards
+      : Array.isArray(block.results)
+        ? block.results
+        : [];
+  if (!rawItems.length) return '';
+
+  const isInactive = Boolean(renderOpts?.isInactive);
+  const badgeText = isInactive ? inactiveStatusText(renderOpts) : '';
+  const layout = String(block.layout || '').trim().toLowerCase() === 'list' ? 'list' : 'grid';
+  const subtitle = String(block.subtitle || block.description || block.desc || '').trim();
+
+  const cardsHtml = rawItems
+    .slice(0, 8)
+    .map((item, cardIdx) => {
+      if (!item || typeof item !== 'object') return '';
+      const title = String(item.title || item.name || '').trim();
+      if (!title) return '';
+      const id = String(item.id || `media-${cardIdx + 1}`).trim();
+      const tmdbId = Number.isInteger(Number(item.tmdbId)) && Number(item.tmdbId) > 0 ? Number(item.tmdbId) : 0;
+      const mediaType = String(item.mediaType || item.media_type || 'other').trim().toLowerCase();
+      const mediaTypeLabel = MEDIA_TYPE_LABELS[mediaType] || '';
+      const originalTitle = String(item.originalTitle || item.original_title || '').trim();
+      const year = item.year !== undefined && item.year !== null ? String(item.year).trim() : '';
+      const posterUrl = isSafeMediaPosterUrl(item.posterUrl || item.poster_url || item.poster);
+      const firstChar = Array.from(title)[0] || '影';
+
+      const ratings = (Array.isArray(item.ratings) ? item.ratings : [])
+        .filter((r) => r && typeof r === 'object' && String(r.source || '').trim() && String(r.score ?? '').trim())
+        .slice(0, 3);
+      const specs = (Array.isArray(item.specs) ? item.specs : [])
+        .map((s) => String(s ?? '').trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      const inventory = (Array.isArray(item.inventory) ? item.inventory : [])
+        .filter((inv) => inv && typeof inv === 'object' && String(inv.source || '').trim() && String(inv.label || '').trim())
+        .slice(0, 5);
+      const verdict = String(item.verdict || item.summary || '').trim();
+      const actions = (Array.isArray(item.actions) ? item.actions : [])
+        .map((a) => normalizeAction(a))
+        .filter(Boolean)
+        .slice(0, 3);
+
+      const posterHtml = posterUrl
+        ? `
+          <div class="gui-media-poster">
+            <img class="gui-media-poster-img" src="${esc(posterUrl)}" alt="${esc(title)}" loading="lazy" decoding="async" />
+            <div class="gui-media-poster-fallback" hidden aria-hidden="true">
+              ${ICONS.film}
+              <span class="gui-media-poster-initial">${esc(firstChar)}</span>
+            </div>
+            ${mediaTypeLabel ? `<span class="gui-media-type-chip">${esc(mediaTypeLabel)}</span>` : ''}
+          </div>
+        `
+        : `
+          <div class="gui-media-poster is-fallback-only">
+            <div class="gui-media-poster-fallback" aria-hidden="true">
+              ${ICONS.film}
+              <span class="gui-media-poster-initial">${esc(firstChar)}</span>
+            </div>
+            ${mediaTypeLabel ? `<span class="gui-media-type-chip">${esc(mediaTypeLabel)}</span>` : ''}
+          </div>
+        `;
+
+      const ratingsHtml = ratings.length
+        ? `<div class="gui-media-ratings">${ratings
+            .map((r) => {
+              const rTone = normTone(r.tone, 'neutral');
+              return `<span class="gui-media-rating tone-${rTone}"><span class="gui-media-rating-src">${esc(r.source)}</span><strong class="gui-media-rating-score">${esc(r.score)}</strong></span>`;
+            })
+            .join('')}</div>`
+        : '';
+
+      const specsHtml = specs.length
+        ? `<div class="gui-media-specs">${specs
+            .map((sp) => `<span class="gui-media-spec-pill">${esc(sp)}</span>`)
+            .join('')}</div>`
+        : '';
+
+      const inventoryHtml = inventory.length
+        ? `<div class="gui-media-inventory">${inventory
+            .map((inv) => {
+              const st = String(inv.state || 'missing').trim().toLowerCase();
+              const invTone = MEDIA_INVENTORY_STATE_TONE[st] || 'neutral';
+              return `<span class="gui-media-inv-badge tone-${invTone}" data-inv-state="${esc(st)}"><i class="gui-status-dot" aria-hidden="true"></i><span class="gui-media-inv-src">${esc(inv.source)}</span><span class="gui-media-inv-label">${esc(inv.label)}</span></span>`;
+            })
+            .join('')}</div>`
+        : '';
+
+      const actionsHtml = actions.length
+        ? `<div class="gui-media-actions">${actions
+            .map((act) => renderNormalizedActionButtonHtml(act, { small: true, disabled: isInactive }))
+            .join('')}</div>`
+        : '';
+
+      const metaSubParts = [];
+      if (originalTitle && originalTitle !== title) metaSubParts.push(originalTitle);
+      if (year) metaSubParts.push(year);
+      const metaSubText = metaSubParts.join(' · ');
+
+      return `
+        <article class="gui-media-card" data-media-id="${esc(id)}"${tmdbId ? ` data-tmdb-id="${esc(tmdbId)}"` : ''}>
+          ${posterHtml}
+          <div class="gui-media-body">
+            <div class="gui-media-head">
+              <h5 class="gui-media-title">${renderInlineHashLabels(title)}</h5>
+              ${metaSubText ? `<div class="gui-media-orig">${esc(metaSubText)}</div>` : ''}
+            </div>
+            ${ratingsHtml}
+            ${specsHtml}
+            ${inventoryHtml}
+            ${verdict ? `<p class="gui-media-verdict">${renderInlineHashLabels(verdict)}</p>` : ''}
+            ${actionsHtml}
+          </div>
+        </article>
+      `;
+    })
+    .filter(Boolean)
+    .join('');
+
+  if (!cardsHtml) return '';
+
+  const hasHeader = Boolean(
+    String(block.title || block.heading || '').trim() ||
+    String(block.badge || block.tag || '').trim() ||
+    normalizeAction(block.action || block.headerAction)
+  );
+  const hasInteractiveActions = rawItems.some((item) => {
+    const acts = Array.isArray(item?.actions) ? item.actions : [];
+    return acts.some((a) => {
+      const act = normalizeAction(a);
+      return Boolean(act && (act.type === 'prompt' || act.type === 'fill' || act.type === 'client_action'));
+    });
+  });
+
+  return `
+    <section class="gui-block gui-block-media-cards${isInactive && hasInteractiveActions ? ' is-acted' : ''}" data-genui-type="media_cards" data-genui-block-idx="${esc(idx)}">
+      ${renderBlockHeaderHtml(block, { statusBadge: hasHeader && hasInteractiveActions ? badgeText : '' })}
+      ${subtitle ? `<p class="gui-media-subtitle">${renderInlineHashLabels(subtitle)}</p>` : ''}
+      <div class="gui-media-grid${layout === 'list' ? ' is-list' : ''}">${cardsHtml}</div>
+      ${!hasHeader && hasInteractiveActions && badgeText ? `<div class="gui-media-block-foot"><span class="gui-acted-badge" data-genui-acted-badge="1">${esc(badgeText)}</span></div>` : ''}
+    </section>
+  `;
+}
+
+/* ============================================================================
  * Public API: hasInteractiveGenUiBlocks, renderGenUiBlocksHtml & bindGenUiInteractions
  * ============================================================================ */
 export function hasInteractiveGenUiBlocks(uiBlocks) {
@@ -1991,6 +2173,25 @@ export function hasInteractiveGenUiBlocks(uiBlocks) {
       if (rawOptions.some((o) => o && typeof o === 'object')) return true;
       continue;
     }
+    if (type === 'media_cards' || type === 'media_gallery') {
+      const rawItems = Array.isArray(block.items)
+        ? block.items
+        : Array.isArray(block.cards)
+          ? block.cards
+          : Array.isArray(block.results)
+            ? block.results
+            : [];
+      const hasInteractiveAction = rawItems.some((card) => {
+        if (!card || typeof card !== 'object') return false;
+        const acts = Array.isArray(card.actions) ? card.actions : [];
+        return acts.some((item) => {
+          const act = normalizeAction(item);
+          return Boolean(act && (act.type === 'prompt' || act.type === 'fill' || act.type === 'client_action'));
+        });
+      });
+      if (hasInteractiveAction) return true;
+      continue;
+    }
     if (type === 'actions' || type === 'buttons') {
       const raw = Array.isArray(block.actions)
         ? block.actions
@@ -2009,7 +2210,7 @@ export function hasInteractiveGenUiBlocks(uiBlocks) {
   return false;
 }
 
-function renderSingleBlock(block, renderOpts = {}) {
+function renderSingleBlock(block, renderOpts = {}, idx = 0) {
   if (!block || typeof block !== 'object') return '';
   const compact = Boolean(renderOpts?.compact);
   const type = String(block.type || block.kind || '').trim().toLowerCase();
@@ -2029,6 +2230,9 @@ function renderSingleBlock(block, renderOpts = {}) {
   if (type === 'checklist' || type === 'multi_select' || type === 'upgrade_review') {
     return renderChecklistBlock(block, renderOpts);
   }
+  if (type === 'media_cards' || type === 'media_gallery') {
+    return renderMediaCardsBlock(block, idx, renderOpts);
+  }
   return '';
 }
 
@@ -2046,7 +2250,7 @@ export function renderGenUiBlocksHtml(uiBlocks, opts = {}) {
     msgId: cleanMsgId,
   };
 
-  const html = list.map((b) => renderSingleBlock(b, renderOpts)).filter(Boolean).join('');
+  const html = list.map((b, idx) => renderSingleBlock(b, renderOpts, idx)).filter(Boolean).join('');
   if (!html) return '';
   const msgIdAttr = cleanMsgId ? ` data-genui-msg-id="${esc(cleanMsgId)}"` : '';
   return `<div class="gui-stack gui-blocks${compact ? ' is-compact' : ''}" data-genui-root="1"${msgIdAttr}>${html}</div>`;
@@ -2084,6 +2288,10 @@ function markBlockActed(block, badgeText = '已操作') {
   const existingBadge = block.querySelector('[data-genui-acted-badge]');
   if (existingBadge) {
     existingBadge.textContent = badgeText;
+    return;
+  }
+
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
     return;
   }
 
@@ -2142,6 +2350,7 @@ async function copyTextSafe(value) {
 }
 
 const boundRoots = new WeakMap();
+const posterErrorBoundRoots = new WeakSet();
 
 export function bindGenUiInteractions(
   rootEl,
@@ -2412,22 +2621,23 @@ export function bindGenUiInteractions(
     if (action === 'prompt') {
       if (btn.disabled) return;
       const block = btn.closest('.gui-block');
-      const isActionsBlock = block?.getAttribute('data-genui-type') === 'actions';
-      if (isActionsBlock && block.classList.contains('is-acted')) return;
+      const blockType = block?.getAttribute('data-genui-type') || '';
+      const isSingleActBlock = blockType === 'actions' || blockType === 'media_cards';
+      if (isSingleActBlock && block.classList.contains('is-acted')) return;
 
       const prompt = btn.getAttribute('data-genui-prompt') || label;
       if (!prompt) return;
 
-      if (isActionsBlock) {
+      if (isSingleActBlock) {
         btn.classList.add('is-selected');
         markBlockActed(block, '已发送');
       }
       if (typeof promptCb === 'function') {
-        promptCb(prompt, { label, el: btn, type: block?.getAttribute('data-genui-type') || 'actions' });
+        promptCb(prompt, { label, el: btn, type: blockType || 'actions' });
       }
       if (typeof actedCb === 'function') {
         actedCb(getGenUiMsgId(block || btn), {
-          type: block?.getAttribute('data-genui-type') || 'actions',
+          type: blockType || 'actions',
           label,
           prompt,
           block,
@@ -2509,16 +2719,44 @@ export function bindGenUiInteractions(
     syncChecklistBlockState(block);
   };
 
+  const handleMediaPosterError = (event) => {
+    const target = event?.target;
+    if (!target || !rootEl.contains(target)) return;
+    const isPosterImg = Boolean(
+      target.classList?.contains?.('gui-media-poster-img') ||
+        target.matches?.('.gui-media-poster-img')
+    );
+    if (!isPosterImg) return;
+    target.hidden = true;
+    if (target.style) target.style.display = 'none';
+    const posterBox = target.closest?.('.gui-media-poster');
+    const fallback = posterBox?.querySelector?.('.gui-media-poster-fallback');
+    if (fallback) {
+      fallback.hidden = false;
+      if (typeof fallback.removeAttribute === 'function') {
+        fallback.removeAttribute('hidden');
+      }
+    }
+  };
+
   rootEl.addEventListener('click', handleClick);
   rootEl.addEventListener('input', handleInput);
   rootEl.addEventListener('keydown', handleKeydown);
   rootEl.addEventListener('change', handleChange);
+  if (!posterErrorBoundRoots.has(rootEl)) {
+    rootEl.addEventListener('error', handleMediaPosterError, true);
+    posterErrorBoundRoots.add(rootEl);
+  }
 
   record.cleanup = () => {
     rootEl.removeEventListener('click', handleClick);
     rootEl.removeEventListener('input', handleInput);
     rootEl.removeEventListener('keydown', handleKeydown);
     rootEl.removeEventListener('change', handleChange);
+    if (posterErrorBoundRoots.has(rootEl)) {
+      rootEl.removeEventListener('error', handleMediaPosterError, true);
+      posterErrorBoundRoots.delete(rootEl);
+    }
     boundRoots.delete(rootEl);
   };
 

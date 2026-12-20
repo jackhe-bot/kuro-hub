@@ -140,6 +140,7 @@ describe('Pluginized Role Permission Policy (Two-Layer Model & Dynamic Catalog)'
       'gitlab',
       'github',
       'gmail',
+      'media-hub',
     ]);
     assert.deepEqual(defaults.chief.homenetScopes, [
       'read',

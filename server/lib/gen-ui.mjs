@@ -8,6 +8,17 @@ const VALID_ALIGN = new Set(['left', 'center', 'right']);
 const VALID_CHECKLIST_LAYOUTS = new Set(['compact', 'cards']);
 const CHECKLIST_TYPE_ALIASES = new Set(['checklist', 'multi_select', 'upgrade_review']);
 const CHOICES_TYPE_ALIASES = new Set(['choice', 'choices', 'poll', 'questions', 'decision']);
+const MEDIA_CARDS_TYPE_ALIASES = new Set(['media_cards', 'media_gallery']);
+const VALID_MEDIA_CARD_LAYOUTS = new Set(['grid', 'list']);
+const VALID_MEDIA_TYPES = new Set(['movie', 'tv', 'other']);
+const VALID_MEDIA_INVENTORY_STATES = new Set([
+  'owned_best',
+  'owned_upgradeable',
+  'downloading',
+  'subscribed',
+  'cloud_ready',
+  'missing',
+]);
 const VALID_PVE_GUEST_TYPES = new Set(['qemu', 'lxc']);
 const VALID_PVE_TERMINAL_TYPES = new Set(['node', 'lxc', 'qemu']);
 const VALID_PVE_POWER_ACTIONS = new Set(['start', 'shutdown', 'reboot', 'stop', 'reset']);
@@ -80,7 +91,7 @@ export const GEN_UI_INTERACTIVE_PROMPT = [
 
 export const GEN_UI_SYSTEM_PROMPT = [
   '[Generative UI 声明式视图规范]',
-  '当你的回复涉及系统指标/状态、方案对比、趋势/分布图表、结构化明细表格、分组多选确认清单、单/多题选择确认、推荐后续操作或需要直接驱动前端操作时，请无需用户手动要求，自动在精炼中文结论后输出 1~2 个 ```genui 代码块作为主要可视化呈现（JSON 对象或数组，支持以下 8 种组件 type）：',
+  '当你的回复涉及系统指标/状态、方案对比、趋势/分布图表、结构化明细表格、分组多选确认清单、单/多题选择确认、影视海报卡、推荐后续操作或需要直接驱动前端操作时，请无需用户手动要求，自动在精炼中文结论后输出 1~2 个 ```genui 代码块作为主要可视化呈现（JSON 对象或数组，支持以下 9 种组件 type）：',
   '1) metrics: {"type":"metrics","title":"","badge":"","tone":"blue|indigo|teal|ok|warn|danger|neutral","items":[{"label":"","value":"","sub":"","delta":"","tone":""}],"action":{"label":"","view":"","prompt":""}}',
   '2) chart: {"type":"chart","chartType":"bar|line|donut","title":"","subtitle":"","unit":"","data":[{"label":"","value":0,"tone":""}]}',
   '3) table: {"type":"table","title":"","columns":[{"key":"","label":"","align":"left|center|right"}],"rows":[{}],"statusCol":""}',
@@ -89,6 +100,7 @@ export const GEN_UI_SYSTEM_PROMPT = [
   '6) actions: {"type":"actions","title":"","items":[{"label":"","kind":"navigate|prompt|fill|copy|client_action","view":"","query":{},"prompt":"","value":"","actionId":"","params":{},"autoRun":false,"confirmText":"","tone":""}]}（kind:"prompt" 一键发送确认/继续指令如“✓ 我已完成，继续执行”/“按你推荐的来”/“暂不继续”；kind:"fill" 预填输入框供用户补充编辑）',
   '7) checklist（分组多选确认清单，支持批量勾选安全项与逐项单独确认风险项，一键交由 Agent 执行；别名 multi_select / upgrade_review）：{"type":"checklist","title":"","subtitle":"","submitLabel":"交由 Agent 升级已选服务","promptPrefix":"请由运维/开发 Agent 协助升级我勾选的以下服务（严格执行安全升级 SOP：1. 升级前先做好完整备份/快照并记录原版本镜像；2. 逐项执行升级，未勾选的服务保持原版本不变；3. 升级后必须执行真实可用性自测，含健康检查与核心功能验证；4. 若自测不通过或服务异常，立即自动回滚到升级前版本并验证恢复可用）：","groups":[{"id":"safe","title":"无明显兼容性风险（可批量勾选）","tone":"ok","layout":"compact","allowSelectAll":true,"items":[{"id":"","label":"","meta":"v1.0 → v1.1","description":"","badge":"兼容","tone":"ok","checked":false,"value":""}]},{"id":"risky","title":"存在潜在兼容性风险（逐项单独确认）","tone":"warn","layout":"cards","allowSelectAll":false,"items":[{"id":"","label":"","meta":"v2.0 → v3.0","description":"","risk":"破坏性变更说明","badge":"有风险","tone":"warn","checked":false,"value":""}]}]}',
   '8) choices（单题/多题互动选项卡，别名 choice / poll / questions / decision）：{"type":"choices","title":"","subtitle":"","submitLabel":"确认提交","allowNote":true,"notePlaceholder":"补充说明（可选）","questions":[{"id":"q1","question":"","multi":false,"options":[{"label":"","value":"","description":"","recommended":true,"prompt":"","tone":""}]}]}（推荐项标 "recommended":true）',
+  '9) media_cards（影视海报卡画廊，别名 media_gallery；影视搜片、全屋库存定位、选片推荐时使用）：{"type":"media_cards","title":"","subtitle":"","badge":"","tone":"blue","layout":"grid|list","items":[{"id":"","tmdbId":12345,"mediaType":"movie|tv|other","title":"","originalTitle":"","year":2024,"posterUrl":"/api/media-hub/poster?src=...","ratings":[{"source":"豆瓣","score":"8.6","tone":"ok"},{"source":"TMDB","score":"8.1","tone":"blue"}],"specs":["4K UHD","DoVi"],"inventory":[{"source":"Emby","label":"4K 原盘已入库","state":"owned_best"}],"verdict":"","actions":[{"label":"","kind":"prompt|fill|navigate|copy|client_action","prompt":"","tone":"blue"}]}]}（posterUrl 必须直接填工具返回的 /api/media-hub/poster?... 或 /i/... 站内同源路径，严禁自行编造外链）',
   '强约束：只要你的回复需要用户确认、完成外部操作后继续（如点击授权/登录/重启/弹窗确认）、在 2~4 个方案中选型或回答 1~3 个快速问题，必须在精炼中文结论后附加对应的 actions / choices / comparison / checklist 类型的 ```genui 块供一键点选，禁止只用纯文本提问。',
   '任务分工与实时执行进度由右侧「任务清单」面板由管家统一实时托管，禁止在对话正文输出 type:"steps" 或静态进度清单卡片。',
   '当需要用户对多项候选进行分组多选确认（例如家庭重要服务周检升级：无明显兼容性风险归组并允许批量全选，存在潜在兼容性风险用 layout:"cards" 逐项独立展示并写明 risk 原因）时，必须输出 type:"checklist"，并在升级场景的 promptPrefix 中明确要求 Agent 严格遵循“升级前完整备份/快照并记录原版本镜像 → 逐项升级 → 升级后真实可用性自测（健康检查 + 核心功能验证）→ 若自测不通过或异常立即自动回滚并验证恢复可用”的 SOP。',
@@ -544,6 +556,87 @@ function sanitizeKvBlock(raw) {
   };
 }
 
+function sanitizeActionItem(it, state = { autoRunUsed: false }) {
+  if (!it || typeof it !== 'object') return null;
+  const label = cleanStr(it.label, 48);
+  if (!label) return null;
+  const rawKindToken = String(it.kind ?? it.type ?? '').trim().toLowerCase();
+  const normalizedKind =
+    rawKindToken === 'fill' || rawKindToken === 'prefill'
+      ? 'fill'
+      : rawKindToken;
+  const kind = VALID_ACTION_KINDS.has(normalizedKind)
+    ? normalizedKind
+    : it.actionId
+      ? 'client_action'
+      : it.view
+        ? 'navigate'
+        : it.prompt
+          ? 'prompt'
+          : it.value
+            ? 'copy'
+            : '';
+  if (!kind) return null;
+
+  if (kind === 'fill') {
+    const prompt = cleanStr(it.prompt ?? it.value ?? '', 240);
+    return {
+      label,
+      kind: 'fill',
+      prompt,
+      tone: cleanTone(it.tone, 'neutral'),
+    };
+  }
+
+  if (kind === 'client_action') {
+    const actionId = String(it.actionId ?? '').trim();
+    if (!Object.prototype.hasOwnProperty.call(CLIENT_ACTION_REGISTRY, actionId)) return null;
+    const reg = CLIENT_ACTION_REGISTRY[actionId];
+    const params = sanitizeClientActionParams(actionId, it.params);
+    if (!params) return null;
+
+    let autoRun = false;
+    if (reg.allowAutoRun === true && it.autoRun === true && !state.autoRunUsed) {
+      autoRun = true;
+      state.autoRunUsed = true;
+    }
+
+    const rawConfirmText = cleanStr(it.confirmText, 160);
+    const needsDefaultConfirm =
+      reg.requiresConfirm === true || reg.riskLevel === 'high' || reg.riskLevel === 'medium';
+    const confirmText = rawConfirmText || (needsDefaultConfirm ? buildDefaultConfirmText(actionId, reg, params) : '');
+
+    return {
+      label,
+      kind: 'client_action',
+      actionId,
+      params,
+      autoRun,
+      riskLevel: reg.riskLevel,
+      requiresConfirm: reg.requiresConfirm,
+      ...(confirmText ? { confirmText } : {}),
+      tone: cleanTone(it.tone, reg.riskLevel === 'high' ? 'danger' : 'blue'),
+    };
+  }
+
+  const view = kind === 'navigate' ? cleanView(it.view) : '';
+  const query = kind === 'navigate' ? sanitizeSafeQuery(it.query) : null;
+  const prompt = kind === 'prompt' ? cleanStr(it.prompt, 240) : '';
+  const value = kind === 'copy' ? cleanStr(it.value, 300) : '';
+  if (kind === 'navigate' && !view) return null;
+  if (kind === 'prompt' && !prompt) return null;
+  if (kind === 'copy' && !value) return null;
+  return {
+    label,
+    kind,
+    ...(view ? { view } : {}),
+    ...(query ? { query } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(value ? { value } : {}),
+    tone: cleanTone(it.tone, 'blue'),
+  };
+}
+
 function sanitizeActionsBlock(raw, state = { autoRunUsed: false }) {
   const rawItems = Array.isArray(raw.items)
     ? raw.items
@@ -554,92 +647,159 @@ function sanitizeActionsBlock(raw, state = { autoRunUsed: false }) {
         : [];
   const items = [];
   for (const it of rawItems.slice(0, 6)) {
-    if (!it || typeof it !== 'object') continue;
-    const label = cleanStr(it.label, 48);
-    if (!label) continue;
-    const rawKindToken = String(it.kind ?? it.type ?? '').trim().toLowerCase();
-    const normalizedKind =
-      rawKindToken === 'fill' || rawKindToken === 'prefill'
-        ? 'fill'
-        : rawKindToken;
-    const kind = VALID_ACTION_KINDS.has(normalizedKind)
-      ? normalizedKind
-      : it.actionId
-        ? 'client_action'
-        : it.view
-          ? 'navigate'
-          : it.prompt
-            ? 'prompt'
-            : it.value
-              ? 'copy'
-              : '';
-    if (!kind) continue;
-
-    if (kind === 'fill') {
-      const prompt = cleanStr(it.prompt ?? it.value ?? '', 240);
-      items.push({
-        label,
-        kind: 'fill',
-        prompt,
-        tone: cleanTone(it.tone, 'neutral'),
-      });
-      continue;
-    }
-
-    if (kind === 'client_action') {
-      const actionId = String(it.actionId ?? '').trim();
-      if (!Object.prototype.hasOwnProperty.call(CLIENT_ACTION_REGISTRY, actionId)) continue;
-      const reg = CLIENT_ACTION_REGISTRY[actionId];
-      const params = sanitizeClientActionParams(actionId, it.params);
-      if (!params) continue;
-
-      let autoRun = false;
-      if (reg.allowAutoRun === true && it.autoRun === true && !state.autoRunUsed) {
-        autoRun = true;
-        state.autoRunUsed = true;
-      }
-
-      const rawConfirmText = cleanStr(it.confirmText, 160);
-      const needsDefaultConfirm =
-        reg.requiresConfirm === true || reg.riskLevel === 'high' || reg.riskLevel === 'medium';
-      const confirmText = rawConfirmText || (needsDefaultConfirm ? buildDefaultConfirmText(actionId, reg, params) : '');
-
-      items.push({
-        label,
-        kind: 'client_action',
-        actionId,
-        params,
-        autoRun,
-        riskLevel: reg.riskLevel,
-        requiresConfirm: reg.requiresConfirm,
-        ...(confirmText ? { confirmText } : {}),
-        tone: cleanTone(it.tone, reg.riskLevel === 'high' ? 'danger' : 'blue'),
-      });
-      continue;
-    }
-
-    const view = kind === 'navigate' ? cleanView(it.view) : '';
-    const query = kind === 'navigate' ? sanitizeSafeQuery(it.query) : null;
-    const prompt = kind === 'prompt' ? cleanStr(it.prompt, 240) : '';
-    const value = kind === 'copy' ? cleanStr(it.value, 300) : '';
-    if (kind === 'navigate' && !view) continue;
-    if (kind === 'prompt' && !prompt) continue;
-    if (kind === 'copy' && !value) continue;
-    items.push({
-      label,
-      kind,
-      ...(view ? { view } : {}),
-      ...(query ? { query } : {}),
-      ...(prompt ? { prompt } : {}),
-      ...(value ? { value } : {}),
-      tone: cleanTone(it.tone, 'blue'),
-    });
+    const cleaned = sanitizeActionItem(it, state);
+    if (cleaned) items.push(cleaned);
   }
   if (items.length === 0) return null;
   const title = cleanStr(raw.title, 80);
   return {
     type: 'actions',
     ...(title ? { title } : {}),
+    items,
+  };
+}
+
+function sanitizeMediaPosterUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > 512) return '';
+  if (/[\s"'<>\\]/.test(s) || s.includes('..')) return '';
+  if (
+    s.startsWith('/api/media-hub/poster?') ||
+    s.startsWith('/api/plugins/media-hub/poster?') ||
+    (s.startsWith('/i/') && s.length > 3)
+  ) {
+    return s;
+  }
+  return '';
+}
+
+function parseOptionalPositiveInt(raw, max = 999999999) {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 1 && raw <= max ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!/^\d{1,9}$/.test(s)) return null;
+    const n = Number.parseInt(s, 10);
+    return Number.isInteger(n) && n >= 1 && n <= max ? n : null;
+  }
+  return null;
+}
+
+function sanitizeMediaYear(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 1800 && raw <= 2200 ? raw : undefined;
+  }
+  const s = cleanStr(raw, 16);
+  return s || undefined;
+}
+
+function sanitizeMediaCardsBlock(raw, state = { autoRunUsed: false }) {
+  const rawItems = Array.isArray(raw.items)
+    ? raw.items
+    : Array.isArray(raw.cards)
+      ? raw.cards
+      : Array.isArray(raw.results)
+        ? raw.results
+        : [];
+  const items = [];
+  for (const it of rawItems) {
+    if (items.length >= 8) break;
+    if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+    const title = cleanStr(it.title ?? it.name, 120);
+    if (!title) continue;
+
+    const id = cleanStr(it.id, 64) || `media-${items.length + 1}`;
+    const tmdbId = parseOptionalPositiveInt(it.tmdbId ?? it.tmdb_id);
+    const rawMediaType = String(it.mediaType ?? it.media_type ?? '').trim().toLowerCase();
+    const mediaType = VALID_MEDIA_TYPES.has(rawMediaType) ? rawMediaType : 'other';
+    const originalTitle = cleanStr(it.originalTitle ?? it.original_title, 120);
+    const year = sanitizeMediaYear(it.year);
+    const posterUrl = sanitizeMediaPosterUrl(it.posterUrl ?? it.poster_url ?? it.poster);
+
+    const ratings = [];
+    if (Array.isArray(it.ratings)) {
+      for (const r of it.ratings) {
+        if (ratings.length >= 3) break;
+        if (!r || typeof r !== 'object') continue;
+        const source = cleanStr(r.source ?? r.name ?? r.label, 24);
+        const score = cleanStr(r.score ?? r.value, 16);
+        if (!source || !score) continue;
+        ratings.push({
+          source,
+          score,
+          tone: cleanTone(r.tone, 'neutral'),
+        });
+      }
+    }
+
+    const specs = (Array.isArray(it.specs) ? it.specs : [])
+      .map((s) => cleanStr(s, 32))
+      .filter(Boolean)
+      .slice(0, 6);
+
+    const inventory = [];
+    if (Array.isArray(it.inventory)) {
+      for (const inv of it.inventory) {
+        if (inventory.length >= 5) break;
+        if (!inv || typeof inv !== 'object') continue;
+        const source = cleanStr(inv.source ?? inv.name, 32);
+        const label = cleanStr(inv.label ?? inv.text ?? inv.status, 64);
+        if (!source || !label) continue;
+        const rawState = String(inv.state ?? '').trim().toLowerCase();
+        const invState = VALID_MEDIA_INVENTORY_STATES.has(rawState) ? rawState : 'missing';
+        inventory.push({
+          source,
+          label,
+          state: invState,
+        });
+      }
+    }
+
+    const verdict = cleanStr(it.verdict ?? it.summary ?? it.comment, 220);
+
+    const actions = [];
+    if (Array.isArray(it.actions)) {
+      for (const act of it.actions) {
+        if (actions.length >= 3) break;
+        const cleaned = sanitizeActionItem(act, state);
+        if (cleaned) actions.push(cleaned);
+      }
+    }
+
+    items.push({
+      id,
+      ...(tmdbId !== null ? { tmdbId } : {}),
+      mediaType,
+      title,
+      ...(originalTitle ? { originalTitle } : {}),
+      ...(year !== undefined ? { year } : {}),
+      posterUrl,
+      ratings,
+      specs,
+      inventory,
+      ...(verdict ? { verdict } : {}),
+      actions,
+    });
+  }
+
+  if (items.length === 0) return null;
+
+  const title = cleanStr(raw.title ?? raw.heading, 100);
+  const subtitle = cleanStr(raw.subtitle ?? raw.description ?? raw.desc, 200);
+  const badge = cleanStr(raw.badge ?? raw.tag, 40);
+  const rawLayout = String(raw.layout || '').trim().toLowerCase();
+  const layout = VALID_MEDIA_CARD_LAYOUTS.has(rawLayout) ? rawLayout : 'grid';
+
+  return {
+    type: 'media_cards',
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(badge ? { badge } : {}),
+    tone: cleanTone(raw.tone, 'blue'),
+    layout,
     items,
   };
 }
@@ -906,6 +1066,7 @@ export function sanitizeGenUiBlocks(blocks) {
     else if (type === 'actions') sanitized = sanitizeActionsBlock(raw, state);
     else if (CHECKLIST_TYPE_ALIASES.has(type)) sanitized = sanitizeChecklistBlock(raw, type);
     else if (CHOICES_TYPE_ALIASES.has(type)) sanitized = sanitizeChoicesBlock(raw);
+    else if (MEDIA_CARDS_TYPE_ALIASES.has(type)) sanitized = sanitizeMediaCardsBlock(raw, state);
     if (sanitized) out.push(sanitized);
   }
   return out;
