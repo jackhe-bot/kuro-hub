@@ -238,6 +238,7 @@ describe('Asset manifest builder & HTML cache-buster rewriter', () => {
       ADMIN_PASSWORD: 'TestPassword123!',
       ENABLE_SCHEDULER: 'false',
       DSH_API_TOKEN: '',
+      webDistDir: '',
     });
 
     const { port } = await app.start();

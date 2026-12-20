@@ -1,0 +1,41 @@
+{
+  "name": "kuro-hub-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --noEmit",
+    "check:constraints": "node scripts/check-constraints.mjs",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@dicebear/core": "^10.7.2",
+    "@phosphor-icons/react": "^2.1.10",
+    "@tanstack/highlight": "^1.2.12",
+    "@ui-sdk/core": "^0.1.0-beta.23",
+    "@ui-sdk/react": "^0.1.0-beta.23",
+    "@unpic/core": "^1.0.3",
+    "@unpic/react": "^1.0.2",
+    "@xstate/react": "^6.1.0",
+    "@xstate/store": "^4.3.0",
+    "@xstate/store-react": "^2.1.0",
+    "lucide-react": "^0.511.0",
+    "motion": "^14.14.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwind-variants": "^4.1.0",
+    "xstate": "^5.33.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/node": "^22.15.3",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.4",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
+  }
+}

@@ -408,6 +408,7 @@ test('Real Headless Browser CDP: Blinko/flomo Notes layout, 16-week heatmap, Ctr
     ADMIN_USERNAME: 'admin',
     ADMIN_PASSWORD: 'TestPassword123!',
     ENABLE_SCHEDULER: 'false',
+    webDistDir: '',
   });
 
   const { port } = await app.start();

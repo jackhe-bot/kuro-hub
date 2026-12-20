@@ -229,6 +229,7 @@ export function loadConfig(overrides = {}) {
     version: '1.0.0',
     rootDir: ROOT_DIR,
     publicDir: path.join(ROOT_DIR, 'public'),
+    webDistDir: overrides.webDistDir !== undefined ? overrides.webDistDir : path.join(ROOT_DIR, 'web', 'dist'),
     host,
     port,
     dataDir,

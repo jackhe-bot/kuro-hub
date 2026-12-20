@@ -1026,7 +1026,34 @@ export function createApp(configOverrides = {}) {
           }
         }
 
+        const webDistDir = config.webDistDir ? path.resolve(config.webDistDir) : '';
+        const hasWebDistIndex = Boolean(
+          webDistDir && fs.existsSync(path.join(webDistDir, 'index.html'))
+        );
+
+        const serveWebDistHtmlNoCache = (relPath) => {
+          if (!webDistDir) return false;
+          const origWriteHead = res.writeHead.bind(res);
+          res.writeHead = (statusCode, statusMessage, headers) => {
+            const hasMsg = typeof statusMessage === 'string';
+            const rawHeaders = hasMsg ? headers : statusMessage;
+            const merged =
+              rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)
+                ? { ...rawHeaders, ...NO_CACHE_HTML_HEADERS }
+                : NO_CACHE_HTML_HEADERS;
+            return hasMsg
+              ? origWriteHead(statusCode, statusMessage, merged)
+              : origWriteHead(statusCode, merged);
+          };
+          try {
+            return serveStaticFile(res, webDistDir, relPath, req);
+          } finally {
+            res.writeHead = origWriteHead;
+          }
+        };
+
         if (pathname === '/' || pathname === '/index.html') {
+          if (hasWebDistIndex && serveWebDistHtmlNoCache('index.html')) return;
           if (serveHtmlNoCache('index.html', { rewriteAssets: true })) return;
           return sendText(
             res,
@@ -1064,8 +1091,14 @@ export function createApp(configOverrides = {}) {
         }
         if (decodedPath.toLowerCase().endsWith('.html')) {
           const isEntryHtml = decodedPath === '/share.html' || decodedPath === '/index.html';
+          if (decodedPath === '/index.html' && hasWebDistIndex && serveWebDistHtmlNoCache('index.html')) {
+            return;
+          }
           if (serveHtmlNoCache(decodedPath, { rewriteAssets: isEntryHtml })) return;
-        } else if (serveStaticFile(res, config.publicDir, decodedPath)) {
+        } else if (
+          (hasWebDistIndex && serveStaticFile(res, webDistDir, decodedPath, req)) ||
+          serveStaticFile(res, config.publicDir, decodedPath, req)
+        ) {
           return;
         }
       }

@@ -22,3 +22,7 @@ __pycache__/
 desktop/dist/
 desktop/staged-hub/
 desktop/.smoke-userdata/
+
+# Gelatin UI React frontend build artifacts
+web/dist/
+web/.vite/
