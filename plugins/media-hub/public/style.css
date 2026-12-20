@@ -1585,16 +1585,25 @@
 
 .mh-composer-box:focus-within {
   background: var(--bg-input-focus, var(--bg-card));
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
-.mh-composer-input {
+.mh-composer-box textarea.mh-composer-input {
   flex: 1;
+  min-width: 0;
   min-height: 40px;
   max-height: 168px;
   padding: 8px 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  appearance: none;
+  -webkit-appearance: none;
   resize: none;
+  font-family: inherit;
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--text-primary);
@@ -1602,8 +1611,19 @@
   overflow-y: auto;
 }
 
-.mh-composer-input::placeholder { color: var(--text-muted); }
-.mh-composer-input:focus { outline: none; }
+.mh-composer-box textarea.mh-composer-input::placeholder {
+  color: var(--text-muted);
+}
+
+.mh-composer-box textarea.mh-composer-input:hover,
+.mh-composer-box textarea.mh-composer-input:focus,
+.mh-composer-box textarea.mh-composer-input:focus-visible {
+  border: 0;
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+}
 
 .mh-composer-actions {
   display: flex;
@@ -1774,10 +1794,11 @@
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.mh-search-input:focus {
+.mh-search-input:focus,
+.mh-search-input:focus-visible {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .mh-pill-group {
@@ -3219,10 +3240,11 @@
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.mh-input:focus {
+.mh-input:focus,
+.mh-input:focus-visible {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .mh-form-actions {
