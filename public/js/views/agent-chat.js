@@ -2262,15 +2262,18 @@ function getStewardPendingApprovalState(m) {
   )
     .trim()
     .toLowerCase();
-  const resolved = Boolean(rawResolved || pa?.decision || metaDecision);
+  const isCancelledDecision = rawDecision === 'cancelled' || rawDecision === 'superseded';
+  const resolved = Boolean(rawResolved || pa?.decision || metaDecision || isCancelledDecision);
   const decision =
     rawDecision === 'approved' || rawDecision === 'approve'
       ? 'approved'
-      : rawDecision === 'rejected' || rawDecision === 'reject' || rawDecision === 'cancelled' || rawDecision === 'denied'
-        ? 'rejected'
-        : resolved
-          ? 'approved'
-          : '';
+      : isCancelledDecision
+        ? 'cancelled'
+        : rawDecision === 'rejected' || rawDecision === 'reject' || rawDecision === 'denied'
+          ? 'rejected'
+          : resolved
+            ? 'approved'
+            : '';
   return {
     isApprovalRequest: true,
     hasPayload: Boolean(pa),
@@ -7371,6 +7374,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!msg || !msg.id) return false;
     if (actedInteractiveMsgIds.has(msg.id)) return true;
     if (msg.meta?.interactionDismissed === true) return true;
+    if (
+      String(msg.approval?.state || '').trim().toLowerCase() === 'cancelled' ||
+      String(msg.status || '').trim().toLowerCase() === 'cancelled'
+    ) {
+      return true;
+    }
     const idx = messages.findIndex((item) => item && item.id === msg.id);
     if (idx < 0) return false;
 
@@ -7397,6 +7406,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (singleSteerUid) absorbedUserMsgIds.add(singleSteerUid);
 
     const isMultiChannel = isMultiMemberChannelRoom(activeRoom());
+    const msgRoleIdStr = String(msg.roleId || '').trim();
+    const mentionAllTokens = new Set(['all', 'everyone', '所有人', '全体', '全体成员', '大家']);
+    const roleList = Array.isArray(roles) ? roles : [];
 
     for (let i = idx + 1; i < messages.length; i += 1) {
       const later = messages[i];
@@ -7417,12 +7429,68 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (msgSettledMs > 0 && laterCreatedMs > 0 && laterCreatedMs <= msgSettledMs) {
         continue;
       }
-      if (later.senderType === 'user') return true;
+      if (later.senderType === 'user') {
+        if (isMultiChannel && msgRoleIdStr) {
+          const mentionedRoleIds = new Set();
+          let mentionsAll = false;
+          const structuredIds = [
+            ...(Array.isArray(later.mentions) ? later.mentions : []),
+            ...(Array.isArray(later.meta?.mentionRoleIds) ? later.meta.mentionRoleIds : []),
+            ...(Array.isArray(later.meta?.explicitRoleIds) ? later.meta.explicitRoleIds : []),
+          ];
+          for (const sid of structuredIds) {
+            const cleanSid = String(sid || '').trim();
+            if (!cleanSid) continue;
+            if (mentionAllTokens.has(cleanSid.toLowerCase())) {
+              mentionsAll = true;
+            } else {
+              mentionedRoleIds.add(cleanSid);
+            }
+          }
+          const contentStr = String(later.content || '');
+          const mentionRe =
+            /(?:^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})(?![./])/g;
+          let mMatch = null;
+          while ((mMatch = mentionRe.exec(contentStr)) !== null) {
+            const handle = String(mMatch[1] || '').trim();
+            if (!handle) continue;
+            const handleLow = handle.toLowerCase();
+            if (mentionAllTokens.has(handleLow)) {
+              mentionsAll = true;
+              continue;
+            }
+            let matchedRole = roleList.find(
+              (r) =>
+                r &&
+                (String(r.id || '').trim().toLowerCase() === handleLow ||
+                  String(r.name || '').trim().toLowerCase() === handleLow)
+            );
+            if (!matchedRole) {
+              matchedRole = roleList
+                .filter((r) => r && String(r.name || '').trim().length >= 2)
+                .sort((a, b) => String(b.name || '').trim().length - String(a.name || '').trim().length)
+                .find((r) => handleLow.startsWith(String(r.name || '').trim().toLowerCase()));
+            }
+            if (matchedRole?.id) {
+              mentionedRoleIds.add(String(matchedRole.id).trim());
+            }
+          }
+          if (!mentionsAll && mentionedRoleIds.size > 0 && !mentionedRoleIds.has(msgRoleIdStr)) {
+            continue;
+          }
+        }
+        return true;
+      }
       if (
         later.senderType === 'agent' &&
         !['queued', 'running'].includes(String(later.status || '').toLowerCase()) &&
-        String(later.content || '').trim().length > 0 &&
-        (!isMultiChannel || String(later.roleId || '') === String(msg.roleId || ''))
+        !later.meta?.supersededByRetry &&
+        (String(later.content || '').trim().length > 0 ||
+          (Array.isArray(later.meta?.uiBlocks) && later.meta.uiBlocks.length > 0) ||
+          (Array.isArray(later.uiBlocks) && later.uiBlocks.length > 0) ||
+          Boolean(later.meta?.pendingApproval) ||
+          Boolean(later.approval)) &&
+        (!isMultiChannel || String(later.roleId || '') === msgRoleIdStr)
       ) {
         return true;
       }
@@ -21961,12 +22029,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     let approvalHtml = '';
     if (m.approval) {
       const ap = m.approval;
-      const stCls = ap.state === 'approved' ? 'approved' : ap.state === 'denied' ? 'denied' : '';
+      const stCls =
+        ap.state === 'approved'
+          ? 'approved'
+          : ap.state === 'denied'
+            ? 'denied'
+            : ap.state === 'cancelled'
+              ? 'cancelled'
+              : '';
+      const approvalTitle =
+        ap.state === 'approved'
+          ? '✅ DSH 业务操作已批准执行'
+          : ap.state === 'denied'
+            ? '⛔ 已拒绝执行'
+            : ap.state === 'cancelled'
+              ? ap.cancelReason === 'superseded_by_newer_interaction'
+                ? '⚪ 已由新交互替代，自动取消'
+                : ap.cancelReason === 'superseded_by_new_turn'
+                  ? '⚪ 已因发起新对话自动取消'
+                  : '⚪ 审批已自动取消'
+              : '🛡️ DSH 业务操作待审批';
       const scopes = Array.isArray(ap.scopes) && ap.scopes.length ? ap.scopes : ['once', 'session', 'all'];
       approvalHtml = `
         <div class="ac-approval-card ${stCls}">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700;">
-            <span>${ap.state === 'approved' ? '✅ DSH 业务操作已批准执行' : ap.state === 'denied' ? '⛔ 已拒绝执行' : '🛡️ DSH 业务操作待审批'}</span>
+            <span>${approvalTitle}</span>
             <span class="ac-msg-model">${esc(ap.tool || 'dsh.task')}</span>
           </div>
           <div style="color:var(--text-secondary);">${esc(ap.desc || ap.summary || '需要你的确认后方可继续执行')}</div>
@@ -22029,6 +22116,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 ${isBusy ? 'disabled' : ''}
               >${isBusy ? '处理中…' : '拒绝并取消'}</button>
             </div>
+          </div>
+        `;
+      } else if (redlineApprovalState.decision === 'cancelled') {
+        const cancelReason = String(
+          pa?.cancelReason || m.meta?.pendingApprovalCancelReason || m.meta?.cancelReason || ''
+        ).trim();
+        redlineActionBarHtml = `
+          <div class="ac-redline-action-bar is-resolved">
+            <span class="ac-redline-resolved-pill is-cancelled">⚪ ${cancelReason === 'superseded_by_newer_interaction' ? '已由新交互替代' : '已因新对话自动取消'}</span>
           </div>
         `;
       } else {
@@ -42279,16 +42375,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (reqId && (!targetRoom || targetRoom === activeRoomId)) {
         const actionLower = String(ev.action || ev.request?.status || 'fulfilled').trim().toLowerCase();
         const nextStatus =
-          actionLower === 'cancel' || actionLower === 'cancelled' || actionLower === 'canceled'
+          actionLower === 'cancel' ||
+          actionLower === 'cancelled' ||
+          actionLower === 'canceled' ||
+          actionLower === 'superseded'
             ? 'cancelled'
             : actionLower === 'expired'
               ? 'expired'
               : 'fulfilled';
         const finalKey = String(ev.secretKey || ev.request?.secretKey || '').trim();
         markVaultRequestResolvedState(reqId, nextStatus, finalKey);
+        pendingSecretRequests = pendingSecretRequests.filter((r) => !r || String(r.id || '') !== reqId);
         destroyVaultCardDomInPlace(reqId, nextStatus, finalKey);
+        syncComposerDockInPlace();
+        syncMissionDeckAndDrawerInPlace();
         if (!hasSilentStreamRenderBlocker()) {
-          updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
+          updateChatStageInPlace({ forceStream: true, stickIfNearBottom: !userDetachedScroll });
         }
         scheduleSseRoomRefetch();
       }
@@ -42887,10 +42989,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     let patchedLiveThinkingOnly = false;
+    const hasInteractionDismissedUpdate = Boolean(ev.meta?.interactionDismissed === true);
+    const hasApprovalPayloadUpdate = Boolean(ev.approval && typeof ev.approval === 'object');
     if (
       ev.type === 'message_updated' &&
       !isTerminalMsgStatus &&
-      !isApprovalStatusUpdate &&
+      (!isApprovalStatusUpdate || hasInteractionDismissedUpdate || hasApprovalPayloadUpdate) &&
       ev.roomId === activeRoomId &&
       ev.messageId
     ) {
@@ -42908,6 +43012,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (ev.replyQuote !== undefined) target.replyQuote = ev.replyQuote;
         if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
         if (Array.isArray(ev.traces)) target.traces = ev.traces;
+        if (hasApprovalPayloadUpdate) {
+          target.approval = ev.approval;
+        }
         if (ev.meta && typeof ev.meta === 'object') {
           target.meta = { ...(target.meta || {}), ...ev.meta };
         }
@@ -42922,7 +43029,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           target.meta = { ...(target.meta || {}), liveThought: ev.liveThought };
         }
         if (ev.at) target.updatedAt = ev.at;
-        if (hasSteeringUpdate && !hasSilentStreamRenderBlocker()) {
+        if (hasInteractionDismissedUpdate || hasApprovalPayloadUpdate) {
+          syncComposerDockInPlace();
+          syncMissionDeckAndDrawerInPlace();
+          if (!hasSilentStreamRenderBlocker()) {
+            updateChatStageInPlace({ forceStream: true, scrollBottom: false });
+          }
+        } else if (hasSteeringUpdate && !hasSilentStreamRenderBlocker()) {
           updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
         } else {
           const streamElNow = hostEl.querySelector('#acStream');
@@ -42970,6 +43083,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
         if (Array.isArray(ev.traces)) target.traces = ev.traces;
         if (typeof ev.elapsedMs === 'number') target.elapsedMs = ev.elapsedMs;
+        if (hasApprovalPayloadUpdate) {
+          target.approval = ev.approval;
+        }
         if (ev.meta && typeof ev.meta === 'object') {
           target.meta = { ...(target.meta || {}), ...ev.meta };
         }
@@ -42991,7 +43107,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       const wasRevealing = revealStates.has(ev.messageId);
       finishStreamRevealNow(ev.messageId);
-      if (!wasRevealing && target && !hasSilentStreamRenderBlocker()) {
+      if (hasInteractionDismissedUpdate || hasApprovalPayloadUpdate) {
+        syncComposerDockInPlace();
+        syncMissionDeckAndDrawerInPlace();
+        if (target && !hasSilentStreamRenderBlocker()) {
+          updateChatStageInPlace({ forceStream: true, scrollBottom: false });
+        }
+      } else if (!wasRevealing && target && !hasSilentStreamRenderBlocker()) {
         updateChatStageInPlace({ forceStream: true, stickIfNearBottom: !userDetachedScroll });
       }
     }

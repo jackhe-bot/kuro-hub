@@ -968,6 +968,19 @@
   opacity: 0.78;
 }
 
+.ac-approval-card.cancelled {
+  background: color-mix(in srgb, var(--text-muted, #64748b) 7%, var(--ios-surface-low));
+  border-color: var(--ios-divider);
+  color: var(--text-secondary);
+  opacity: 0.82;
+}
+
+[data-theme='dark'] .ac-approval-card.cancelled {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
 /* Message Footer Action Row */
 .ac-msg-actions {
   display: flex;
@@ -28566,6 +28579,12 @@ body.ac-pane-resizing-body * {
   border: 1px solid rgba(239, 68, 68, 0.26);
 }
 
+.ac-redline-resolved-pill.is-cancelled {
+  color: #475569;
+  background: rgba(100, 116, 139, 0.11);
+  border: 1px solid rgba(100, 116, 139, 0.24);
+}
+
 /* Agent Card Live Steering Banner */
 .ac-steer-banner.is-guiding {
   position: relative;
@@ -28754,6 +28773,12 @@ body.ac-pane-resizing-body * {
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.16);
   border-color: rgba(248, 113, 113, 0.34);
+}
+
+[data-theme='dark'] .ac-redline-resolved-pill.is-cancelled {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.3);
 }
 
 [data-theme='dark'] .ac-steer-banner.is-guiding {

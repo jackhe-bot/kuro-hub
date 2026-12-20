@@ -14459,6 +14459,19 @@ async function attachStandaloneSecretRequestIfNeeded({
     at: ts,
   });
   emitAgentChatEvent('rooms_changed', { roomId, action: 'vault_request_created', at: ts });
+  const standaloneRoom = getRoomById(db, roomId);
+  const standaloneIsChannel = standaloneRoom?.kind === 'channel';
+  const standaloneRoleId = String(roleId || 'chief').trim();
+  supersedeStaleInteractionsInRoom(db, roomId, {
+    trigger: 'agent_interaction',
+    targetRoleIds: standaloneIsChannel && standaloneRoleId ? [standaloneRoleId] : [],
+    excludeMsgId: messageId,
+    excludeBatchId: String(prevMeta?.collabBatchId || ''),
+    reason: 'superseded_by_newer_interaction',
+    actor: standaloneRoleId || 'agent',
+    vault: resolvedVault,
+    isChannelRoom: standaloneIsChannel,
+  });
   return secretRequestMeta;
 }
 
@@ -16724,6 +16737,19 @@ export async function advanceSequentialWorkflow({
         at: ts,
       });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'workflow_awaiting_approval', at: ts });
+      const redlineIsChannel = room?.kind === 'channel';
+      const redlineTargetRoleId = String(res.pendingApproval?.roleId || 'chief').trim();
+      supersedeStaleInteractionsInRoom(db, roomId, {
+        trigger: 'agent_interaction',
+        targetRoleIds: redlineIsChannel && redlineTargetRoleId ? [redlineTargetRoleId] : [],
+        excludeMsgId: approvalMsgId,
+        excludeBatchId: batchId,
+        reason: 'superseded_by_newer_interaction',
+        actor: 'chief',
+        dsh,
+        vault: resolvedVault,
+        isChannelRoom: redlineIsChannel,
+      });
       return approvalMsgId;
     }
 
@@ -16875,6 +16901,19 @@ export async function advanceSequentialWorkflow({
       });
       emitAgentChatEvent('todos_updated', { roomId, action: 'workflow_awaiting_secret_input', at: ts });
       emitAgentChatEvent('rooms_changed', { roomId, action: 'workflow_awaiting_secret_input', at: ts });
+      const secretPauseIsChannel = room?.kind === 'channel';
+      const secretPauseRoleId = String(sr.requestedByRole || '').trim();
+      supersedeStaleInteractionsInRoom(db, roomId, {
+        trigger: 'agent_interaction',
+        targetRoleIds: secretPauseIsChannel && secretPauseRoleId ? [secretPauseRoleId] : [],
+        excludeMsgId: String(sr.promptMsgId || ''),
+        excludeBatchId: batchId,
+        reason: 'superseded_by_newer_interaction',
+        actor: secretPauseRoleId || 'chief',
+        dsh,
+        vault: resolvedVault,
+        isChannelRoom: secretPauseIsChannel,
+      });
       return secretRequestCardMeta.id;
     }
 
@@ -21493,9 +21532,13 @@ const INTERACTIVE_UI_BLOCK_TYPES = new Set([
   'action_bar',
   'choice_card',
   'confirm_card',
+  'confirm',
   'form_card',
+  'form',
   'question_card',
+  'question',
   'approval_card',
+  'approval',
   'choices',
   'choice',
   'poll',
@@ -21508,6 +21551,9 @@ const INTERACTIVE_UI_BLOCK_TYPES = new Set([
 
 function isBlockingInteractiveUiBlock(block) {
   if (!block || typeof block !== 'object') return false;
+  if (block.resolved === true || block.dismissed === true || block.submitted === true || block.answered === true) {
+    return false;
+  }
   const blockType = String(block.type || block.kind || '').trim().toLowerCase();
   if (!blockType) return false;
   if (INTERACTIVE_UI_BLOCK_TYPES.has(blockType)) return true;
@@ -21524,6 +21570,9 @@ function isBlockingInteractiveUiBlock(block) {
       );
     });
   }
+  if (Array.isArray(block.actions) && block.actions.length > 0) return true;
+  if (Array.isArray(block.options) && block.options.length > 0) return true;
+  if (Array.isArray(block.buttons) && block.buttons.length > 0) return true;
   return false;
 }
 
@@ -21552,48 +21601,733 @@ function hasUnresolvedInteractiveMeta(meta) {
   return false;
 }
 
+export function supersedeStaleInteractionsInRoom(
+  db,
+  roomId,
+  {
+    trigger = 'user_message',
+    targetRoleIds = [],
+    excludeMsgId = '',
+    excludeBatchId = '',
+    reason = 'superseded_by_new_turn',
+    actor = 'system',
+    dsh = null,
+    vault = null,
+    isChannelRoom = null,
+    maxCreatedAt = '',
+  } = {}
+) {
+  const emptyResult = {
+    total: 0,
+    dismissedGenUiIds: [],
+    cancelledApprovalIds: [],
+    cancelledRedlineIds: [],
+    cancelledSecretRequestIds: [],
+  };
+  if (!db?.db || !roomId) return emptyResult;
+
+  const resolvedIsChannel =
+    isChannelRoom === null || isChannelRoom === undefined
+      ? getRoomById(db, roomId)?.kind === 'channel'
+      : Boolean(isChannelRoom);
+  const targetRoleSet = new Set(
+    (Array.isArray(targetRoleIds) ? targetRoleIds : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+  );
+  const scopedByRole = Boolean(resolvedIsChannel && targetRoleSet.size > 0);
+  const cleanExcludeMsgId = String(excludeMsgId || '').trim();
+  const cleanExcludeBatchId = String(excludeBatchId || '').trim();
+  const cleanReason = String(reason || 'superseded_by_new_turn').trim() || 'superseded_by_new_turn';
+  const cleanActor = String(actor || 'system').trim() || 'system';
+  const cleanMaxCreatedAt = String(maxCreatedAt || '').trim();
+  const ts = nowIso();
+  const boundedTs = cleanMaxCreatedAt && ts > cleanMaxCreatedAt ? cleanMaxCreatedAt : ts;
+
+  const latestDivider = db.db
+    .prepare(
+      "SELECT id, created_at, rowid FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'divider' ORDER BY created_at DESC, rowid DESC LIMIT 1"
+    )
+    .get(roomId);
+
+  const isAfterLatestDivider = (row) => {
+    if (!row) return false;
+    if (!latestDivider) return true;
+    const divCreated = String(latestDivider.created_at || '');
+    const msgCreated = String(row.created_at || '');
+    if (
+      msgCreated < divCreated ||
+      (msgCreated === divCreated && Number(row.rowid) <= Number(latestDivider.rowid))
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const isBeforeOrAtMaxCreatedAt = (createdAt) => {
+    if (!cleanMaxCreatedAt) return true;
+    const c = String(createdAt || '').trim();
+    if (!c) return true;
+    return c <= cleanMaxCreatedAt;
+  };
+
+  const dismissedGenUiIds = [];
+  const cancelledApprovalIds = [];
+  const cancelledRedlineIds = [];
+  const cancelledSecretRequestIds = [];
+
+  const handledMsgIds = new Set();
+  const preservedMsgIds = new Set();
+
+  // 1) DSH / Harness Tool Approvals (status IN ('approval_required', 'waiting_approval'))
+  try {
+    const approvalRows = db.db
+      .prepare(`
+        SELECT id, role_id, status, dsh_task_id, approval_json, meta_json, created_at, updated_at, rowid
+        FROM agent_chat_messages
+        WHERE room_id = ? AND sender_type = 'agent' AND status IN ('approval_required', 'waiting_approval')
+        ORDER BY created_at ASC, rowid ASC
+      `)
+      .all(roomId);
+
+    for (const msg of approvalRows) {
+      if (!isAfterLatestDivider(msg) || !isBeforeOrAtMaxCreatedAt(msg.created_at)) continue;
+      if (cleanExcludeMsgId && msg.id === cleanExcludeMsgId) continue;
+      const prevMeta = parseJsonSafe(msg.meta_json, {}) || {};
+      const msgBatchId = String(prevMeta?.collabBatchId || '').trim();
+      if (cleanExcludeBatchId && msgBatchId && msgBatchId === cleanExcludeBatchId) continue;
+      const msgRoleId = String(msg.role_id || '').trim();
+      if (scopedByRole && !targetRoleSet.has(msgRoleId)) continue;
+
+      const prevApproval = parseJsonSafe(msg.approval_json, null);
+      const nextApproval = {
+        ...(prevApproval && typeof prevApproval === 'object' ? prevApproval : {}),
+        state: 'cancelled',
+        cancelReason: cleanReason,
+        decidedBy: cleanActor,
+        decidedAt: ts,
+      };
+      const nextMeta = {
+        ...prevMeta,
+        approval: nextApproval,
+        interactionDismissed: true,
+        interactionDismissReason: cleanReason,
+        interactionDismissedAt: ts,
+      };
+
+      db.db
+        .prepare(
+          "UPDATE agent_chat_messages SET status = 'cancelled', approval_json = ?, meta_json = ?, updated_at = ? WHERE id = ?"
+        )
+        .run(JSON.stringify(nextApproval), JSON.stringify(nextMeta), boundedTs, msg.id);
+
+      if (defaultApprovalGate?.hasPending?.(msg.id)) {
+        try {
+          defaultApprovalGate.resolve(msg.id, {
+            decision: 'deny',
+            note: cleanReason,
+            decidedBy: cleanActor,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+      if (msg.dsh_task_id && dsh?.isLiveReady?.() && typeof dsh.cancelTask === 'function') {
+        Promise.resolve(dsh.cancelTask(msg.dsh_task_id)).catch(() => {});
+      }
+
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId: msg.id,
+        status: 'cancelled',
+        approval: nextApproval,
+        meta: nextMeta,
+        at: ts,
+      });
+      handledMsgIds.add(msg.id);
+      cancelledApprovalIds.push(msg.id);
+    }
+  } catch {
+    // Non-fatal approval supersession
+  }
+
+  // 2) Redline Confirmations (steward_plan awaiting_user_approval & steward_approval_request)
+  const cancelledRedlinePlanIds = new Set();
+  const cancelledRedlineBatchIds = new Set();
+  try {
+    const planRows = db.db
+      .prepare(`
+        SELECT id, role_id, status, route_mode, meta_json, created_at, updated_at, rowid
+        FROM agent_chat_messages
+        WHERE room_id = ? AND sender_type = 'agent'
+          AND (route_mode = 'steward_plan' OR meta_json LIKE '%"awaiting_user_approval"%')
+        ORDER BY created_at ASC, rowid ASC
+      `)
+      .all(roomId);
+
+    for (const planRow of planRows) {
+      if (!isAfterLatestDivider(planRow) || !isBeforeOrAtMaxCreatedAt(planRow.created_at)) continue;
+      if (cleanExcludeMsgId && planRow.id === cleanExcludeMsgId) continue;
+      const planMeta = parseJsonSafe(planRow.meta_json, null);
+      const wf = planMeta?.workflow;
+      if (!wf || typeof wf !== 'object' || wf.status !== 'awaiting_user_approval') continue;
+
+      const planBatchId = String(wf.batchId || planMeta?.collabBatchId || '').trim();
+      if (cleanExcludeBatchId && planBatchId && planBatchId === cleanExcludeBatchId) {
+        preservedMsgIds.add(planRow.id);
+        continue;
+      }
+
+      if (scopedByRole) {
+        const relatedRoles = new Set();
+        const paRoleId = String(wf.pendingApproval?.roleId || '').trim();
+        const planRoleId = String(planRow.role_id || '').trim();
+        if (paRoleId) relatedRoles.add(paRoleId);
+        if (planRoleId) relatedRoles.add(planRoleId);
+        const pendingStepId = String(wf.pendingApproval?.stepId || '').trim();
+        if (Array.isArray(wf.steps)) {
+          const matchedStep = pendingStepId
+            ? wf.steps.find((s) => s && s.stepId === pendingStepId)
+            : Number.isInteger(Number(wf.currentStepIndex))
+              ? wf.steps[Number(wf.currentStepIndex)]
+              : null;
+          if (matchedStep && Array.isArray(matchedStep.roles)) {
+            for (const r of matchedStep.roles) {
+              const cr = String(r || '').trim();
+              if (cr) relatedRoles.add(cr);
+            }
+          }
+        }
+        const scopeMatched = [...relatedRoles].some((r) => targetRoleSet.has(r));
+        if (!scopeMatched) {
+          preservedMsgIds.add(planRow.id);
+          continue;
+        }
+      }
+
+      const cancelCas = mutateWorkflowOnPlanMessage(db, planRow.id, (workflow) => {
+        if (workflow.status !== 'awaiting_user_approval') {
+          return { abort: true, result: null };
+        }
+        const pa =
+          workflow.pendingApproval && typeof workflow.pendingApproval === 'object'
+            ? workflow.pendingApproval
+            : {};
+        workflow.status = 'cancelled';
+        workflow.pendingApproval = {
+          ...pa,
+          resolved: 'cancelled',
+          decision: 'cancelled',
+          cancelReason: cleanReason,
+          resolvedAt: ts,
+          resolvedBy: cleanActor,
+        };
+        workflow.updatedAt = ts;
+        return { ok: true };
+      });
+      if (cancelCas.ok) {
+        cancelledRedlinePlanIds.add(planRow.id);
+        if (planBatchId) cancelledRedlineBatchIds.add(planBatchId);
+        handledMsgIds.add(planRow.id);
+        cancelledRedlineIds.push(planRow.id);
+        if (cancelCas.meta) {
+          emitAgentChatEvent('message_updated', {
+            roomId,
+            messageId: planRow.id,
+            status: planRow.status || 'completed',
+            meta: cancelCas.meta,
+            at: ts,
+          });
+        }
+      }
+    }
+
+    const redlineReqRows = db.db
+      .prepare(`
+        SELECT id, role_id, status, route_mode, meta_json, created_at, updated_at, rowid
+        FROM agent_chat_messages
+        WHERE room_id = ? AND sender_type = 'agent'
+          AND (route_mode = 'steward_approval_request' OR meta_json LIKE '%"pendingApproval"%')
+        ORDER BY created_at ASC, rowid ASC
+      `)
+      .all(roomId);
+
+    for (const reqRow of redlineReqRows) {
+      if (reqRow.route_mode === 'steward_plan') continue;
+      if (!isAfterLatestDivider(reqRow) || !isBeforeOrAtMaxCreatedAt(reqRow.created_at)) continue;
+      if (cleanExcludeMsgId && reqRow.id === cleanExcludeMsgId) {
+        preservedMsgIds.add(reqRow.id);
+        continue;
+      }
+      const reqMeta = parseJsonSafe(reqRow.meta_json, {}) || {};
+      const pa =
+        reqMeta.pendingApproval && typeof reqMeta.pendingApproval === 'object'
+          ? reqMeta.pendingApproval
+          : null;
+      const paStatus = String(pa?.status || 'pending').trim().toLowerCase();
+      const isUnresolvedRedline =
+        reqRow.route_mode === 'steward_approval_request'
+          ? Boolean(!pa?.resolved && paStatus === 'pending' && reqMeta.interactionDismissed !== true)
+          : Boolean(pa && !pa.resolved && paStatus === 'pending' && reqMeta.interactionDismissed !== true);
+      if (!isUnresolvedRedline) continue;
+
+      const reqBatchId = String(reqMeta.collabBatchId || '').trim();
+      const reqPlanMsgId = String(reqMeta.collabPlanMsgId || '').trim();
+      if (cleanExcludeBatchId && reqBatchId && reqBatchId === cleanExcludeBatchId) {
+        preservedMsgIds.add(reqRow.id);
+        continue;
+      }
+
+      if (scopedByRole) {
+        const paRoleId = String(pa?.roleId || '').trim();
+        const reqRoleId = String(reqRow.role_id || '').trim();
+        const matchedPlanOrBatch =
+          (reqPlanMsgId && cancelledRedlinePlanIds.has(reqPlanMsgId)) ||
+          (reqBatchId && cancelledRedlineBatchIds.has(reqBatchId));
+        const matchedDirectRole =
+          (paRoleId && targetRoleSet.has(paRoleId)) ||
+          (reqRoleId && targetRoleSet.has(reqRoleId));
+        if (!matchedPlanOrBatch && !matchedDirectRole) {
+          preservedMsgIds.add(reqRow.id);
+          continue;
+        }
+      }
+
+      const nextPendingApproval = {
+        ...(pa || {}),
+        resolved: 'cancelled',
+        decision: 'cancelled',
+        cancelReason: cleanReason,
+        resolvedAt: ts,
+        resolvedBy: cleanActor,
+      };
+      const nextReqMeta = {
+        ...reqMeta,
+        pendingApproval: nextPendingApproval,
+        pendingApprovalDecision: 'cancelled',
+        interactionDismissed: true,
+        interactionDismissReason: cleanReason,
+        interactionDismissedAt: ts,
+      };
+      db.db
+        .prepare('UPDATE agent_chat_messages SET meta_json = ? WHERE id = ?')
+        .run(JSON.stringify(nextReqMeta), reqRow.id);
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId: reqRow.id,
+        status: reqRow.status || 'completed',
+        meta: nextReqMeta,
+        at: ts,
+      });
+      handledMsgIds.add(reqRow.id);
+      if (!cancelledRedlineIds.includes(reqRow.id)) {
+        cancelledRedlineIds.push(reqRow.id);
+      }
+    }
+  } catch {
+    // Non-fatal redline supersession
+  }
+
+  // 3) Vault Secret Requests (vault_secret_requests status = 'pending')
+  try {
+    const effectiveVault = vault || getVaultForDb(db);
+    if (effectiveVault && typeof effectiveVault.listSecretRequests === 'function') {
+      const pendingReqs = effectiveVault.listSecretRequests({ roomId, status: 'pending' }) || [];
+      for (const req of pendingReqs) {
+        if (!req || !req.id) continue;
+        const promptMsgId = String(req.promptMsgId || '').trim();
+        if (latestDivider) {
+          let promptBoundRow = null;
+          if (promptMsgId) {
+            try {
+              promptBoundRow = db.db
+                .prepare('SELECT created_at, rowid FROM agent_chat_messages WHERE id = ? LIMIT 1')
+                .get(promptMsgId);
+            } catch {
+              promptBoundRow = null;
+            }
+          }
+          if (promptBoundRow) {
+            if (!isAfterLatestDivider(promptBoundRow)) {
+              preservedMsgIds.add(promptMsgId);
+              continue;
+            }
+          } else if (req.createdAt && String(req.createdAt) < String(latestDivider.created_at || '')) {
+            continue;
+          }
+        }
+        if (cleanMaxCreatedAt && req.createdAt && !isBeforeOrAtMaxCreatedAt(req.createdAt)) {
+          if (promptMsgId) preservedMsgIds.add(promptMsgId);
+          continue;
+        }
+        if (cleanExcludeMsgId && promptMsgId && promptMsgId === cleanExcludeMsgId) {
+          preservedMsgIds.add(promptMsgId);
+          continue;
+        }
+        const reqBatchId = String(req.batchId || '').trim();
+        if (cleanExcludeBatchId && reqBatchId && reqBatchId === cleanExcludeBatchId) {
+          if (promptMsgId) preservedMsgIds.add(promptMsgId);
+          continue;
+        }
+        const reqRole = String(req.requestedByRole || '').trim();
+        if (scopedByRole && reqRole && !targetRoleSet.has(reqRole)) {
+          if (promptMsgId) preservedMsgIds.add(promptMsgId);
+          continue;
+        }
+
+        let cancelledReqObj = { ...req, status: 'cancelled', resolvedAt: ts };
+        try {
+          if (typeof effectiveVault.cancelSecretRequest === 'function') {
+            const cRes = effectiveVault.cancelSecretRequest(req.id, {
+              reason: cleanReason,
+              actorRole: cleanActor,
+            });
+            if (cRes?.request) {
+              cancelledReqObj = cRes.request;
+            }
+          }
+        } catch {
+          continue;
+        }
+
+        cancelledSecretRequestIds.push(req.id);
+        const planMsgId = String(req.planMsgId || '').trim();
+        const stepId = String(req.stepId || '').trim();
+
+        let updatedSecretRequestMeta = {
+          ...buildSafeSecretRequestMeta(
+            { ...cancelledReqObj, status: 'cancelled', resolvedAt: ts },
+            req,
+            ts
+          ),
+          cancelReason: cleanReason,
+        };
+
+        if (promptMsgId) {
+          handledMsgIds.add(promptMsgId);
+          try {
+            const promptRow = db.db
+              .prepare('SELECT id, status, meta_json FROM agent_chat_messages WHERE id = ? AND room_id = ? LIMIT 1')
+              .get(promptMsgId, roomId);
+            if (promptRow) {
+              const prevMeta = parseJsonSafe(promptRow.meta_json, {}) || {};
+              updatedSecretRequestMeta = {
+                ...buildSafeSecretRequestMeta(
+                  {
+                    ...(prevMeta.secretRequest && typeof prevMeta.secretRequest === 'object'
+                      ? prevMeta.secretRequest
+                      : {}),
+                    ...cancelledReqObj,
+                    status: 'cancelled',
+                    resolvedAt: ts,
+                  },
+                  req,
+                  ts
+                ),
+                cancelReason: cleanReason,
+              };
+              const nextPromptMeta = {
+                ...prevMeta,
+                secretRequest: updatedSecretRequestMeta,
+                interactionDismissed: true,
+                interactionDismissReason: cleanReason,
+                interactionDismissedAt: ts,
+              };
+              db.db
+                .prepare('UPDATE agent_chat_messages SET meta_json = ? WHERE id = ?')
+                .run(JSON.stringify(nextPromptMeta), promptMsgId);
+              emitAgentChatEvent('message_updated', {
+                roomId,
+                messageId: promptMsgId,
+                status: promptRow.status || 'completed',
+                meta: nextPromptMeta,
+                at: ts,
+              });
+            }
+          } catch {
+            // Non-fatal prompt meta patch
+          }
+        }
+
+        if (planMsgId) {
+          const cancelWfCas = mutateWorkflowOnPlanMessage(db, planMsgId, (workflow) => {
+            if (workflow.status !== 'awaiting_secret_input') {
+              return { abort: true, result: null };
+            }
+            workflow.status = 'cancelled';
+            workflow.pendingSecretRequest = {
+              ...(workflow.pendingSecretRequest && typeof workflow.pendingSecretRequest === 'object'
+                ? workflow.pendingSecretRequest
+                : {}),
+              requestId: req.id || workflow.pendingSecretRequest?.requestId || '',
+              status: 'cancelled',
+              cancelReason: cleanReason,
+              resolvedAt: ts,
+            };
+            if (stepId && Array.isArray(workflow.steps)) {
+              for (const st of workflow.steps) {
+                if (st && st.stepId === stepId && st.secretRequest) {
+                  st.secretRequest = {
+                    ...st.secretRequest,
+                    status: 'cancelled',
+                    cancelReason: cleanReason,
+                    resolvedAt: ts,
+                  };
+                }
+              }
+            }
+            workflow.updatedAt = ts;
+            return { ok: true };
+          });
+          if (cancelWfCas.ok && cancelWfCas.meta) {
+            emitAgentChatEvent('message_updated', {
+              roomId,
+              messageId: planMsgId,
+              status: 'completed',
+              meta: cancelWfCas.meta,
+              at: ts,
+            });
+          }
+        }
+
+        emitAgentChatEvent('vault_request_resolved', {
+          roomId,
+          action: 'cancelled',
+          reason: cleanReason,
+          request: { ...cancelledReqObj, status: 'cancelled' },
+          secretRequest: updatedSecretRequestMeta,
+          secretMeta: null,
+          messageId: promptMsgId,
+          planMsgId,
+          batchId: reqBatchId,
+          stepId,
+          at: ts,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal vault secret request supersession
+  }
+
+  // 4) Lightweight GenUI Interactive Messages (sender_type='agent' AND status='completed')
+  try {
+    const genUiRows = db.db
+      .prepare(`
+        SELECT id, role_id, status, route_mode, meta_json, created_at, updated_at, rowid
+        FROM agent_chat_messages
+        WHERE room_id = ? AND sender_type = 'agent' AND status = 'completed'
+        ORDER BY created_at ASC, rowid ASC
+      `)
+      .all(roomId);
+
+    for (const msg of genUiRows) {
+      if (!isAfterLatestDivider(msg) || !isBeforeOrAtMaxCreatedAt(msg.created_at)) continue;
+      if (cleanExcludeMsgId && msg.id === cleanExcludeMsgId) continue;
+      if (handledMsgIds.has(msg.id) || preservedMsgIds.has(msg.id)) continue;
+      if (msg.route_mode === 'steward_approval_request') continue;
+
+      const meta = parseJsonSafe(msg.meta_json, null);
+      if (!hasUnresolvedInteractiveMeta(meta)) continue;
+
+      const msgBatchId = String(meta?.collabBatchId || '').trim();
+      if (cleanExcludeBatchId && msgBatchId && msgBatchId === cleanExcludeBatchId) continue;
+
+      const msgRoleId = String(msg.role_id || '').trim();
+      if (scopedByRole && !targetRoleSet.has(msgRoleId)) continue;
+
+      const nextMeta = {
+        ...meta,
+        interactionDismissed: true,
+        interactionDismissReason: cleanReason,
+        interactionDismissedAt: ts,
+      };
+      // Only update meta_json (preserve updated_at so it never advances past newer user messages)
+      db.db
+        .prepare('UPDATE agent_chat_messages SET meta_json = ? WHERE id = ?')
+        .run(JSON.stringify(nextMeta), msg.id);
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId: msg.id,
+        status: msg.status || 'completed',
+        meta: nextMeta,
+        at: ts,
+      });
+      dismissedGenUiIds.push(msg.id);
+    }
+  } catch {
+    // Non-fatal GenUI supersession
+  }
+
+  const total =
+    dismissedGenUiIds.length +
+    cancelledApprovalIds.length +
+    cancelledRedlineIds.length +
+    cancelledSecretRequestIds.length;
+  if (total > 0) {
+    emitAgentChatEvent('rooms_changed', {
+      roomId,
+      action: 'interactions_superseded',
+      trigger,
+      reason: cleanReason,
+      at: ts,
+    });
+  }
+
+  return {
+    total,
+    dismissedGenUiIds,
+    cancelledApprovalIds,
+    cancelledRedlineIds,
+    cancelledSecretRequestIds,
+  };
+}
+
 export function countPendingInteractiveMessages(db, roomId) {
   if (!db?.db || !roomId) return 0;
+  const roomRow = db.db
+    .prepare('SELECT kind, member_role_ids_json FROM agent_chat_rooms WHERE id = ? LIMIT 1')
+    .get(roomId);
+  const isChannel = String(roomRow?.kind || '') === 'channel';
+
   const latestDivider = db.db
     .prepare(
       "SELECT created_at, rowid FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'divider' ORDER BY created_at DESC, rowid DESC LIMIT 1"
     )
     .get(roomId);
-  const latestUser = db.db
-    .prepare(
-      "SELECT created_at, rowid FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'user' ORDER BY created_at DESC, rowid DESC LIMIT 1"
-    )
-    .get(roomId);
-  const latestUserCreatedAt = String(latestUser?.created_at || '').trim();
 
-  const agentRows = db.db
-    .prepare(`
-      SELECT id, meta_json, created_at, updated_at, rowid
-      FROM agent_chat_messages
-      WHERE room_id = ? AND sender_type = 'agent' AND status = 'completed'
-      ORDER BY created_at DESC, rowid DESC
-      LIMIT 50
-    `)
-    .all(roomId);
+  const rawRows = latestDivider
+    ? db.db
+        .prepare(`
+          SELECT id, sender_type, sender_name, role_id, status, content, meta_json, created_at, updated_at, rowid
+          FROM agent_chat_messages
+          WHERE room_id = ?
+            AND sender_type IN ('user', 'agent')
+            AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 80
+        `)
+        .all(
+          roomId,
+          String(latestDivider.created_at || ''),
+          String(latestDivider.created_at || ''),
+          Number(latestDivider.rowid || 0)
+        )
+    : db.db
+        .prepare(`
+          SELECT id, sender_type, sender_name, role_id, status, content, meta_json, created_at, updated_at, rowid
+          FROM agent_chat_messages
+          WHERE room_id = ?
+            AND sender_type IN ('user', 'agent')
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 80
+        `)
+        .all(roomId);
 
-  let count = 0;
-  for (const msg of agentRows) {
-    if (latestDivider) {
-      const divCreated = String(latestDivider.created_at || '');
-      const msgCreated = String(msg.created_at || '');
-      if (
-        msgCreated < divCreated ||
-        (msgCreated === divCreated && Number(msg.rowid) <= Number(latestDivider.rowid))
-      ) {
-        break;
+  const recentRows = rawRows.reverse();
+  if (recentRows.length === 0) return 0;
+
+  let roleList = [];
+  if (isChannel) {
+    const catalog = buildRoleCatalogMap(db);
+    const memberIds = parseJsonSafe(roomRow?.member_role_ids_json, []);
+    if (Array.isArray(memberIds)) {
+      for (const mid of memberIds) {
+        const clean = String(mid || '').trim();
+        if (clean && !catalog.has(clean)) {
+          catalog.set(clean, { id: clean, name: clean });
+        }
       }
     }
-    const msgRefTs = String(msg.updated_at || '').trim() || String(msg.created_at || '').trim();
-    if (latestUserCreatedAt && msgRefTs && latestUserCreatedAt > msgRefTs) {
-      continue;
+    for (const r of recentRows) {
+      if (r.sender_type === 'agent') {
+        const rid = String(r.role_id || '').trim();
+        if (rid && !catalog.has(rid)) {
+          catalog.set(rid, { id: rid, name: String(r.sender_name || rid).trim() });
+        }
+      }
     }
-    const meta = parseJsonSafe(msg.meta_json, null);
-    if (hasUnresolvedInteractiveMeta(meta)) {
+    roleList = [...catalog.values()];
+  }
+
+  const parsedRows = recentRows.map((r) => ({
+    ...r,
+    meta: parseJsonSafe(r.meta_json, null),
+  }));
+
+  let count = 0;
+  for (let i = 0; i < parsedRows.length; i++) {
+    const msg = parsedRows[i];
+    if (msg.sender_type !== 'agent' || msg.status !== 'completed') continue;
+    if (msg.meta?.supersededByRetry === true) continue;
+    if (!hasUnresolvedInteractiveMeta(msg.meta)) continue;
+
+    const msgRoleId = String(msg.role_id || '').trim();
+    const msgPendingRoleId = String(
+      msg.meta?.pendingApproval?.roleId || msg.meta?.secretRequest?.requestedByRole || ''
+    ).trim();
+    const msgBatchId = String(msg.meta?.collabBatchId || '').trim();
+
+    let superseded = false;
+    for (let j = i + 1; j < parsedRows.length; j++) {
+      const later = parsedRows[j];
+      if (later.sender_type === 'user') {
+        if (
+          later.meta?.steeringTargetMsgId &&
+          String(later.meta.steeringTargetMsgId) === String(msg.id)
+        ) {
+          continue;
+        }
+        if (!isChannel) {
+          superseded = true;
+          break;
+        }
+        const mentionedRoles = [
+          ...new Set([
+            ...(Array.isArray(later.meta?.explicitRoleIds) ? later.meta.explicitRoleIds : [])
+              .map((x) => String(x || '').trim())
+              .filter(Boolean),
+            ...extractExplicitMentions(later.content, roleList),
+          ]),
+        ];
+        if (
+          mentionedRoles.length === 0 ||
+          (msgRoleId && mentionedRoles.includes(msgRoleId)) ||
+          (msgPendingRoleId && mentionedRoles.includes(msgPendingRoleId))
+        ) {
+          superseded = true;
+          break;
+        }
+      } else if (later.sender_type === 'agent' && later.status === 'completed') {
+        if (later.meta?.supersededByRetry === true) continue;
+        // Same workflow batch sibling worker completion must not mark paused approval as expired
+        const laterBatchId = String(later.meta?.collabBatchId || '').trim();
+        if (
+          msgBatchId &&
+          laterBatchId &&
+          msgBatchId === laterBatchId &&
+          later.meta?.collabStage === 'worker'
+        ) {
+          continue;
+        }
+        const laterContent = String(later.content || '').trim();
+        const laterHasSubstantiveContent =
+          laterContent.length > 0 && !isPlaceholderAgentContent(laterContent);
+        const laterHasNewInteraction = hasUnresolvedInteractiveMeta(later.meta);
+        if (!laterHasSubstantiveContent && !laterHasNewInteraction) continue;
+
+        if (!isChannel) {
+          superseded = true;
+          break;
+        }
+        const laterRoleId = String(later.role_id || '').trim();
+        if (laterRoleId && laterRoleId === msgRoleId) {
+          superseded = true;
+          break;
+        }
+      }
+    }
+
+    if (!superseded) {
       count += 1;
     }
   }
@@ -27172,6 +27906,20 @@ export async function syncLiveRoomTasks(
             liveTaskEventCache.delete(tid);
             return;
           }
+          if (nextStatus === 'approval_required' && msg.status !== 'approval_required') {
+            const syncRoom = getRoomById(db, roomId);
+            const syncIsChannel = syncRoom?.kind === 'channel';
+            supersedeStaleInteractionsInRoom(db, roomId, {
+              trigger: 'agent_interaction',
+              targetRoleIds: syncIsChannel && msg.roleId ? [msg.roleId] : [],
+              excludeMsgId: msg.id,
+              excludeBatchId: String(curLiveMeta?.collabBatchId || ''),
+              reason: 'superseded_by_newer_interaction',
+              actor: msg.roleId || 'agent',
+              dsh,
+              isChannelRoom: syncIsChannel,
+            });
+          }
           if (hasMeaningfulLiveProgress) {
             emitAgentChatEvent('message_delta', {
               roomId,
@@ -28012,6 +28760,17 @@ function scheduleDemoExecution(
           at: ts,
         });
         emitAgentChatEvent('rooms_changed', { roomId, action: 'approval_required', at: ts });
+        const demoApprovalIsChannel = room?.kind === 'channel';
+        supersedeStaleInteractionsInRoom(db, roomId, {
+          trigger: 'agent_interaction',
+          targetRoleIds: demoApprovalIsChannel && role?.id ? [role.id] : [],
+          excludeMsgId: messageId,
+          excludeBatchId: String(nextMeta?.collabBatchId || ''),
+          reason: 'superseded_by_newer_interaction',
+          actor: role?.id || 'agent',
+          dsh,
+          isChannelRoom: demoApprovalIsChannel,
+        });
         return;
       }
 
@@ -29768,12 +30527,24 @@ function scheduleModelGatewayExecution(
                   at: tsApr,
                 });
                 emitAgentChatEvent('rooms_changed', { roomId, action: 'approval_required', at: tsApr });
+                const harnessIsChannel = room?.kind === 'channel';
+                supersedeStaleInteractionsInRoom(db, roomId, {
+                  trigger: 'agent_interaction',
+                  targetRoleIds: harnessIsChannel && role?.id ? [role.id] : [],
+                  excludeMsgId: messageId,
+                  excludeBatchId: String(prevMeta?.collabBatchId || ''),
+                  reason: 'superseded_by_newer_interaction',
+                  actor: role?.id || 'agent',
+                  dsh,
+                  isChannelRoom: harnessIsChannel,
+                });
               },
               onApprovalResolved: async (decisionRes) => {
                 const tsRes = nowIso();
                 const cur = db.db
-                  .prepare('SELECT meta_json, approval_json FROM agent_chat_messages WHERE id = ?')
+                  .prepare('SELECT status, meta_json, approval_json FROM agent_chat_messages WHERE id = ?')
                   .get(messageId);
+                if (!cur || cur.status === 'cancelled') return;
                 const prevMeta = parseJsonSafe(cur?.meta_json, {});
                 const prevApr = parseJsonSafe(cur?.approval_json, {});
                 const nextApr = {
@@ -29784,9 +30555,9 @@ function scheduleModelGatewayExecution(
                   decidedAt: decisionRes.decidedAt || tsRes,
                   note: decisionRes.note || '',
                 };
-                db.db
+                const resUpd = db.db
                   .prepare(
-                    'UPDATE agent_chat_messages SET status = ?, approval_json = ?, meta_json = ?, updated_at = ? WHERE id = ?'
+                    "UPDATE agent_chat_messages SET status = ?, approval_json = ?, meta_json = ?, updated_at = ? WHERE id = ? AND status != 'cancelled'"
                   )
                   .run(
                     'running',
@@ -29795,6 +30566,7 @@ function scheduleModelGatewayExecution(
                     tsRes,
                     messageId
                   );
+                if (Number(resUpd?.changes || 0) === 0) return;
                 emitAgentChatEvent('message_updated', {
                   roomId,
                   messageId,
@@ -31753,6 +32525,17 @@ function scheduleLocalAcpExecution(
             at: ts,
           });
           emitAgentChatEvent('rooms_changed', { roomId, action: 'approval_required', at: ts });
+          const localAcpIsChannel = room?.kind === 'channel';
+          supersedeStaleInteractionsInRoom(db, roomId, {
+            trigger: 'agent_interaction',
+            targetRoleIds: localAcpIsChannel && role?.id ? [role.id] : [],
+            excludeMsgId: messageId,
+            excludeBatchId: String(currentMeta?.collabBatchId || ''),
+            reason: 'superseded_by_newer_interaction',
+            actor: role?.id || 'agent',
+            dsh,
+            isChannelRoom: localAcpIsChannel,
+          });
           return;
         }
 
@@ -36006,6 +36789,17 @@ export async function handleAgentChatRoutes(ctx) {
       }
     }
 
+    // Supersede any stale pending interactions in the closing segment BEFORE inserting the divider
+    supersedeStaleInteractionsInRoom(db, roomId, {
+      trigger: 'divider',
+      targetRoleIds: [],
+      reason: 'superseded_by_new_turn',
+      actor: user?.username || actor || 'system',
+      dsh,
+      vault,
+      isChannelRoom: room.kind === 'channel',
+    });
+
     const dividerId = generateId('div');
     const dividerContent = String(body?.reason ?? '').trim() || '上下文已清空 · 以下开启新对话';
     const dividerMeta = {
@@ -37170,7 +37964,7 @@ export async function handleAgentChatRoutes(ctx) {
           : Promise.resolve(null);
       const roles = await dsh.fetchRoles({ includeRemote: true });
       const roleById = new Map(roles.map((r) => [r.id, r]));
-      const existingMessages = getRoomMessages(db, roomId);
+      let existingMessages = getRoomMessages(db, roomId);
       const existingMsgById = new Map(existingMessages.map((m) => [m.id, m]));
 
       for (const qid of replyToMessageIds) {
@@ -37370,6 +38164,69 @@ export async function handleAgentChatRoutes(ctx) {
         }
       }
 
+      // Step 0.5: Supersede stale unresolved interactions in room unless this message is an in-flight steering guidance
+      const explicitMentionedRoles = [
+        ...new Set([
+          ...(Array.isArray(explicitRoleIds) ? explicitRoleIds : [])
+            .map((id) => String(id || '').trim())
+            .filter(Boolean),
+          ...extractExplicitMentions(content, roles),
+        ]),
+      ];
+      const inFlightAgentMsgsForSupersede = existingMessages.filter(
+        (m) => m && m.senderType === 'agent' && IN_FLIGHT_STATUSES.has(m.status)
+      );
+      let isInFlightSteeringTurn = false;
+      if (inFlightAgentMsgsForSupersede.length > 0) {
+        if (rawInFlightPolicy === 'guide') {
+          isInFlightSteeringTurn = true;
+        } else if (rawInFlightPolicy === 'auto') {
+          const probeRoleIds =
+            explicitMentionedRoles.length > 0
+              ? explicitMentionedRoles
+              : [
+                  ...new Set(
+                    inFlightAgentMsgsForSupersede
+                      .map((m) => String(m.roleId || '').trim())
+                      .filter(Boolean)
+                  ),
+                ];
+          const effectiveProbeRoles =
+            probeRoleIds.length > 0 ? probeRoleIds : [String(room.defaultRoleId || 'chief').trim()];
+          for (const probeRoleId of effectiveProbeRoles) {
+            const preCheck = resolveInFlightPolicy({
+              inFlightPolicy: rawInFlightPolicy,
+              forceNewSubagent,
+              messages: existingMessages,
+              roleId: probeRoleId,
+              newContent: content,
+              replyToMsgId,
+              allowCrossRole: room.kind === 'channel',
+              hasExplicitMention: explicitMentionedRoles.length > 0,
+              roomKind: room.kind || 'channel',
+            });
+            if (preCheck?.action === 'guide') {
+              isInFlightSteeringTurn = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!isInFlightSteeringTurn) {
+        const supersededUserTurnRes = supersedeStaleInteractionsInRoom(db, roomId, {
+          trigger: 'user_message',
+          targetRoleIds: room.kind === 'channel' ? explicitMentionedRoles : [],
+          reason: 'superseded_by_new_turn',
+          actor: user?.username || actor || 'user',
+          dsh,
+          vault,
+          isChannelRoom: room.kind === 'channel',
+        });
+        if (supersededUserTurnRes.total > 0) {
+          existingMessages = getRoomMessages(db, roomId);
+        }
+      }
+
       // Step 1: Evaluate automatic context divider
       let dividerMessage = null;
       let currentDividerId = room.dividerMsgId;
@@ -37386,6 +38243,18 @@ export async function handleAgentChatRoutes(ctx) {
           roomKind: room.kind || 'channel',
         });
         if (dividerDecision.shouldSplit) {
+          const divSuperseded = supersedeStaleInteractionsInRoom(db, roomId, {
+            trigger: 'divider',
+            targetRoleIds: [],
+            reason: 'superseded_by_new_turn',
+            actor: user?.username || actor || 'system',
+            dsh,
+            vault,
+            isChannelRoom: room.kind === 'channel',
+          });
+          if (divSuperseded.total > 0) {
+            existingMessages = getRoomMessages(db, roomId);
+          }
           const divId = generateId('div');
           const divTs = nowIso(nowMs - 2);
           const divMeta = {
@@ -38164,6 +39033,7 @@ export async function handleAgentChatRoutes(ctx) {
       const userTs = nowIso(nowMs);
       const baseUserMeta = {
         routeCode: routing.reason || routing.routeMode,
+        ...(explicitMentionedRoles.length > 0 ? { explicitRoleIds: explicitMentionedRoles } : {}),
         ...(scheduleResultSeedMeta ? scheduleResultSeedMeta : {}),
         ...(replyToMessageIds.length > 0
           ? { replyToMessageIds, replyToSnapshots, replyToSnapshot }

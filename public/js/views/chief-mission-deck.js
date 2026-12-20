@@ -369,8 +369,24 @@ function getUnresolvedPendingApproval(m) {
     pa || m.routeMode === 'steward_approval_request' || String(m.meta?.collabStage || '').toLowerCase() === 'awaiting_user_approval'
   );
   if (!isApprovalReq) return null;
-  if (m.meta?.pendingApprovalDecision) return null;
-  if (pa && (pa.resolved || pa.decision)) return null;
+  const metaDecision = String(m.meta?.pendingApprovalDecision || '').trim().toLowerCase();
+  if (metaDecision || metaDecision === 'cancelled' || metaDecision === 'superseded') return null;
+  if (pa) {
+    const paResolved = typeof pa.resolved === 'string' ? pa.resolved.trim().toLowerCase() : pa.resolved;
+    const paDecision = String(pa.decision || '').trim().toLowerCase();
+    const paState = String(pa.state || '').trim().toLowerCase();
+    if (
+      paResolved === 'cancelled' ||
+      paDecision === 'cancelled' ||
+      paDecision === 'superseded' ||
+      paState === 'cancelled' ||
+      paState === 'superseded' ||
+      pa.resolved ||
+      pa.decision
+    ) {
+      return null;
+    }
+  }
   return {
     msgId: String(m.id || ''),
     risk: String(pa?.risk || '').trim(),
@@ -385,7 +401,9 @@ function isPendingDshApprovalMsg(m) {
   if (!m || typeof m !== 'object') return false;
   const st = String(m.status || '').trim().toLowerCase();
   const apState = String(m.approval?.state || '').trim().toLowerCase();
-  if (apState === 'approved' || apState === 'denied' || apState === 'rejected') return false;
+  if (st === 'cancelled' || apState === 'approved' || apState === 'denied' || apState === 'rejected' || apState === 'cancelled') {
+    return false;
+  }
   return st === 'waiting_approval' || st === 'approval_required' || apState === 'pending';
 }
 
@@ -489,13 +507,129 @@ const INTERACTIVE_UI_BLOCK_TYPES = new Set([
   'quick_replies',
 ]);
 
+const MENTION_ALL_TOKENS = new Set(['all', 'everyone', '所有人', '全体', '全体成员', '大家']);
+
+function isUserReplyTargetingOtherRoleOnly(userMsg, targetMsg, allMessages = [], opts = null) {
+  const msgRoleId = String(targetMsg?.roleId || '').trim();
+  const msgSenderName = String(targetMsg?.senderName || '').trim();
+  const selfTokens = new Set();
+  if (msgRoleId) {
+    selfTokens.add(msgRoleId.toLowerCase());
+    if (BUILTIN_ROLE_NAMES[msgRoleId]) {
+      selfTokens.add(String(BUILTIN_ROLE_NAMES[msgRoleId]).trim().toLowerCase());
+    }
+  }
+  if (msgSenderName) selfTokens.add(msgSenderName.toLowerCase());
+
+  const knownRoleTokenToId = new Map();
+  const registerRole = (id, name) => {
+    const cleanId = String(id || '').trim();
+    const cleanName = String(name || '').trim();
+    if (cleanId) knownRoleTokenToId.set(cleanId.toLowerCase(), cleanId);
+    if (cleanName) knownRoleTokenToId.set(cleanName.toLowerCase(), cleanId || cleanName);
+    if (cleanId && msgRoleId && cleanId.toLowerCase() === msgRoleId.toLowerCase() && cleanName) {
+      selfTokens.add(cleanName.toLowerCase());
+    }
+  };
+  for (const [bid, bname] of Object.entries(BUILTIN_ROLE_NAMES)) {
+    registerRole(bid, bname);
+  }
+  if (Array.isArray(opts?.roles)) {
+    for (const r of opts.roles) {
+      if (!r || typeof r !== 'object') continue;
+      registerRole(r.id, r.name || r.title);
+    }
+  }
+  if (Array.isArray(allMessages)) {
+    for (const m of allMessages) {
+      if (!m || typeof m !== 'object' || m.senderType === 'user') continue;
+      if (m.roleId || m.senderName) registerRole(m.roleId, m.senderName);
+    }
+  }
+
+  if (selfTokens.size === 0) return false;
+
+  const mentionedTargets = new Set();
+  let mentionsAll = false;
+  let mentionsSelf = false;
+
+  const structuredIds = [
+    ...(Array.isArray(userMsg?.mentions) ? userMsg.mentions : []),
+    ...(Array.isArray(userMsg?.meta?.mentionRoleIds) ? userMsg.meta.mentionRoleIds : []),
+    ...(Array.isArray(userMsg?.meta?.explicitRoleIds) ? userMsg.meta.explicitRoleIds : []),
+  ];
+  for (const sid of structuredIds) {
+    const low = String(sid || '').trim().toLowerCase();
+    if (!low) continue;
+    if (MENTION_ALL_TOKENS.has(low)) {
+      mentionsAll = true;
+    } else if (selfTokens.has(low)) {
+      mentionsSelf = true;
+    } else {
+      mentionedTargets.add(low);
+    }
+  }
+
+  const contentStr = String(userMsg?.content || '');
+  const mentionRe =
+    /(?:^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})(?![./])/g;
+  const knownRoleNamesSorted = [...knownRoleTokenToId.keys()]
+    .filter((k) => k.length >= 2)
+    .sort((a, b) => b.length - a.length);
+
+  let match = null;
+  while ((match = mentionRe.exec(contentStr)) !== null) {
+    const rawHandle = String(match[1] || '').trim();
+    if (!rawHandle) continue;
+    const low = rawHandle.toLowerCase();
+    if (MENTION_ALL_TOKENS.has(low)) {
+      mentionsAll = true;
+      continue;
+    }
+    if (selfTokens.has(low)) {
+      mentionsSelf = true;
+      continue;
+    }
+    if (knownRoleTokenToId.has(low)) {
+      const resolvedId = knownRoleTokenToId.get(low);
+      if (resolvedId && selfTokens.has(resolvedId.toLowerCase())) {
+        mentionsSelf = true;
+      } else {
+        mentionedTargets.add(resolvedId ? resolvedId.toLowerCase() : low);
+      }
+      continue;
+    }
+    const prefixRole = knownRoleNamesSorted.find((k) => low.startsWith(k));
+    if (prefixRole) {
+      const resolvedId = knownRoleTokenToId.get(prefixRole);
+      if (resolvedId && selfTokens.has(resolvedId.toLowerCase())) {
+        mentionsSelf = true;
+      } else {
+        mentionedTargets.add(resolvedId ? resolvedId.toLowerCase() : prefixRole);
+      }
+      continue;
+    }
+    if (opts?.isChannel && !(Array.isArray(opts?.roles) && opts.roles.length > 0)) {
+      mentionedTargets.add(low);
+    }
+  }
+
+  return !mentionsAll && !mentionsSelf && mentionedTargets.size > 0;
+}
+
 /**
  * Determine whether a settled agent message still awaits a blocking/decision-required
  * user interaction (approval, secret request, or interactive GenUI prompt).
  */
-export function hasUnresolvedUserInteraction(msg, allMessages = [], actedMsgIds = null) {
+export function hasUnresolvedUserInteraction(msg, allMessages = [], actedMsgIds = null, opts = null) {
   if (!msg || typeof msg !== 'object' || msg.senderType === 'user') return false;
   if (msg.meta?.interactionDismissed === true) return false;
+  if (
+    String(msg.approval?.state || '').trim().toLowerCase() === 'cancelled' ||
+    String(msg.status || '').trim().toLowerCase() === 'cancelled'
+  ) {
+    return false;
+  }
 
   const msgIdStr = msg.id !== undefined && msg.id !== null ? String(msg.id).trim() : '';
   if (msgIdStr && actedMsgIds) {
@@ -540,26 +674,60 @@ export function hasUnresolvedUserInteraction(msg, allMessages = [], actedMsgIds 
   const msgIdx = msgIdStr
     ? list.findIndex((m) => m && String(m.id ?? '').trim() === msgIdStr)
     : list.indexOf(msg);
+  const msgRoleId = String(msg.roleId || '').trim();
 
   for (let i = 0; i < list.length; i += 1) {
     const later = list[i];
-    if (!later || typeof later !== 'object' || later.senderType !== 'user') continue;
-    const steerTarget = String(
-      later.meta?.steerTargetMsgId || later.meta?.steerTargetId || later.meta?.guidedTargetMsgId || ''
-    ).trim();
-    if (
-      (steerTarget && msgIdStr && steerTarget === msgIdStr) ||
-      later.meta?.absorbedSteer ||
-      later.meta?.isSteeringNote ||
-      later.meta?.steerAbsorbed
-    ) {
-      continue;
-    }
+    if (!later || typeof later !== 'object' || later === msg) continue;
+    const laterIdStr = later.id !== undefined && later.id !== null ? String(later.id).trim() : '';
+    if (msgIdStr && laterIdStr && laterIdStr === msgIdStr) continue;
+    if (later.senderType === 'divider' || later.senderType === 'system') continue;
+
     const laterTs = Date.parse(later.createdAt || later.updatedAt || '');
-    if (Number.isFinite(settledTs) && Number.isFinite(laterTs)) {
-      if (laterTs > settledTs) return false;
-    } else if (msgIdx >= 0 && i > msgIdx) {
+    const isStrictlyAfter =
+      Number.isFinite(settledTs) && Number.isFinite(laterTs)
+        ? laterTs > settledTs
+        : msgIdx >= 0 && i > msgIdx;
+    if (!isStrictlyAfter) continue;
+
+    if (later.senderType === 'user') {
+      const steerTarget = String(
+        later.meta?.steerTargetMsgId ||
+          later.meta?.steeringTargetMsgId ||
+          later.meta?.steerTargetId ||
+          later.meta?.guidedTargetMsgId ||
+          later.meta?.steeringForMsgId ||
+          ''
+      ).trim();
+      if (
+        (steerTarget && msgIdStr && steerTarget === msgIdStr) ||
+        later.meta?.absorbedSteer ||
+        later.meta?.isSteeringNote ||
+        later.meta?.steerAbsorbed
+      ) {
+        continue;
+      }
+      if (isUserReplyTargetingOtherRoleOnly(later, msg, list, opts)) {
+        continue;
+      }
       return false;
+    }
+
+    if (later.senderType === 'agent') {
+      const laterStatus = String(later.status || '').trim().toLowerCase();
+      if (laterStatus === 'queued' || laterStatus === 'running') continue;
+      if (later.meta?.supersededByRetry) continue;
+      const laterContent = String(later.content || '').trim();
+      const hasSubstantialContent = Boolean(laterContent && !isRunningPlaceholderContent(laterContent));
+      const hasLaterUiBlocks =
+        (Array.isArray(later.meta?.uiBlocks) && later.meta.uiBlocks.length > 0) ||
+        (Array.isArray(later.uiBlocks) && later.uiBlocks.length > 0);
+      const hasLaterApproval = Boolean(later.meta?.pendingApproval) || Boolean(later.approval);
+      if (!hasSubstantialContent && !hasLaterUiBlocks && !hasLaterApproval) continue;
+      const laterRoleId = String(later.roleId || '').trim();
+      if (!msgRoleId || !laterRoleId || laterRoleId === msgRoleId) {
+        return false;
+      }
     }
   }
 
@@ -1750,7 +1918,7 @@ function buildLiveChannelCollabMission({
     const nodePending = getUnresolvedPendingApproval(msg);
     let status = nodePending || isDshPending ? 'alert' : isRunning ? 'running' : isFailed ? 'failed' : 'done';
     let hasPendingInteraction = false;
-    if (status === 'done' && hasUnresolvedUserInteraction(msg, activeMessages, actedInteractiveMsgIds)) {
+    if (status === 'done' && hasUnresolvedUserInteraction(msg, activeMessages, actedInteractiveMsgIds, { isChannel: true, roles })) {
       status = 'alert';
       hasPendingInteraction = true;
     }
