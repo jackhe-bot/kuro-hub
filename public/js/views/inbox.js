@@ -44,6 +44,8 @@ const MAX_SPLIT_PCT = 58;
 const SSE_REFRESH_EVENTS = new Set([
   'notifications_updated',
   'notification_created',
+  'inbox_updated',
+  'schedules_changed',
   'proposal_created',
   'proposal_updated',
   'subagent_updated',

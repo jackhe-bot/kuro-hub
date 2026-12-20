@@ -8749,8 +8749,37 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     showSessionCompletionBanner(targetRoom, status);
   }
 
-  function handleSessionCompletionSignal({ roomId, messageId, status = 'completed' }) {
+  function handleSessionCompletionSignal({
+    roomId,
+    messageId,
+    status = 'completed',
+    meta = null,
+    scheduleAutoArchived = false,
+    silentOk = false,
+  }) {
     if (!roomId || destroyed) return;
+    const preTargetRoom =
+      rooms.find((r) => r && r.id === roomId) ||
+      (sessionPopData.sessions || []).find((s) => s && s.id === roomId) ||
+      (sessionPopData.archived || []).find((s) => s && s.id === roomId) ||
+      null;
+    const preTargetMsg = messageId ? messages.find((m) => m && m.id === messageId) || null : null;
+    const isSilentScheduleAutoArchived = Boolean(
+      preTargetRoom?.archived ||
+        scheduleAutoArchived ||
+        silentOk ||
+        meta?.scheduleAutoArchived ||
+        meta?.silentOk ||
+        meta?.autoArchived ||
+        preTargetMsg?.meta?.scheduleAutoArchived ||
+        preTargetMsg?.meta?.silentOk ||
+        preTargetMsg?.meta?.autoArchived
+    );
+    if (isSilentScheduleAutoArchived) {
+      runningAlertSessionIds.delete(roomId);
+      completedAlertSessionIds.delete(roomId);
+      return;
+    }
     if (messageId) {
       if (notifiedCompletedMsgIds.has(messageId)) return;
       notifiedCompletedMsgIds.add(messageId);
@@ -9069,6 +9098,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       model: '',
       effort: 'medium',
       notifyPolicy: 'always',
+      autoArchiveWhenClear: true,
       alertEmail: '',
       enabled: true,
     };
@@ -17620,6 +17650,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     const enEl = formEl.querySelector('#acSchedEnabled');
     if (enEl) schedFormDraft.enabled = Boolean(enEl.checked);
+    const autoArchiveEl = formEl.querySelector('#acSchedAutoArchiveWhenClear');
+    if (autoArchiveEl) schedFormDraft.autoArchiveWhenClear = Boolean(autoArchiveEl.checked);
   }
 
   function emitSchedulesUnreadCount(count) {
@@ -17936,8 +17968,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const explicitRoomId = String(run.followupRoomId || detObj?.followupRoomId || '').trim();
     if (explicitRoomId) {
       const byId = rooms.find((r) => r && r.id === explicitRoomId);
-      if (byId) return byId;
-      if (rooms.length === 0) {
+      if (byId && !byId.archived) return byId;
+      if (byId && byId.archived) return null;
+      if (rooms.length === 0 && !run.followupRoomArchived && !detObj?.followupRoomArchived) {
         return {
           id: explicitRoomId,
           name: String(run.followupRoomName || detObj?.followupRoomName || '已创建的跟进频道'),
@@ -18362,6 +18395,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         model: String(schedFormDraft.model || '').trim(),
         effort: String(schedFormDraft.effort || 'medium').trim(),
         notifyPolicy: schedFormDraft.notifyPolicy === 'only_on_issue' ? 'only_on_issue' : 'always',
+        autoArchiveWhenClear: schedFormDraft.autoArchiveWhenClear !== false,
         alertEmail: String(schedFormDraft.alertEmail || '').trim(),
         enabled: Boolean(schedFormDraft.enabled),
       };
@@ -32382,6 +32416,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <input class="ac-input" id="acSchedAlertEmail" type="email" value="${esc(schedFormDraft.alertEmail || '')}" placeholder="留空则发往默认 Gmail / 告警邮箱" />
             </div>
           </div>
+          <div style="margin-top:8px;">
+            <label class="ac-inline-chk">
+              <input type="checkbox" id="acSchedAutoArchiveWhenClear" ${schedFormDraft.autoArchiveWhenClear !== false ? 'checked' : ''} />
+              <span>执行完无待处理项时自动归档（正常无异常不占待处理，可在已归档查看留痕）</span>
+            </label>
+          </div>
           `
               : ''
           }
@@ -32546,6 +32586,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           });
           formEl.querySelector('#acSchedNotifyPolicy')?.addEventListener('change', (e) => {
             schedFormDraft.notifyPolicy = e.target.value === 'only_on_issue' ? 'only_on_issue' : 'always';
+          });
+          formEl.querySelector('#acSchedAutoArchiveWhenClear')?.addEventListener('change', (e) => {
+            schedFormDraft.autoArchiveWhenClear = Boolean(e.target.checked);
           });
           formEl.querySelector('#acSchedAlertEmail')?.addEventListener('input', (e) => {
             schedFormDraft.alertEmail = e.target.value;
@@ -32720,7 +32763,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                                 run.outcome === 'issue_found'
                                   ? `<span class="ac-pill warn" title="巡检检测到异常项">⚠️ 发现异常</span>`
                                   : run.outcome === 'silent_ok'
-                                    ? `<span class="ac-pill" title="巡检无异常，已静默归档，不触发红点提醒">🔇 正常静默</span>`
+                                    ? `<span class="ac-pill" title="执行完无待处理项，已自动归档留痕，不触发红点提醒">🔇 无待处理 · 已自动归档</span>`
                                     : ''
                               }
                               ${
@@ -38040,6 +38083,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           model: item.model || '',
           effort: item.effort || 'medium',
           notifyPolicy: item.notifyPolicy === 'only_on_issue' ? 'only_on_issue' : 'always',
+          autoArchiveWhenClear: item.autoArchiveWhenClear !== false,
           alertEmail: item.alertEmail || '',
           enabled: Boolean(item.enabled),
         };
@@ -40490,6 +40534,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     if (pageMode !== 'chat') return;
 
+    if (ev.type === 'schedules_changed') {
+      if (typeof ev.unreadResultsCount === 'number') {
+        emitSchedulesUnreadCount(ev.unreadResultsCount);
+      }
+      if (ev.autoArchived || ev.outcome === 'silent_ok') {
+        const silentRoomId = String(ev.roomId || '').trim();
+        if (silentRoomId) {
+          completedAlertSessionIds.delete(silentRoomId);
+          runningAlertSessionIds.delete(silentRoomId);
+          const clearSilentUnread = (r) =>
+            r && r.id === silentRoomId ? { ...r, unreadCount: 0, runningCount: 0 } : r;
+          rooms = rooms.map(clearSilentUnread);
+          sessionPopData = {
+            ...sessionPopData,
+            sessions: (sessionPopData.sessions || []).map(clearSilentUnread),
+            active: (sessionPopData.active || []).map(clearSilentUnread),
+            archived: (sessionPopData.archived || []).map(clearSilentUnread),
+          };
+        }
+        fetchSessionsForCurrentGroup({ silent: true });
+        syncSessionPopoverInPlace();
+        broadcastChannelsSync('agent-chat');
+      }
+      return;
+    }
+
     if (ev.type === 'vault_request_created') {
       const reqObj = normalizeSecretRequestItem(ev.request || ev);
       const targetRoom = String(ev.roomId || reqObj?.roomId || '').trim();
@@ -40925,8 +40995,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     if (ev.type === 'room_updated' && ev.roomId) {
+      const evRoomId = ev.roomId;
       const hasRoomObj = Boolean(ev.room && typeof ev.room === 'object');
-      const normIncoming = hasRoomObj ? normalizeRoomContract({ ...ev.room, id: ev.roomId }) : null;
+      const normIncoming = hasRoomObj ? normalizeRoomContract({ ...ev.room, id: evRoomId }) : null;
       const hasSettledFlag = typeof ev.settled === 'boolean' || typeof ev.room?.settled === 'boolean';
       const nextSettledVal = typeof ev.room?.settled === 'boolean' ? Boolean(ev.room.settled) : Boolean(ev.settled);
       const hasArchivedFlag = typeof ev.archived === 'boolean' || typeof ev.room?.archived === 'boolean';
@@ -40943,30 +41014,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const nextUnreadVal = typeof ev.unreadCount === 'number' ? Math.max(0, Number(ev.unreadCount)) : 0;
       if (normIncoming || hasSettledFlag || hasArchivedFlag || hasPermFlag || ev.name || hasUnreadFlag) {
         const patchRoomItem = (r) => {
-          if (!r || r.id !== ev.roomId) return r;
+          if (!r || r.id !== evRoomId) return r;
           return {
             ...r,
             ...(normIncoming || {}),
             ...(hasSettledFlag ? { settled: nextSettledVal } : {}),
             ...(hasArchivedFlag ? { archived: nextArchivedVal } : {}),
             ...(hasPermFlag ? { permissionMode: nextPermVal } : {}),
-            ...(hasUnreadFlag ? { unreadCount: nextUnreadVal } : {}),
+            ...(hasUnreadFlag ? { unreadCount: nextUnreadVal } : hasArchivedFlag && nextArchivedVal ? { unreadCount: 0 } : {}),
             ...(typeof ev.name === 'string' && ev.name.trim() ? { name: ev.name.trim() } : {}),
           };
         };
-        const existingSub = getSubagentById(ev.roomId);
+        const existingSub = getSubagentById(evRoomId);
         if (existingSub || (normIncoming && isSubagentRoom(normIncoming))) {
           if (hasArchivedFlag && nextArchivedVal) {
-            removeSubagentRoom(ev.roomId, existingSub?.parentRoomId || normIncoming?.parentRoomId || '');
+            removeSubagentRoom(evRoomId, existingSub?.parentRoomId || normIncoming?.parentRoomId || '');
           } else {
             upsertSubagentRoom(
-              patchRoomItem(existingSub || normIncoming || { id: ev.roomId, kind: 'subagent' })
+              patchRoomItem(existingSub || normIncoming || { id: evRoomId, kind: 'subagent' })
             );
           }
         } else {
           let foundInRooms = false;
           rooms = rooms.map((r) => {
-            if (r.id === ev.roomId) {
+            if (r.id === evRoomId) {
               foundInRooms = true;
               return patchRoomItem(r);
             }
@@ -40982,17 +41053,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const nextAllSessions = updateSessionList(sessionPopData.sessions);
         if (hasArchivedFlag) {
           const targetObj =
-            nextAllSessions.find((s) => s && s.id === ev.roomId) ||
-            rooms.find((r) => r && r.id === ev.roomId) ||
+            nextAllSessions.find((s) => s && s.id === evRoomId) ||
+            rooms.find((r) => r && r.id === evRoomId) ||
             normIncoming;
           if (nextArchivedVal) {
-            nextActiveSessions = nextActiveSessions.filter((s) => s && s.id !== ev.roomId);
-            if (targetObj && !nextArchivedSessions.some((s) => s && s.id === ev.roomId)) {
+            completedAlertSessionIds.delete(evRoomId);
+            runningAlertSessionIds.delete(evRoomId);
+            nextActiveSessions = nextActiveSessions.filter((s) => s && s.id !== evRoomId);
+            if (targetObj && !nextArchivedSessions.some((s) => s && s.id === evRoomId)) {
               nextArchivedSessions = [{ ...targetObj, archived: true }, ...nextArchivedSessions];
             }
           } else {
-            nextArchivedSessions = nextArchivedSessions.filter((s) => s && s.id !== ev.roomId);
-            if (targetObj && !nextActiveSessions.some((s) => s && s.id === ev.roomId)) {
+            nextArchivedSessions = nextArchivedSessions.filter((s) => s && s.id !== evRoomId);
+            if (targetObj && !nextActiveSessions.some((s) => s && s.id === evRoomId)) {
               nextActiveSessions = [{ ...targetObj, archived: false }, ...nextActiveSessions];
             }
           }
@@ -41005,8 +41078,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         };
         broadcastChannelsSync('agent-chat');
         refreshSessionRailDom();
-        if (ev.roomId === activeRoomId && pageMode === 'chat') {
+        if (evRoomId === activeRoomId && pageMode === 'chat') {
           syncPermissionModeBtnInPlace();
+          if (hasArchivedFlag) {
+            if (!hasSilentStreamRenderBlocker()) {
+              render({ preserveFocus: true });
+            } else if (nextArchivedVal && !hostEl.querySelector('#acArchivedBanner')) {
+              const stageHeadEl = hostEl.querySelector('.ac-stage-head');
+              if (stageHeadEl) {
+                const bannerEl = document.createElement('div');
+                bannerEl.className = 'ac-archived-banner';
+                bannerEl.id = 'acArchivedBanner';
+                bannerEl.innerHTML = `
+                  <span class="ac-archived-banner-txt">📦 当前正在查看已归档会话（只读存档状态，发消息或点击恢复可重新激活）</span>
+                  <button type="button" class="ac-btn primary sm" id="acBtnRestoreArchivedRoom">恢复为活跃会话</button>
+                `;
+                stageHeadEl.insertAdjacentElement('afterend', bannerEl);
+                bannerEl.querySelector('#acBtnRestoreArchivedRoom')?.addEventListener('click', () => {
+                  const rm = activeRoom();
+                  if (!rm) return;
+                  handleArchiveSession(rm.id, false);
+                });
+              }
+            } else if (!nextArchivedVal) {
+              hostEl.querySelector('#acArchivedBanner')?.remove();
+            }
+          }
         }
       }
       if (ev.action === 'created' || ev.action === 'settled' || ev.action === 'unsettled' || hasSettledFlag || hasArchivedFlag) {
@@ -41293,10 +41390,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           (evStatusLower === 'completed' || evStatusLower === 'failed' || evStatusLower === 'error')
         ) {
           if (!getSubagentById(ev.roomId)) {
+            const evSilentAutoArchived = Boolean(
+              ev.scheduleAutoArchived ||
+                ev.silentOk ||
+                ev.autoArchived ||
+                ev.meta?.scheduleAutoArchived ||
+                ev.meta?.silentOk ||
+                ev.meta?.autoArchived ||
+                evTargetMsg?.meta?.scheduleAutoArchived ||
+                evTargetMsg?.meta?.silentOk ||
+                evTargetMsg?.meta?.autoArchived
+            );
             handleSessionCompletionSignal({
               roomId: ev.roomId,
               messageId: ev.messageId,
               status: evStatusLower === 'error' ? 'failed' : evStatusLower,
+              meta: ev.meta || evTargetMsg?.meta || null,
+              scheduleAutoArchived: evSilentAutoArchived,
+              silentOk: Boolean(ev.silentOk || ev.meta?.silentOk || evTargetMsg?.meta?.silentOk),
             });
             if (ev.roomId !== activeRoomId) {
               fetchSessionsForCurrentGroup({ silent: true });

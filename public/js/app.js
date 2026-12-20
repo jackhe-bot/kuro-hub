@@ -6680,6 +6680,7 @@ const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
   'todos_updated',
   'notifications_updated',
   'notification_created',
+  'inbox_updated',
   'proactive_updated',
   'proposal_created',
   'proposal_updated',
@@ -6923,9 +6924,21 @@ function handleAppSseEvent(payload) {
       const isReadNow =
         (isChatVisible && evRoomId === activeId) ||
         (isDrawerVisible && evRoomId === ASSISTANT_ROOM_ID);
+      const isScheduleSilentAutoArchived = Boolean(
+        payload.scheduleAutoArchived ||
+          payload.silentOk ||
+          payload.meta?.scheduleAutoArchived ||
+          payload.meta?.silentOk ||
+          payload.message?.meta?.scheduleAutoArchived ||
+          payload.message?.meta?.silentOk
+      );
       const alreadyCounted = evMsgId ? rememberSseCountedUnreadMsgId(evMsgId) : false;
       const shouldIncrementUnread =
-        senderType !== 'user' && isUnreadGeneratingStatus && !isReadNow && !alreadyCounted;
+        senderType !== 'user' &&
+        isUnreadGeneratingStatus &&
+        !isReadNow &&
+        !alreadyCounted &&
+        !isScheduleSilentAutoArchived;
 
       applyOptimisticRoomsPatch((curRooms) =>
         curRooms.map((r) => {
@@ -6967,6 +6980,7 @@ function handleAppSseEvent(payload) {
     evType === 'room_deleted' ||
     evType === 'notifications_updated' ||
     evType === 'notification_created' ||
+    evType === 'inbox_updated' ||
     evType === 'proactive_updated' ||
     evType === 'proposal_created' ||
     evType === 'proposal_updated' ||
@@ -6981,6 +6995,10 @@ function handleAppSseEvent(payload) {
       setUnreadScheduleResultsCount(Number(payload.unreadResultsCount));
     } else {
       refreshAiSummaryQuietly();
+    }
+    if (payload.autoArchived || payload.outcome === 'silent_ok') {
+      scheduleDebouncedNotifRefresh();
+      scheduleDebouncedUnreadRefresh({ urgent: true });
     }
   }
 

@@ -89,9 +89,9 @@ export const UNATTENDED_INTERACTIVE_ABORT_NOTE =
   '> ⚠️ **无人值守说明**：定时任务运行期间无人类参与，系统已自动结束交互/审批等待。如需进一步确认或执行受限操作，请点击「基于此结果开启会话」。';
 
 export const SILENT_PATROL_PROTOCOL_DIRECTIVE = [
-  '【静默巡检协议（仅异常告警模式 · only_on_issue）】',
-  '1. 若本次巡检核验后确认一切正常、无真实故障/无异常告警/无新增待办线索：请在回复第一行以 `[ALL_CLEAR]` 开头，并用 1~2 句话极简说明核验正常即可，系统将自动静默归档，不产生未读提醒、不发邮件。',
-  '2. 若发现任何真实故障、异常告警、证书临期、资源告急或新增需跟进待办：请在回复第一行以 `[ISSUE_FOUND]` 开头，清晰列出异常项、影响范围与建议处理措施，系统将保留未读告警并自动触发邮件通知。',
+  '【无人值守自动归档与静默巡检协议】',
+  '1. 若本次执行完毕后确认一切正常、无真实故障/无异常告警/无新增待办或无需用户处理事项：请在回复第一行以 `[ALL_CLEAR]` 开头，并用 1~2 句话极简说明核验正常即可，系统将自动静默归档，不产生未读提醒、不发邮件。',
+  '2. 若发现任何真实故障、异常告警、证书临期、资源告急、需人工确认或新增需跟进待办：请在回复第一行以 `[ISSUE_FOUND]` 开头，清晰列出异常项、影响范围与建议处理措施，系统将保留未读告警并按策略触发通知。',
 ].join('\n');
 
 export function inferDefaultNotifyPolicy({ id = '', name = '', goal = '' } = {}) {
@@ -137,48 +137,80 @@ function validateAlertEmailInput(rawEmail) {
   return parts.join(', ');
 }
 
+function parseAutoArchiveWhenClear(rawValue, fallback = true) {
+  if (rawValue === undefined || rawValue === null || rawValue === '') {
+    return fallback ? 1 : 0;
+  }
+  if (typeof rawValue === 'boolean') {
+    return rawValue ? 1 : 0;
+  }
+  if (typeof rawValue === 'number') {
+    return rawValue !== 0 ? 1 : 0;
+  }
+  const norm = String(rawValue).trim().toLowerCase();
+  if (['0', 'false', 'no', 'off'].includes(norm)) return 0;
+  if (['1', 'true', 'yes', 'on'].includes(norm)) return 1;
+  return fallback ? 1 : 0;
+}
+
 const NO_ISSUE_INSPECTION_PATTERNS = [
   /无异常/,
   /一切正常/,
   /均在线且实测响应正常/,
   /全部正常/,
-  /未发现(?:任何)?(?:新增|遗漏|异常|故障|告警|待办|风险)/,
+  /总体状态[^\n]{0,12}(?:健康|正常|良好)/,
+  /(?:状态|运行|整体)(?:健康|正常)/,
+  /(?:安全)?(?:异常|故障|告警)(?:巡检|检测|排查|感知|核验)\s*(?:[：:]\s*)?正常/,
+  /无(?:任何)?(?:紧急|高危|严重|新增|临期)?告警/,
+  /未(?:发现|检出|检测到|见)(?:任何)?(?:新增|遗漏|需处理|待处理)?(?:异常|故障|告警|待办|风险|需处理|待处理)/,
   /真实服务不可达告警\s*[：:]\s*无/,
   /SSL\s*证书临期告警\s*[：:]\s*无/i,
   /明确待办(?:与项目线索)?\s*[（(]\s*0\s*条\s*[）)]/,
   /未识别到包含行动项/,
-  /0\s*条待办/,
+  /0\s*(?:条|个|项)\s*(?:异常|告警|故障|待办|待处理)/,
   /错误为\s*0\s*次/,
-  /无须(?:人工)?处理/,
-  /无需(?:人工)?处理/,
+  /(?:无需|无须|不需要)(?:人工)?(?:立即)?(?:处理|介入|干预|升级|操作|更新)/,
+  /无待处理(?:项|事项)?/,
+  /无新增(?:待办|事项|告警|异常|或变更)/,
+  /全部(?:最新|正常|健康|在线)/,
+  /(?:均|已)(?:是|为)最新/,
   /\bno issues? found\b/i,
+  /\bno action (?:required|needed)\b/i,
   /\ball clear\b/i,
 ];
 
 const NEGATED_ISSUE_SCRUB_PATTERNS = [
+  /(?:^|\n)\s*#{1,6}\s*[^\n]*(?:巡检结论与告警评估|巡检结论|告警评估|异常评估|异常检测|异常排查|异常巡检|安全巡检|健康检查|风险评估)[^\n]*/g,
+  /(?:巡检结论与)?(?:告警评估|风险评估|异常评估)/g,
+  /(?:安全)?(?:异常|故障|告警)(?:检测|排查|巡检|感知|评估|核验|监控)\s*(?:[：:]\s*)?(?:正常|通过|完成|健康|无异常|未见异常|OK)/gi,
+  /(?:建议人工(?:后续)?操作(?:清单)?|后续操作(?:清单)?)\s*[：:]\s*(?:无|暂无|none\b)/gi,
   /(?:真实服务|服务|节点|主机|站点|端口|域名)?不可达(?:告警|异常|服务|节点)?\s*[：:]\s*(?:无|0\b|暂无|未发现|none\b)/gi,
   /(?:SSL\s*)?证书(?:临期|过期|已过期)(?:告警|异常|提示)?\s*[：:]\s*(?:无|0\b|暂无|未发现|none\b)/gi,
-  /(?:离线|宕机|故障|不可达|严重告警|高危告警|临期告警|告警|异常|待办|风险|错误)(?:节点|主机|服务|数量|告警|记录|项|数)?\s*[：:]\s*(?:无|0\b|暂无|none\b|0\s*(?:台|个|项|条|次))/gi,
-  /(?:无|零|0\s*(?:台|个|项|条|次)?|未发现(?:任何)?)\s*(?:新增|遗漏|真实)?(?:服务|节点|主机|站点)?(?:不可达|离线|宕机|故障|异常|严重告警|告警|过期证书|证书过期|证书已过期)/gi,
-  /(?:HTTP\s*)?50[234](?:\s*\/\s*50[234])*\s*(?:错误|报错|告警|异常)?\s*(?:为|共|计|[：:])\s*0\s*(?:次|条|个)?/gi,
-  /0\s*(?:次|条|个)\s*(?:HTTP\s*)?50[234]/gi,
-  /未(?:出现|发生|检测到|发现|识别到)(?:任何)?[^\n。；;]{0,28}(?:不可达|离线|宕机|50[234]|异常|告警|故障|过期|失败|风险|待办)/gi,
-  /不(?:存在|需要)[^\n。；;]{0,18}(?:立即处理|人工处理|人工介入|离线|不可达|宕机|异常|告警)/gi,
-  /(?:无需|无须)(?:人工)?(?:立即)?(?:处理|干预|介入|操作)/gi,
+  /(?:离线|宕机|故障|不可达|严重告警|高危告警|紧急告警|巡检告警|故障告警|异常告警|临期告警|安全告警|告警|异常|待办|待处理(?:项|事项)?|风险|错误|失败|问题)(?:节点|主机|服务|数量|告警|记录|项|数|事件)?\s*[：:]\s*(?:无|0\b|暂无|未发现|未检出|none\b|0\s*(?:台|个|项|条|次|起|处))/gi,
+  /(?:无|没有|零|0\s*(?:台|个|项|条|次|起|处)?|未发现(?:任何)?|未检出(?:任何)?|未检测到(?:任何)?|未见(?:任何)?)\s*(?:新增|遗漏|真实|有效|待处理|未处理)?(?:服务|节点|主机|站点)?(?:紧急告警|高危告警|严重告警|巡检告警|故障告警|异常告警|安全告警|临期告警|不可达|离线|宕机|故障|异常|告警|待办(?:事项)?|待处理(?:项|事项)?|风险|漏洞|错误|失败|变更|更新|过期证书|证书过期|证书已过期)/gi,
+  /(?:发现|检测到|检出|存在|新增|出现|共|计)\s*0\s*(?:台|个|项|条|次|起|处)\s*(?:新增|遗漏|未处理|待处理|严重|高危|紧急|重要|明确)?(?:异常|告警|待办|故障|风险|错误|问题|线索|离线|不可达|宕机|过期|失败)/gi,
+  /(?:nginx|caddy|openlucky|反代|反向代理|网关|上游|HTTP)?\s*50[234](?:\s*\/\s*50[234])*\s*(?:错误|报错|告警|异常)?\s*(?:为|共|计|[：:])\s*0\s*(?:次|条|个)?/gi,
+  /(?:无|没有|0\s*(?:次|条|个)?)\s*(?:nginx|caddy|openlucky|反代|反向代理|网关|上游|HTTP)?\s*50[234](?:\s*\/\s*50[234])*/gi,
+  /未(?:出现|发生|检测到|检出|发现|识别到)(?:任何)?[^\n。；;]{0,28}(?:不可达|离线|宕机|50[234]|异常|告警|故障|过期|失败|风险|待办|需处理|待处理)/gi,
+  /不(?:存在|需要)[^\n。；;]{0,18}(?:立即处理|人工处理|人工介入|升级|离线|不可达|宕机|异常|告警|待办|操作)/gi,
+  /(?:无需|无须|不需要)(?:人工)?(?:立即)?(?:处理|干预|介入|升级|操作|关注|更新)/gi,
+  /\bno\s+(?:critical\s+|urgent\s+|active\s+)?(?:alerts?|issues?|errors?|failures?|outages?|action\s+(?:required|needed))\b/gi,
 ];
 
 const ACTIVE_ISSUE_INSPECTION_PATTERNS = [
   /巡检告警|严重告警|高危告警|紧急告警|故障告警|异常告警|触发告警/,
-  /(?:发现|检测到|存在|新增|出现)\s*[1-9]\d*\s*(?:条|个|项|台|处|次|起)\s*(?:新增|遗漏|未处理|待处理|严重|高危|重要|明确)?(?:异常|告警|待办|故障|风险|错误|问题|线索|离线|不可达|宕机|过期|失败)/,
+  /(?:发现|检测到|存在|新增|出现)\s*[1-9]\d*\s*(?:条|个|项|台|处|次|起)\s*(?:新增|遗漏|未处理|待处理|严重|高危|紧急|重要|明确)?(?:异常|告警|待办|故障|风险|错误|问题|线索|离线|不可达|宕机|过期|失败)/,
   /明确待办(?:与项目线索)?\s*[（(]\s*[1-9]\d*\s*条\s*[）)]/,
   /(?:节点|主机|宿主机|VM|VPS|容器|服务|NAS|网关|代理)[^\n。；;]{0,24}(?:离线|宕机|不可达|失联|崩溃|无响应|超时|拒绝连接)/i,
   /(?:离线|宕机|不可达)(?:\s*[：:]\s*[^\s无0暂无]|(?=\s*[，,。；;！!\n]|$))/,
   /(?:磁盘|存储|内存|CPU|负载|水位)[^\n。；;]{0,18}(?:满|爆满|不足|告警|告急|超过\s*(?:85|9\d)%|占用\s*(?:9\d|100)%|使用率\s*(?:9\d|100)%)/i,
-  /证书(?:已过期|即将过期|过期|失效|剩余\s*[0-9]\s*天)/,
-  /(?:需要|请|建议)(?:立即|尽快|马上)(?:处理|排查|修复|介入|人工|扩容|重启|续签)/,
+  /证书[^\n。；;]{0,16}(?:已过期|即将过期|将在\s*(?:[0-9]|1[0-4])\s*天内?后?过期|过期|失效|剩余\s*(?:[0-9]|1[0-4])\s*天)/,
+  /(?:需要|需|请|建议)(?:立即|尽快|马上)?(?:人工(?:处理|介入|排查|确认|干预|审核|操作)|(?:立即|尽快|马上)(?:处理|排查|修复|介入|扩容|重启|续签))/,
   /执行失败|巡检失败|检查失败|探测失败|连接失败|备份失败/,
   /(?:HTTP\s*)?50[234]\s*(?:错误|报错|告警|异常)?\s*[（(]?\s*[1-9]\d*\s*(?:次|条|个)?/i,
   /(?:出现|发生|累计|共)\s*[1-9]\d*\s*(?:次|条|个)\s*(?:HTTP\s*)?50[234]/i,
+  /(?:nginx|caddy|openlucky|反代|反向代理|网关|上游|upstream|gateway|proxy|http)\s*(?:返回|出现|报错|状态码|错误)?\s*50[234]\b/i,
+  /\b50[234]\s*(?:Bad\s+Gateway|Service\s+Unavailable|Gateway\s+Timeout|错误|报错|告警|异常)/i,
   /(?:发现|存在)(?:异常|故障|问题|漏洞|安全风险|入侵|攻击)/,
   /\b(?:critical alert|service down|unreachable|offline|outage|disk full|cert(?:ificate)? expired|action required|issues?\s+found)\b/i,
 ];
@@ -229,17 +261,22 @@ export function isNoIssueInspectionResult(summary, status = 'completed') {
   return detectInspectionOutcome(summary, status) === 'silent_ok';
 }
 
-export function buildUnattendedSchedulePrompt(goal, { scheduleName = '', notifyPolicy = undefined } = {}) {
+export function buildUnattendedSchedulePrompt(
+  goal,
+  { scheduleName = '', notifyPolicy = undefined, autoArchiveWhenClear = true } = {}
+) {
   const cleanGoal = String(goal || '').trim();
   const header = scheduleName ? `[定时任务: ${String(scheduleName).trim()}]` : '[定时任务]';
   const effectivePolicy =
     notifyPolicy === 'only_on_issue' || notifyPolicy === 'always'
       ? notifyPolicy
       : inferDefaultNotifyPolicy({ name: scheduleName, goal: cleanGoal });
-  const patrolSuffix =
-    effectivePolicy === 'only_on_issue' && !cleanGoal.includes('[ALL_CLEAR]')
-      ? `\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
-      : '';
+  const shouldInjectProtocol =
+    (effectivePolicy === 'only_on_issue' || autoArchiveWhenClear !== false) &&
+    !cleanGoal.includes('[ALL_CLEAR]');
+  const patrolSuffix = shouldInjectProtocol
+    ? `\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
+    : '';
   if (cleanGoal.includes('无人值守定时执行模式')) {
     return `${header}\n\n${cleanGoal}${patrolSuffix}`;
   }
@@ -907,7 +944,7 @@ function lookupSchedulePolicyRow(db, scheduleId) {
     return (
       db.db
         .prepare(
-          'SELECT id, name, goal, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?'
+          'SELECT id, name, goal, notify_policy, alert_email, auto_archive_when_clear FROM agent_chat_schedules WHERE id = ?'
         )
         .get(scheduleId) || null
     );
@@ -915,56 +952,217 @@ function lookupSchedulePolicyRow(db, scheduleId) {
     try {
       return (
         db.db
-          .prepare('SELECT id, name, goal FROM agent_chat_schedules WHERE id = ?')
+          .prepare(
+            'SELECT id, name, goal, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?'
+          )
           .get(scheduleId) || null
       );
     } catch {
-      return null;
+      try {
+        return (
+          db.db
+            .prepare('SELECT id, name, goal FROM agent_chat_schedules WHERE id = ?')
+            .get(scheduleId) || null
+        );
+      } catch {
+        return null;
+      }
     }
   }
 }
 
-function resolveRunOutcomeAndSilence({ notifyPolicy = 'always', status = 'completed', summary = '', finishedAt = Date.now() } = {}) {
+export function hasPendingActionableArtifacts(
+  db,
+  { roomId = '', messageId = '', runId = '', startedAt = null, msgRow = null } = {}
+) {
+  if (!db?.db) return false;
+  const cleanMsgId = String(messageId || '').trim();
+  const linkedMsg = msgRow || (cleanMsgId ? lookupLinkedMessageRow(db, cleanMsgId) : null);
+  if (linkedMsg && detectInteractivePauseOnMessage(linkedMsg).isBlocked) {
+    return true;
+  }
+
+  const effectiveRoomId = String(roomId || linkedMsg?.room_id || '').trim();
+  let effectiveStartedAtMs =
+    startedAt !== null && startedAt !== undefined && Number.isFinite(Number(startedAt)) && Number(startedAt) > 0
+      ? Number(startedAt)
+      : null;
+  const cleanRunId = String(runId || '').trim();
+  if (!effectiveStartedAtMs && cleanRunId) {
+    try {
+      const runInfo = db.db
+        .prepare('SELECT started_at FROM agent_chat_schedule_runs WHERE id = ?')
+        .get(cleanRunId);
+      if (runInfo?.started_at && Number.isFinite(Number(runInfo.started_at)) && Number(runInfo.started_at) > 0) {
+        effectiveStartedAtMs = Number(runInfo.started_at);
+      }
+    } catch {
+      // ignore if runs table unavailable
+    }
+  }
+
+  try {
+    const hasTodosTable = Boolean(
+      db.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_chat_todos'")
+        .get()
+    );
+    if (!hasTodosTable) return false;
+
+    if (cleanMsgId) {
+      const msgTodo = db.db
+        .prepare(
+          `SELECT 1 FROM agent_chat_todos
+           WHERE message_id = ?
+             AND LOWER(COALESCE(status, 'todo')) NOT IN ('done', 'completed', 'cancelled', 'canceled')
+           LIMIT 1`
+        )
+        .get(cleanMsgId);
+      if (msgTodo) return true;
+    }
+
+    if (effectiveRoomId) {
+      if (effectiveStartedAtMs) {
+        const startedIso = new Date(effectiveStartedAtMs).toISOString();
+        const roomTodo = db.db
+          .prepare(
+            `SELECT 1 FROM agent_chat_todos
+             WHERE room_id = ?
+               AND created_at >= ?
+               AND LOWER(COALESCE(status, 'todo')) NOT IN ('done', 'completed', 'cancelled', 'canceled')
+             LIMIT 1`
+          )
+          .get(effectiveRoomId, startedIso);
+        if (roomTodo) return true;
+      } else {
+        const roomTodo = db.db
+          .prepare(
+            `SELECT 1 FROM agent_chat_todos
+             WHERE room_id = ?
+               AND LOWER(COALESCE(status, 'todo')) NOT IN ('done', 'completed', 'cancelled', 'canceled')
+             LIMIT 1`
+          )
+          .get(effectiveRoomId);
+        if (roomTodo) return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
+function markLinkedMessageAutoArchived(db, { messageId = '', roomId = '', finishedAt = Date.now() } = {}) {
+  const cleanMsgId = String(messageId || '').trim();
+  if (!db?.db || !cleanMsgId) return false;
+  try {
+    const row = db.db
+      .prepare('SELECT id, room_id, meta_json FROM agent_chat_messages WHERE id = ?')
+      .get(cleanMsgId);
+    if (!row) return false;
+    const prevMeta = safeParseJson(row.meta_json, {});
+    const metaObj = prevMeta && typeof prevMeta === 'object' && !Array.isArray(prevMeta) ? prevMeta : {};
+    if (metaObj.scheduleAutoArchived === true && metaObj.silentOk === true) {
+      return false;
+    }
+    const nextMeta = {
+      ...metaObj,
+      scheduleAutoArchived: true,
+      silentOk: true,
+      autoArchivedAt: nowIso(finishedAt),
+    };
+    db.db
+      .prepare('UPDATE agent_chat_messages SET meta_json = ? WHERE id = ?')
+      .run(JSON.stringify(nextMeta), cleanMsgId);
+
+    const targetRoomId = String(roomId || row.room_id || '').trim();
+    if (targetRoomId) {
+      try {
+        const roomRow = db.db
+          .prepare('SELECT archived FROM agent_chat_rooms WHERE id = ?')
+          .get(targetRoomId);
+        if (roomRow && !roomRow.archived) {
+          emitAgentChatEvent('rooms_changed', {
+            roomId: targetRoomId,
+            action: 'schedule_auto_archived',
+            at: nowIso(finishedAt),
+          });
+        }
+      } catch {
+        // ignore if rooms table unavailable
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveRunOutcomeAndSilence({
+  notifyPolicy = 'always',
+  autoArchiveWhenClear = true,
+  status = 'completed',
+  summary = '',
+  finishedAt = Date.now(),
+  hasActionableArtifacts = false,
+  isDemoFallback = false,
+} = {}) {
   const normStatus = String(status || '').trim().toLowerCase();
-  if (notifyPolicy === 'only_on_issue') {
-    if (normStatus !== 'completed') {
-      return {
-        outcome: 'failed',
-        seenAt: null,
-        alertEmailStatus: '',
-        shouldSendAlertEmail: true,
-      };
-    }
-    const detected = detectInspectionOutcome(summary, normStatus);
-    if (detected === 'silent_ok') {
-      return {
-        outcome: 'silent_ok',
-        seenAt: finishedAt,
-        alertEmailStatus: 'skipped_ok',
-        shouldSendAlertEmail: false,
-      };
-    }
-    if (detected === 'issue_found') {
-      return {
-        outcome: 'issue_found',
-        seenAt: null,
-        alertEmailStatus: '',
-        shouldSendAlertEmail: true,
-      };
-    }
+  const isOnlyOnIssue = notifyPolicy === 'only_on_issue';
+  const allowAutoArchive = autoArchiveWhenClear !== false;
+
+  if (normStatus !== 'completed') {
     return {
-      outcome: 'normal',
+      outcome: 'failed',
       seenAt: null,
       alertEmailStatus: '',
+      shouldSendAlertEmail: isOnlyOnIssue,
+      autoArchived: false,
+    };
+  }
+
+  if (hasActionableArtifacts) {
+    return {
+      outcome: 'issue_found',
+      seenAt: null,
+      alertEmailStatus: '',
+      shouldSendAlertEmail: isOnlyOnIssue,
+      autoArchived: false,
+    };
+  }
+
+  const detected = detectInspectionOutcome(summary, normStatus);
+  if (detected === 'issue_found') {
+    return {
+      outcome: 'issue_found',
+      seenAt: null,
+      alertEmailStatus: '',
+      shouldSendAlertEmail: isOnlyOnIssue,
+      autoArchived: false,
+    };
+  }
+
+  const shouldAutoArchive =
+    allowAutoArchive &&
+    (detected === 'silent_ok' || (isOnlyOnIssue && !isDemoFallback));
+
+  if (shouldAutoArchive) {
+    return {
+      outcome: 'silent_ok',
+      seenAt: finishedAt,
+      alertEmailStatus: 'skipped_ok',
       shouldSendAlertEmail: false,
+      autoArchived: true,
     };
   }
 
   return {
-    outcome: normStatus === 'completed' ? 'normal' : 'failed',
+    outcome: 'normal',
     seenAt: null,
     alertEmailStatus: '',
     shouldSendAlertEmail: false,
+    autoArchived: false,
   };
 }
 
@@ -996,6 +1194,7 @@ export function ensureScheduleSchema(db) {
       finished INTEGER NOT NULL DEFAULT 0,
       notify_policy TEXT NOT NULL DEFAULT 'always',
       alert_email TEXT NOT NULL DEFAULT '',
+      auto_archive_when_clear INTEGER NOT NULL DEFAULT 1,
       next_run_at INTEGER,
       last_run_at INTEGER,
       last_status TEXT DEFAULT '',
@@ -1029,10 +1228,11 @@ export function ensureScheduleSchema(db) {
       ON agent_chat_schedule_runs(schedule_id, started_at DESC);
   `);
 
-  // Smooth online migration for agent_chat_schedules: notify_policy & alert_email
+  // Smooth online migration for agent_chat_schedules: notify_policy, alert_email & auto_archive_when_clear
   const schedCols = db.db.prepare('PRAGMA table_info(agent_chat_schedules)').all();
   const hasNotifyPolicyCol = schedCols.some((c) => c && c.name === 'notify_policy');
   const hasAlertEmailCol = schedCols.some((c) => c && c.name === 'alert_email');
+  const hasAutoArchiveCol = schedCols.some((c) => c && c.name === 'auto_archive_when_clear');
   if (!hasNotifyPolicyCol) {
     db.db.exec(
       "ALTER TABLE agent_chat_schedules ADD COLUMN notify_policy TEXT NOT NULL DEFAULT 'always'"
@@ -1041,6 +1241,11 @@ export function ensureScheduleSchema(db) {
   if (!hasAlertEmailCol) {
     db.db.exec(
       "ALTER TABLE agent_chat_schedules ADD COLUMN alert_email TEXT NOT NULL DEFAULT ''"
+    );
+  }
+  if (!hasAutoArchiveCol) {
+    db.db.exec(
+      'ALTER TABLE agent_chat_schedules ADD COLUMN auto_archive_when_clear INTEGER NOT NULL DEFAULT 1'
     );
   }
 
@@ -1518,7 +1723,8 @@ export function listScheduleResults(
         s.role_id AS schedule_role_id,
         s.model AS schedule_model,
         s.notify_policy AS schedule_notify_policy,
-        s.alert_email AS schedule_alert_email
+        s.alert_email AS schedule_alert_email,
+        s.auto_archive_when_clear AS schedule_auto_archive_when_clear
       FROM agent_chat_schedule_runs r
       LEFT JOIN agent_chat_schedules s ON s.id = r.schedule_id
       WHERE ${whereSql}
@@ -1567,6 +1773,10 @@ export function listScheduleResults(
       scheduleGoal: String(r.schedule_goal || ''),
       notifyPolicy: normalizeNotifyPolicy(r.schedule_notify_policy),
       alertEmail: String(r.schedule_alert_email || '').trim(),
+      autoArchiveWhenClear:
+        r.schedule_auto_archive_when_clear === undefined || r.schedule_auto_archive_when_clear === null
+          ? true
+          : Boolean(r.schedule_auto_archive_when_clear),
       roleId: String(r.schedule_role_id || 'chief').trim() || 'chief',
       title: String(r.title || ''),
       status: String(r.status || ''),
@@ -1956,6 +2166,10 @@ function mapLocalScheduleRow(row) {
     finished: Boolean(row.finished),
     notifyPolicy: normalizeNotifyPolicy(row.notify_policy),
     alertEmail: String(row.alert_email || '').trim(),
+    autoArchiveWhenClear:
+      row.auto_archive_when_clear === undefined || row.auto_archive_when_clear === null
+        ? true
+        : Boolean(row.auto_archive_when_clear),
     nextRunAt,
     nextRunIso: nextRunAt ? new Date(nextRunAt).toISOString() : '',
     lastRunAt,
@@ -2336,7 +2550,7 @@ function buildActiveRunProgressTelemetry(
   };
 }
 
-function reconcileSingleRunRow(
+export function reconcileSingleRunRow(
   db,
   runRow,
   {
@@ -2367,6 +2581,11 @@ function reconcileSingleRunRow(
 
   const schedulePolicyRow = lookupSchedulePolicyRow(db, runRow.schedule_id);
   const notifyPolicy = normalizeNotifyPolicy(schedulePolicyRow?.notify_policy);
+  const autoArchiveWhenClear =
+    schedulePolicyRow?.auto_archive_when_clear === undefined ||
+    schedulePolicyRow?.auto_archive_when_clear === null
+      ? true
+      : Boolean(schedulePolicyRow.auto_archive_when_clear);
 
   const msgRow = runRow.message_id ? lookupLinkedMessageRow(db, runRow.message_id) : null;
   if (msgRow?.room_id && String(msgRow.room_id).trim()) {
@@ -2387,6 +2606,7 @@ function reconcileSingleRunRow(
 
   if (status === 'running') {
     let shouldSendAlertEmail = false;
+    let autoArchived = false;
 
     if (interactivePause.isBlocked) {
       const parsedUpdatedMs = msgRow?.updated_at ? Date.parse(msgRow.updated_at) : NaN;
@@ -2403,14 +2623,17 @@ function reconcileSingleRunRow(
       );
       const resolution = resolveRunOutcomeAndSilence({
         notifyPolicy,
+        autoArchiveWhenClear,
         status,
         summary,
         finishedAt,
+        hasActionableArtifacts: true,
       });
       outcome = resolution.outcome;
       seenAt = resolution.seenAt;
       alertEmailStatus = resolution.alertEmailStatus;
       shouldSendAlertEmail = resolution.shouldSendAlertEmail;
+      autoArchived = Boolean(resolution.autoArchived);
 
       db.db
         .prepare(`
@@ -2456,16 +2679,26 @@ function reconcileSingleRunRow(
 
       status = nextStatus;
       finishedAt = nextFinishedAt;
+      const hasActionableArtifacts = hasPendingActionableArtifacts(db, {
+        roomId: effectiveRoomId,
+        messageId: runRow.message_id,
+        runId: runRow.id,
+        startedAt: runRow.started_at,
+        msgRow,
+      });
       const resolution = resolveRunOutcomeAndSilence({
         notifyPolicy,
+        autoArchiveWhenClear,
         status,
         summary,
         finishedAt,
+        hasActionableArtifacts,
       });
       outcome = resolution.outcome;
       seenAt = resolution.seenAt;
       alertEmailStatus = resolution.alertEmailStatus;
       shouldSendAlertEmail = resolution.shouldSendAlertEmail;
+      autoArchived = Boolean(resolution.autoArchived);
 
       db.db
         .prepare(`
@@ -2486,6 +2719,14 @@ function reconcileSingleRunRow(
           runRow.id
         );
 
+      if (autoArchived) {
+        markLinkedMessageAutoArchived(db, {
+          messageId: runRow.message_id,
+          roomId: effectiveRoomId,
+          finishedAt,
+        });
+      }
+
       if (updateScheduleLastStatus && runRow.schedule_id) {
         db.db
           .prepare('UPDATE agent_chat_schedules SET last_status = ?, updated_at = ? WHERE id = ?')
@@ -2504,6 +2745,7 @@ function reconcileSingleRunRow(
       }
       const resolution = resolveRunOutcomeAndSilence({
         notifyPolicy,
+        autoArchiveWhenClear,
         status,
         summary,
         finishedAt,
@@ -2512,6 +2754,7 @@ function reconcileSingleRunRow(
       seenAt = resolution.seenAt;
       alertEmailStatus = resolution.alertEmailStatus;
       shouldSendAlertEmail = resolution.shouldSendAlertEmail;
+      autoArchived = Boolean(resolution.autoArchived);
 
       db.db
         .prepare(`
@@ -2582,6 +2825,7 @@ function reconcileSingleRunRow(
         runId: String(runRow.id || ''),
         status,
         outcome,
+        autoArchived,
         unreadResultsCount: countUnreadScheduleResults(db),
         at: nowIso(finishedAt || nowMs),
       });
@@ -2590,12 +2834,21 @@ function reconcileSingleRunRow(
     const msgContent = String(msgRow?.content || '').trim();
     if (status === 'completed' && msgContent.length > summary.length) {
       summary = msgContent.slice(0, MAX_RUN_SUMMARY_CHARS);
-      if (notifyPolicy === 'only_on_issue' && !seenAt && outcome === 'normal') {
+      if ((notifyPolicy === 'only_on_issue' || autoArchiveWhenClear !== false) && !seenAt && outcome === 'normal') {
+        const hasActionableArtifacts = hasPendingActionableArtifacts(db, {
+          roomId: effectiveRoomId,
+          messageId: runRow.message_id,
+          runId: runRow.id,
+          startedAt: runRow.started_at,
+          msgRow,
+        });
         const resolution = resolveRunOutcomeAndSilence({
           notifyPolicy,
+          autoArchiveWhenClear,
           status,
           summary,
           finishedAt: finishedAt || nowMs,
+          hasActionableArtifacts,
         });
         outcome = resolution.outcome;
         seenAt = resolution.seenAt;
@@ -2605,6 +2858,22 @@ function reconcileSingleRunRow(
             'UPDATE agent_chat_schedule_runs SET summary = ?, room_id = ?, seen_at = ?, outcome = ?, alert_email_status = ? WHERE id = ?'
           )
           .run(summary, effectiveRoomId, seenAt, outcome, alertEmailStatus, runRow.id);
+        if (resolution.autoArchived) {
+          markLinkedMessageAutoArchived(db, {
+            messageId: runRow.message_id,
+            roomId: effectiveRoomId,
+            finishedAt: finishedAt || nowMs,
+          });
+          emitAgentChatEvent('schedules_changed', {
+            scheduleId: String(runRow.schedule_id || ''),
+            runId: String(runRow.id || ''),
+            status,
+            outcome,
+            autoArchived: true,
+            unreadResultsCount: countUnreadScheduleResults(db),
+            at: nowIso(finishedAt || nowMs),
+          });
+        }
         if (resolution.shouldSendAlertEmail && !alertEmailStatus) {
           void sendInspectionAlertEmail(db, {
             schedule: schedulePolicyRow
@@ -2687,6 +2956,22 @@ function reconcileSingleRunRow(
     isRunActive,
     msgRow,
   };
+}
+
+export function reconcileScheduleRunByMessageId(db, messageId, { nowMs = Date.now() } = {}) {
+  const cleanMsgId = String(messageId || '').trim();
+  if (!db?.db || !cleanMsgId) return null;
+  ensureScheduleSchema(db);
+  const runRow = db.db
+    .prepare(
+      'SELECT * FROM agent_chat_schedule_runs WHERE message_id = ? ORDER BY started_at DESC LIMIT 1'
+    )
+    .get(cleanMsgId);
+  if (!runRow) return null;
+  return reconcileSingleRunRow(db, runRow, {
+    nowMs,
+    updateScheduleLastStatus: true,
+  });
 }
 
 export function reconcileAndAttachScheduleRunState(db, scheduleItems = [], { nowMs = Date.now() } = {}) {
@@ -2934,10 +3219,15 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
   const runId = generateId('srun');
   const title = `[定时] ${row.name}`;
   const notifyPolicy = normalizeNotifyPolicy(row.notify_policy);
-  const effectiveDirective =
-    notifyPolicy === 'only_on_issue'
-      ? `${UNATTENDED_SCHEDULE_DIRECTIVE}\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
-      : UNATTENDED_SCHEDULE_DIRECTIVE;
+  const autoArchiveWhenClear =
+    row.auto_archive_when_clear === undefined || row.auto_archive_when_clear === null
+      ? true
+      : Boolean(row.auto_archive_when_clear);
+  const shouldInjectSilentProtocol =
+    notifyPolicy === 'only_on_issue' || autoArchiveWhenClear !== false;
+  const effectiveDirective = shouldInjectSilentProtocol
+    ? `${UNATTENDED_SCHEDULE_DIRECTIVE}\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
+    : UNATTENDED_SCHEDULE_DIRECTIVE;
   const initialResolvedRoom =
     row.target_type === 'room_message' ? resolveScheduleExecutionRoom(db, row.room_id) : null;
   const targetRoomId =
@@ -2945,6 +3235,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
   const unattendedPrompt = buildUnattendedSchedulePrompt(row.goal, {
     scheduleName: row.name,
     notifyPolicy,
+    autoArchiveWhenClear,
   });
 
   db.db
@@ -2969,6 +3260,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
     let summary = '';
     let effectiveRoomId = targetRoomId;
     let hookRes = null;
+    let isDemoFallback = false;
 
     if (typeof dispatchRoomHook === 'function') {
       hookRes = await dispatchRoomHook({
@@ -2981,6 +3273,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
       dshTaskId = String(hookRes?.dshTaskId || '');
       usedModel = String(hookRes?.model || usedModel || '');
       summary = String(hookRes?.summary || `已通过聊天室钩子触发定时计划「${row.name}」`);
+      isDemoFallback = Boolean(hookRes?.isDemoFallback);
       if (hookRes?.roomId !== undefined) {
         effectiveRoomId = String(hookRes.roomId || '').trim();
       }
@@ -3070,6 +3363,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         agentContent = `定时任务「${row.name}」已进入无人值守后台执行（DSH 任务 ${dshTaskId || 'pending'}）…`;
         summary = agentContent;
       } else {
+        isDemoFallback = true;
         usedModel = usedModel || DEFAULT_ACP_MODEL;
         agentStatus = 'completed';
         agentContent = `【定时巡检回执 · ${row.name}】已在本地调度引擎按无人值守模式自动完成：${row.goal.slice(0, 240)}`;
@@ -3184,6 +3478,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         dshTaskId = String(created?.id || '');
         summary = `已通过 ${row.target_type} 提交无人值守 DSH 任务 ${dshTaskId}`;
       } else {
+        isDemoFallback = true;
         usedModel = usedModel || DEFAULT_ACP_MODEL;
         summary = `[Demo 本地调度] 已完成无人值守定时任务「${row.name}」（模式=${row.target_type}）：${row.goal.slice(0, 200)}`;
       }
@@ -3243,11 +3538,23 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
         persistedSummary = msgContent;
       }
 
+      const hasActionableArtifacts =
+        interactivePause.isBlocked ||
+        hasPendingActionableArtifacts(db, {
+          roomId: effectiveRoomId,
+          messageId,
+          runId,
+          startedAt: triggerNowMs,
+          msgRow,
+        });
       const resolution = resolveRunOutcomeAndSilence({
         notifyPolicy,
+        autoArchiveWhenClear,
         status: finalStatus,
         summary: persistedSummary,
         finishedAt,
+        hasActionableArtifacts,
+        isDemoFallback,
       });
 
       db.db
@@ -3270,6 +3577,14 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
           resolution.alertEmailStatus,
           runId
         );
+
+      if (resolution.autoArchived) {
+        markLinkedMessageAutoArchived(db, {
+          messageId,
+          roomId: effectiveRoomId,
+          finishedAt,
+        });
+      }
 
       db.db
         .prepare('UPDATE agent_chat_schedules SET last_status = ?, updated_at = ? WHERE id = ?')
@@ -3297,6 +3612,7 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
           runId,
           status: finalStatus,
           outcome: resolution.outcome,
+          autoArchived: Boolean(resolution.autoArchived),
           unreadResultsCount: countUnreadScheduleResults(db),
           at: nowIso(finishedAt),
         });
@@ -3572,6 +3888,17 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
       ? validateAlertEmailInput(rawAlertEmail)
       : String(existing?.alert_email || '').trim();
 
+  const rawAutoArchive =
+    payload.autoArchiveWhenClear !== undefined
+      ? payload.autoArchiveWhenClear
+      : payload.auto_archive_when_clear;
+  const existingAutoArchiveFallback = existing
+    ? existing.auto_archive_when_clear === undefined || existing.auto_archive_when_clear === null
+      ? true
+      : Boolean(existing.auto_archive_when_clear)
+    : true;
+  const autoArchiveWhenClear = parseAutoArchiveWhenClear(rawAutoArchive, existingAutoArchiveFallback);
+
   const computedNext = computeNextRunMs(
     {
       scheduleType,
@@ -3598,7 +3925,7 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         SET name = ?, goal = ?, schedule_type = ?, cron_expr = ?, interval_minutes = ?,
             time_hm = ?, date_ymd = ?, weekday = ?, target_type = ?, room_id = ?,
             role_id = ?, model = ?, effort = ?, enabled = ?, finished = ?,
-            notify_policy = ?, alert_email = ?,
+            notify_policy = ?, alert_email = ?, auto_archive_when_clear = ?,
             next_run_at = ?, updated_at = ?
         WHERE id = ?
       `)
@@ -3620,6 +3947,7 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         finished,
         notifyPolicy,
         alertEmail,
+        autoArchiveWhenClear,
         nextRunAt,
         ts,
         id
@@ -3631,8 +3959,8 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
           id, name, goal, schedule_type, cron_expr, interval_minutes,
           time_hm, date_ymd, weekday, target_type, room_id, role_id,
           model, effort, enabled, finished, notify_policy, alert_email,
-          next_run_at, last_run_at, last_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, '', ?, ?)
+          auto_archive_when_clear, next_run_at, last_run_at, last_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, NULL, '', ?, ?)
       `)
       .run(
         id,
@@ -3652,6 +3980,7 @@ export async function saveUnifiedSchedule({ db, dsh }, payload = {}) {
         enabled,
         notifyPolicy,
         alertEmail,
+        autoArchiveWhenClear,
         nextRunAt,
         ts,
         ts
@@ -3905,7 +4234,9 @@ export async function getScheduleRunDetail(
   try {
     schedRow = row.schedule_id
       ? db.db
-          .prepare('SELECT name, goal, role_id, notify_policy, alert_email FROM agent_chat_schedules WHERE id = ?')
+          .prepare(
+            'SELECT name, goal, role_id, notify_policy, alert_email, auto_archive_when_clear FROM agent_chat_schedules WHERE id = ?'
+          )
           .get(row.schedule_id)
       : null;
   } catch {
@@ -3959,6 +4290,10 @@ export async function getScheduleRunDetail(
       roleId: String(schedRow?.role_id || ''),
       notifyPolicy: normalizeNotifyPolicy(schedRow?.notify_policy),
       alertEmail: String(schedRow?.alert_email || '').trim(),
+      autoArchiveWhenClear:
+        schedRow?.auto_archive_when_clear === undefined || schedRow?.auto_archive_when_clear === null
+          ? true
+          : Boolean(schedRow.auto_archive_when_clear),
     },
   };
 }

@@ -85,11 +85,13 @@ import {
 } from '../adapters/acp-client.mjs';
 import {
   MAX_RUN_SUMMARY_CHARS,
+  SILENT_PATROL_PROTOCOL_DIRECTIVE,
   UNATTENDED_SCHEDULE_DIRECTIVE,
   buildUnattendedSchedulePrompt,
   countUnreadScheduleResults,
   deleteUnifiedSchedule,
   getScheduleRunDetail,
+  hasPendingActionableArtifacts,
   linkScheduleRunFollowupRoom,
   listScheduleResults,
   listScheduleRuns,
@@ -98,6 +100,7 @@ import {
   markScheduleAllRunsSeen,
   markScheduleRunSeen,
   markScheduleRunUnseen,
+  reconcileScheduleRunByMessageId,
   resolveScheduleExecutionRoom,
   runUnifiedScheduleNow,
   saveUnifiedSchedule,
@@ -21407,6 +21410,13 @@ function getRoomUnreadCountMap(db) {
         ON m.room_id = r.id
         AND m.sender_type = 'agent'
         AND m.status IN ('completed', 'failed')
+        AND NOT (
+          COALESCE(m.route_mode, '') = 'schedule'
+          AND (
+            COALESCE(m.meta_json, '') LIKE '%"scheduleAutoArchived":true%'
+            OR COALESCE(m.meta_json, '') LIKE '%"silentOk":true%'
+          )
+        )
         AND (
           r.last_read_at = ''
           OR m.created_at > r.last_read_at
@@ -27250,6 +27260,16 @@ export async function syncLiveRoomTasks(
               modelUsed: String(curLiveMeta?.modelUsed || curLiveMeta?.acpModel || ''),
               ts,
             });
+            const msgRouteMode = String(msg.routeMode ?? msg.route_mode ?? '').trim().toLowerCase();
+            if (msgRouteMode === 'schedule' && (nextStatus === 'completed' || nextStatus === 'failed')) {
+              try {
+                if (typeof reconcileScheduleRunByMessageId === 'function') {
+                  reconcileScheduleRunByMessageId(db, msg.id, { nowMs: Date.now() });
+                }
+              } catch {
+                // Non-fatal immediate schedule run reconciliation
+              }
+            }
             if (nextStatus === 'completed') {
               triggerPostCompletionMemoryExtraction(db, {
                 roomId,
@@ -27258,6 +27278,48 @@ export async function syncLiveRoomTasks(
                 actionDelivered: hasDeliveredClientAction(curLiveMeta?.uiBlocks),
                 genUiBlocks: curLiveMeta?.uiBlocks || null,
               });
+              if (msgRouteMode === 'auto_execute') {
+                try {
+                  const targetRoomRow = db.db
+                    .prepare('SELECT id, origin, archived, settled FROM agent_chat_rooms WHERE id = ?')
+                    .get(roomId);
+                  if (
+                    targetRoomRow &&
+                    String(targetRoomRow.origin || '').trim() === 'inbox_task' &&
+                    !targetRoomRow.archived
+                  ) {
+                    const hasActionable =
+                      typeof hasPendingActionableArtifacts === 'function'
+                        ? hasPendingActionableArtifacts(db, { roomId, messageId: msg.id })
+                        : false;
+                    if (!hasActionable) {
+                      db.db
+                        .prepare(
+                          'UPDATE agent_chat_rooms SET archived = 1, settled = 0, updated_at = ? WHERE id = ?'
+                        )
+                        .run(ts, roomId);
+                      const archivedRoom = getRoomById(db, roomId);
+                      emitAgentChatEvent('room_updated', {
+                        roomId,
+                        action: 'auto_archived',
+                        archived: true,
+                        settled: false,
+                        room: archivedRoom,
+                        at: ts,
+                      });
+                      emitAgentChatEvent('rooms_changed', {
+                        roomId,
+                        action: 'auto_archived',
+                        archived: true,
+                        settled: false,
+                        at: ts,
+                      });
+                    }
+                  }
+                } catch {
+                  // Non-fatal inbox_task auto-archive
+                }
+              }
             }
           }
           if (isTerminalStatus || nextStatus === 'approval_required') {
@@ -31890,19 +31952,43 @@ function scheduleLocalAcpExecution(
 const boundSchedulers = new WeakSet();
 
 export function createRoomScheduleDispatcher({ db, dsh }) {
-  return async ({ schedule, runId }) => {
+  return async ({
+    schedule,
+    runId,
+    unattendedDirective = '',
+    unattendedPrompt: incomingUnattendedPrompt = '',
+  }) => {
     ensureAgentChatSchema(db);
     const triggerNowMs = Date.now();
     const targetType = String(schedule?.targetType || 'room_message').trim().toLowerCase();
-    const unattendedPrompt = buildUnattendedSchedulePrompt(schedule?.goal || '', {
-      scheduleName: schedule?.name || '',
-    });
+    const rawNotifyPolicy = schedule?.notifyPolicy ?? schedule?.notify_policy;
+    const autoArchiveWhenClear =
+      schedule?.autoArchiveWhenClear !== undefined
+        ? Boolean(schedule.autoArchiveWhenClear)
+        : schedule?.auto_archive_when_clear !== undefined
+          ? Boolean(schedule.auto_archive_when_clear)
+          : true;
+    const shouldIncludeSilentProtocol =
+      rawNotifyPolicy === 'only_on_issue' || autoArchiveWhenClear !== false;
+    const effectiveUnattendedDirective =
+      String(unattendedDirective || '').trim() ||
+      (shouldIncludeSilentProtocol
+        ? `${UNATTENDED_SCHEDULE_DIRECTIVE}\n\n${SILENT_PATROL_PROTOCOL_DIRECTIVE}`
+        : UNATTENDED_SCHEDULE_DIRECTIVE);
+    const unattendedPrompt =
+      String(incomingUnattendedPrompt || '').trim() ||
+      buildUnattendedSchedulePrompt(schedule?.goal || '', {
+        scheduleName: schedule?.name || '',
+        notifyPolicy: rawNotifyPolicy,
+        autoArchiveWhenClear,
+      });
 
     if (targetType !== 'room_message') {
       const liveReady = Boolean(dsh && typeof dsh.isLiveReady === 'function' && dsh.isLiveReady());
       let usedModel = String(schedule?.model || '').trim();
       let dshTaskId = '';
       let summary = '';
+      let isDemoFallback = false;
       if (liveReady) {
         let spec;
         if (targetType === 'dsh_team') {
@@ -31927,7 +32013,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
           const acpModel = dshResolved.model || rawAcpModel;
           usedModel = acpModel;
           spec = buildAcpTaskSpec({
-            promptContext: `[定时任务: ${schedule.name || '未命名计划'}]\n\n${UNATTENDED_SCHEDULE_DIRECTIVE}`,
+            promptContext: `[定时任务: ${schedule.name || '未命名计划'}]\n\n${effectiveUnattendedDirective}`,
             userContent: schedule.goal,
             acpModelId: acpModel,
             ttl: 7200,
@@ -31947,10 +32033,18 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         dshTaskId = String(created?.id || '');
         summary = `已通过 ${targetType} 提交无人值守 DSH 任务 ${dshTaskId}`;
       } else {
+        isDemoFallback = true;
         usedModel = usedModel || DEFAULT_ACP_MODEL;
         summary = `[Demo 本地调度] 已完成无人值守定时任务「${schedule.name}」（模式=${targetType}）：${String(schedule.goal || '').slice(0, 200)}`;
       }
-      return { roomId: '', messageId: '', dshTaskId, model: usedModel, summary };
+      return {
+        roomId: '',
+        messageId: '',
+        dshTaskId,
+        model: usedModel,
+        summary,
+        ...(isDemoFallback ? { isDemoFallback: true } : {}),
+      };
     }
 
     const roomRow = resolveScheduleExecutionRoom(db, schedule.roomId || '');
@@ -32048,7 +32142,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
       promptContext,
       !hasValidRoom && schedProactiveBrainText ? schedProactiveBrainText : '',
       `[定时任务: ${schedule.name}]`,
-      UNATTENDED_SCHEDULE_DIRECTIVE,
+      effectiveUnattendedDirective,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -32063,6 +32157,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
     let agentTraces = [];
     let agentUsage = null;
     let summary = '';
+    let isDemoFallback = false;
 
     if (execMode === 'local_acp') {
       const sessionKey = buildAcpSessionKey({
@@ -32178,6 +32273,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
       ];
       summary = agentContent;
     } else {
+      isDemoFallback = true;
       const demoPayload = buildDemoCompletionPayload({
         role: roleObj,
         userContent: schedule.goal,
@@ -32308,6 +32404,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
       model: usedModel,
       status: agentStatus,
       summary,
+      ...(isDemoFallback ? { isDemoFallback: true } : {}),
     };
   };
 }
@@ -33220,8 +33317,16 @@ export async function handleAgentChatRoutes(ctx) {
     bindVaultToAgentChat({ db, dsh, vault });
   }
   startArtifactRetentionTimer(db, ctx);
-  const dispatchRoomHook = createRoomScheduleDispatcher({ db, dsh });
-  if (ctx.scheduler && typeof ctx.scheduler.setDispatchRoomHook === 'function' && !boundSchedulers.has(ctx.scheduler)) {
+  const dispatchRoomHook =
+    typeof ctx.scheduler?.dispatchRoomHook === 'function'
+      ? ctx.scheduler.dispatchRoomHook
+      : createRoomScheduleDispatcher({ db, dsh });
+  if (
+    ctx.scheduler &&
+    typeof ctx.scheduler.setDispatchRoomHook === 'function' &&
+    !ctx.scheduler.dispatchRoomHook &&
+    !boundSchedulers.has(ctx.scheduler)
+  ) {
     ctx.scheduler.setDispatchRoomHook(dispatchRoomHook);
     boundSchedulers.add(ctx.scheduler);
   }
