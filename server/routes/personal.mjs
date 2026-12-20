@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword, verifyPassword } from '../auth.mjs';
 import { generateId } from '../db.mjs';
-import { enqueueProactiveEvent } from '../lib/proactive-assistant.mjs';
+import { enqueueProactiveEvent, getProactiveConfig } from '../lib/proactive-assistant.mjs';
 import {
   API_CSP,
   SECURITY_HEADERS,
@@ -1045,20 +1045,23 @@ export async function handlePersonalRoutes(ctx) {
       const body = await readJsonBody(req);
       const entry = db.createPersonalLedgerEntry(body);
       try {
-        const cents = Number(entry?.amountCents ?? entry?.amount_cents ?? 0);
-        const amountYuan = Number.isFinite(cents) && cents !== 0 ? Math.abs(cents) / 100 : Number(body?.amount || 0);
-        const kindLabel = KIND_LABELS[entry?.kind] || String(entry?.kind || '记账');
-        const counterparty = String(entry?.counterparty || entry?.categoryName || '').trim();
-        const noteStr = String(entry?.note || '').trim();
-        enqueueProactiveEvent(db, {
-          source: 'ledger',
-          entityId: String(entry?.id || ''),
-          title: `${kindLabel}${counterparty ? ` · ${counterparty}` : ''} ¥${amountYuan.toFixed(2)}`,
-          summary: `${kindLabel} ¥${amountYuan.toFixed(2)}${counterparty ? `（${counterparty}）` : ''}${noteStr ? `：${noteStr}` : ''}`.slice(0, 260),
-          rawText: noteStr,
-          amount: amountYuan,
-          dedupeKey: `ledger:${entry?.id || ''}`,
-        }).catch(() => {});
+        const proactiveCfg = getProactiveConfig(db);
+        if (proactiveCfg?.enabled !== false && proactiveCfg?.sources?.ledger !== false) {
+          const rawCents = Number(entry?.amount ?? entry?.amountCents ?? entry?.amount_cents ?? body?.amount ?? 0);
+          const amountYuan = Number.isFinite(rawCents) ? Number((Math.abs(rawCents) / 100).toFixed(2)) : 0;
+          const kindLabel = KIND_LABELS[entry?.kind] || String(entry?.kind || '记账');
+          const counterparty = String(entry?.person || entry?.counterparty || entry?.categoryName || '').trim();
+          const noteStr = String(entry?.note || '').trim();
+          enqueueProactiveEvent(db, {
+            source: 'ledger',
+            entityId: String(entry?.id || ''),
+            title: `${kindLabel}${counterparty ? ` · ${counterparty}` : ''} ¥${amountYuan.toFixed(2)}`,
+            summary: `${kindLabel} ¥${amountYuan.toFixed(2)}${counterparty ? `（${counterparty}）` : ''}${noteStr ? `：${noteStr}` : ''}`.slice(0, 260),
+            rawText: noteStr,
+            amount: amountYuan,
+            dedupeKey: `ledger:${entry?.id || ''}`,
+          }).catch(() => {});
+        }
       } catch {
         // non-blocking proactive hook
       }

@@ -59,8 +59,12 @@ const expandedDigestRawMsgIds = new Set();
 let roomMsgsAbortController = null;
 let roomMsgsFetchSeq = 0;
 let roomMsgsInflightRoomId = '';
+let fetchingRoomMsgs = false;
+let refetchRoomMsgsQueued = null;
+let roomMsgsInflightPromise = null;
 
 function abortInflightRoomMessagesFetch() {
+  roomMsgsFetchSeq += 1;
   if (roomMsgsAbortController) {
     try {
       roomMsgsAbortController.abort();
@@ -69,6 +73,9 @@ function abortInflightRoomMessagesFetch() {
     }
     roomMsgsAbortController = null;
   }
+  fetchingRoomMsgs = false;
+  refetchRoomMsgsQueued = null;
+  roomMsgsInflightPromise = null;
   roomMsgsInflightRoomId = '';
 }
 
@@ -6696,9 +6703,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let sseConnected = Boolean(window.__kuroAgentChatSseConnected);
   let sseRefetchTimer = null;
   let sseDeltaRafId = null;
-  let fetchingRoomMsgs = false;
-  let refetchRoomMsgsQueued = null;
-  let roomMsgsInflightPromise = null;
+  abortInflightRoomMessagesFetch();
 
   // Codex-style smooth 60fps streaming reveal + live thinking clock + sticky scroll state
   const sessionRunningMsgIds = new Set();
@@ -6885,6 +6890,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let inlineAvatarGroup = '全部';
   let savingRoleAvatarId = '';
   let pendingRoomId = '';
+  let pendingExplicitSession = false;
   let pendingJumpMsgId = '';
   let pendingUseJumpHighlight = false;
   let pendingDraftAt = '';
@@ -8259,11 +8265,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   const expandedSubagentFoldMsgIds = new Set();
   const queuedFollowupsByRoom = new Map();
   let drainingFollowupRoomId = '';
-  let outlineRailCollapsed = false;
+  let outlineRailCollapsed = true;
   try {
-    outlineRailCollapsed = localStorage.getItem('kuro_ac_outline_collapsed') === '1';
+    outlineRailCollapsed = localStorage.getItem('kuro_ac_outline_collapsed') !== '0';
   } catch {
-    outlineRailCollapsed = false;
+    outlineRailCollapsed = true;
   }
   let activeOutlineMsgId = '';
   let lastStickyTopicKey = '';
@@ -8776,11 +8782,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  function upsertSubagentRoom(rawSub) {
+  function upsertSubagentRoom(rawSub, parentIdHint = '') {
     if (!rawSub || typeof rawSub !== 'object') return null;
     const norm = normalizeRoomContract({ ...rawSub, kind: 'subagent' });
     if (!norm || !norm.id) return null;
-    const pid = norm.parentRoomId || activeSubagentParentId || '';
+    const pid = norm.parentRoomId || parentIdHint || activeSubagentParentId || '';
     if (!pid) return norm;
     norm.parentRoomId = pid;
     if (norm.archived || rawSub.archived) {
@@ -9064,6 +9070,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const targetRoom =
       rooms.find((r) => r.id === roomId) ||
+      getSubagentById(roomId) ||
       sessionPopData.sessions.find((s) => s.id === roomId) ||
       null;
     const isTabHidden = typeof document !== 'undefined' && document.hidden;
@@ -9092,7 +9099,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         n.onclick = () => {
           window.focus();
           if (roomId !== activeRoomId) {
-            selectChannelInPlace(roomId, { focusComposer: true, roomObj: targetRoom });
+            if (isSubagentRoom(targetRoom)) {
+              enterSubagentView(targetRoom.id, { focusComposer: true, roomObj: targetRoom });
+            } else {
+              selectChannelInPlace(roomId, { focusComposer: true, roomObj: targetRoom });
+            }
           }
           n.close();
         };
@@ -9287,6 +9298,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let roles = [];
   let models = [];
   let rooms = [];
+  const pinnedViewedRoomById = new Map();
   let activeRoomId = '';
   let messages = [];
   let pendingSecretRequests = [];
@@ -9367,7 +9379,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function activeRoom() {
-    const found = getSubagentById(activeRoomId) || rooms.find((r) => r.id === activeRoomId);
+    const found =
+      getSubagentById(activeRoomId) ||
+      rooms.find((r) => r.id === activeRoomId) ||
+      (activeRoomId && !isRecentlyDeletedRoom(activeRoomId) ? pinnedViewedRoomById.get(activeRoomId) : null);
     if (found) return found;
     if (activeRoomId === CHIEF_INBOX_ROOM_ID) {
       return {
@@ -9384,6 +9399,42 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       };
     }
     return rooms[0] || null;
+  }
+
+  async function ensureRoomLoaded(roomId) {
+    const cleanId = String(roomId || '').trim();
+    if (!cleanId || destroyed || isRecentlyDeletedRoom(cleanId)) return null;
+    if (cleanId === CHIEF_INBOX_ROOM_ID) {
+      return rooms.find((r) => r.id === cleanId) || activeRoom();
+    }
+    const existing = rooms.find((r) => r.id === cleanId);
+    if (existing) return existing;
+    const existingSub = getSubagentById(cleanId);
+    if (existingSub) return existingSub;
+    const pinned = pinnedViewedRoomById.get(cleanId);
+    if (pinned) return pinned;
+    try {
+      const res = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(cleanId)}`);
+      if (destroyed || isRecentlyDeletedRoom(cleanId)) return null;
+      const rawRoom = res && typeof res === 'object' ? (res.room || (res.id ? res : null)) : null;
+      if (!rawRoom || typeof rawRoom !== 'object') return null;
+      const norm = normalizeRoomContract({ ...rawRoom, id: rawRoom.id || cleanId });
+      if (!norm || !norm.id) return null;
+      pinnedViewedRoomById.set(norm.id, norm);
+      if (norm.kind === 'subagent' || isSubagentRoom(norm)) {
+        const upserted = upsertSubagentRoom(norm, norm.parentRoomId);
+        if (norm.parentRoomId) {
+          activeSubagentParentId = norm.parentRoomId;
+        }
+        return upserted || norm;
+      }
+      const idx = rooms.findIndex((r) => r.id === norm.id);
+      if (idx >= 0) rooms[idx] = { ...rooms[idx], ...norm };
+      else rooms = [...rooms, norm];
+      return norm;
+    } catch {
+      return null;
+    }
   }
 
   function getRoomTypeForInspector(roomObj = activeRoom()) {
@@ -10028,6 +10079,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     let touched = false;
     if (rp.roomId) {
       pendingRoomId = String(rp.roomId);
+      pendingExplicitSession = Boolean(rp.explicitSession);
       touched = true;
     }
     if (rp.focusMessageId || rp.jumpMsgId) {
@@ -11131,6 +11183,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     for (const rid of removeIds) {
+      pinnedViewedRoomById.delete(rid);
       if (subagentsByParent.delete(rid)) changed = true;
       removeSubagentRoom(rid);
       expandedSubagentParents.delete(rid);
@@ -11167,7 +11220,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       : activeRoomId;
     if (effectiveRoom && !isSubagentRoom(effectiveRoom) && !effectiveRoom.archived) {
       const sg = getRoomSessionGroupId(effectiveRoom);
-      if (sg) lastActiveSessionByGroup.set(sg, effectiveRoom.id);
+      if (sg) {
+        lastActiveSessionByGroup.set(sg, effectiveRoom.id);
+        if (sg === ASSISTANT_SESSION_GROUP_ID) {
+          try {
+            localStorage.setItem('kuro_ac_last_assistant_session_id', effectiveRoom.id);
+          } catch {
+            // ignore storage write error
+          }
+        }
+      }
     }
     if (ctx?.store) {
       ctx.store.set({
@@ -11515,12 +11577,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const effectiveJumpId = String(focusMessageId || jumpMsgId || '').trim();
     const effectiveHighlight = Boolean(useJumpHighlight || focusMessageId);
     if (!targetRoomId || pageMode !== 'chat') return;
+    pendingRoomId = '';
+    pendingExplicitSession = false;
     const seq = ++channelSwitchSeq;
     if (roomObj && typeof roomObj === 'object') {
       const normIncoming = normalizeRoomContract({ ...roomObj, id: targetRoomId });
       if (normIncoming) {
+        if (normIncoming.archived || isInboxBoundTaskRoom(normIncoming) || isSubagentRoom(normIncoming)) {
+          pinnedViewedRoomById.set(normIncoming.id, normIncoming);
+        }
         if (isSubagentRoom(normIncoming)) {
-          upsertSubagentRoom(normIncoming);
+          upsertSubagentRoom(normIncoming, normIncoming.parentRoomId);
         } else {
           const existingIdx = rooms.findIndex((r) => r.id === targetRoomId);
           if (existingIdx >= 0) rooms[existingIdx] = { ...rooms[existingIdx], ...normIncoming };
@@ -11528,7 +11595,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
       }
     }
-    if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId)) {
+    if (
+      !rooms.some((r) => r.id === targetRoomId) &&
+      !getSubagentById(targetRoomId) &&
+      !pinnedViewedRoomById.get(targetRoomId) &&
+      targetRoomId !== CHIEF_INBOX_ROOM_ID
+    ) {
+      await ensureRoomLoaded(targetRoomId);
+      if (destroyed || seq !== channelSwitchSeq) return;
+    }
+    if (
+      !rooms.some((r) => r.id === targetRoomId) &&
+      !getSubagentById(targetRoomId) &&
+      !pinnedViewedRoomById.get(targetRoomId) &&
+      targetRoomId !== CHIEF_INBOX_ROOM_ID
+    ) {
       try {
         const boot = await apiGet('/api/agent-chat/bootstrap');
         if (destroyed || seq !== channelSwitchSeq) return;
@@ -11537,10 +11618,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
         if (Array.isArray(boot?.rooms)) {
           const bootList = normalizeRoomsList(boot.rooms);
-          // Preserve any cached archived rooms that aren't in default bootstrap (excluding recently deleted)
+          // Preserve cached archived / inbox_task / active rooms omitted from default bootstrap (excluding recently deleted)
           const bootIds = new Set(bootList.map((r) => r.id));
           const extraCached = rooms.filter(
-            (r) => r && r.archived && !bootIds.has(r.id) && !isSubagentRoom(r) && !isRecentlyDeletedRoom(r.id)
+            (r) =>
+              r &&
+              (r.archived || isInboxBoundTaskRoom(r) || (activeRoomId && r.id === activeRoomId)) &&
+              !bootIds.has(r.id) &&
+              !isSubagentRoom(r) &&
+              !isRecentlyDeletedRoom(r.id)
           );
           rooms = [...bootList, ...extraCached];
         }
@@ -11556,6 +11642,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     activeRoomId = targetRoomId;
     const nextActiveRoom = activeRoom();
+    if (
+      nextActiveRoom &&
+      nextActiveRoom.id === targetRoomId &&
+      (nextActiveRoom.archived || isInboxBoundTaskRoom(nextActiveRoom) || isSubagentRoom(nextActiveRoom))
+    ) {
+      pinnedViewedRoomById.set(nextActiveRoom.id, nextActiveRoom);
+    }
     if (isSubagentRoom(nextActiveRoom)) {
       if (nextActiveRoom.parentRoomId) {
         activeSubagentParentId = nextActiveRoom.parentRoomId;
@@ -11726,7 +11819,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       (isSubagentRoom(curRm) ? curRm.parentRoomId : '') ||
       activeSubagentParentId ||
       ASSISTANT_ROOM_ID;
-    let resolvedParent = rooms.find((r) => r.id === targetParentId) || null;
+    if (targetParentId === CHIEF_INBOX_ROOM_ID) {
+      if (ctx?.navigate) ctx.navigate('agent-inbox');
+      else ctx?.store?.navigate?.('agent-inbox');
+      return;
+    }
+    let resolvedParent =
+      rooms.find((r) => r.id === targetParentId) ||
+      pinnedViewedRoomById.get(targetParentId) ||
+      null;
+    if (!resolvedParent && targetParentId) {
+      resolvedParent = await ensureRoomLoaded(targetParentId);
+      if (destroyed) return;
+    }
     if (!resolvedParent) {
       resolvedParent =
         rooms.find((r) => isAssistantRoom(r) && !isInboxSessionRoom(r) && !isInboxBoundTaskRoom(r) && !r.archived) ||
@@ -11752,22 +11857,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const navSeq = pendingRoomId ? ++channelSwitchSeq : channelSwitchSeq;
     let switchedRoom = false;
     if (pendingRoomId) {
-      if (!rooms.some((r) => r.id === pendingRoomId)) {
-        try {
-          const boot = await apiGet('/api/agent-chat/bootstrap');
-          if (destroyed || navSeq !== channelSwitchSeq) return;
-          if (!destroyed && Array.isArray(boot?.rooms)) {
-            rooms = normalizeRoomsList(boot.rooms);
-          }
-        } catch {
-          // ignore
-        }
+      const targetPendingId = pendingRoomId;
+      if (
+        !rooms.some((r) => r.id === targetPendingId) &&
+        !getSubagentById(targetPendingId) &&
+        !pinnedViewedRoomById.get(targetPendingId) &&
+        targetPendingId !== CHIEF_INBOX_ROOM_ID
+      ) {
+        await ensureRoomLoaded(targetPendingId);
         if (destroyed || navSeq !== channelSwitchSeq) return;
       }
-      if (
-        (rooms.some((r) => r.id === pendingRoomId) || pendingRoomId === CHIEF_INBOX_ROOM_ID) &&
-        activeRoomId !== pendingRoomId
-      ) {
+      const hasPendingTarget =
+        rooms.some((r) => r.id === targetPendingId) ||
+        Boolean(getSubagentById(targetPendingId)) ||
+        Boolean(pinnedViewedRoomById.get(targetPendingId)) ||
+        targetPendingId === CHIEF_INBOX_ROOM_ID;
+      if (hasPendingTarget && activeRoomId !== targetPendingId) {
         abortInflightRoomMessagesFetch();
         clearSsePendingTimers();
         stopStreamRevealEngine({ clearSession: true });
@@ -11791,15 +11896,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         roomArtifacts = [];
         activeSubagents = [];
         contextStats = null;
-        if (activeRoomId && activeRoomId !== pendingRoomId) {
+        if (activeRoomId && activeRoomId !== targetPendingId) {
           saveCurrentRoomComposerDraft(activeRoomId);
         }
-        activeRoomId = pendingRoomId;
+        activeRoomId = targetPendingId;
+        const nextPendingRoom = activeRoom();
+        if (isSubagentRoom(nextPendingRoom)) {
+          if (nextPendingRoom.parentRoomId) {
+            activeSubagentParentId = nextPendingRoom.parentRoomId;
+            collapsedSubagentParents.delete(nextPendingRoom.parentRoomId);
+            expandedSubagentParents.add(nextPendingRoom.parentRoomId);
+          }
+          unreadDoneSubagentIds.delete(targetPendingId);
+        } else {
+          activeSubagentParentId = '';
+        }
         inboxFilter = 'all';
-        ensureValidRightTabForRoom(activeRoom(), { preferDefault: true });
+        ensureValidRightTabForRoom(nextPendingRoom, { preferDefault: true });
         rightTabPinnedByRoute = false;
-        applyDefaultInspectorCollapseForRoom(activeRoom());
-        if (getRoomTypeForInspector(activeRoom()) !== 'assistant' || rightTab !== 'brain') {
+        applyDefaultInspectorCollapseForRoom(nextPendingRoom);
+        if (getRoomTypeForInspector(nextPendingRoom) !== 'assistant' || rightTab !== 'brain') {
           unmountBrainPane();
         }
         replyToMessages = [];
@@ -11828,6 +11944,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     }
     pendingRoomId = '';
+    pendingExplicitSession = false;
 
     const targetJumpId = pendingJumpMsgId;
     const targetHighlight = pendingUseJumpHighlight;
@@ -11881,7 +11998,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (data.subagentsByParent && typeof data.subagentsByParent === 'object') {
         hydrateSubagentsByParent(data.subagentsByParent);
       }
-      rooms = normalizeRoomsList(data.rooms);
+      const prevRoomsSnapshot = rooms;
+      const bootRooms = normalizeRoomsList(data.rooms);
+      const bootRoomIds = new Set(bootRooms.map((r) => r.id));
+      const preservedBootRooms = prevRoomsSnapshot.filter(
+        (r) =>
+          r &&
+          r.id &&
+          !bootRoomIds.has(r.id) &&
+          !isSubagentRoom(r) &&
+          !isRecentlyDeletedRoom(r.id) &&
+          (r.archived || isInboxBoundTaskRoom(r) || (activeRoomId && r.id === activeRoomId))
+      );
+      if (
+        activeRoomId &&
+        !bootRoomIds.has(activeRoomId) &&
+        !preservedBootRooms.some((r) => r.id === activeRoomId) &&
+        !isRecentlyDeletedRoom(activeRoomId)
+      ) {
+        const pinnedActive = pinnedViewedRoomById.get(activeRoomId);
+        if (pinnedActive && !isSubagentRoom(pinnedActive)) {
+          preservedBootRooms.push(pinnedActive);
+        }
+      }
+      rooms = [...bootRooms, ...preservedBootRooms];
       if (Array.isArray(data.skills)) {
         skillsList = data.skills.map(normalizeServerSkill).filter(Boolean);
         skillsLoaded = true;
@@ -11889,24 +12029,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       } else if (!skillsLoaded) {
         fetchSkills({ silent: true });
       }
+      const findActiveAssistantInList = (list) =>
+        list.find((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)?.id ||
+        list.find(
+          (r) =>
+            !r.archived &&
+            r.kind === 'assistant' &&
+            r.origin !== 'inbox' &&
+            r.origin !== 'inbox_task' &&
+            r.id !== CHIEF_INBOX_ROOM_ID &&
+            (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
+        )?.id ||
+        '';
       const resolveInitialRoomId = (roomList, bootData, candidates = []) => {
         const list = Array.isArray(roomList) ? roomList : [];
-        const hasRoom = (id) => Boolean(id) && (list.some((r) => r.id === id) || id === CHIEF_INBOX_ROOM_ID);
-        const findActiveAssistant = () =>
-          list.find((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)?.id ||
-          list.find(
-            (r) =>
-              !r.archived &&
-              r.kind === 'assistant' &&
-              r.origin !== 'inbox' &&
-              r.origin !== 'inbox_task' &&
-              r.id !== CHIEF_INBOX_ROOM_ID &&
-              (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
-          )?.id ||
-          '';
+        const hasRoom = (id) =>
+          Boolean(id) &&
+          !isRecentlyDeletedRoom(id) &&
+          (list.some((r) => r.id === id) ||
+            Boolean(getSubagentById(id)) ||
+            Boolean(pinnedViewedRoomById.get(id)) ||
+            id === CHIEF_INBOX_ROOM_ID);
+        const findActiveAssistant = () => findActiveAssistantInList(list);
         for (const cand of candidates) {
           const id = String(cand || '').trim();
-          if (!id) continue;
+          if (!id || isRecentlyDeletedRoom(id)) continue;
           if (hasRoom(id)) return id;
           if (id === ASSISTANT_ROOM_ID) {
             const activeAsst = findActiveAssistant();
@@ -11927,9 +12074,45 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       };
       const prevBootRoomId = activeRoomId;
       const storePreferredId = ctx?.store?.get?.()?.activeChannelId || '';
+      const bootCandidates = [pendingRoomId, activeRoomId, storePreferredId];
+      const hasLoadedCandidate = (id) =>
+        Boolean(id) &&
+        !isRecentlyDeletedRoom(id) &&
+        (rooms.some((r) => r.id === id) ||
+          Boolean(getSubagentById(id)) ||
+          Boolean(pinnedViewedRoomById.get(id)) ||
+          id === CHIEF_INBOX_ROOM_ID);
+      for (const rawCand of bootCandidates) {
+        const candId = String(rawCand || '').trim();
+        if (!candId || isRecentlyDeletedRoom(candId)) continue;
+        if (hasLoadedCandidate(candId)) break;
+        if (
+          candId === ASSISTANT_ROOM_ID &&
+          !(candId === pendingRoomId && pendingExplicitSession) &&
+          findActiveAssistantInList(rooms)
+        ) {
+          break;
+        }
+        const loadedTarget = await ensureRoomLoaded(candId);
+        if (destroyed) return;
+        if (loadedTarget) break;
+      }
       const resolvedPending = Boolean(pendingRoomId);
       activeRoomId = resolveInitialRoomId(rooms, data, [pendingRoomId, activeRoomId, storePreferredId]);
-      if (resolvedPending) pendingRoomId = '';
+      if (resolvedPending) {
+        pendingRoomId = '';
+        pendingExplicitSession = false;
+      }
+      const bootActiveRoom = activeRoom();
+      if (isSubagentRoom(bootActiveRoom)) {
+        if (bootActiveRoom.parentRoomId) {
+          activeSubagentParentId = bootActiveRoom.parentRoomId;
+          collapsedSubagentParents.delete(bootActiveRoom.parentRoomId);
+          expandedSubagentParents.add(bootActiveRoom.parentRoomId);
+        }
+      } else {
+        activeSubagentParentId = '';
+      }
       if (prevBootRoomId && prevBootRoomId !== activeRoomId) {
         saveCurrentRoomComposerDraft(prevBootRoomId);
         restoreRoomComposerDraft(activeRoomId);
@@ -12014,8 +12197,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     const reqRoomId = targetRoomId;
-    const mySeq = ++roomMsgsFetchSeq;
     abortInflightRoomMessagesFetch();
+    const mySeq = ++roomMsgsFetchSeq;
     const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     roomMsgsAbortController = abortCtrl;
     roomMsgsInflightRoomId = reqRoomId;
@@ -12073,8 +12256,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             unreadCount: shouldMarkRead || autoMarkNow ? 0 : Number(data.room.unreadCount ?? 0),
           });
           if (mergedRoom) {
+            if (pinnedViewedRoomById.has(mergedRoom.id) || mergedRoom.archived || isInboxBoundTaskRoom(mergedRoom) || isSubagentRoom(mergedRoom)) {
+              pinnedViewedRoomById.set(mergedRoom.id, mergedRoom);
+            }
             if (isSubagentRoom(mergedRoom)) {
-              upsertSubagentRoom(mergedRoom);
+              upsertSubagentRoom(mergedRoom, mergedRoom.parentRoomId);
               if (mergedRoom.parentRoomId) activeSubagentParentId = mergedRoom.parentRoomId;
             } else {
               const idx = rooms.findIndex((r) => r.id === mergedRoom.id);
@@ -12107,7 +12293,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ) {
           apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/subagents`, { signal })
             .then((sRes) => {
-              if (destroyed || signal?.aborted || mySeq !== roomMsgsFetchSeq || !Array.isArray(sRes?.subagents)) return;
+              if (destroyed || targetRoomId !== activeRoomId || !Array.isArray(sRes?.subagents)) return;
               setSubagentsForParent(reqRoomId, sRes.subagents);
               refreshSessionRailDom();
               if (activeRoomId === reqRoomId && pageMode === 'chat') {
@@ -12347,11 +12533,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         } else if (!silent) {
           apiGet(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/todos`, { signal })
             .then((tRes) => {
-              if (!destroyed && !signal?.aborted && mySeq === roomMsgsFetchSeq && reqRoomId === activeRoomId && Array.isArray(tRes?.todos)) {
-                roomTodos = tRes.todos;
-                roomTodosLoaded = true;
-                if (pageMode === 'chat' && rightTab === 'tasks') render({ preserveFocus: true });
-              }
+              if (destroyed || targetRoomId !== activeRoomId || !Array.isArray(tRes?.todos)) return;
+              roomTodos = tRes.todos;
+              roomTodosLoaded = true;
+              if (pageMode === 'chat' && rightTab === 'tasks') render({ preserveFocus: true });
             })
             .catch(() => {});
         }
@@ -16564,18 +16749,33 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  async function handleSend() {
-    if (chatUploading || composerAttachments.some((x) => x && x.uploading)) {
+  async function handleSend(opts = null) {
+    const sendOpts =
+      opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event)
+        ? opts
+        : {};
+    const overrideText = typeof sendOpts.overrideText === 'string' ? sendOpts.overrideText.trim() : '';
+    const hasOverride = Boolean(overrideText);
+    const preserveComposer = Boolean(sendOpts.preserveComposer || hasOverride);
+    if (!preserveComposer && (chatUploading || composerAttachments.some((x) => x && x.uploading))) {
       toast('附件正在上传中，请稍候片刻再发送…', 'info');
       return;
     }
     const composerEl = hostEl.querySelector('#acComposer');
-    if (composerEl) reconcileInlineComposerAttachments(composerEl);
-    const serialized = serializeRichComposer(composerEl);
-    const rawText = serialized.text;
-    const explicitRoleIds = serialized.explicitRoleIds;
-    const activeSkillObjs = serialized.matchedSkills;
-    const attachmentIds = serialized.attachmentIds || [];
+    let rawText = '';
+    let explicitRoleIds = [];
+    let activeSkillObjs = [];
+    let attachmentIds = [];
+    if (hasOverride) {
+      rawText = overrideText;
+    } else {
+      if (composerEl) reconcileInlineComposerAttachments(composerEl);
+      const serialized = serializeRichComposer(composerEl);
+      rawText = serialized.text;
+      explicitRoleIds = serialized.explicitRoleIds;
+      activeSkillObjs = serialized.matchedSkills;
+      attachmentIds = serialized.attachmentIds || [];
+    }
     if ((!rawText && activeSkillObjs.length === 0 && attachmentIds.length === 0) || sending || !activeRoomId) return;
 
     // Leading slash command execution & typo guard (before sending to main AI stream)
@@ -16590,7 +16790,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           (c) => c.command.slice(1).toLowerCase() === cmdLower
         );
         if (exactBuiltin) {
-          clearComposerInPlace();
+          if (!preserveComposer) clearComposerInPlace();
           await executeBuiltinSlashCommand(exactBuiltin.command, cmdArgs);
           return;
         }
@@ -16620,7 +16820,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               skPop.innerHTML = renderSkillPopoverInnerHtml();
               bindSkillPopEvents(skPop);
             }
-            if (composerEl) focusRichComposerEnd(composerEl);
+            if (!preserveComposer && composerEl) focusRichComposerEnd(composerEl);
             return;
           }
         }
@@ -16635,9 +16835,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       : rawText;
 
     const prevHtml = composerEl ? composerEl.innerHTML : composerHtml;
-    const prevQuotes = [...replyToMessages];
-    const prevAttachments = [...composerAttachments];
-    const quoteIds = replyToMessages.map((q) => q.id).filter(Boolean);
+    const prevQuotes = preserveComposer ? [] : [...replyToMessages];
+    const prevAttachments = preserveComposer ? [] : [...composerAttachments];
+    const quoteIds = prevQuotes.map((q) => q.id).filter(Boolean);
 
     const curRoom = activeRoom();
     const inSubagent = isSubagentRoom(curRoom);
@@ -16650,8 +16850,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return;
     }
     sending = true;
-    mentionOpen = false;
-    skillMenuOpen = false;
+    if (!preserveComposer) {
+      mentionOpen = false;
+      skillMenuOpen = false;
+    }
     const sendRoomId = activeRoomId;
     const inAssistant = !inSubagent && (isAssistantRoom(curRoom) || sendRoomId === ASSISTANT_ROOM_ID);
     const inDm = !inSubagent && isDmRoom(curRoom);
@@ -16678,16 +16880,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     // Clear composer & update send button state in-place (ZERO full-page render flicker!)
-    composerText = '';
-    composerHtml = '';
-    composerAttachments = [];
-    clearSavedRoomComposerDraft(sendRoomId);
-    replyToMessages = [];
-    if (composerEl) composerEl.innerHTML = '';
-    hostEl.querySelector('#acMentionPop')?.classList.remove('open');
-    hostEl.querySelector('#acSkillPop')?.classList.remove('open');
-    syncComposerAttachTrayInPlace();
-    syncComposerQuoteBarInPlace();
+    if (!preserveComposer) {
+      composerText = '';
+      composerHtml = '';
+      composerAttachments = [];
+      clearSavedRoomComposerDraft(sendRoomId);
+      replyToMessages = [];
+      if (composerEl) composerEl.innerHTML = '';
+      hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+      hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+      syncComposerAttachTrayInPlace();
+      syncComposerQuoteBarInPlace();
+    }
     syncComposerUiInPlace();
 
     // 0ms Instant Optimistic Echo (Codex / T3 Code responsiveness + live steering preview)
@@ -17137,14 +17341,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           rollbackOptimisticSteering(steeredAgentId, rawText);
         }
         updateChatStageInPlace({ forceStream: true });
-        composerText = rawText;
-        composerHtml = prevHtml;
-        composerAttachments = prevAttachments;
-        replyToMessages = prevQuotes;
-        const curComposerEl = hostEl.querySelector('#acComposer');
-        if (curComposerEl) curComposerEl.innerHTML = prevHtml;
-        syncComposerAttachTrayInPlace();
-        syncComposerQuoteBarInPlace();
+        if (!preserveComposer) {
+          composerText = rawText;
+          composerHtml = prevHtml;
+          composerAttachments = prevAttachments;
+          replyToMessages = prevQuotes;
+          const curComposerEl = hostEl.querySelector('#acComposer');
+          if (curComposerEl) curComposerEl.innerHTML = prevHtml;
+          syncComposerAttachTrayInPlace();
+          syncComposerQuoteBarInPlace();
+        }
       }
       toast(err?.message || '发送消息失败', 'danger');
     } finally {
@@ -25336,10 +25542,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (list.length === 0) queuedFollowupsByRoom.delete(roomId);
       syncComposerDockInPlace();
       if (!nextItem || !nextItem.text) return;
-      composerEl.textContent = nextItem.text;
-      composerText = nextItem.text;
-      composerHtml = esc(nextItem.text);
-      await handleSend();
+      await handleSend({ overrideText: nextItem.text, preserveComposer: true });
     } finally {
       if (drainingFollowupRoomId === roomId) {
         drainingFollowupRoomId = '';
@@ -40890,9 +41093,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     e.stopPropagation();
     const targetRoomId = String(btn.getAttribute('data-jump-session-room') || '').trim();
     if (!targetRoomId || destroyed) return;
-    if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId)) {
+    if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId) && !pinnedViewedRoomById.get(targetRoomId)) {
       try {
-        const res = await apiGet('/api/agent-chat/rooms?includeArchived=1&includeSubagents=1').catch(() => null);
+        const res = await apiGet('/api/agent-chat/rooms?includeArchived=1&includeSubagents=1&includeInboxTasks=1').catch(() => null);
         if (destroyed) return;
         if (res?.subagentsByParent && typeof res.subagentsByParent === 'object') {
           hydrateSubagentsByParent(res.subagentsByParent);
@@ -40904,7 +41107,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             const norm = normalizeRoomContract(rawItem);
             if (!norm) continue;
             if (isSubagentRoom(norm)) {
-              upsertSubagentRoom(norm);
+              upsertSubagentRoom(norm, norm.parentRoomId);
               merged = true;
             } else {
               const idx = rooms.findIndex((r) => r.id === norm.id);
@@ -40917,7 +41120,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             broadcastChannelsSync('agent-chat');
           }
         }
-        if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId)) {
+        if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId) && !pinnedViewedRoomById.get(targetRoomId)) {
+          await ensureRoomLoaded(targetRoomId);
+          if (destroyed) return;
+        }
+        if (!rooms.some((r) => r.id === targetRoomId) && !getSubagentById(targetRoomId) && !pinnedViewedRoomById.get(targetRoomId)) {
           const boot = await apiGet('/api/agent-chat/bootstrap').catch(() => null);
           if (destroyed) return;
           if (boot?.subagentsByParent) {
@@ -40932,7 +41139,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           }
         }
       } catch {
-        // selectChannelInPlace will also attempt bootstrap refresh if needed
+        // selectChannelInPlace will also attempt ensureRoomLoaded/bootstrap refresh if needed
       }
     }
     if (destroyed) return;
@@ -41197,7 +41404,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (isAssistantRoom(curRm) && !isInboxSessionRoom(curRm) && !isInboxBoundTaskRoom(curRm) && !curRm.archived) {
           targetId = curRm.id;
         } else {
-          const remembered = lastActiveSessionByGroup.get(ASSISTANT_SESSION_GROUP_ID);
+          let remembered = lastActiveSessionByGroup.get(ASSISTANT_SESSION_GROUP_ID);
+          if (!remembered) {
+            try {
+              remembered = String(localStorage.getItem('kuro_ac_last_assistant_session_id') || '').trim();
+            } catch {
+              remembered = '';
+            }
+          }
           const rememberedRoom = remembered
             ? rooms.find(
                 (r) => r.id === remembered && !isInboxSessionRoom(r) && !isInboxBoundTaskRoom(r) && !r.archived
@@ -41255,7 +41469,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const preservedArchived = rooms.filter(
         (r) =>
           r &&
-          r.archived &&
+          (r.archived || isInboxBoundTaskRoom(r) || (activeRoomId && r.id === activeRoomId)) &&
           !incomingIds.has(r.id) &&
           r.id !== deletedId &&
           !isRecentlyDeletedRoom(r.id)
@@ -41267,9 +41481,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return;
     }
     if (Array.isArray(detail.rooms) && detail.rooms.length) {
-      rooms = normalizeRoomsList(detail.rooms).filter(
+      const incoming = normalizeRoomsList(detail.rooms).filter(
         (r) => r && r.id !== deletedId && !isRecentlyDeletedRoom(r.id)
       );
+      const incomingIds = new Set(incoming.map((r) => r.id));
+      const preservedExtra = rooms.filter(
+        (r) =>
+          r &&
+          (r.archived || isInboxBoundTaskRoom(r) || (activeRoomId && r.id === activeRoomId)) &&
+          !incomingIds.has(r.id) &&
+          r.id !== deletedId &&
+          !isRecentlyDeletedRoom(r.id)
+      );
+      rooms = [...incoming, ...preservedExtra];
     } else if (detail.room && detail.room.id) {
       const norm = normalizeRoomContract(detail.room);
       const idx = rooms.findIndex((r) => r.id === norm.id);
@@ -41296,6 +41520,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const activeStillExists = Boolean(
         rooms.some((r) => r.id === activeRoomId) ||
           getSubagentById(activeRoomId) ||
+          pinnedViewedRoomById.get(activeRoomId) ||
           activeRoomId === CHIEF_INBOX_ROOM_ID
       );
       if (activeStillExists && lastRenderedRoomId === activeRoomId && hostEl.querySelector('#acStream')) {
@@ -42439,6 +42664,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   document.addEventListener('visibilitychange', onVisChange);
 
   // Hydrate immediately from SWR cache on repeat visits so switching Chat <-> Schedules <-> Settings has zero flash
+  let skipSwrInitialChatRender = false;
   const cachedBoot = __acHubSwrCache.bootstrap;
   if (cachedBoot && typeof cachedBoot === 'object') {
     config = cachedBoot.config || {};
@@ -42459,7 +42685,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       syncRolesSkillsFromSkillsList();
     }
     const storePrefId = ctx?.store?.get?.()?.activeChannelId || '';
-    const hasCachedRoom = (id) => Boolean(id) && (rooms.some((r) => r.id === id) || id === CHIEF_INBOX_ROOM_ID);
+    const hasCachedRoom = (id) =>
+      Boolean(id) &&
+      !isRecentlyDeletedRoom(id) &&
+      (rooms.some((r) => r.id === id) ||
+        Boolean(getSubagentById(id)) ||
+        Boolean(pinnedViewedRoomById.get(id)) ||
+        id === CHIEF_INBOX_ROOM_ID);
     const findCachedAssistant = () =>
       rooms.find((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)?.id ||
       rooms.find(
@@ -42472,32 +42704,53 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
       )?.id ||
       '';
-    if (hasCachedRoom(pendingRoomId)) {
-      activeRoomId = pendingRoomId;
-    } else if (pendingRoomId === ASSISTANT_ROOM_ID && findCachedAssistant()) {
-      activeRoomId = findCachedAssistant();
-    } else if (hasCachedRoom(storePrefId)) {
-      activeRoomId = storePrefId;
-    } else if (storePrefId === ASSISTANT_ROOM_ID && findCachedAssistant()) {
-      activeRoomId = findCachedAssistant();
-    } else {
-      const asstId = cachedBoot.assistantRoomId || ASSISTANT_ROOM_ID;
-      const bootDef = String(cachedBoot.defaultRoomId || '').trim();
-      activeRoomId =
-        (hasCachedRoom(asstId) ? asstId : '') ||
-        findCachedAssistant() ||
-        (hasCachedRoom(bootDef) ? bootDef : '') ||
-        rooms.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task')?.id ||
-        rooms[0]?.id ||
-        ASSISTANT_ROOM_ID;
+    if (pendingRoomId) {
+      if (hasCachedRoom(pendingRoomId)) {
+        activeRoomId = pendingRoomId;
+        pendingRoomId = '';
+        pendingExplicitSession = false;
+      } else if (pendingRoomId === ASSISTANT_ROOM_ID && !pendingExplicitSession && findCachedAssistant()) {
+        activeRoomId = findCachedAssistant();
+        pendingRoomId = '';
+        pendingExplicitSession = false;
+      } else if (pageMode === 'chat') {
+        skipSwrInitialChatRender = true;
+      }
     }
-    ensureValidRightTabForRoom(activeRoom(), { preferDefault: true });
-    rightTabPinnedByRoute = false;
-    applyDefaultInspectorCollapseForRoom(activeRoom());
-    if (pageMode === 'chat' && __acHubSwrCache.messagesByRoom.has(activeRoomId)) {
-      messages = __acHubSwrCache.messagesByRoom.get(activeRoomId) || [];
-      if (messages.length > 0) {
-        seedSeenCollabMessagesForRoom(activeRoomId, messages);
+    if (!skipSwrInitialChatRender && !activeRoomId) {
+      if (hasCachedRoom(storePrefId)) {
+        activeRoomId = storePrefId;
+      } else if (storePrefId === ASSISTANT_ROOM_ID && findCachedAssistant()) {
+        activeRoomId = findCachedAssistant();
+      } else if (pageMode === 'chat' && storePrefId && !isRecentlyDeletedRoom(storePrefId)) {
+        skipSwrInitialChatRender = true;
+      } else {
+        const asstId = cachedBoot.assistantRoomId || ASSISTANT_ROOM_ID;
+        const bootDef = String(cachedBoot.defaultRoomId || '').trim();
+        activeRoomId =
+          (hasCachedRoom(asstId) ? asstId : '') ||
+          findCachedAssistant() ||
+          (hasCachedRoom(bootDef) ? bootDef : '') ||
+          rooms.find((r) => !r.archived && r.origin !== 'inbox' && r.origin !== 'inbox_task')?.id ||
+          rooms[0]?.id ||
+          ASSISTANT_ROOM_ID;
+      }
+    }
+    if (!skipSwrInitialChatRender) {
+      const swrActiveRoom = activeRoom();
+      if (isSubagentRoom(swrActiveRoom) && swrActiveRoom.parentRoomId) {
+        activeSubagentParentId = swrActiveRoom.parentRoomId;
+        collapsedSubagentParents.delete(swrActiveRoom.parentRoomId);
+        expandedSubagentParents.add(swrActiveRoom.parentRoomId);
+      }
+      ensureValidRightTabForRoom(swrActiveRoom, { preferDefault: true });
+      rightTabPinnedByRoute = false;
+      applyDefaultInspectorCollapseForRoom(swrActiveRoom);
+      if (pageMode === 'chat' && __acHubSwrCache.messagesByRoom.has(activeRoomId)) {
+        messages = __acHubSwrCache.messagesByRoom.get(activeRoomId) || [];
+        if (messages.length > 0) {
+          seedSeenCollabMessagesForRoom(activeRoomId, messages);
+        }
       }
     }
   }
@@ -42548,7 +42801,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (activeRoomId && !composerText && !composerHtml && composerAttachments.length === 0) {
       restoreRoomComposerDraft(activeRoomId);
     }
-    if (cachedBoot) {
+    if (cachedBoot && !skipSwrInitialChatRender) {
       loading = false;
       render({ preserveFocus: false, scrollBottom: true });
       void fetchBootstrap({ silent: true });

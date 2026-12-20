@@ -1183,16 +1183,16 @@ async function refreshAiSummaryQuietly() {
               };
             })
         ).filter((r) => !isSubagentRoom(r));
-        const activeArchived = prevRooms.find(
+        const activePreserved = prevRooms.find(
           (r) =>
             r &&
-            r.archived &&
             r.id === activeId &&
+            (r.archived || r.origin === 'inbox_task' || isInboxBoundTaskRoom(r) || r.kind === 'subagent' || isSubagentRoom(r)) &&
             !isRecentlyDeletedRoom(r.id) &&
             !rooms.some((nr) => nr.id === r.id)
         );
-        if (activeArchived) {
-          rooms.push(activeArchived);
+        if (activePreserved) {
+          rooms.push(activePreserved);
         }
       }
     }
@@ -1209,8 +1209,15 @@ async function refreshAiSummaryQuietly() {
         : Math.max(0, Number(cur.unreadScheduleResultsCount ?? unreadScheduleResultsCount ?? 0));
     unreadScheduleResultsCount = nextUnreadSchedules;
 
+    const keepCurrentChatRoom = Boolean(
+      curState.currentView === 'agent-chat' &&
+        curState.activeChannelId &&
+        !isRecentlyDeletedRoom(curState.activeChannelId)
+    );
     const nextActiveChannelId =
-      curState.activeChannelId && rooms.some((r) => r.id === curState.activeChannelId)
+      curState.activeChannelId &&
+      !isRecentlyDeletedRoom(curState.activeChannelId) &&
+      (keepCurrentChatRoom || rooms.some((r) => r.id === curState.activeChannelId))
         ? curState.activeChannelId
         : bootRes?.assistantRoomId || ASSISTANT_ROOM_ID;
 
@@ -2208,6 +2215,37 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
   });
 }
 
+const LAST_ASSISTANT_SESSION_STORAGE_KEY = 'kuro_ac_last_assistant_session_id';
+
+function readLastAssistantSessionId() {
+  try {
+    return String(localStorage.getItem(LAST_ASSISTANT_SESSION_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function resolvePreferredAssistantSessionId(state = store.get()) {
+  const asstSessions = getActiveAssistantSessions(state);
+  const curActiveId = String(state?.activeChannelId || '').trim();
+  if (curActiveId && asstSessions.some((r) => r.id === curActiveId)) {
+    return curActiveId;
+  }
+  const rememberedId = readLastAssistantSessionId();
+  if (rememberedId && asstSessions.some((r) => r.id === rememberedId)) {
+    return rememberedId;
+  }
+  if (asstSessions.length > 0) {
+    const latest = [...asstSessions].sort(
+      (a, b) =>
+        (Date.parse(b.updatedAt || b.createdAt || '') || 0) -
+        (Date.parse(a.updatedAt || a.createdAt || '') || 0)
+    )[0];
+    if (latest?.id) return latest.id;
+  }
+  return ASSISTANT_ROOM_ID;
+}
+
 function handleSelectChannelFromShell(
   roomId,
   { focusComposer = false, jumpMsgId = '', focusMessageId = '', explicitSession = false } = {}
@@ -2228,20 +2266,22 @@ function handleSelectChannelFromShell(
 
   // Optimistically clear unread badge on selected room immediately
   const existingRooms = getEffectiveChannelsList(cur);
-  // If clicking pinned 主助理 · 小黑 while legacy room-assistant-main is archived, resolve to active assistant session
-  if (!explicitSession && roomId === ASSISTANT_ROOM_ID && !existingRooms.some((r) => r.id === ASSISTANT_ROOM_ID && !r.archived)) {
-    const activeAsst = existingRooms.find(
-      (r) =>
-        !r.archived &&
-        r.kind === 'assistant' &&
-        r.origin !== 'inbox' &&
-        r.origin !== 'inbox_task' &&
-        r.id !== CHIEF_INBOX_ROOM_ID &&
-        (r.id === ASSISTANT_ROOM_ID || r.sessionGroupId === ASSISTANT_ROOM_ID)
-    );
-    if (activeAsst?.id) roomId = activeAsst.id;
+  // When clicking pinned 主助理 · 小黑 without explicitSession, restore the most recently active non-archived, non-inbox assistant session
+  if (!explicitSession && roomId === ASSISTANT_ROOM_ID) {
+    const preferredAsstId = resolvePreferredAssistantSessionId(cur);
+    if (preferredAsstId) roomId = preferredAsstId;
   }
   const targetRoom = existingRooms.find((r) => r.id === roomId);
+  if (
+    targetRoom &&
+    isAssistantRoom(targetRoom) &&
+    !isInboxRoom(targetRoom) &&
+    !isInboxBoundTaskRoom(targetRoom) &&
+    !isSubagentRoom(targetRoom) &&
+    !targetRoom.archived
+  ) {
+    safeSetStorage(LAST_ASSISTANT_SESSION_STORAGE_KEY, targetRoom.id);
+  }
   const clearedRooms =
     targetRoom && Number(targetRoom.unreadCount || 0) > 0
       ? existingRooms.map((r) => (r.id === roomId ? { ...r, unreadCount: 0 } : r))
@@ -5852,12 +5892,8 @@ function mountShell(state) {
   // Chat sidebar: pinned `✦ 主助理 · 小黑` + `+ 新建` channel button + dynamic channels list
   document.getElementById('navChatAssistantMain')?.addEventListener('click', () => {
     const curState = store.get();
-    const asstSessions = getActiveAssistantSessions(curState);
     const alreadyActive = isAssistantCurrentlyActive(curState);
-    const targetRoomId =
-      alreadyActive && asstSessions.some((r) => r.id === curState.activeChannelId)
-        ? curState.activeChannelId
-        : ASSISTANT_ROOM_ID;
+    const targetRoomId = resolvePreferredAssistantSessionId(curState);
     handleSelectChannelFromShell(targetRoomId, { focusComposer: true });
     if (alreadyActive) {
       window.dispatchEvent(
@@ -6028,6 +6064,7 @@ function mountShell(state) {
     handleSelectChannelFromShell(ASSISTANT_ROOM_ID, {
       jumpMsgId: lastMsg?.id && !String(lastMsg.id).startsWith('temp-') ? lastMsg.id : '',
       focusComposer: true,
+      explicitSession: true,
     });
   });
 
@@ -7221,16 +7258,16 @@ async function refreshUnreadRoomsSummary({ allowHidden = false } = {}) {
           };
         })
     ).filter((r) => !isSubagentRoom(r));
-    const activeArchived = prevList.find(
+    const activePreserved = prevList.find(
       (r) =>
         r &&
-        r.archived &&
         r.id === activeId &&
+        (r.archived || r.origin === 'inbox_task' || isInboxBoundTaskRoom(r) || r.kind === 'subagent' || isSubagentRoom(r)) &&
         !isRecentlyDeletedRoom(r.id) &&
         !nextList.some((nr) => nr.id === r.id)
     );
-    if (activeArchived) {
-      nextList.push(activeArchived);
+    if (activePreserved) {
+      nextList.push(activePreserved);
     }
     const roomsRunningTotal = computeRoomsRunningTotal(nextList);
     const hasUnreadSchedules = Number.isFinite(Number(res?.unreadScheduleResultsCount));

@@ -5635,7 +5635,19 @@ export async function enqueueProactiveEvent(
   const cfg = getProactiveConfig(db);
   const safeSummary = String(summary || title || '').trim().slice(0, 500) || `[${cleanSource}] 新动态`;
 
-  // 1. Hard Sensitive Guard — ALWAYS runs first, NEVER leaks content or calls LLM!
+  // 1. Enabled / source toggle check — stay completely silent when proactive hub or this source is disabled
+  if (!cfg.enabled || cfg.sources?.[cleanSource] === false) {
+    return {
+      ok: true,
+      skipped: true,
+      disabledSource: cfg.sources?.[cleanSource] === false,
+      reason: !cfg.enabled ? 'proactive_disabled' : 'source_disabled',
+      llmCalled: false,
+      event: null,
+    };
+  }
+
+  // 2. Hard Sensitive Guard — ALWAYS runs before scoring/LLM, NEVER leaks content or calls LLM!
   if (isSensitiveNote({ title, content: rawText || summary, tags })) {
     const eventId = generateId('aevt');
     db.db
@@ -5671,34 +5683,6 @@ export async function enqueueProactiveEvent(
       ok: true,
       skipped: true,
       sensitiveBlocked: true,
-      llmCalled: false,
-      event: formatEventRow(db.db.prepare('SELECT * FROM assistant_events WHERE id = ?').get(eventId)),
-    };
-  }
-
-  // 2. Enabled check
-  if (!cfg.enabled || cfg.sources?.[cleanSource] === false) {
-    const eventId = generateId('aevt');
-    db.db
-      .prepare(
-        `INSERT INTO assistant_events (
-          id, source, entity_id, dedupe_key, summary, score, matched_concern_ids_json,
-          status, reason, model_used, created_at, processed_at
-        ) VALUES (?, ?, ?, ?, ?, 0, '[]', 'ignored', ?, 'rule_gate', ?, ?)`
-      )
-      .run(
-        eventId,
-        cleanSource,
-        String(entityId || ''),
-        String(dedupeKey || ''),
-        safeSummary,
-        '主动中枢或该数据源未启用',
-        ts,
-        ts
-      );
-    return {
-      ok: true,
-      skipped: true,
       llmCalled: false,
       event: formatEventRow(db.db.prepare('SELECT * FROM assistant_events WHERE id = ?').get(eventId)),
     };
