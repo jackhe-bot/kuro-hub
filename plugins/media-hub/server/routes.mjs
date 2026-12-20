@@ -14,6 +14,7 @@ import {
   deleteChatSession,
   ensureMediaHubSchema,
   getChatSession,
+  getMediaMetadataCacheMap,
   getShortCache,
   listActiveWatchTasks,
   listChatMessages,
@@ -22,7 +23,16 @@ import {
   recordEndpointSuccess,
   setShortCache,
   updateChatSession,
+  upsertMediaMetadataCache,
 } from './store.mjs';
+import {
+  listMpMediaServerLatest,
+  scanMpLocalLibrary,
+} from './adapters/moviepilot.mjs';
+import {
+  parseTorrentMediaQuery,
+  scrapeTmdbMetadata,
+} from './adapters/tmdb-douban.mjs';
 import {
   executeConfirmedMediaAction,
   runMediaChatTurn,
@@ -355,21 +365,254 @@ function writeLibraryCache(db, key, value) {
   }
 }
 
-async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypassCache = false }) {
+function invalidateLibraryCache(db) {
+  libraryWallMemCache.clear();
+  if (db) {
+    try {
+      db.prepare("DELETE FROM short_ttl_cache WHERE category = 'library_wall'").run();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, list.length));
+  const out = new Array(list.length);
+  let cursor = 0;
+
+  async function runOne() {
+    while (cursor < list.length) {
+      const idx = cursor;
+      cursor += 1;
+      try {
+        out[idx] = await worker(list[idx], idx);
+      } catch {
+        out[idx] = null;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runOne()));
+  return out;
+}
+
+function rebaseFnosWatchUrl(fnosMediaUrl = '', rawLink = '') {
+  const fallback = String(fnosMediaUrl || '').trim();
+  const cleanLink = sanitizeMediaPath(rawLink || '');
+  if (!cleanLink) return fallback;
+
+  let relPath = '';
+  if (cleanLink.startsWith('/')) {
+    relPath = cleanLink;
+  } else {
+    try {
+      const parsed = new URL(cleanLink);
+      relPath = `${parsed.pathname || ''}${parsed.hash || ''}`.trim();
+    } catch {
+      return fallback;
+    }
+  }
+  if (!relPath || !relPath.startsWith('/')) return fallback;
+
+  if (!fallback) {
+    return /^https?:\/\//i.test(cleanLink) ? cleanLink : '';
+  }
+
+  try {
+    const base = new URL(fallback);
+    const basePathTrimmed = String(base.pathname || '').replace(/\/+$/, '');
+    if (basePathTrimmed && basePathTrimmed !== '/v' && basePathTrimmed.endsWith('/v') && relPath.startsWith('/v/')) {
+      const prefix = basePathTrimmed.slice(0, -2);
+      return `${base.origin}${prefix}${relPath}`;
+    }
+    if (relPath.startsWith('/v/') || !basePathTrimmed || basePathTrimmed === '/v') {
+      return `${base.origin}${relPath}`;
+    }
+    return `${base.origin}${basePathTrimmed}${relPath}`;
+  } catch {
+    return fallback;
+  }
+}
+
+function resolveFnosWatchUrl({
+  fnosMediaUrl = '',
+  fnosItemLinks = null,
+  fnosLibraryLinks = null,
+  title = '',
+  originalTitle = '',
+  category = '',
+  mediaType = 'movie',
+} = {}) {
+  const getMapVal = (source, key) => {
+    if (!source || !key) return '';
+    if (source instanceof Map) return source.get(key) || '';
+    if (typeof source === 'object') return source[key] || '';
+    return '';
+  };
+
+  const titleKey = normalizeTitleKey(title);
+  const origKey = normalizeTitleKey(originalTitle);
+  const itemLink = getMapVal(fnosItemLinks, titleKey) || getMapVal(fnosItemLinks, origKey);
+  if (itemLink) {
+    return rebaseFnosWatchUrl(fnosMediaUrl, itemLink);
+  }
+
+  const catRaw = String(category || '').trim();
+  const catNorm = normalizeTitleKey(catRaw);
+  const typeFallback = mediaType === 'tv' ? '电视剧' : '电影';
+  const libLink =
+    getMapVal(fnosLibraryLinks, catRaw) ||
+    getMapVal(fnosLibraryLinks, catNorm) ||
+    getMapVal(fnosLibraryLinks, typeFallback) ||
+    getMapVal(fnosLibraryLinks, normalizeTitleKey(typeFallback));
+  if (libLink) {
+    return rebaseFnosWatchUrl(fnosMediaUrl, libLink);
+  }
+
+  return String(fnosMediaUrl || '').trim();
+}
+
+function signMetadataPosterPath(posterPath = '', baseDir = '', deps = null, size = 'w500') {
+  const clean = String(posterPath || '').trim().replace(/^\/+/, '');
+  if (!clean) return '';
+  if (/^[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(clean) && typeof deps?.signPosterUrl === 'function') {
+    try {
+      return deps.signPosterUrl({
+        baseDir,
+        sourceKind: 'tmdb',
+        target: `${size}/${clean}`,
+      });
+    } catch {
+      // fall through
+    }
+  }
+  return signImagePosterUrl(posterPath, baseDir, size);
+}
+
+function buildMetadataQueryKey(title = '', year = '') {
+  const norm = normalizeTitleKey(title);
+  if (!norm) return '';
+  const y = /^\d{4}$/.test(String(year || '').trim()) ? String(year).trim() : '';
+  return `q:${norm}:${y}`;
+}
+
+function getMetadataLookupKeys({ tmdbId = '', title = '', originalTitle = '', year = '' } = {}) {
+  const keys = [];
+  const cleanId = String(tmdbId || '').trim();
+  if (cleanId && /^\d+$/.test(cleanId)) {
+    keys.push(`tmdb:${cleanId}`);
+  }
+  const y = /^\d{4}$/.test(String(year || '').trim()) ? String(year).trim() : '';
+  const normTitle = normalizeTitleKey(title);
+  if (normTitle) {
+    if (y) keys.push(`q:${normTitle}:${y}`);
+    keys.push(`q:${normTitle}:`);
+  }
+  const normOrig = normalizeTitleKey(originalTitle);
+  if (normOrig && normOrig !== normTitle) {
+    if (y) keys.push(`q:${normOrig}:${y}`);
+    keys.push(`q:${normOrig}:`);
+  }
+  return keys;
+}
+
+function findMetadataInMap(metaMap, spec) {
+  if (!metaMap || metaMap.size === 0) return null;
+  for (const k of getMetadataLookupKeys(spec)) {
+    const hit = metaMap.get(k);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function saveScrapedMetadataToCache(db, scraped, { queryKey = '', altQueryKey = '' } = {}) {
+  if (!db || !scraped || !scraped.ok) return;
+  const payload = {
+    tmdbId: scraped.tmdbId || '',
+    mediaType: scraped.mediaType === 'tv' ? 'tv' : 'movie',
+    title: scraped.title || '',
+    originalTitle: scraped.originalTitle || '',
+    year: scraped.year || '',
+    rating: Number(scraped.rating || 0),
+    genres: Array.isArray(scraped.genres) ? scraped.genres : [],
+    overview: scraped.overview || '',
+    posterPath: scraped.posterPath || '',
+    backdropPath: scraped.backdropPath || '',
+  };
+  const keysToSave = new Set();
+  if (scraped.tmdbId && /^\d+$/.test(String(scraped.tmdbId))) {
+    keysToSave.add(`tmdb:${scraped.tmdbId}`);
+  }
+  if (queryKey) keysToSave.add(queryKey);
+  if (altQueryKey) keysToSave.add(altQueryKey);
+  const scrapedTitleKey = buildMetadataQueryKey(scraped.title, scraped.year);
+  if (scrapedTitleKey) keysToSave.add(scrapedTitleKey);
+
+  for (const ck of keysToSave) {
+    try {
+      upsertMediaMetadataCache(db, { cacheKey: ck, ...payload });
+    } catch {
+      // ignore SQLite write issue
+    }
+  }
+}
+
+function hydrateLibraryItemFromMeta(item, meta, { baseDir = '', deps = null } = {}) {
+  if (!item || !meta) return;
+  if (!item.posterUrl && meta.posterPath) {
+    item.posterUrl = signMetadataPosterPath(meta.posterPath, baseDir, deps, 'w500');
+  }
+  if ((!item.rating || Number(item.rating) <= 0) && Number(meta.rating) > 0) {
+    item.rating = Number(meta.rating);
+  }
+  if ((!Array.isArray(item.genres) || item.genres.length === 0) && Array.isArray(meta.genres) && meta.genres.length > 0) {
+    item.genres = [...meta.genres];
+  }
+  if (!item.year && meta.year) {
+    item.year = String(meta.year);
+  }
+  if (!item.overview && meta.overview) {
+    item.overview = String(meta.overview).slice(0, 200);
+  }
+  if (!item.originalTitle && meta.originalTitle) {
+    item.originalTitle = String(meta.originalTitle);
+  }
+  if (!item.tmdbId && meta.tmdbId) {
+    item.tmdbId = String(meta.tmdbId);
+  }
+}
+
+async function loadLibraryWallSnapshot({
+  cfg,
+  secrets,
+  db,
+  baseDir,
+  deps,
+  bypassCache = false,
+  skipInlineScrape = false,
+  skipCacheHydrate = false,
+}) {
   const embyWatchBase = deps.normalizeBaseUrl(cfg.embyPublicUrl || cfg.embyUrl || '');
   const fnosMediaUrl = cfg.fnosMediaUrl || '';
   const openlistWatchBase = deps.normalizeBaseUrl(cfg.openlistPublicUrl || cfg.openlistUrl || '');
 
-  const cacheKey = `library_wall_v2:${cfg.embyUrl}|${embyWatchBase}|${cfg.mpUrl}|${openlistWatchBase}|${fnosMediaUrl}`;
-  if (!bypassCache) {
+  const cacheKey = `library_wall_v3:${cfg.embyUrl}|${embyWatchBase}|${cfg.mpUrl}|${openlistWatchBase}|${fnosMediaUrl}`;
+  if (!bypassCache && !skipInlineScrape && !skipCacheHydrate) {
     const cached = readLibraryCache(db, cacheKey);
-    if (cached) return cached;
+    if (cached) return { ...cached, scrapedNowCount: 0 };
   }
 
   const hasEmby = Boolean(cfg.embyUrl && secrets.media_emby_api_key);
   const hasMp = Boolean(cfg.mpUrl && secrets.media_mp_token);
+  const hasTmdb = Boolean(secrets.tmdb_api);
+  const scanLocalFn = deps.scanMpLocalLibrary || scanMpLocalLibrary;
+  const fnosLatestFn = deps.listMpMediaServerLatest || listMpMediaServerLatest;
+  const scrapeFn = deps.scrapeTmdbMetadata || scrapeTmdbMetadata;
 
-  const [probeRes, foldersRes, embyItemsRes, mpHistoryRes] = await Promise.allSettled([
+  const [probeRes, foldersRes, embyItemsRes, mpLocalRes, mpHistoryRes, fnosLatestRes] = await Promise.allSettled([
     hasEmby
       ? withQuickTimeout(
           () =>
@@ -408,14 +651,36 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
     hasMp
       ? withQuickTimeout(
           () =>
+            scanLocalFn({
+              baseUrl: cfg.mpUrl,
+              tokenOrCreds: secrets.media_mp_token,
+              fetchImpl: deps.fetchImpl,
+            }),
+          8500
+        )
+      : Promise.resolve(null),
+    hasMp
+      ? withQuickTimeout(
+          () =>
             deps.listMpTransferHistory({
               baseUrl: cfg.mpUrl,
               tokenOrCreds: secrets.media_mp_token,
               page: 1,
-              count: 100,
+              count: 120,
               fetchImpl: deps.fetchImpl,
             }),
           6000
+        )
+      : Promise.resolve(null),
+    hasMp
+      ? withQuickTimeout(
+          () =>
+            fnosLatestFn({
+              baseUrl: cfg.mpUrl,
+              tokenOrCreds: secrets.media_mp_token,
+              fetchImpl: deps.fetchImpl,
+            }),
+          3800
         )
       : Promise.resolve(null),
   ]);
@@ -430,10 +695,28 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
     embyItemsRes.status === 'fulfilled' && embyItemsRes.value?.ok && Array.isArray(embyItemsRes.value.items)
       ? embyItemsRes.value.items
       : [];
+  const mpLocalItems =
+    mpLocalRes.status === 'fulfilled' && mpLocalRes.value?.ok && Array.isArray(mpLocalRes.value.items)
+      ? mpLocalRes.value.items
+      : [];
   const mpHistory =
     mpHistoryRes.status === 'fulfilled' && mpHistoryRes.value?.ok && Array.isArray(mpHistoryRes.value.items)
       ? mpHistoryRes.value.items
       : [];
+
+  const fnosLatestVal = fnosLatestRes.status === 'fulfilled' ? fnosLatestRes.value : null;
+  const fnosItemLinksObj =
+    fnosLatestVal?.fnosItemLinks instanceof Map
+      ? Object.fromEntries(fnosLatestVal.fnosItemLinks.entries())
+      : fnosLatestVal?.fnosItemLinks && typeof fnosLatestVal.fnosItemLinks === 'object'
+        ? fnosLatestVal.fnosItemLinks
+        : {};
+  const fnosLibraryLinksObj =
+    fnosLatestVal?.fnosLibraryLinks instanceof Map
+      ? Object.fromEntries(fnosLatestVal.fnosLibraryLinks.entries())
+      : fnosLatestVal?.fnosLibraryLinks && typeof fnosLatestVal.fnosLibraryLinks === 'object'
+        ? fnosLatestVal.fnosLibraryLinks
+        : {};
 
   const mergedItems = [];
   const byTmdb = new Map();
@@ -452,7 +735,7 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
     if (onk && !byTitle.has(onk)) byTitle.set(onk, entry);
   };
 
-  // 1. Seed with Emby library items
+  // 1. Seed with Emby library items (115 网盘 / Emby)
   for (const em of embyItems) {
     const cleanPath = sanitizeMediaPath(em.path || '');
     const cleanMsPath = sanitizeMediaPath(em.mediaSourcePath || '');
@@ -533,7 +816,80 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
     });
   }
 
-  // 2. Merge MoviePilot local NAS / transfer history items
+  // 2. Merge MoviePilot Local NAS Media Library (`/media/媒体库/...`)
+  for (const locItem of mpLocalItems) {
+    const title = String(locItem?.title || '').trim();
+    if (!title) continue;
+    const cleanPath = sanitizeMediaPath(locItem.path || '');
+    const specs = extractQualitySpecsFromText(cleanPath);
+    const medium = locItem.storageMedium || '飞牛 NAS 本地';
+    const mediumKey = locItem.mediumKey || 'fnos_local';
+    const mediaType = locItem.mediaType === 'tv' ? 'tv' : 'movie';
+    const category = String(locItem.category || (mediaType === 'tv' ? '电视剧' : '电影')).trim();
+
+    const loc = {
+      source: 'mp_local',
+      medium,
+      mediumKey,
+      path: cleanPath,
+      specs,
+    };
+
+    const existing =
+      (locItem.tmdbId && (byTmdb.get(`${mediaType}:${locItem.tmdbId}`) || byTmdb.get(locItem.tmdbId))) ||
+      byTitle.get(normalizeTitleKey(title));
+
+    if (existing) {
+      if (!existing.mediumKeys.includes(mediumKey)) {
+        existing.mediumKeys.push(mediumKey);
+      }
+      if (!existing.storageMedia.includes(medium)) {
+        existing.storageMedia.push(medium);
+      }
+      for (const sp of specs) {
+        if (!existing.specs.includes(sp)) existing.specs.push(sp);
+      }
+      if (
+        cleanPath &&
+        !existing.locations.some((l) => l.mediumKey === loc.mediumKey && l.path === cleanPath)
+      ) {
+        existing.locations.push(loc);
+      }
+      if (!existing.tmdbId && locItem.tmdbId) existing.tmdbId = String(locItem.tmdbId);
+      if (!existing.year && locItem.year) existing.year = String(locItem.year);
+      if (!existing.dateCreated && locItem.dateCreated) existing.dateCreated = String(locItem.dateCreated);
+      continue;
+    }
+
+    registerItem({
+      id: locItem.tmdbId ? `local-tmdb-${locItem.tmdbId}` : `local-${mergedItems.length + 1}`,
+      embyId: '',
+      tmdbId: String(locItem.tmdbId || ''),
+      imdbId: '',
+      title,
+      originalTitle: '',
+      mediaType,
+      year: String(locItem.year || ''),
+      rating: 0,
+      genres: [],
+      overview: '',
+      runtimeMinutes: 0,
+      category,
+      posterUrl: '',
+      specs,
+      resolution: specs.find((s) => /^(?:4K|1080p|720p)$/i.test(s)) || '',
+      sizeGb: 0,
+      storageMedia: [medium],
+      mediumKeys: [mediumKey],
+      locations: [loc],
+      dateCreated: String(locItem.dateCreated || ''),
+      embyWatchUrl: '',
+      fnosWatchUrl: fnosMediaUrl,
+      openlistWatchUrl: '',
+    });
+  }
+
+  // 3. Merge MoviePilot Transfer History items
   for (const h of mpHistory) {
     if (h.status === false) continue;
     const title = String(h.title || '').trim();
@@ -582,6 +938,9 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
       if (!existing.openlistWatchUrl && openlistWatchUrl) {
         existing.openlistWatchUrl = openlistWatchUrl;
       }
+      if (!existing.dateCreated && h.date) {
+        existing.dateCreated = h.date;
+      }
       continue;
     }
 
@@ -615,7 +974,75 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
     });
   }
 
-  // 3. Aggregate categories & medium counts
+  // 4. Attach exact 飞牛影视 (trimemedia) deep links to every item
+  for (const item of mergedItems) {
+    item.fnosWatchUrl = resolveFnosWatchUrl({
+      fnosMediaUrl,
+      fnosItemLinks: fnosItemLinksObj,
+      fnosLibraryLinks: fnosLibraryLinksObj,
+      title: item.title,
+      originalTitle: item.originalTitle,
+      category: item.category,
+      mediaType: item.mediaType,
+    });
+  }
+
+  // 5. Auto-hydrate from persistent `media_metadata_cache`
+  if (db && !skipCacheHydrate && mergedItems.length > 0) {
+    try {
+      const lookupKeys = [];
+      for (const item of mergedItems) {
+        lookupKeys.push(...getMetadataLookupKeys(item));
+      }
+      const metaMap = getMediaMetadataCacheMap(db, lookupKeys);
+      for (const item of mergedItems) {
+        const hit = findMetadataInMap(metaMap, item);
+        if (hit) {
+          hydrateLibraryItemFromMeta(item, hit, { baseDir, deps });
+        }
+      }
+    } catch {
+      // ignore cache read error
+    }
+  }
+
+  // 6. Inline auto-scrape up to 24 unscraped items missing posterUrl or rating
+  let scrapedNowCount = 0;
+  if (hasTmdb && !skipInlineScrape && mergedItems.length > 0) {
+    const needScrape = mergedItems
+      .filter((it) => !it.posterUrl || !it.rating || Number(it.rating) <= 0)
+      .sort((a, b) => Number(Boolean(a.posterUrl)) - Number(Boolean(b.posterUrl)))
+      .slice(0, 24);
+
+    if (needScrape.length > 0) {
+      await runWithConcurrency(needScrape, 5, async (item) => {
+        const res = await withQuickTimeout(
+          () =>
+            scrapeFn({
+              tmdbId: item.tmdbId || '',
+              title: item.title || '',
+              year: item.year || '',
+              mediaType: item.mediaType || 'all',
+              tmdbApiKey: secrets.tmdb_api,
+              fetchImpl: deps.fetchImpl,
+            }),
+          4500
+        );
+        if (res && res.ok) {
+          scrapedNowCount += 1;
+          hydrateLibraryItemFromMeta(item, res, { baseDir, deps });
+          saveScrapedMetadataToCache(db, res, {
+            queryKey: buildMetadataQueryKey(item.title, item.year),
+            altQueryKey: buildMetadataQueryKey(item.title, ''),
+          });
+        }
+      });
+    }
+  }
+
+  const missingPosterCount = mergedItems.filter((it) => !it.posterUrl).length;
+
+  // 7. Aggregate categories & medium counts
   const catMap = new Map();
   for (const vf of folders) {
     if (vf?.name) {
@@ -646,12 +1073,16 @@ async function loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypass
     embyWatchBase,
     fnosMediaUrl,
     openlistWatchBase,
+    fnosItemLinks: fnosItemLinksObj,
+    fnosLibraryLinks: fnosLibraryLinksObj,
     categories,
     mediumCounts,
+    missingPosterCount,
+    scrapedNowCount,
     items: mergedItems,
   };
 
-  if (mergedItems.length > 0 || !hasEmby) {
+  if (!skipInlineScrape && !skipCacheHydrate && (mergedItems.length > 0 || (!hasEmby && !hasMp))) {
     writeLibraryCache(db, cacheKey, snapshot);
   }
 
@@ -898,7 +1329,7 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         fnosMediaUrl: cfg.fnosMediaUrl || '',
         openlistWatchBase,
         counts: {
-          activeTasksCount: qbActiveCount + subscriptions.length,
+          activeTasksCount: qbActiveCount,
           completedTasksCount: qbCompletedCount,
           subsCount: subscriptions.length,
           qbActiveCount,
@@ -993,7 +1424,217 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         openlistWatchBase: snapshot.openlistWatchBase,
         categories: snapshot.categories,
         mediumCounts: snapshot.mediumCounts,
+        missingPosterCount: Number(snapshot.missingPosterCount || 0),
+        scrapedNowCount: Number(snapshot.scrapedNowCount || 0),
         items: filtered,
+      });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3b2. POST /api/media-hub/library/scrape — On-demand TMDB metadata & poster scrape
+    // -------------------------------------------------------------------------
+    if (subPath === '/library/scrape') {
+      if (method !== 'POST') {
+        sendError(res, 405, 'Method not allowed');
+        return true;
+      }
+      if (!secrets.tmdb_api) {
+        sendError(res, 400, '尚未配置 TMDB API 密钥（vault://tmdb_api）');
+        return true;
+      }
+      let body = {};
+      try {
+        body = (await readJsonBody(req)) || {};
+      } catch {
+        body = {};
+      }
+      const force = Boolean(body?.force);
+      const limit = Math.max(1, Math.min(200, Math.floor(Number(body?.limit) || 60)));
+      const includeTasks = body?.includeTasks !== false;
+
+      const cfg = readMediaHubConfig(pluginCtx);
+      const scrapeFn = deps.scrapeTmdbMetadata || scrapeTmdbMetadata;
+
+      const snapshot = await loadLibraryWallSnapshot({
+        cfg,
+        secrets,
+        db,
+        baseDir,
+        deps,
+        bypassCache: true,
+        skipInlineScrape: true,
+        skipCacheHydrate: force,
+      });
+
+      const targets = [];
+      const seenTargetKeys = new Set();
+
+      const addTarget = (spec) => {
+        const cleanId = String(spec.tmdbId || '').trim();
+        const cleanTitle = String(spec.title || '').trim();
+        const cleanYear = String(spec.year || '').trim();
+        if (!cleanId && !cleanTitle) return;
+        const dedupeKey =
+          cleanId && /^\d+$/.test(cleanId)
+            ? `tmdb:${cleanId}`
+            : buildMetadataQueryKey(cleanTitle, cleanYear) || buildMetadataQueryKey(cleanTitle, '');
+        if (!dedupeKey || seenTargetKeys.has(dedupeKey)) return;
+        seenTargetKeys.add(dedupeKey);
+        targets.push({
+          tmdbId: cleanId,
+          title: cleanTitle,
+          year: cleanYear,
+          mediaType: spec.mediaType || 'all',
+          queryKey: buildMetadataQueryKey(cleanTitle, cleanYear),
+          altQueryKey: buildMetadataQueryKey(cleanTitle, ''),
+          libraryItems: spec.libraryItems || [],
+        });
+      };
+
+      // 1. Queue library items needing scrape (missing poster first, then missing rating; or all when force=true)
+      const libCandidates = snapshot.items
+        .filter((it) => force || !it.posterUrl || !it.rating || Number(it.rating) <= 0)
+        .sort((a, b) => Number(Boolean(a.posterUrl)) - Number(Boolean(b.posterUrl)));
+
+      for (const it of libCandidates) {
+        addTarget({
+          tmdbId: it.tmdbId,
+          title: it.title,
+          year: it.year,
+          mediaType: it.mediaType,
+          libraryItems: [it],
+        });
+      }
+
+      // 2. Optionally include active/completed qB torrents & MP subscriptions without posters
+      if (includeTasks) {
+        const hasQb = Boolean(cfg.qbUrl);
+        const hasMp = Boolean(cfg.mpUrl && secrets.media_mp_token);
+        const [qbSettled, subsSettled] = await Promise.allSettled([
+          hasQb
+            ? withQuickTimeout(async () => {
+                const qb = deps.createQbClient({
+                  baseUrl: cfg.qbUrl,
+                  username: cfg.qbUsername || 'admin',
+                  password: secrets.media_qb_password || '',
+                  fetchImpl: deps.fetchImpl,
+                });
+                return qb.listTorrents({ filter: 'all', limit: 200 });
+              }, 4000)
+            : Promise.resolve(null),
+          hasMp
+            ? withQuickTimeout(
+                () =>
+                  deps.listMpSubscriptions({
+                    baseUrl: cfg.mpUrl,
+                    tokenOrCreds: secrets.media_mp_token,
+                    fetchImpl: deps.fetchImpl,
+                  }),
+                4000
+              )
+            : Promise.resolve(null),
+        ]);
+
+        const rawTorrents =
+          qbSettled.status === 'fulfilled' && qbSettled.value?.ok !== false
+            ? extractList(qbSettled.value)
+            : [];
+        const rawSubs =
+          subsSettled.status === 'fulfilled' && subsSettled.value?.ok !== false
+            ? extractList(subsSettled.value)
+            : [];
+
+        const taskCheckSpecs = [];
+        // Active torrents first, then completed torrents
+        const orderedTorrents = [
+          ...rawTorrents.filter((t) => !isQbTorrentCompleted(t)),
+          ...rawTorrents.filter((t) => isQbTorrentCompleted(t)),
+        ];
+        for (const t of orderedTorrents) {
+          const parsed = parseTorrentMediaQuery(t?.name || '');
+          if (parsed.title) {
+            taskCheckSpecs.push({
+              tmdbId: '',
+              title: parsed.title,
+              year: parsed.year,
+              mediaType: parsed.mediaType,
+            });
+          }
+        }
+        for (const s of rawSubs) {
+          if (!s?.poster && (s?.tmdbId || s?.name)) {
+            taskCheckSpecs.push({
+              tmdbId: s.tmdbId || '',
+              title: s.name || '',
+              year: s.year || '',
+              mediaType: s.mediaType || 'tv',
+            });
+          }
+        }
+
+        let existingMetaMap = new Map();
+        if (db && !force && taskCheckSpecs.length > 0) {
+          const lookupKeys = [];
+          for (const sp of taskCheckSpecs) {
+            lookupKeys.push(...getMetadataLookupKeys(sp));
+          }
+          try {
+            existingMetaMap = getMediaMetadataCacheMap(db, lookupKeys);
+          } catch {
+            existingMetaMap = new Map();
+          }
+        }
+
+        for (const sp of taskCheckSpecs) {
+          if (!force) {
+            const cached = findMetadataInMap(existingMetaMap, sp);
+            if (cached?.posterPath) continue;
+          }
+          addTarget(sp);
+        }
+      }
+
+      const toRun = targets.slice(0, limit);
+      let scrapedCount = 0;
+      let failedCount = 0;
+
+      await runWithConcurrency(toRun, 5, async (target) => {
+        const res = await withQuickTimeout(
+          () =>
+            scrapeFn({
+              tmdbId: target.tmdbId,
+              title: target.title,
+              year: target.year,
+              mediaType: target.mediaType,
+              tmdbApiKey: secrets.tmdb_api,
+              fetchImpl: deps.fetchImpl,
+            }),
+          5000
+        );
+        if (res && res.ok) {
+          scrapedCount += 1;
+          saveScrapedMetadataToCache(db, res, {
+            queryKey: target.queryKey,
+            altQueryKey: target.altQueryKey,
+          });
+          for (const libItem of target.libraryItems || []) {
+            hydrateLibraryItemFromMeta(libItem, res, { baseDir, deps });
+          }
+        } else {
+          failedCount += 1;
+        }
+      });
+
+      invalidateLibraryCache(db);
+      const remainingMissingCount = snapshot.items.filter((it) => !it.posterUrl).length;
+
+      sendJson(res, 200, {
+        ok: true,
+        scrapedCount,
+        failedCount,
+        remainingMissingCount,
+        totalLibrary: snapshot.items.length,
       });
       return true;
     }
@@ -1403,6 +2044,8 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
       const hasQb = Boolean(cfg.qbUrl);
       const hasMp = Boolean(cfg.mpUrl && secrets.media_mp_token);
       const hasEmby = Boolean(cfg.embyUrl && secrets.media_emby_api_key);
+      const hasTmdb = Boolean(secrets.tmdb_api);
+      const scrapeFn = deps.scrapeTmdbMetadata || scrapeTmdbMetadata;
 
       const [qbRes, mpSubsRes, mpHistRes, librarySnapRes] = await Promise.allSettled([
         hasQb
@@ -1452,15 +2095,16 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
               5000
             )
           : Promise.resolve(null),
-        hasEmby
+        hasEmby || hasMp
           ? loadLibraryWallSnapshot({ cfg, secrets, db, baseDir, deps, bypassCache: false }).catch(() => null)
           : Promise.resolve(null),
       ]);
 
-      const libraryItems =
-        librarySnapRes.status === 'fulfilled' && Array.isArray(librarySnapRes.value?.items)
-          ? librarySnapRes.value.items
-          : [];
+      const librarySnap = librarySnapRes.status === 'fulfilled' ? librarySnapRes.value : null;
+      const libraryItems = Array.isArray(librarySnap?.items) ? librarySnap.items : [];
+      const fnosItemLinksObj = librarySnap?.fnosItemLinks || {};
+      const fnosLibraryLinksObj = librarySnap?.fnosLibraryLinks || {};
+
       const libByTmdb = new Map();
       const libByTitle = new Map();
       for (const li of libraryItems) {
@@ -1470,15 +2114,17 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         const onk = normalizeTitleKey(li.originalTitle);
         if (onk && !libByTitle.has(onk)) libByTitle.set(onk, li);
       }
-      const findLibraryMatch = (title, tmdbId = '') => {
+      const findLibraryMatch = (title, tmdbId = '', altTitle = '') => {
         if (tmdbId && libByTmdb.has(String(tmdbId))) return libByTmdb.get(String(tmdbId));
-        const nk = normalizeTitleKey(title);
-        if (!nk) return null;
-        if (libByTitle.has(nk)) return libByTitle.get(nk);
-        for (const li of libraryItems) {
-          for (const rawCand of [li.title, li.originalTitle]) {
-            const lk = normalizeTitleKey(rawCand);
-            if (lk && lk.length >= 2 && (nk.includes(lk) || lk.includes(nk))) return li;
+        for (const rawInput of [altTitle, title]) {
+          const nk = normalizeTitleKey(rawInput);
+          if (!nk) continue;
+          if (libByTitle.has(nk)) return libByTitle.get(nk);
+          for (const li of libraryItems) {
+            for (const rawCand of [li.title, li.originalTitle]) {
+              const lk = normalizeTitleKey(rawCand);
+              if (lk && lk.length >= 2 && (nk.includes(lk) || lk.includes(nk))) return li;
+            }
           }
         }
         return null;
@@ -1492,17 +2138,37 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
       const qbCompleted = [];
       for (const t of rawTorrents) {
         const fullHash = String(t.hash || '');
+        const rawName = String(t.name || '').slice(0, 160);
+        const parsed = parseTorrentMediaQuery(rawName);
         const cleanSave = sanitizeMediaPath(t.savePath || t.save_path || '');
         const cls = classifyStorageMedium({ savePath: cleanSave, path: cleanSave });
-        const specs = extractQualitySpecsFromText(t.name || '');
+        const specs = extractQualitySpecsFromText(rawName);
         const sizeBytes = Number(t.size || 0);
-        const libHit = findLibraryMatch(t.name || '');
+        const libHit = findLibraryMatch(rawName, '', parsed.title);
         const completedTs = Number(t.completionOn ?? t.completion_on ?? t.addedOn ?? t.added_on ?? 0);
         const completedAt = completedTs > 0 ? new Date(completedTs * 1000).toISOString() : '';
+        const cleanTitle = libHit?.title || parsed.title || rawName;
+        const year = libHit?.year || parsed.year || '';
+        const mediaType = libHit?.mediaType || parsed.mediaType || 'movie';
+        const fnosWatchUrl =
+          libHit?.fnosWatchUrl ||
+          resolveFnosWatchUrl({
+            fnosMediaUrl,
+            fnosItemLinks: fnosItemLinksObj,
+            fnosLibraryLinks: fnosLibraryLinksObj,
+            title: cleanTitle,
+            originalTitle: libHit?.originalTitle || parsed.title,
+            category: libHit?.category || '',
+            mediaType,
+          });
         const item = {
           hash: fullHash,
           hash8: fullHash.slice(0, 8),
-          name: String(t.name || '').slice(0, 160),
+          name: rawName,
+          cleanTitle,
+          mediaType,
+          year,
+          rating: Number(libHit?.rating || 0),
           state: String(t.state || ''),
           stateLabel: getQbStateLabel(t.state),
           progress: Math.min(1, Math.max(0, Number(t.progress) || 0)),
@@ -1530,8 +2196,10 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
           tmdbId: libHit?.tmdbId || '',
           posterUrl: libHit?.posterUrl || '',
           embyWatchUrl: libHit?.embyWatchUrl || '',
-          fnosWatchUrl: fnosMediaUrl,
+          fnosWatchUrl,
           openlistWatchUrl: libHit?.openlistWatchUrl || '',
+          _parsedTitle: parsed.title,
+          _parsedYear: parsed.year,
         };
         if (isQbTorrentCompleted(t)) {
           qbCompleted.push(item);
@@ -1546,12 +2214,30 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
           : [];
       const mpSubscriptions = rawSubs.map((s) => {
         const libHit = findLibraryMatch(s.name || '', s.tmdbId || '');
+        const cleanTitle = String(s.name || libHit?.title || '').trim();
+        const year = String(s.year || libHit?.year || '').trim();
+        const mediaType = s.mediaType || libHit?.mediaType || 'tv';
+        const fnosWatchUrl =
+          libHit?.fnosWatchUrl ||
+          resolveFnosWatchUrl({
+            fnosMediaUrl,
+            fnosItemLinks: fnosItemLinksObj,
+            fnosLibraryLinks: fnosLibraryLinksObj,
+            title: cleanTitle,
+            originalTitle: libHit?.originalTitle || '',
+            category: libHit?.category || '',
+            mediaType,
+          });
         return {
           ...s,
+          cleanTitle,
+          year,
+          rating: Number(libHit?.rating || 0),
           posterUrl: signImagePosterUrl(s.poster || '', baseDir) || libHit?.posterUrl || '',
           embyId: libHit?.embyId || '',
+          tmdbId: String(s.tmdbId || libHit?.tmdbId || ''),
           embyWatchUrl: libHit?.embyWatchUrl || '',
-          fnosWatchUrl: fnosMediaUrl,
+          fnosWatchUrl,
           openlistWatchUrl: libHit?.openlistWatchUrl || '',
         };
       });
@@ -1565,12 +2251,29 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         const cls = classifyStorageMedium({ path: cleanDest, destStorage: h.destStorage });
         const specs = extractQualitySpecsFromText(`${cleanDest} ${h.src || ''}`);
         const libHit = findLibraryMatch(h.title || '', h.tmdbId || '');
+        const cleanTitle = String(h.title || libHit?.title || '').trim();
+        const year = String(h.year || libHit?.year || '').trim();
+        const mediaType = h.mediaType || libHit?.mediaType || 'movie';
         const openlistWatchUrl =
           cls.mediumKey === '115' || cls.mediumKey === 'openlist'
             ? buildOpenListWatchUrl({ openlistBaseUrl: openlistWatchBase, path: cleanDest }) || libHit?.openlistWatchUrl || ''
             : libHit?.openlistWatchUrl || '';
+        const fnosWatchUrl =
+          libHit?.fnosWatchUrl ||
+          resolveFnosWatchUrl({
+            fnosMediaUrl,
+            fnosItemLinks: fnosItemLinksObj,
+            fnosLibraryLinks: fnosLibraryLinksObj,
+            title: cleanTitle,
+            originalTitle: libHit?.originalTitle || '',
+            category: libHit?.category || '',
+            mediaType,
+          });
         return {
           ...h,
+          cleanTitle,
+          year,
+          rating: Number(libHit?.rating || 0),
           dest: cleanDest,
           src: sanitizeMediaPath(h.src || ''),
           storageMedium: cls.medium,
@@ -1578,11 +2281,154 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
           specs,
           posterUrl: signImagePosterUrl(h.image || '', baseDir) || libHit?.posterUrl || '',
           embyId: libHit?.embyId || '',
+          tmdbId: String(h.tmdbId || libHit?.tmdbId || ''),
           embyWatchUrl: libHit?.embyWatchUrl || '',
-          fnosWatchUrl: fnosMediaUrl,
+          fnosWatchUrl,
           openlistWatchUrl,
         };
       });
+
+      const applyTaskMeta = (taskItem, meta) => {
+        if (!taskItem || !meta) return;
+        if (!taskItem.posterUrl && meta.posterPath) {
+          taskItem.posterUrl = signMetadataPosterPath(meta.posterPath, baseDir, deps, 'w500');
+        }
+        if (!taskItem.tmdbId && meta.tmdbId) {
+          taskItem.tmdbId = String(meta.tmdbId);
+        }
+        if (!taskItem.year && meta.year) {
+          taskItem.year = String(meta.year);
+        }
+        if ((!taskItem.rating || Number(taskItem.rating) <= 0) && Number(meta.rating) > 0) {
+          taskItem.rating = Number(meta.rating);
+        }
+        if (meta.title && (!taskItem.cleanTitle || taskItem.cleanTitle === taskItem.name || /^[A-Za-z0-9\s:.'-]+$/.test(taskItem.cleanTitle))) {
+          taskItem.cleanTitle = String(meta.title);
+        }
+        // If newly resolved tmdbId matches Emby/Local library, hydrate watch URLs too
+        if (taskItem.tmdbId && libByTmdb.has(taskItem.tmdbId)) {
+          const hit = libByTmdb.get(taskItem.tmdbId);
+          if (!taskItem.embyId && hit.embyId) taskItem.embyId = hit.embyId;
+          if (!taskItem.embyWatchUrl && hit.embyWatchUrl) taskItem.embyWatchUrl = hit.embyWatchUrl;
+          if (!taskItem.openlistWatchUrl && hit.openlistWatchUrl) taskItem.openlistWatchUrl = hit.openlistWatchUrl;
+          if (hit.fnosWatchUrl && (!taskItem.fnosWatchUrl || taskItem.fnosWatchUrl === fnosMediaUrl)) {
+            taskItem.fnosWatchUrl = hit.fnosWatchUrl;
+          }
+        }
+        if (meta.title && (!taskItem.fnosWatchUrl || taskItem.fnosWatchUrl === fnosMediaUrl)) {
+          taskItem.fnosWatchUrl = resolveFnosWatchUrl({
+            fnosMediaUrl,
+            fnosItemLinks: fnosItemLinksObj,
+            fnosLibraryLinks: fnosLibraryLinksObj,
+            title: meta.title,
+            originalTitle: meta.originalTitle || '',
+            mediaType: taskItem.mediaType || meta.mediaType || 'movie',
+          });
+        }
+      };
+
+      const allTaskItems = [...qbActive, ...mpSubscriptions, ...qbCompleted, ...mpHistory];
+
+      // 3. Hydrate all task items from persistent `media_metadata_cache`
+      if (db && allTaskItems.length > 0) {
+        try {
+          const lookupKeys = [];
+          for (const it of allTaskItems) {
+            lookupKeys.push(
+              ...getMetadataLookupKeys({
+                tmdbId: it.tmdbId,
+                title: it._parsedTitle || it.cleanTitle || it.title || it.name,
+                originalTitle: it.cleanTitle,
+                year: it._parsedYear || it.year,
+              })
+            );
+          }
+          const metaMap = getMediaMetadataCacheMap(db, lookupKeys);
+          for (const it of allTaskItems) {
+            const hit = findMetadataInMap(metaMap, {
+              tmdbId: it.tmdbId,
+              title: it._parsedTitle || it.cleanTitle || it.title || it.name,
+              originalTitle: it.cleanTitle,
+              year: it._parsedYear || it.year,
+            });
+            if (hit) applyTaskMeta(it, hit);
+          }
+        } catch {
+          // ignore cache read error
+        }
+      }
+
+      // 4. Inline auto-scrape up to 16 uncached task items (ALL qbActive first, then mpSubscriptions, qbCompleted, mpHistory)
+      if (hasTmdb) {
+        const scrapeGroups = new Map();
+        const orderedMissing = [
+          ...qbActive,
+          ...mpSubscriptions,
+          ...qbCompleted,
+          ...mpHistory,
+        ].filter((it) => !it.posterUrl);
+
+        for (const it of orderedMissing) {
+          const queryTitle = String(it._parsedTitle || it.cleanTitle || it.title || it.name || '').trim();
+          const queryYear = String(it._parsedYear || it.year || '').trim();
+          const tmdbId = String(it.tmdbId || '').trim();
+          if (!tmdbId && !queryTitle) continue;
+          const groupKey =
+            tmdbId && /^\d+$/.test(tmdbId)
+              ? `tmdb:${tmdbId}`
+              : buildMetadataQueryKey(queryTitle, queryYear) || buildMetadataQueryKey(queryTitle, '');
+          if (!groupKey) continue;
+          if (!scrapeGroups.has(groupKey)) {
+            if (scrapeGroups.size >= 16) continue;
+            scrapeGroups.set(groupKey, {
+              tmdbId,
+              title: queryTitle,
+              year: queryYear,
+              mediaType: it.mediaType || 'all',
+              queryKey: buildMetadataQueryKey(queryTitle, queryYear),
+              altQueryKey: buildMetadataQueryKey(queryTitle, ''),
+              items: [],
+            });
+          }
+          scrapeGroups.get(groupKey).items.push(it);
+        }
+
+        if (scrapeGroups.size > 0) {
+          await runWithConcurrency([...scrapeGroups.values()], 5, async (group) => {
+            const scraped = await withQuickTimeout(
+              () =>
+                scrapeFn({
+                  tmdbId: group.tmdbId,
+                  title: group.title,
+                  year: group.year,
+                  mediaType: group.mediaType,
+                  tmdbApiKey: secrets.tmdb_api,
+                  fetchImpl: deps.fetchImpl,
+                }),
+              4000
+            );
+            if (scraped && scraped.ok) {
+              saveScrapedMetadataToCache(db, scraped, {
+                queryKey: group.queryKey,
+                altQueryKey: group.altQueryKey,
+              });
+              for (const taskItem of group.items) {
+                applyTaskMeta(taskItem, scraped);
+              }
+            }
+          });
+        }
+      }
+
+      // Clean internal temp fields before sending JSON
+      for (const it of qbActive) {
+        delete it._parsedTitle;
+        delete it._parsedYear;
+      }
+      for (const it of qbCompleted) {
+        delete it._parsedTitle;
+        delete it._parsedYear;
+      }
 
       const watchTasks = db ? listActiveWatchTasks(db) || [] : [];
 
@@ -2210,6 +3056,8 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         return true;
       }
       const sessionId = String(body?.sessionId || '').trim();
+      const providerId = String(body?.providerId || '').trim();
+      const modelId = String(body?.modelId || body?.model || '').trim();
       const acceptHeader = String(req?.headers?.accept || '').toLowerCase();
       const wantsSse =
         body?.stream === false
@@ -2220,6 +3068,8 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         const turnResult = await runMediaChatTurn({
           sessionId,
           message,
+          providerId,
+          modelId,
           pluginCtx,
           ctx,
           deps,
@@ -2268,6 +3118,8 @@ export async function handleMediaHubRoutes(ctx, explicitPluginCtx = null, rawDep
         await runMediaChatTurn({
           sessionId,
           message,
+          providerId,
+          modelId,
           pluginCtx,
           ctx,
           deps,

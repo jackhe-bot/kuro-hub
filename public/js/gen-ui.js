@@ -6,6 +6,7 @@
  *   - hasInteractiveGenUiBlocks(uiBlocks)
  *   - renderGenUiBlocksHtml(uiBlocks, { compact = false, acted = false, stale = false, msgId = '' } = {})
  *   - bindGenUiInteractions(rootEl, { onNavigate, onSendPrompt, onCopy, onClientAction, onFillComposer, onInteractiveActed } = {})
+ *   - openWebMediaLightbox(items, startIdx = 0)
  *
  * Strictly CSP-safe (0 inline event handlers), 0 external chart libraries, 0 Emoji.
  */
@@ -39,6 +40,14 @@ const ICONS = {
     '<svg class="gui-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
   film:
     '<svg class="gui-ic gui-media-film-ic" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2.5"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg>',
+  play:
+    '<svg class="gui-ic gui-wm-play-ic" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.14-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>',
+  chevronLeft:
+    '<svg class="gui-ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>',
+  chevronRight:
+    '<svg class="gui-ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>',
+  video:
+    '<svg class="gui-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="14" height="14" rx="2.5"/><polygon points="22 7 16 12 22 17 22 7"/></svg>',
 };
 
 const VALID_TONES = new Set(['accent', 'ok', 'warn', 'danger', 'indigo', 'teal', 'neutral']);
@@ -2147,6 +2156,508 @@ function renderMediaCardsBlock(block, idx = 0, renderOpts = {}) {
 }
 
 /* ============================================================================
+ * 10. Web Media Block (Doubao-style Image Gallery + 16:9 Playable Video Cards)
+ * ============================================================================ */
+const WEB_MEDIA_PLATFORM_LABELS = Object.freeze({
+  bilibili: 'B站',
+  youtube: 'YouTube',
+  direct: '视频',
+  web: '网页视频',
+});
+
+function isSafeExternalHttpUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > 2048 || /[\s"'<>\\]/.test(s)) return '';
+  if (!/^https?:\/\/[^\s"'<>\\]+$/i.test(s)) return '';
+  return s;
+}
+
+function isSafeWebMediaImageUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > 2048 || /[\s"'<>\\]/.test(s)) return '';
+  if (/^(?:javascript|data|file|vbscript|blob):/i.test(s)) return '';
+  if (s.startsWith('/api/') || (s.startsWith('/i/') && s.length > 3)) {
+    return s.includes('..') ? '' : s;
+  }
+  return isSafeExternalHttpUrl(s);
+}
+
+function isAllowlistedVideoEmbedUrl(raw) {
+  const s = isSafeExternalHttpUrl(raw);
+  if (!s) return '';
+  if (/^https:\/\/player\.bilibili\.com\/[^\s"'<>\\]+$/i.test(s)) return s;
+  if (/^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{6,20}(?:[?#][^\s"'<>\\]*)?$/i.test(s)) return s;
+  if (/^https:\/\/www\.youtube\.com\/embed\/[A-Za-z0-9_-]{6,20}(?:[?#][^\s"'<>\\]*)?$/i.test(s)) return s;
+  return '';
+}
+
+function isSafeDirectVideoUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > 2048 || /[\s"'<>\\]/.test(s)) return '';
+  if (/^(?:javascript|data|file|vbscript|blob):/i.test(s)) return '';
+  const pathPart = s.split(/[?#]/)[0];
+  if (!/\.(?:mp4|webm|mov)$/i.test(pathPart)) return '';
+  if (s.startsWith('/api/')) return s.includes('..') ? '' : s;
+  return /^https:\/\/[^\s"'<>\\]+$/i.test(s) ? s : '';
+}
+
+function extractWebMediaDomain(rawUrl, fallbackSource = '') {
+  const cleanFallback = String(fallbackSource || '').trim();
+  if (cleanFallback) return cleanFallback.slice(0, 48);
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/')) return '站内资源';
+  try {
+    const u = new URL(s);
+    return u.hostname.replace(/^www\./i, '').slice(0, 48);
+  } catch {
+    return '';
+  }
+}
+
+function deriveVideoEmbedFromUrl(rawUrl) {
+  const s = isSafeExternalHttpUrl(rawUrl);
+  if (!s) return null;
+  const bvMatch = s.match(/(?:^|\/)(BV[0-9A-Za-z]{10,12})(?:[/?#]|$)/);
+  if (/bilibili\.com/i.test(s) && bvMatch) {
+    return {
+      platform: 'bilibili',
+      embedUrl: `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvMatch[1])}&high_quality=1&autoplay=1`,
+    };
+  }
+  const ytWatchMatch = s.match(/(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})(?:[?&#/]|$)/i);
+  if (ytWatchMatch) {
+    return {
+      platform: 'youtube',
+      embedUrl: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytWatchMatch[1])}?autoplay=1&rel=0`,
+    };
+  }
+  if (isSafeDirectVideoUrl(s)) {
+    return { platform: 'direct', embedUrl: s };
+  }
+  return null;
+}
+
+function normalizeWebMediaImage(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const directUrl = isSafeWebMediaImageUrl(raw.url || raw.imageUrl || raw.src);
+  const proxyUrl = isSafeWebMediaImageUrl(raw.proxyUrl || raw.proxy_url);
+  const displaySrc = proxyUrl || directUrl;
+  if (!displaySrc) return null;
+  const fallbackSrc = directUrl && directUrl !== displaySrc ? directUrl : '';
+  const sourceUrl = isSafeExternalHttpUrl(raw.sourceUrl || raw.source_url || raw.pageUrl || raw.page_url || directUrl);
+  const title = String(raw.title || raw.alt || raw.caption || '').trim().slice(0, 140);
+  const domain = extractWebMediaDomain(sourceUrl || directUrl || displaySrc, raw.source || raw.domain || raw.site);
+  return {
+    src: displaySrc,
+    fallbackSrc,
+    url: directUrl || displaySrc,
+    title,
+    domain,
+    sourceUrl,
+  };
+}
+
+function normalizeWebMediaVideo(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawUrl = isSafeExternalHttpUrl(raw.url || raw.videoUrl || raw.sourceUrl || raw.source_url) || isSafeDirectVideoUrl(raw.url || raw.videoUrl);
+  const sourceUrl = isSafeExternalHttpUrl(raw.sourceUrl || raw.source_url || raw.pageUrl || raw.page_url || raw.url);
+  const rawEmbed = String(raw.embedUrl || raw.embed_url || '').trim();
+  const explicitPlatform = String(raw.platform || '').trim().toLowerCase();
+
+  let platform = ['bilibili', 'youtube', 'direct', 'web'].includes(explicitPlatform) ? explicitPlatform : '';
+  let embedUrl = '';
+
+  if (rawEmbed) {
+    const allowEmbed = isAllowlistedVideoEmbedUrl(rawEmbed);
+    if (allowEmbed) {
+      embedUrl = allowEmbed;
+      if (!platform) {
+        platform = /bilibili\.com/i.test(allowEmbed) ? 'bilibili' : 'youtube';
+      }
+    } else {
+      const directEmbed = isSafeDirectVideoUrl(rawEmbed);
+      if (directEmbed) {
+        embedUrl = directEmbed;
+        platform = 'direct';
+      }
+    }
+  }
+
+  if (!embedUrl && (rawUrl || sourceUrl)) {
+    const derived = deriveVideoEmbedFromUrl(rawUrl || sourceUrl);
+    if (derived) {
+      platform = platform && platform !== 'web' ? platform : derived.platform;
+      embedUrl = derived.embedUrl;
+    }
+  }
+
+  if (platform === 'bilibili' || platform === 'youtube') {
+    embedUrl = isAllowlistedVideoEmbedUrl(embedUrl);
+    if (!embedUrl) platform = 'web';
+  } else if (platform === 'direct') {
+    embedUrl = isSafeDirectVideoUrl(embedUrl || rawUrl);
+    if (!embedUrl) platform = 'web';
+  } else {
+    platform = 'web';
+    embedUrl = '';
+  }
+
+  const openHref = sourceUrl || rawUrl || '';
+  if (!embedUrl && !openHref) return null;
+
+  const proxyThumb = isSafeWebMediaImageUrl(raw.proxyThumbnail || raw.proxy_thumbnail || raw.proxyCover);
+  const directThumb = isSafeWebMediaImageUrl(raw.thumbnail || raw.cover || raw.poster || raw.thumb);
+  const coverSrc = proxyThumb || directThumb;
+  const coverFallback = directThumb && directThumb !== coverSrc ? directThumb : '';
+  const title = String(raw.title || raw.name || '').trim().slice(0, 140) || '网络视频';
+  const duration = String(raw.duration || '').trim().slice(0, 24);
+  const author = String(raw.author || raw.channel || raw.uploader || '').trim().slice(0, 60);
+  const domain = extractWebMediaDomain(openHref || embedUrl, raw.source || raw.domain || raw.site);
+  const platformLabel = WEB_MEDIA_PLATFORM_LABELS[platform] || '网页视频';
+
+  return {
+    title,
+    platform,
+    platformLabel,
+    embedUrl,
+    openHref,
+    coverSrc,
+    coverFallback,
+    duration,
+    author,
+    domain,
+  };
+}
+
+function renderWebMediaBlock(block, idx = 0) {
+  const rawImages = Array.isArray(block.images)
+    ? block.images
+    : Array.isArray(block.photos)
+      ? block.photos
+      : [];
+  const rawVideos = Array.isArray(block.videos) ? block.videos : [];
+
+  const images = rawImages.map(normalizeWebMediaImage).filter(Boolean).slice(0, 12);
+  const videos = rawVideos.map(normalizeWebMediaVideo).filter(Boolean).slice(0, 6);
+  if (!images.length && !videos.length) return '';
+
+  const groupId = nextSvgUid('wm');
+  const subtitle = String(block.subtitle || block.description || block.desc || '').trim();
+  const countParts = [];
+  if (images.length) countParts.push(`${images.length} 张图`);
+  if (videos.length) countParts.push(`${videos.length} 个视频`);
+  const headerBlock =
+    String(block.title || block.heading || '').trim() ||
+    String(block.badge || block.tag || '').trim()
+      ? block
+      : { ...block, title: '相关图文与视频', badge: countParts.join(' · '), tone: 'accent' };
+
+  const galleryPayload = images.map((img) => ({
+    src: img.src,
+    fallbackSrc: img.fallbackSrc,
+    title: img.title,
+    domain: img.domain,
+    sourceUrl: img.sourceUrl,
+  }));
+
+  const imagesHtml = images.length
+    ? `
+      <div class="gui-web-media-images${images.length === 1 ? ' is-single' : images.length === 2 ? ' is-pair' : ''}" data-gui-wm-images-wrap="1">
+        ${images
+          .map((img, imgIdx) => {
+            const caption = img.title || img.domain || '查看图片';
+            return `
+              <button
+                type="button"
+                class="gui-wm-img-card"
+                data-gui-wm-lightbox-idx="${imgIdx}"
+                data-gui-wm-group="${esc(groupId)}"
+                title="${esc(caption)}"
+              >
+                <span class="gui-wm-img-frame">
+                  <img
+                    class="gui-wm-img"
+                    src="${esc(img.src)}"
+                    alt="${esc(img.title || '图片')}"
+                    loading="lazy"
+                    decoding="async"
+                    referrerpolicy="no-referrer"
+                    data-gui-wm-fallback-src="${esc(img.fallbackSrc)}"
+                  />
+                  ${img.domain ? `<span class="gui-wm-source-pill">${esc(img.domain)}</span>` : ''}
+                </span>
+                <span class="gui-wm-caption">${esc(caption)}</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+    : '';
+
+  const videosHtml = videos.length
+    ? `
+      <div class="gui-web-media-videos${videos.length === 1 ? ' is-single' : ''}" data-gui-wm-videos-wrap="1">
+        ${videos
+          .map((vid) => {
+            const metaText = [vid.author, vid.domain].filter(Boolean).join(' · ');
+            const canEmbed = Boolean(vid.embedUrl && (vid.platform === 'bilibili' || vid.platform === 'youtube' || vid.platform === 'direct'));
+            const coverHtml = vid.coverSrc
+              ? `
+                <img
+                  class="gui-wm-vid-cover"
+                  src="${esc(vid.coverSrc)}"
+                  alt="${esc(vid.title)}"
+                  loading="lazy"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  data-gui-wm-fallback-src="${esc(vid.coverFallback)}"
+                />
+                <div class="gui-wm-vid-placeholder" hidden aria-hidden="true">${ICONS.video}<span>${esc(vid.platformLabel)}</span></div>
+              `
+              : `<div class="gui-wm-vid-placeholder" aria-hidden="true">${ICONS.video}<span>${esc(vid.platformLabel)}</span></div>`;
+
+            return `
+              <article class="gui-wm-vid-card">
+                <div class="gui-wm-vid-stage">
+                  ${coverHtml}
+                  <div class="gui-wm-vid-scrim" aria-hidden="true"></div>
+                  <span class="gui-wm-platform-pill is-${esc(vid.platform)}">${esc(vid.platformLabel)}</span>
+                  ${vid.duration ? `<span class="gui-wm-duration-pill">${esc(vid.duration)}</span>` : ''}
+                  <button
+                    type="button"
+                    class="gui-wm-play-btn"
+                    data-gui-wm-play="1"
+                    data-gui-wm-platform="${esc(vid.platform)}"
+                    data-gui-wm-embed="${esc(vid.embedUrl)}"
+                    data-gui-wm-url="${esc(vid.openHref)}"
+                    data-gui-wm-title="${esc(vid.title)}"
+                    title="${esc(canEmbed ? `点击播放：${vid.title}` : `前往原站观看：${vid.title}`)}"
+                    aria-label="${esc(canEmbed ? `播放视频：${vid.title}` : `打开视频：${vid.title}`)}"
+                  >${ICONS.play}</button>
+                </div>
+                <div class="gui-wm-vid-meta">
+                  <h5 class="gui-wm-vid-title">${esc(vid.title)}</h5>
+                  <div class="gui-wm-vid-sub">
+                    <span class="gui-wm-vid-author">${esc(metaText || vid.platformLabel)}</span>
+                    ${
+                      vid.openHref
+                        ? `<a class="gui-wm-ext-link" href="${esc(vid.openHref)}" target="_blank" rel="noopener noreferrer">原站观看 ${ICONS.arrowUpRight}</a>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+    : '';
+
+  return `
+    <section
+      class="gui-block gui-block-web-media"
+      data-genui-type="web_media"
+      data-genui-block-idx="${esc(idx)}"
+      data-gui-wm-group="${esc(groupId)}"
+      data-gui-wm-gallery="${esc(JSON.stringify(galleryPayload))}"
+    >
+      ${renderBlockHeaderHtml(headerBlock)}
+      ${subtitle ? `<p class="gui-wm-subtitle">${renderInlineHashLabels(subtitle)}</p>` : ''}
+      ${imagesHtml}
+      ${videosHtml}
+    </section>
+  `;
+}
+
+let activeWebMediaLightboxCleanup = null;
+
+export function openWebMediaLightbox(items, startIdx = 0) {
+  if (typeof document === 'undefined' || !document.body) return () => {};
+  const list = (Array.isArray(items) ? items : [])
+    .map((it) => {
+      if (!it || typeof it !== 'object') return null;
+      const src = isSafeWebMediaImageUrl(it.src || it.proxyUrl || it.url);
+      if (!src) return null;
+      const rawFallback = isSafeWebMediaImageUrl(it.fallbackSrc || it.url);
+      const fallbackSrc = rawFallback && rawFallback !== src ? rawFallback : '';
+      const sourceUrl = isSafeExternalHttpUrl(it.sourceUrl || it.pageUrl || it.url);
+      const title = String(it.title || it.alt || '').trim();
+      const domain = extractWebMediaDomain(sourceUrl || src, it.domain || it.source);
+      return { src, fallbackSrc, sourceUrl, title, domain };
+    })
+    .filter(Boolean);
+
+  if (!list.length) return () => {};
+
+  if (typeof activeWebMediaLightboxCleanup === 'function') {
+    activeWebMediaLightboxCleanup();
+  }
+
+  let curIdx = Math.max(0, Math.min(Number(startIdx) || 0, list.length - 1));
+  const overlay = document.createElement('div');
+  overlay.className = 'gui-wm-lightbox';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', '图片预览');
+
+  const multi = list.length > 1;
+  overlay.innerHTML = `
+    <div class="gui-wm-lb-topbar">
+      <div class="gui-wm-lb-left">
+        <span class="gui-wm-lb-counter" data-lb-counter="1"></span>
+        <span class="gui-wm-lb-domain" data-lb-domain="1" hidden></span>
+      </div>
+      <div class="gui-wm-lb-right">
+        <a class="gui-wm-lb-source-btn" data-lb-source="1" href="#" target="_blank" rel="noopener noreferrer" hidden>查看来源 ${ICONS.arrowUpRight}</a>
+        <button type="button" class="gui-wm-lb-close-btn" data-lb-close="1" aria-label="关闭预览">${ICONS.x}</button>
+      </div>
+    </div>
+    <div class="gui-wm-lb-stage" data-lb-backdrop="1">
+      ${multi ? `<button type="button" class="gui-wm-lb-nav is-prev" data-lb-prev="1" aria-label="上一张">${ICONS.chevronLeft}</button>` : ''}
+      <figure class="gui-wm-lb-figure">
+        <img class="gui-wm-lb-img" data-lb-img="1" src="" alt="" referrerpolicy="no-referrer" />
+        <div class="gui-wm-lb-error" data-lb-error="1" hidden>图片加载失败，请点击右上角「查看来源」访问原图</div>
+      </figure>
+      ${multi ? `<button type="button" class="gui-wm-lb-nav is-next" data-lb-next="1" aria-label="下一张">${ICONS.chevronRight}</button>` : ''}
+    </div>
+    <div class="gui-wm-lb-bottom">
+      <div class="gui-wm-lb-caption" data-lb-caption="1"></div>
+      ${
+        multi
+          ? `<div class="gui-wm-lb-thumbs" data-lb-thumbs="1">${list
+              .map(
+                (it, i) =>
+                  `<button type="button" class="gui-wm-lb-thumb" data-lb-thumb-idx="${i}" aria-label="第 ${i + 1} 张"><img src="${esc(it.src)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></button>`
+              )
+              .join('')}</div>`
+          : ''
+      }
+    </div>
+  `;
+
+  const imgEl = overlay.querySelector('[data-lb-img="1"]');
+  const errEl = overlay.querySelector('[data-lb-error="1"]');
+  const counterEl = overlay.querySelector('[data-lb-counter="1"]');
+  const domainEl = overlay.querySelector('[data-lb-domain="1"]');
+  const sourceEl = overlay.querySelector('[data-lb-source="1"]');
+  const captionEl = overlay.querySelector('[data-lb-caption="1"]');
+  const thumbsWrap = overlay.querySelector('[data-lb-thumbs="1"]');
+
+  const renderCurrent = () => {
+    const item = list[curIdx];
+    if (!item) return;
+    if (counterEl) counterEl.textContent = `${curIdx + 1} / ${list.length}`;
+    if (domainEl) {
+      domainEl.textContent = item.domain || '';
+      domainEl.hidden = !item.domain;
+    }
+    if (sourceEl) {
+      if (item.sourceUrl) {
+        sourceEl.href = item.sourceUrl;
+        sourceEl.hidden = false;
+      } else {
+        sourceEl.removeAttribute('href');
+        sourceEl.hidden = true;
+      }
+    }
+    if (captionEl) {
+      captionEl.textContent = item.title || item.domain || '图片预览';
+    }
+    if (errEl) errEl.hidden = true;
+    if (imgEl) {
+      delete imgEl.dataset.guiWmFallbackTried;
+      imgEl.hidden = false;
+      imgEl.src = item.src;
+      imgEl.alt = item.title || '图片预览';
+    }
+    if (thumbsWrap) {
+      for (const tb of thumbsWrap.querySelectorAll('[data-lb-thumb-idx]')) {
+        const isCur = Number(tb.getAttribute('data-lb-thumb-idx')) === curIdx;
+        tb.classList.toggle('is-active', isCur);
+        tb.setAttribute('aria-current', isCur ? 'true' : 'false');
+      }
+    }
+  };
+
+  const step = (delta) => {
+    if (list.length <= 1) return;
+    curIdx = (curIdx + delta + list.length) % list.length;
+    renderCurrent();
+  };
+
+  const close = () => {
+    document.removeEventListener('keydown', onKeydown);
+    overlay.remove();
+    if (activeWebMediaLightboxCleanup === close) {
+      activeWebMediaLightboxCleanup = null;
+    }
+  };
+
+  const onKeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      step(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      step(1);
+    }
+  };
+
+  imgEl?.addEventListener('error', () => {
+    const item = list[curIdx];
+    if (item?.fallbackSrc && imgEl.dataset.guiWmFallbackTried !== '1') {
+      imgEl.dataset.guiWmFallbackTried = '1';
+      imgEl.src = item.fallbackSrc;
+      return;
+    }
+    imgEl.hidden = true;
+    if (errEl) errEl.hidden = false;
+  });
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target?.closest?.('[data-lb-close="1"]')) {
+      close();
+      return;
+    }
+    if (e.target?.closest?.('[data-lb-prev="1"]')) {
+      step(-1);
+      return;
+    }
+    if (e.target?.closest?.('[data-lb-next="1"]')) {
+      step(1);
+      return;
+    }
+    const thumbBtn = e.target?.closest?.('[data-lb-thumb-idx]');
+    if (thumbBtn) {
+      const idxNum = Number(thumbBtn.getAttribute('data-lb-thumb-idx'));
+      if (Number.isInteger(idxNum) && idxNum >= 0 && idxNum < list.length) {
+        curIdx = idxNum;
+        renderCurrent();
+      }
+      return;
+    }
+    if (e.target === overlay || e.target?.getAttribute?.('data-lb-backdrop') === '1') {
+      close();
+    }
+  });
+
+  document.addEventListener('keydown', onKeydown);
+  document.body.appendChild(overlay);
+  activeWebMediaLightboxCleanup = close;
+  renderCurrent();
+  return close;
+}
+
+/* ============================================================================
  * Public API: hasInteractiveGenUiBlocks, renderGenUiBlocksHtml & bindGenUiInteractions
  * ============================================================================ */
 export function hasInteractiveGenUiBlocks(uiBlocks) {
@@ -2232,6 +2743,9 @@ function renderSingleBlock(block, renderOpts = {}, idx = 0) {
   }
   if (type === 'media_cards' || type === 'media_gallery') {
     return renderMediaCardsBlock(block, idx, renderOpts);
+  }
+  if (type === 'web_media' || type === 'web_gallery' || type === 'web_media_gallery') {
+    return renderWebMediaBlock(block, idx);
   }
   return '';
 }
@@ -2523,6 +3037,102 @@ export function bindGenUiInteractions(
       return;
     }
 
+    // 6.5. Web Media: gallery image lightbox click
+    const wmImgBtn = event.target?.closest?.('[data-gui-wm-lightbox-idx]');
+    if (wmImgBtn && rootEl.contains(wmImgBtn)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const block = wmImgBtn.closest('.gui-block[data-genui-type="web_media"]');
+      const rawJson = block?.getAttribute?.('data-gui-wm-gallery') || '';
+      const rawIdx = Number(wmImgBtn.getAttribute('data-gui-wm-lightbox-idx'));
+      let gallery = [];
+      try {
+        const parsed = rawJson ? JSON.parse(rawJson) : [];
+        if (Array.isArray(parsed)) gallery = parsed;
+      } catch {
+        gallery = [];
+      }
+      if (gallery.length) {
+        const brokenIndices = new Set(
+          Array.from(block?.querySelectorAll?.('.gui-wm-img-card.is-broken') || []).map((el) =>
+            Number(el.getAttribute('data-gui-wm-lightbox-idx'))
+          )
+        );
+        const visibleItems = [];
+        let mappedStart = 0;
+        gallery.forEach((item, i) => {
+          if (brokenIndices.has(i)) return;
+          if (i === rawIdx) mappedStart = visibleItems.length;
+          visibleItems.push(item);
+        });
+        openWebMediaLightbox(visibleItems.length ? visibleItems : gallery, mappedStart);
+      }
+      return;
+    }
+
+    // 6.6. Web Media: inline Markdown image card click -> shared fullscreen lightbox
+    const wmInlineImgBtn = event.target?.closest?.('[data-gui-wm-inline-img]');
+    if (wmInlineImgBtn && rootEl.contains(wmInlineImgBtn)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const scopeEl =
+        wmInlineImgBtn.closest?.('.ac-msg-body, .ac-msg-text, .ac-digest-drawer-md, .gui-stack') || rootEl;
+      const cardEls = Array.from(scopeEl.querySelectorAll?.('[data-gui-wm-inline-img]') || []).filter(
+        (el) => !el.hidden && !el.classList?.contains?.('is-broken')
+      );
+      const targets = cardEls.length ? cardEls : [wmInlineImgBtn];
+      const items = targets
+        .map((el) => ({
+          src: el.getAttribute('data-gui-wm-src') || '',
+          fallbackSrc: el.getAttribute('data-gui-wm-fallback-src') || '',
+          title: el.getAttribute('data-gui-wm-title') || '',
+          domain: el.getAttribute('data-gui-wm-domain') || '',
+          sourceUrl: el.getAttribute('data-gui-wm-source-url') || '',
+        }))
+        .filter((it) => Boolean(it.src));
+      const clickedIdx = Math.max(0, targets.indexOf(wmInlineImgBtn));
+      if (items.length) {
+        openWebMediaLightbox(items, clickedIdx);
+      }
+      return;
+    }
+
+    // 6.7. Web Media: 16:9 video play button (allowlisted iframe / direct video / external tab)
+    const wmPlayBtn = event.target?.closest?.('[data-gui-wm-play]');
+    if (wmPlayBtn && rootEl.contains(wmPlayBtn)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const platform = String(wmPlayBtn.getAttribute('data-gui-wm-platform') || 'web').trim().toLowerCase();
+      const embedUrl = String(wmPlayBtn.getAttribute('data-gui-wm-embed') || '').trim();
+      const openHref = String(wmPlayBtn.getAttribute('data-gui-wm-url') || '').trim();
+      const vidTitle = String(wmPlayBtn.getAttribute('data-gui-wm-title') || '视频播放').trim();
+      const stageEl = wmPlayBtn.closest?.('.gui-wm-vid-stage');
+
+      if ((platform === 'bilibili' || platform === 'youtube') && stageEl) {
+        const verifiedEmbed = isAllowlistedVideoEmbedUrl(embedUrl);
+        if (verifiedEmbed) {
+          stageEl.classList.add('is-playing');
+          stageEl.innerHTML = `<iframe class="gui-wm-iframe" src="${esc(verifiedEmbed)}" title="${esc(vidTitle)}" allowfullscreen loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"></iframe>`;
+          return;
+        }
+      }
+
+      if (platform === 'direct' && stageEl) {
+        const verifiedDirect = isSafeDirectVideoUrl(embedUrl || openHref);
+        if (verifiedDirect) {
+          stageEl.classList.add('is-playing');
+          stageEl.innerHTML = `<video class="gui-wm-video" controls autoplay playsinline preload="metadata" src="${esc(verifiedDirect)}"></video>`;
+          return;
+        }
+      }
+
+      const safeExt = isSafeExternalHttpUrl(openHref || embedUrl);
+      if (safeExt && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(safeExt, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+
     // 7. Standard actions (client_action, navigate, fill, comparison-pick, prompt, copy)
     const btn = event.target?.closest?.('[data-genui-action]');
     if (!btn || !rootEl.contains(btn)) return;
@@ -2622,8 +3232,9 @@ export function bindGenUiInteractions(
       if (btn.disabled) return;
       const block = btn.closest('.gui-block');
       const blockType = block?.getAttribute('data-genui-type') || '';
-      const isSingleActBlock = blockType === 'actions' || blockType === 'media_cards';
+      const isSingleActBlock = blockType === 'actions';
       if (isSingleActBlock && block.classList.contains('is-acted')) return;
+      if (blockType === 'media_cards' && btn.dataset?.mediaCardBusy === '1') return;
 
       const prompt = btn.getAttribute('data-genui-prompt') || label;
       if (!prompt) return;
@@ -2631,6 +3242,17 @@ export function bindGenUiInteractions(
       if (isSingleActBlock) {
         btn.classList.add('is-selected');
         markBlockActed(block, '已发送');
+      } else if (blockType === 'media_cards') {
+        // Brief per-button feedback only — never lock sibling movie cards in the wall
+        if (btn.dataset) btn.dataset.mediaCardBusy = '1';
+        btn.classList.add('is-selected');
+        btn.disabled = true;
+        const timer = setTimeout(() => {
+          btn.disabled = false;
+          btn.classList.remove('is-selected');
+          if (btn.dataset) delete btn.dataset.mediaCardBusy;
+        }, 900);
+        if (typeof timer?.unref === 'function') timer.unref();
       }
       if (typeof promptCb === 'function') {
         promptCb(prompt, { label, el: btn, type: blockType || 'actions' });
@@ -2722,19 +3344,91 @@ export function bindGenUiInteractions(
   const handleMediaPosterError = (event) => {
     const target = event?.target;
     if (!target || !rootEl.contains(target)) return;
+
+    // 1) Media cards poster fallback
     const isPosterImg = Boolean(
       target.classList?.contains?.('gui-media-poster-img') ||
         target.matches?.('.gui-media-poster-img')
     );
-    if (!isPosterImg) return;
-    target.hidden = true;
-    if (target.style) target.style.display = 'none';
-    const posterBox = target.closest?.('.gui-media-poster');
-    const fallback = posterBox?.querySelector?.('.gui-media-poster-fallback');
-    if (fallback) {
-      fallback.hidden = false;
-      if (typeof fallback.removeAttribute === 'function') {
-        fallback.removeAttribute('hidden');
+    if (isPosterImg) {
+      target.hidden = true;
+      if (target.style) target.style.display = 'none';
+      const posterBox = target.closest?.('.gui-media-poster');
+      const fallback = posterBox?.querySelector?.('.gui-media-poster-fallback');
+      if (fallback) {
+        fallback.hidden = false;
+        if (typeof fallback.removeAttribute === 'function') {
+          fallback.removeAttribute('hidden');
+        }
+      }
+      return;
+    }
+
+    // 2) Web Media gallery / inline Markdown image fallback & clean removal
+    const isWmImg = Boolean(
+      target.classList?.contains?.('gui-wm-img') ||
+        target.classList?.contains?.('gui-wm-inline-img') ||
+        target.matches?.('.gui-wm-img, .gui-wm-inline-img')
+    );
+    if (isWmImg) {
+      const fallbackSrc = isSafeWebMediaImageUrl(target.getAttribute?.('data-gui-wm-fallback-src') || '');
+      const curSrc = String(target.getAttribute?.('src') || target.src || '');
+      if (fallbackSrc && fallbackSrc !== curSrc && target.dataset?.guiWmFallbackTried !== '1') {
+        if (target.dataset) target.dataset.guiWmFallbackTried = '1';
+        target.setAttribute?.('src', fallbackSrc);
+        target.src = fallbackSrc;
+        return;
+      }
+      const card = target.closest?.('.gui-wm-img-card, .gui-wm-inline-img-card');
+      if (card) {
+        card.classList?.add?.('is-broken');
+        card.hidden = true;
+        if (card.style) card.style.display = 'none';
+        const strip = card.closest?.('[data-gui-wm-images-wrap="1"], .gui-wm-inline-strip');
+        if (strip) {
+          const remaining = Array.from(
+            strip.querySelectorAll?.('.gui-wm-img-card, .gui-wm-inline-img-card') || []
+          ).filter((el) => !el.hidden && !el.classList?.contains?.('is-broken'));
+          if (remaining.length === 0) {
+            strip.hidden = true;
+            if (strip.style) strip.style.display = 'none';
+            const wmBlock = strip.closest?.('.gui-block[data-genui-type="web_media"]');
+            if (wmBlock && !wmBlock.querySelector?.('[data-gui-wm-videos-wrap="1"]')) {
+              wmBlock.hidden = true;
+              if (wmBlock.style) wmBlock.style.display = 'none';
+            }
+          }
+        }
+      } else {
+        target.hidden = true;
+        if (target.style) target.style.display = 'none';
+      }
+      return;
+    }
+
+    // 3) Web Media video cover fallback -> stylish dark cinema placeholder
+    const isWmVidCover = Boolean(
+      target.classList?.contains?.('gui-wm-vid-cover') ||
+        target.matches?.('.gui-wm-vid-cover')
+    );
+    if (isWmVidCover) {
+      const fallbackSrc = isSafeWebMediaImageUrl(target.getAttribute?.('data-gui-wm-fallback-src') || '');
+      const curSrc = String(target.getAttribute?.('src') || target.src || '');
+      if (fallbackSrc && fallbackSrc !== curSrc && target.dataset?.guiWmFallbackTried !== '1') {
+        if (target.dataset) target.dataset.guiWmFallbackTried = '1';
+        target.setAttribute?.('src', fallbackSrc);
+        target.src = fallbackSrc;
+        return;
+      }
+      target.hidden = true;
+      if (target.style) target.style.display = 'none';
+      const stage = target.closest?.('.gui-wm-vid-stage');
+      const placeholder = stage?.querySelector?.('.gui-wm-vid-placeholder');
+      if (placeholder) {
+        placeholder.hidden = false;
+        if (typeof placeholder.removeAttribute === 'function') {
+          placeholder.removeAttribute('hidden');
+        }
       }
     }
   };

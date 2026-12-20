@@ -45,6 +45,7 @@ const API_BASE = '/api/media-hub';
 const ACTIVE_POLL_MS = 12_000;
 const OVERVIEW_POLL_MS = 45_000;
 const DESKTOP_SPLIT_MIN_WIDTH = 1080;
+const MODEL_PICKER_STORAGE_KEY = 'mh_selected_model';
 
 const TABS = [
   { id: 'chat', label: 'AI 搜片' },
@@ -251,6 +252,10 @@ function svgStar(size = 11) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.9 6.1 6.7.9-4.9 4.7 1.2 6.6L12 17.6 6.1 20.8l1.2-6.6-4.9-4.7 6.7-.9L12 2.5z"/></svg>`;
 }
 
+function svgWand(size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8L19 13"/><path d="M15 9h.01"/><path d="M17.8 6.2L19 5"/><path d="M3 21l9-9"/><path d="M12.2 6.2L11 5"/></svg>`;
+}
+
 function tabIconHtml(id) {
   if (id === 'chat') return svgSparkles(13);
   if (id === 'library') return svgGrid(13);
@@ -360,6 +365,79 @@ function safePosterSrc(rawUrl) {
   return safeUrl(s, { allowRelative: false });
 }
 
+function safeMdMediaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const s = rawUrl.trim();
+  if (s.startsWith('/api/')) {
+    return safeUrl(s, { allowRelative: true });
+  }
+  return safeUrl(s, { allowRelative: false });
+}
+
+function readStoredModelSelection() {
+  try {
+    const raw = sessionStorage.getItem(MODEL_PICKER_STORAGE_KEY);
+    if (!raw || raw === 'auto') return null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw);
+      const providerId = String(parsed?.providerId || '').trim();
+      const modelId = String(parsed?.modelId || '').trim();
+      if (providerId && modelId) return { providerId, modelId };
+      return null;
+    }
+    const sepIdx = raw.indexOf('::');
+    if (sepIdx > 0) {
+      const providerId = raw.slice(0, sepIdx).trim();
+      const modelId = raw.slice(sepIdx + 2).trim();
+      if (providerId && modelId) return { providerId, modelId };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredModelSelection(sel) {
+  try {
+    if (!sel || !sel.providerId || !sel.modelId) {
+      sessionStorage.removeItem(MODEL_PICKER_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(
+        MODEL_PICKER_STORAGE_KEY,
+        JSON.stringify({ providerId: sel.providerId, modelId: sel.modelId })
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isToolCapableProvider(provider) {
+  if (!provider || typeof provider !== 'object') return false;
+  if (provider.enabled === false) return false;
+  const presetId = String(provider.presetId || provider.preset_id || '').trim().toLowerCase();
+  const protocol = String(provider.protocol || '').trim().toLowerCase();
+  const providerId = String(provider.id || '').trim();
+  const providerName = String(provider.name || '').trim();
+  if (presetId.includes('acp') || presetId.includes('cli-acp')) return false;
+  if (protocol.includes('acp')) return false;
+  if (/acp[-_\s]?bridge|cli[-_\s]?acp/i.test(`${providerId} ${providerName}`)) return false;
+  return true;
+}
+
+function isToolCapableModel(model) {
+  if (!model || typeof model !== 'object') return false;
+  if (model.enabled === false) return false;
+  if (model.supportsTools === false || model.supports_tools === false) return false;
+  const modelId = String(model.modelId || model.id || '').trim();
+  const upstreamModelId = String(model.upstreamModelId || '').trim();
+  if (!modelId) return false;
+  if (/^(?:antigravity|agy-acp)\//i.test(modelId) || /^(?:antigravity|agy-acp)\//i.test(upstreamModelId)) {
+    return false;
+  }
+  return true;
+}
+
 function normalizeEndpointStatus(ep) {
   const raw = String(ep?.status || '').trim().toLowerCase();
   if (raw === 'healthy' || raw === 'online' || raw === 'ok' || raw === 'connected') {
@@ -367,6 +445,12 @@ function normalizeEndpointStatus(ep) {
   }
   if (raw === 'degraded' || raw === 'warn' || raw === 'partial') {
     return { key: 'degraded', label: '降级', dotCls: 'is-degraded', badgeCls: 'badge-warn' };
+  }
+  if (raw === 'circuit_open') {
+    return { key: 'error', label: '已熔断', dotCls: 'is-offline', badgeCls: 'badge-danger' };
+  }
+  if (raw === 'timeout') {
+    return { key: 'error', label: '超时', dotCls: 'is-offline', badgeCls: 'badge-danger' };
   }
   if (raw === 'offline' || raw === 'error' || raw === 'failed' || raw === 'unreachable' || raw === 'unhealthy') {
     return { key: 'offline', label: '异常', dotCls: 'is-offline', badgeCls: 'badge-danger' };
@@ -501,6 +585,59 @@ function renderMediumBadgesHtml(mediums) {
     .join('');
 }
 
+function pickHighSpecBadge(item) {
+  const tokens = [];
+  if (item?.resolution) tokens.push(String(item.resolution));
+  if (item?.bestSpec) tokens.push(String(item.bestSpec));
+  if (Array.isArray(item?.specs)) {
+    for (const sp of item.specs) {
+      if (sp) tokens.push(String(sp));
+    }
+  }
+  const joined = tokens.join(' ').toUpperCase();
+  if (!joined) return '';
+  const has4k = /\b(4K|2160P|UHD)\b/.test(joined);
+  const has8k = /\b(8K|4320P)\b/.test(joined);
+  const hasDovi = /\b(DOVI|DV|DOLBY\s*VISION)\b/.test(joined);
+  const hasHdr10Plus = /HDR10\+/.test(joined);
+  const hasHdr = /\bHDR10?\b/.test(joined);
+  const hasImax = /\bIMAX\b/.test(joined);
+  if (has8k) return '8K';
+  if (has4k && hasDovi) return '4K DoVi';
+  if (has4k) return '4K';
+  if (hasDovi) return 'DoVi';
+  if (hasHdr10Plus) return 'HDR10+';
+  if (hasHdr) return 'HDR';
+  if (hasImax) return 'IMAX';
+  return '';
+}
+
+function renderPosterStoragePillHtml(item) {
+  const keys = Array.isArray(item?.mediumKeys) ? item.mediumKeys.map((k) => String(k).toLowerCase()) : [];
+  const mediums = extractItemMediums(item);
+  const has115 = keys.some((k) => k.includes('115')) || mediums.some((m) => m.key === '115');
+  const hasNas = keys.some((k) => k.includes('fnos') || k.includes('nas') || k.includes('local')) || mediums.some((m) => m.key === 'nas');
+  const hasOl = keys.some((k) => k.includes('openlist')) || mediums.some((m) => m.key === 'openlist');
+
+  if (has115 && hasNas) {
+    return `<span class="mh-poster-storage is-both"><span class="mh-storage-dot" aria-hidden="true"></span><span>115 · NAS</span></span>`;
+  }
+  if (has115) {
+    return `<span class="mh-poster-storage is-115"><span class="mh-storage-dot" aria-hidden="true"></span><span>115</span></span>`;
+  }
+  if (hasNas) {
+    return `<span class="mh-poster-storage is-nas"><span class="mh-storage-dot" aria-hidden="true"></span><span>飞牛 NAS</span></span>`;
+  }
+  if (hasOl) {
+    return `<span class="mh-poster-storage is-openlist"><span class="mh-storage-dot" aria-hidden="true"></span><span>OpenList</span></span>`;
+  }
+  if (mediums.length) {
+    const first = mediums[0];
+    return `<span class="mh-poster-storage ${esc(first.cls)}"><span class="mh-storage-dot" aria-hidden="true"></span><span>${esc(first.label)}</span></span>`;
+  }
+  return '';
+}
+
 function normalizeTransferMode(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
@@ -538,6 +675,16 @@ function attachImageErrorFallback(rootEl) {
       return;
     }
 
+    if (img.classList.contains('mh-md-img') || img.getAttribute('data-mh-img') === 'md-inline') {
+      const fig = img.closest('.mh-md-img-card');
+      if (fig) {
+        fig.hidden = true;
+      } else {
+        img.hidden = true;
+      }
+      return;
+    }
+
     const kind = img.getAttribute('data-mh-img');
     if (!kind) return;
     if (kind === 'poster' || kind === 'poster-sm') {
@@ -567,12 +714,21 @@ function attachImageErrorFallback(rootEl) {
  * ============================================================================ */
 function stripTrailingIncompleteUiFence(raw) {
   const s = String(raw || '');
-  let out = s.replace(/```(?:genui|ui[_-]?block|media[_-]?cards)\b[\s\S]*?(?:```|$)/gi, '');
+  let out = s.replace(/```(?:json:)?(?:genui|ui[_-]?block|media[_-]?cards|web[_-]?media)\b[\s\S]*?(?:```|$)/gi, '');
   out = out.replace(/<ui[_-]?block\b[^>]*>[\s\S]*?(?:<\/ui[_-]?block>|$)/gi, '');
   return out;
 }
 
-function renderInlineMd(rawText) {
+function formatInlineEmphasis(escaped) {
+  let out = escaped;
+  out = out.replace(/\*\*((?:(?!\*\*|\n).)+?)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(^|[^\w])__([^_\n]+?)__(?=[^\w]|$)/g, '$1<strong>$2</strong>');
+  out = out.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
+  out = out.replace(/(^|[\s(（【「>])\*([^*\n]+?)\*(?=$|[\s.,!?;:，。！？；：)）】」<])/g, '$1<em>$2</em>');
+  return out;
+}
+
+function renderInlineMd(rawText, { allowLinks = true } = {}) {
   const text = String(rawText ?? '');
   if (!text) return '';
 
@@ -583,28 +739,51 @@ function renderInlineMd(rawText) {
     return `\u0000CODE${idx}\u0000`;
   });
 
+  const imgTokens = [];
+  if (allowLinks) {
+    work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => {
+      const cleanUrl = safeMdMediaUrl(src);
+      const cleanAlt = String(alt || '').trim();
+      const idx = imgTokens.length;
+      if (cleanUrl) {
+        imgTokens.push(
+          `<figure class="mh-md-img-card"><img class="mh-md-img" src="${esc(cleanUrl)}" alt="${esc(cleanAlt)}" loading="lazy" referrerpolicy="no-referrer" data-mh-img="md-inline" data-mh-lightbox-src="${esc(cleanUrl)}" data-mh-lightbox-alt="${esc(cleanAlt)}" />${cleanAlt ? `<figcaption>${esc(cleanAlt)}</figcaption>` : ''}</figure>`
+        );
+      } else {
+        imgTokens.push(cleanAlt ? esc(cleanAlt) : '');
+      }
+      return `\u0000IMG${idx}\u0000`;
+    });
+  }
+
   const linkTokens = [];
-  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
-    const cleanHref = safeUrl(href);
-    const idx = linkTokens.length;
-    if (cleanHref) {
-      linkTokens.push(
-        `<a class="mh-md-link" href="${esc(cleanHref)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`
-      );
-    } else {
-      linkTokens.push(esc(label));
-    }
-    return `\u0000LINK${idx}\u0000`;
-  });
+  if (allowLinks) {
+    work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
+      const cleanHref = safeUrl(href);
+      const formattedLabel = formatInlineEmphasis(esc(label));
+      const idx = linkTokens.length;
+      if (cleanHref) {
+        linkTokens.push(
+          `<a class="mh-md-link" href="${esc(cleanHref)}" target="_blank" rel="noopener noreferrer">${formattedLabel}</a>`
+        );
+      } else {
+        linkTokens.push(formattedLabel);
+      }
+      return `\u0000LINK${idx}\u0000`;
+    });
+  }
 
-  work = esc(work);
-  work = work.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
-  work = work.replace(/__([^_\n]+?)__/g, '<strong>$1</strong>');
-  work = work.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
-  work = work.replace(/(^|[\s(（【「])\*([^*\n]+?)\*(?=$|[\s.,!?;:，。！？；：)）】」])/g, '$1<em>$2</em>');
+  work = formatInlineEmphasis(esc(work));
 
-  work = work.replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '');
-  work = work.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
+  if (linkTokens.length) {
+    work = work.replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '');
+  }
+  if (imgTokens.length) {
+    work = work.replace(/\u0000IMG(\d+)\u0000/g, (_, idx) => imgTokens[Number(idx)] || '');
+  }
+  if (codeTokens.length) {
+    work = work.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
+  }
 
   return work;
 }
@@ -628,7 +807,7 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
   if (!text) return '';
 
   const codeBlocks = [];
-  const placeholderText = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)(?:```|$)/g, (_, lang, code) => {
+  const placeholderText = text.replace(/```([a-zA-Z0-9_:-]*)\n([\s\S]*?)(?:```|$)/g, (_, lang, code) => {
     const idx = codeBlocks.length;
     const cleanLang = String(lang || '').trim();
     const trimmedCode = String(code || '').replace(/\n$/, '');
@@ -672,10 +851,12 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       continue;
     }
 
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (headingMatch) {
-      const level = Math.min(4, headingMatch[1].length);
-      htmlParts.push(`<h${level + 2} class="mh-md-h mh-md-h${level}">${renderInlineMd(headingMatch[2])}</h${level + 2}>`);
+      const rawLevel = headingMatch[1].length;
+      const tagLevel = Math.min(6, rawLevel + 2);
+      const clsLevel = Math.min(4, rawLevel);
+      htmlParts.push(`<h${tagLevel} class="mh-md-h mh-md-h${clsLevel}">${renderInlineMd(headingMatch[2])}</h${tagLevel}>`);
       i += 1;
       continue;
     }
@@ -720,21 +901,122 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
 
     if (/^[-*+•]\s+/.test(trimmed)) {
       const items = [];
-      while (i < lines.length && /^[-*+•]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${renderInlineMd(lines[i].trim().replace(/^[-*+•]\s+/, ''))}</li>`);
+      while (i < lines.length) {
+        const curRaw = lines[i];
+        const curTrim = curRaw.trim();
+        if (!/^[-*+•]\s+/.test(curTrim) || /^[ \t]+/.test(curRaw)) break;
+        const itemParts = [renderInlineMd(curTrim.replace(/^[-*+•]\s+/, ''))];
+        let pendingSub = [];
+        const flushSub = () => {
+          if (pendingSub.length) {
+            itemParts.push(`<ul class="mh-md-sublist">${pendingSub.join('')}</ul>`);
+            pendingSub = [];
+          }
+        };
         i += 1;
+        while (i < lines.length) {
+          const nextRaw = lines[i];
+          const nextTrim = nextRaw.trim();
+          if (!nextTrim) {
+            const peekRaw = i + 1 < lines.length ? lines[i + 1] : '';
+            const peekTrim = peekRaw.trim();
+            if (/^[-*+•]\s+/.test(peekTrim) && !/^[ \t]+/.test(peekRaw)) {
+              i += 1;
+              break;
+            }
+            if (/^[ \t]+[-*+•]\s+/.test(peekRaw)) {
+              i += 1;
+              continue;
+            }
+            break;
+          }
+          const subMatch = nextRaw.match(/^[ \t]+[-*+•]\s+(.*)$/);
+          if (subMatch) {
+            pendingSub.push(`<li>${renderInlineMd(subMatch[1])}</li>`);
+            i += 1;
+            continue;
+          }
+          if (/^[ \t]+/.test(nextRaw) && !/^\u0000FENCE\d+\u0000$/.test(nextTrim)) {
+            flushSub();
+            itemParts.push(`<div class="mh-md-li-cont">${renderInlineMd(nextTrim)}</div>`);
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        flushSub();
+        items.push(`<li>${itemParts.join('')}</li>`);
       }
       htmlParts.push(`<ul class="mh-md-list">${items.join('')}</ul>`);
       continue;
     }
 
-    if (/^\d+[.)]\s+/.test(trimmed)) {
+    const firstOrdMatch = trimmed.match(/^(\d+)[.)]\s+(.*)$/);
+    if (firstOrdMatch) {
+      const startNum = Number(firstOrdMatch[1]) || 1;
       const items = [];
-      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${renderInlineMd(lines[i].trim().replace(/^\d+[.)]\s+/, ''))}</li>`);
+      while (i < lines.length) {
+        const curRaw = lines[i];
+        const curTrim = curRaw.trim();
+        const ordMatch = curTrim.match(/^(\d+)[.)]\s+(.*)$/);
+        if (!ordMatch) break;
+
+        const itemParts = [renderInlineMd(ordMatch[2])];
+        let pendingSub = [];
+        const flushSub = () => {
+          if (pendingSub.length) {
+            itemParts.push(`<ul class="mh-md-sublist">${pendingSub.join('')}</ul>`);
+            pendingSub = [];
+          }
+        };
         i += 1;
+
+        while (i < lines.length) {
+          const nextRaw = lines[i];
+          const nextTrim = nextRaw.trim();
+
+          if (!nextTrim) {
+            const peekRaw = i + 1 < lines.length ? lines[i + 1] : '';
+            const peekTrim = peekRaw.trim();
+            if (/^\d+[.)]\s+/.test(peekTrim) && !/^[ \t]+/.test(peekRaw)) {
+              // Skip single blank line between consecutive numbered items
+              i += 1;
+              break;
+            }
+            if (/^[ \t]+[-*+•]\s+/.test(peekRaw)) {
+              i += 1;
+              continue;
+            }
+            break;
+          }
+
+          const subBulletMatch = nextRaw.match(/^[ \t]+[-*+•]\s+(.*)$/);
+          if (subBulletMatch) {
+            pendingSub.push(`<li>${renderInlineMd(subBulletMatch[1])}</li>`);
+            i += 1;
+            continue;
+          }
+
+          if (/^[ \t]+/.test(nextRaw) && !/^\u0000FENCE\d+\u0000$/.test(nextTrim)) {
+            flushSub();
+            itemParts.push(`<div class="mh-md-li-cont">${renderInlineMd(nextTrim)}</div>`);
+            i += 1;
+            continue;
+          }
+
+          break;
+        }
+
+        flushSub();
+        items.push(`<li>${itemParts.join('')}</li>`);
       }
-      htmlParts.push(`<ol class="mh-md-list is-ordered">${items.join('')}</ol>`);
+      htmlParts.push(`<ol class="mh-md-list is-ordered" start="${startNum}">${items.join('')}</ol>`);
+      continue;
+    }
+
+    if (/^!\[([^\]]*)\]\(([^)\s]+)\)$/.test(trimmed)) {
+      htmlParts.push(renderInlineMd(trimmed));
+      i += 1;
       continue;
     }
 
@@ -745,11 +1027,12 @@ function renderMarkdownSafe(rawContent, { streaming = false } = {}) {
       if (
         !next ||
         /^\u0000FENCE\d+\u0000$/.test(next) ||
-        /^#{1,4}\s+/.test(next) ||
+        /^#{1,6}\s+/.test(next) ||
         /^>\s?/.test(next) ||
         /^[-*+•]\s+/.test(next) ||
         /^\d+[.)]\s+/.test(next) ||
         /^(?:---+|\*\*\*+|___+)$/.test(next) ||
+        /^!\[([^\]]*)\]\(([^)\s]+)\)$/.test(next) ||
         (next.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))
       ) {
         break;
@@ -821,7 +1104,29 @@ export async function renderView(container, ctx = {}) {
     activeCleanupFn = null;
   }
 
-  let destroyed = false;
+  let destroyed = Boolean(ctx?.signal?.aborted || ctx?.isStale?.());
+  const isStale = () => destroyed || Boolean(ctx?.signal?.aborted) || Boolean(ctx?.isStale?.());
+
+  let cleanupRef = null;
+  const onCtxAbort = () => {
+    destroyed = true;
+    if (typeof cleanupRef === 'function') {
+      cleanupRef();
+    }
+  };
+  if (ctx?.signal && typeof ctx.signal.addEventListener === 'function') {
+    if (ctx.signal.aborted) {
+      destroyed = true;
+    } else {
+      ctx.signal.addEventListener('abort', onCtxAbort, { once: true });
+    }
+  }
+
+  if (isStale() || !container) {
+    return () => {
+      destroyed = true;
+    };
+  }
 
   // Top-level active tab: 'chat' | 'library' | 'active' | 'completed'
   let activeTab = 'chat';
@@ -859,6 +1164,8 @@ export async function renderView(container, ctx = {}) {
   // ---- Library Poster Wall State ----
   let libraryLoaded = false;
   let libraryLoading = false;
+  let libraryScraping = false;
+  let libraryMissingPosters = 0;
   let libraryError = '';
   let libraryItems = [];
   let libraryTotal = 0;
@@ -918,6 +1225,12 @@ export async function renderView(container, ctx = {}) {
   let savingConfig = false;
   let testingEndpoints = new Set();
 
+  // ---- Model Picker State ----
+  let modelGroups = [];
+  let modelsLoaded = false;
+  let selectedModel = readStoredModelSelection();
+  let modelsAbort = null;
+
   // Timers & AbortControllers
   let overviewAbort = null;
   let sessionsAbort = null;
@@ -936,6 +1249,11 @@ export async function renderView(container, ctx = {}) {
   /* ==========================================================================
    * Mount Persistent 4-Tab Workspace Skeleton
    * ========================================================================== */
+  if (isStale()) {
+    return () => {
+      destroyed = true;
+    };
+  }
   container.innerHTML = `
     <div class="mh-workspace" id="mhWorkspace">
       <header class="mh-topbar" id="mhTopbar"></header>
@@ -1016,7 +1334,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   function scrollToBottom(smooth = false) {
-    if (!viewportEl) return;
+    if (isStale() || !viewportEl) return;
     viewportEl.scrollTo({
       top: viewportEl.scrollHeight,
       behavior: smooth ? 'smooth' : 'auto',
@@ -1026,14 +1344,14 @@ export async function renderView(container, ctx = {}) {
   }
 
   function resizeComposer() {
-    if (!composerInput) return;
+    if (isStale() || !composerInput) return;
     composerInput.style.height = 'auto';
     const nextH = Math.min(168, Math.max(40, composerInput.scrollHeight));
     composerInput.style.height = `${nextH}px`;
   }
 
   function syncComposerControls() {
-    if (!sendBtn || !composerInput) return;
+    if (isStale() || !sendBtn || !composerInput) return;
     if (streaming) {
       sendBtn.classList.add('is-stop');
       sendBtn.disabled = false;
@@ -1072,6 +1390,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   function syncTabPanes() {
+    if (isStale()) return;
     if (paneChatEl) paneChatEl.hidden = activeTab !== 'chat';
     if (paneLibraryEl) paneLibraryEl.hidden = activeTab !== 'library';
     if (paneActiveEl) paneActiveEl.hidden = activeTab !== 'active';
@@ -1161,13 +1480,151 @@ export async function renderView(container, ctx = {}) {
       const st = normalizeEndpointStatus(ep);
       if (ep.configured) configured += 1;
       if (st.key === 'online') online += 1;
-      if (st.key === 'offline' || st.key === 'degraded') hasIssue = true;
+      if (st.key === 'offline' || st.key === 'error' || st.key === 'degraded') hasIssue = true;
     }
     return { online, configured, total, hasIssue };
   }
 
+  function buildModelPickerHtml(modelRaw, modelShort) {
+    const selectedVal =
+      selectedModel?.providerId && selectedModel?.modelId
+        ? `${selectedModel.providerId}::${selectedModel.modelId}`
+        : 'auto';
+
+    let hasSelectedInList = selectedVal === 'auto';
+    const groupsHtml = modelGroups
+      .map((grp) => {
+        const optsHtml = grp.models
+          .map((m) => {
+            const val = `${grp.providerId}::${m.modelId}`;
+            const isSel = val === selectedVal;
+            if (isSel) hasSelectedInList = true;
+            const label = m.displayName && m.displayName !== m.modelId
+              ? `${m.displayName} (${shortModelName(m.modelId)})`
+              : m.modelId;
+            return `<option value="${esc(val)}"${isSel ? ' selected' : ''}>${esc(label)}</option>`;
+          })
+          .join('');
+        return optsHtml ? `<optgroup label="${esc(grp.providerName)}">${optsHtml}</optgroup>` : '';
+      })
+      .join('');
+
+    const fallbackSelectedOpt =
+      !hasSelectedInList && selectedModel?.providerId && selectedModel?.modelId
+        ? `<option value="${esc(selectedVal)}" selected>${esc(shortModelName(selectedModel.modelId))}</option>`
+        : '';
+
+    const autoLabel =
+      !selectedModel && modelShort
+        ? `Auto (智能优选) · ${modelShort}`
+        : 'Auto (智能优选工具模型)';
+
+    const pickerTitle = selectedModel
+      ? `已手动指定模型：${selectedModel.modelId}（Provider: ${selectedModel.providerId}）`
+      : modelRaw
+        ? `自动模型调度（Auto），当前使用：${modelRaw}`
+        : 'Auto (智能优选工具模型)';
+
+    return `
+      <label class="mh-model-picker${selectedModel ? ' is-manual' : ''}" title="${esc(pickerTitle)}">
+        <span class="mh-auto-dot" aria-hidden="true"></span>
+        <select id="mhModelSelect" class="mh-model-select" aria-label="选择对话模型">
+          <option value="auto"${selectedVal === 'auto' ? ' selected' : ''}>${esc(autoLabel)}</option>
+          ${fallbackSelectedOpt}
+          ${groupsHtml}
+        </select>
+      </label>
+    `;
+  }
+
+  function openInlineImageLightbox(rawSrc, rawAlt = '') {
+    if (isStale()) return;
+    const cleanUrl = safeMdMediaUrl(rawSrc);
+    if (!cleanUrl) return;
+    const cleanAlt = String(rawAlt || '').trim() || '图片预览';
+    openModal({
+      title: cleanAlt,
+      width: 820,
+      contentHtml: `
+        <div class="mh-lightbox-wrap">
+          <div class="mh-lightbox-stage">
+            <img class="mh-lightbox-img" src="${esc(cleanUrl)}" alt="${esc(cleanAlt)}" referrerpolicy="no-referrer" />
+          </div>
+          <div class="mh-lightbox-bar">
+            <span class="mh-lightbox-caption">${esc(cleanAlt)}</span>
+            <div class="mh-lightbox-actions">
+              <a class="btn btn-tonal btn-sm" href="${esc(cleanUrl)}" target="_blank" rel="noopener noreferrer">新标签打开</a>
+              <button type="button" class="btn btn-primary btn-sm" id="mhLightboxCloseBtn">关闭</button>
+            </div>
+          </div>
+        </div>
+      `,
+      onMount(bodyEl, { close }) {
+        bodyEl.querySelector('#mhLightboxCloseBtn')?.addEventListener('click', () => close());
+      },
+    });
+  }
+
+  async function loadAvailableModels() {
+    if (isStale()) return;
+    abortSafe(modelsAbort);
+    modelsAbort = new AbortController();
+
+    try {
+      const data = await apiGet('/api/model-gateway/providers?includeDisabled=0&includeModels=1', {
+        signal: modelsAbort.signal,
+      });
+      if (isStale()) return;
+      const providers = Array.isArray(data?.providers) ? data.providers : [];
+      const nextGroups = [];
+      const validKeys = new Set();
+
+      for (const p of providers) {
+        if (!isToolCapableProvider(p)) continue;
+        const pid = String(p.id || '').trim();
+        if (!pid) continue;
+        const rawModels = Array.isArray(p.models) ? p.models : [];
+        const usable = [];
+        for (const m of rawModels) {
+          if (!isToolCapableModel(m)) continue;
+          const mid = String(m.modelId || m.id || '').trim();
+          const key = `${pid}::${mid}`;
+          if (validKeys.has(key)) continue;
+          validKeys.add(key);
+          usable.push({
+            modelId: mid,
+            displayName: String(m.displayName || m.name || '').trim(),
+          });
+        }
+        if (usable.length > 0) {
+          nextGroups.push({
+            providerId: pid,
+            providerName: String(p.name || pid).trim(),
+            models: usable,
+          });
+        }
+      }
+
+      modelGroups = nextGroups;
+      modelsLoaded = true;
+
+      if (selectedModel?.providerId && selectedModel?.modelId) {
+        const curKey = `${selectedModel.providerId}::${selectedModel.modelId}`;
+        if (validKeys.size > 0 && !validKeys.has(curKey)) {
+          selectedModel = null;
+          writeStoredModelSelection(null);
+        }
+      }
+
+      renderTopbar();
+    } catch (err) {
+      if (isAbortError(err) || isStale()) return;
+      modelsLoaded = true;
+    }
+  }
+
   function renderTopbar() {
-    if (destroyed || !topbarEl) return;
+    if (isStale() || !topbarEl) return;
 
     const modelRaw = getActiveModelHint();
     const modelShort = shortModelName(modelRaw);
@@ -1177,10 +1634,8 @@ export async function renderView(container, ctx = {}) {
     const serviceDotCls =
       online > 0 ? (hasIssue ? 'is-warn' : 'is-online') : hasIssue ? 'is-danger' : '';
 
-    const activeDl = Math.max(Number(qbSummary.activeCount) || 0, activeTorrents.length);
+    const activeDl = tasksLoaded ? activeTorrents.length : (Number(qbSummary.activeCount) || activeTorrents.length);
     const issueDl = (Number(qbSummary.errorCount) || 0) + (Number(qbSummary.stalledCount) || 0);
-    const subCount = activeSubscriptions.length;
-    const activeBadgeCount = activeDl + subCount;
     const completedTotal = completedTorrents.length + completedHistory.length;
 
     const tabsHtml = TABS.map((t) => {
@@ -1188,8 +1643,8 @@ export async function renderView(container, ctx = {}) {
       let countBadge = '';
       if (t.id === 'library' && libraryTotal > 0) {
         countBadge = `<span class="mh-seg-badge">${libraryTotal}</span>`;
-      } else if (t.id === 'active' && (activeBadgeCount > 0 || issueDl > 0)) {
-        countBadge = `<span class="mh-seg-badge${issueDl > 0 ? ' is-warn' : ' is-accent'}">${activeBadgeCount || issueDl}</span>`;
+      } else if (t.id === 'active' && (activeDl > 0 || issueDl > 0)) {
+        countBadge = `<span class="mh-seg-badge${issueDl > 0 ? ' is-warn' : ' is-accent'}">${activeDl || issueDl}</span>`;
       } else if (t.id === 'completed' && completedTotal > 0) {
         countBadge = `<span class="mh-seg-badge">${completedTotal}</span>`;
       }
@@ -1264,11 +1719,7 @@ export async function renderView(container, ctx = {}) {
       <div class="mh-topbar-left">
         <div class="mh-brand-icon">${svgFilm(17)}</div>
         <h1 class="mh-brand-title">影音中枢</h1>
-        <span class="mh-auto-pill" title="${esc(modelRaw ? `自动选用模型：${modelRaw}` : '自动模型调度（Auto）')}">
-          <span class="mh-auto-dot" aria-hidden="true"></span>
-          <span>Auto</span>
-          ${modelShort ? `<span class="mh-auto-model">${esc(modelShort)}</span>` : ''}
-        </span>
+        ${buildModelPickerHtml(modelRaw, modelShort)}
       </div>
 
       <nav class="mh-tab-bar" role="tablist" aria-label="影音中枢导航">
@@ -1783,7 +2234,7 @@ export async function renderView(container, ctx = {}) {
    * Tab 1 Right Inspector Side Panel (Active Tasks <-> Selected Poster Detail)
    * ========================================================================== */
   function renderChatSidePanel() {
-    if (destroyed || !chatSideEl) return;
+    if (isStale() || !chatSideEl) return;
 
     const dlCount = activeTorrents.length;
     const subCount = activeSubscriptions.length;
@@ -1837,36 +2288,59 @@ export async function renderView(container, ctx = {}) {
     const dlHtml = activeTorrents.length
       ? activeTorrents
           .slice(0, 6)
-          .map((t, idx) => {
+          .map((t) => {
             const st = classifyTorrentState(t.state);
             const pct = Math.min(100, Math.max(0, Number(t.progressPct ?? Math.round((Number(t.progress) || 0) * 100))));
             const hash = String(t.fullHash || t.hash || t.hash8 || '');
             const isBusy = busyHashes.has(hash);
+            const displayTitle = String(t.cleanTitle || t.title || t.name || hash).trim();
+            const poster = safePosterSrc(t.posterUrl || t.poster || '');
             return `
               <div class="mh-side-task-card">
-                <div class="mh-side-task-top">
-                  <div class="mh-side-task-title" title="${esc(t.name)}">${esc(t.name || hash)}</div>
-                  <button
-                    type="button"
-                    class="mh-icon-btn-sm"
-                    data-mh-action="toggle-active-torrent"
-                    data-hash="${esc(hash)}"
-                    title="${st.isPaused ? '恢复下载' : '暂停下载'}"
-                    ${isBusy ? 'disabled' : ''}
-                  >
-                    ${isBusy ? svgRefresh(11, true) : st.isPaused ? svgPlay(11) : svgPause(11)}
-                  </button>
+                <div
+                  class="mh-side-task-poster"
+                  data-mh-action="inspect-active-torrent"
+                  data-hash="${esc(hash)}"
+                  role="button"
+                  tabindex="0"
+                  title="查看《${esc(displayTitle)}》详情"
+                >
+                  ${
+                    poster
+                      ? `<img src="${esc(poster)}" alt="${esc(displayTitle)}" data-mh-img="poster-sm" data-mh-title="${esc(displayTitle)}" loading="lazy" decoding="async" />`
+                      : buildPosterFallbackHtml(displayTitle, true)
+                  }
                 </div>
-                <div class="mh-torrent-bar-wrap">
-                  <div class="mh-torrent-bar">
-                    <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
+                <div class="mh-side-task-main">
+                  <div class="mh-side-task-top">
+                    <div
+                      class="mh-side-task-title"
+                      data-mh-action="inspect-active-torrent"
+                      data-hash="${esc(hash)}"
+                      title="${esc(t.name || displayTitle)}"
+                    >${esc(displayTitle)}</div>
+                    <button
+                      type="button"
+                      class="mh-icon-btn-sm"
+                      data-mh-action="toggle-active-torrent"
+                      data-hash="${esc(hash)}"
+                      title="${st.isPaused ? '恢复下载' : '暂停下载'}"
+                      ${isBusy ? 'disabled' : ''}
+                    >
+                      ${isBusy ? svgRefresh(11, true) : st.isPaused ? svgPlay(11) : svgPause(11)}
+                    </button>
                   </div>
-                  <span class="mh-torrent-pct mono">${pct}%</span>
-                </div>
-                <div class="mh-side-task-meta mono">
-                  <span>↓ ${esc(fmtSpeedFromBytesOrMbps(t, 'dl'))}</span>
-                  ${t.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(t.eta))}</span>` : `<span>${esc(st.label)}</span>`}
-                  <span>${esc(fmtSizeAny(t))}</span>
+                  <div class="mh-torrent-bar-wrap">
+                    <div class="mh-torrent-bar">
+                      <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
+                    </div>
+                    <span class="mh-torrent-pct mono">${pct}%</span>
+                  </div>
+                  <div class="mh-side-task-meta mono">
+                    <span>↓ ${esc(fmtSpeedFromBytesOrMbps(t, 'dl'))}</span>
+                    ${t.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(t.eta))}</span>` : `<span>${esc(st.label)}</span>`}
+                    <span>${esc(fmtSizeAny(t))}</span>
+                  </div>
                 </div>
               </div>
             `;
@@ -2175,19 +2649,34 @@ export async function renderView(container, ctx = {}) {
         : [];
     const hasFollowingUser = messages.slice(idx + 1).some((m) => m.role === 'user');
     const isDecision = hasDecisionStyleBlocks(blocks);
-    const blocksHtml = blocks.length
-      ? renderGenUiBlocksHtml(blocks, {
+    let blocksHtml = '';
+    if (blocks.length) {
+      try {
+        blocksHtml = renderGenUiBlocksHtml(blocks, {
           compact: false,
           acted: isDecision && actedMsgIds.has(msgId),
           stale: isDecision && hasFollowingUser,
           msgId,
-        })
-      : '';
+        });
+      } catch {
+        blocksHtml = '';
+      }
+    }
 
-    const mdHtml = renderMarkdownSafe(msg.content || '', { streaming: false });
+    let mdHtml = '';
+    try {
+      mdHtml = renderMarkdownSafe(msg.content || '', { streaming: false });
+    } catch {
+      mdHtml = msg.content ? `<p class="mh-md-p">${esc(msg.content)}</p>` : '';
+    }
     const traceHtml = renderToolTraceHtml(Array.isArray(msg.toolTrace) ? msg.toolTrace : [], { msgId, isLive: false });
     const confirmHtml = renderPendingConfirmHtml(msg);
     const modelShort = shortModelName(msg.modelUsed || msg.model || '');
+
+    const retryHtml =
+      msg.isError && msg.retryPrompt
+        ? `<div class="mh-err-actions"><button type="button" class="btn btn-tonal btn-sm mh-retry-btn" data-mh-action="retry-msg" data-msg-id="${esc(msgId)}">${svgRefresh(12)}<span>重试</span></button></div>`
+        : '';
 
     return `
       <article class="mh-msg is-assistant${msg.isError ? ' is-error' : ''}" data-msg-id="${esc(msgId)}">
@@ -2195,6 +2684,7 @@ export async function renderView(container, ctx = {}) {
         ${mdHtml ? `<div class="mh-md">${mdHtml}</div>` : ''}
         ${blocksHtml ? `<div class="mh-genui-host">${blocksHtml}</div>` : ''}
         ${confirmHtml}
+        ${retryHtml}
         <div class="mh-msg-meta">
           ${modelShort ? `<span class="mh-msg-model">${esc(modelShort)}</span>` : ''}
           ${msg.createdAt ? `<span>${esc(fmtRelative(msg.createdAt))}</span>` : ''}
@@ -2226,7 +2716,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   function renderStream({ autoScroll = false } = {}) {
-    if (destroyed || !streamEl) return;
+    if (isStale() || !streamEl) return;
     const wasNearBottom = userNearBottom || isViewportNearBottom();
 
     if (loadingMessages) {
@@ -2262,10 +2752,10 @@ export async function renderView(container, ctx = {}) {
   }
 
   function scheduleLiveTurnUpdate() {
-    if (liveRafId !== null || destroyed) return;
+    if (liveRafId !== null || isStale()) return;
     liveRafId = requestAnimationFrame(() => {
       liveRafId = null;
-      if (destroyed || !liveTurn) return;
+      if (isStale() || !liveTurn) return;
       const liveEl = streamEl?.querySelector('#mhLiveTurn');
       if (!liveEl) {
         renderStream({ autoScroll: false });
@@ -2341,6 +2831,20 @@ export async function renderView(container, ctx = {}) {
           : [];
       libraryTotal = Number(data?.total ?? data?.totalCount ?? libraryItems.length) || libraryItems.length;
 
+      const missingFromServer = Number(
+        data?.missingPosters ?? data?.missingPosterCount ?? data?.stats?.missingPosters ?? NaN
+      );
+      if (Number.isFinite(missingFromServer) && missingFromServer >= 0) {
+        libraryMissingPosters = missingFromServer;
+      } else if (
+        libraryFilters.medium === 'all' &&
+        !libraryFilters.q.trim() &&
+        libraryFilters.category === 'all' &&
+        libraryFilters.type === 'all'
+      ) {
+        libraryMissingPosters = libraryItems.filter((it) => !safePosterSrc(it.posterUrl || it.poster || '')).length;
+      }
+
       if (Array.isArray(data?.categories)) {
         libraryCategories = data.categories
           .map((cat) =>
@@ -2372,14 +2876,79 @@ export async function renderView(container, ctx = {}) {
     }
   }
 
+  async function handleScrapeLibraryPosters() {
+    if (destroyed || libraryScraping) return;
+    libraryScraping = true;
+    if (activeTab === 'library') renderLibraryPane();
+    if (activeTab === 'completed') renderCompletedPane();
+
+    try {
+      const res = await apiPost(`${API_BASE}/library/scrape`, {
+        limit: 60,
+        includeTasks: true,
+      });
+      if (destroyed) return;
+
+      const scrapedCount =
+        Number(
+          res?.scrapedCount ??
+            res?.scraped ??
+            res?.updatedCount ??
+            res?.updated ??
+            res?.enrichedCount ??
+            res?.enriched ??
+            0
+        ) || 0;
+      const remainingMissing = Number(res?.remainingMissing ?? res?.missingPosters ?? NaN);
+      if (Number.isFinite(remainingMissing) && remainingMissing >= 0) {
+        libraryMissingPosters = remainingMissing;
+      }
+
+      if (scrapedCount > 0) {
+        toast(`已补刮 ${scrapedCount} 部海报与元数据`, 'ok');
+      } else if (res?.message) {
+        toast(String(res.message), 'info');
+      } else {
+        toast('已完成补刮扫描，当前海报元数据均已最新', 'info');
+      }
+
+      await Promise.allSettled([
+        loadLibrary({ refresh: true }),
+        loadTasks({ silent: true }),
+      ]);
+    } catch (err) {
+      if (!destroyed) {
+        toast(err?.message || '补刮海报失败，请检查 TMDB 密钥与网络', 'danger');
+      }
+    } finally {
+      if (!destroyed) {
+        libraryScraping = false;
+        if (activeTab === 'library') renderLibraryPane();
+        if (activeTab === 'completed') renderCompletedPane();
+      }
+    }
+  }
+
   function renderLibraryPane() {
-    if (destroyed || !paneLibraryEl) return;
+    if (isStale() || !paneLibraryEl) return;
 
     // Preserve search input focus & cursor if user is typing
     const activeEl = document.activeElement;
     const keepSearchFocus = activeEl && activeEl.id === 'mhLibSearchInput';
     const selStart = keepSearchFocus ? activeEl.selectionStart : null;
     const selEnd = keepSearchFocus ? activeEl.selectionEnd : null;
+
+    const categoryTabsHtml = [
+      `<button type="button" class="mh-cat-tab${libraryFilters.category === 'all' ? ' is-active' : ''}" data-mh-action="lib-category" data-val="all"><span>全部</span>${libraryTotal > 0 ? `<sup class="mh-cat-sup mono">${libraryTotal}</sup>` : ''}</button>`,
+      ...libraryCategories.map(
+        (c) => `
+          <button type="button" class="mh-cat-tab${libraryFilters.category === c.id ? ' is-active' : ''}" data-mh-action="lib-category" data-val="${esc(c.id)}">
+            <span>${esc(c.label)}</span>
+            ${c.count !== null && c.count !== undefined ? `<sup class="mh-cat-sup mono">${c.count}</sup>` : ''}
+          </button>
+        `
+      ),
+    ].join('');
 
     const typePills = [
       { id: 'all', label: '全部' },
@@ -2388,7 +2957,7 @@ export async function renderView(container, ctx = {}) {
     ]
       .map(
         (p) => `
-          <button type="button" class="mh-pill-opt${libraryFilters.type === p.id ? ' is-active' : ''}" data-mh-action="lib-type" data-val="${p.id}">
+          <button type="button" class="mh-lib-type-opt${libraryFilters.type === p.id ? ' is-active' : ''}" data-mh-action="lib-type" data-val="${p.id}">
             ${esc(p.label)}
           </button>
         `
@@ -2398,7 +2967,7 @@ export async function renderView(container, ctx = {}) {
     const mediumPills = [
       { id: 'all', label: '全部介质', count: libraryMediumCounts.all, tone: '' },
       { id: '115', label: '115 网盘', count: libraryMediumCounts['115'], tone: 'is-115' },
-      { id: 'nas', label: '飞牛 NAS 本地', count: libraryMediumCounts.nas, tone: 'is-nas' },
+      { id: 'nas', label: '飞牛 NAS', count: libraryMediumCounts.nas, tone: 'is-nas' },
       { id: 'both', label: '双端都有', count: libraryMediumCounts.both, tone: 'is-both' },
     ]
       .map(
@@ -2411,26 +2980,14 @@ export async function renderView(container, ctx = {}) {
       )
       .join('');
 
-    const categoryPillsHtml = [
-      `<button type="button" class="mh-cat-pill${libraryFilters.category === 'all' ? ' is-active' : ''}" data-mh-action="lib-category" data-val="all">全部</button>`,
-      ...libraryCategories.map(
-        (c) => `
-          <button type="button" class="mh-cat-pill${libraryFilters.category === c.id ? ' is-active' : ''}" data-mh-action="lib-category" data-val="${esc(c.id)}">
-            <span>${esc(c.label)}</span>
-            ${c.count !== null && c.count !== undefined ? `<span class="mh-cat-cnt mono">${c.count}</span>` : ''}
-          </button>
-        `
-      ),
-    ].join('');
-
     let gridContentHtml = '';
     if (libraryLoading && !libraryItems.length) {
-      const skels = Array.from({ length: 12 }, () => `
+      const skels = Array.from({ length: 14 }, () => `
         <div class="mh-poster-card is-skel">
           <div class="mh-poster-frame mh-skel-shimmer"></div>
-          <div class="mh-poster-info">
+          <div class="mh-poster-caption">
             <div class="mh-skel-line" style="width:76%;height:13px;"></div>
-            <div class="mh-skel-line" style="width:52%;height:11px;"></div>
+            <div class="mh-skel-line" style="width:48%;height:11px;margin-top:5px;"></div>
           </div>
         </div>
       `).join('');
@@ -2475,15 +3032,16 @@ export async function renderView(container, ctx = {}) {
           const title = String(item.title || item.name || '未命名影片').trim();
           const poster = safePosterSrc(item.posterUrl || item.poster || '');
           const rating = Number(item.rating ?? item.tmdbRating ?? 0);
-          const bestSpec = String(item.resolution || item.bestSpec || (Array.isArray(item.specs) ? item.specs[0] : '') || '').trim();
-          const mediums = extractItemMediums(item);
-          const subParts = [item.category, item.year].filter(Boolean);
+          const highSpec = pickHighSpecBadge(item);
+          const storagePillHtml = renderPosterStoragePillHtml(item);
+          const subParts = [item.year, item.category].filter(Boolean);
           const embyWatch = safeUrl(item.embyWatchUrl || '', { allowRelative: false });
           const fnosWatch = safeUrl(item.fnosWatchUrl || '', { allowRelative: false });
           const openlistWatch = safeUrl(item.openlistWatchUrl || '', { allowRelative: false });
+          const hasHoverLinks = Boolean(embyWatch || fnosWatch || openlistWatch);
 
           return `
-            <article class="mh-poster-card" data-mh-action="lib-open-detail" data-idx="${idx}" tabindex="0" role="button" aria-label="查看《${esc(title)}》详情">
+            <article class="mh-poster-card${hasHoverLinks ? ' has-hover-bar' : ''}" data-mh-action="lib-open-detail" data-idx="${idx}" tabindex="0" role="button" aria-label="查看《${esc(title)}》详情">
               <div class="mh-poster-frame">
                 ${
                   poster
@@ -2491,34 +3049,31 @@ export async function renderView(container, ctx = {}) {
                     : buildPosterFallbackHtml(title)
                 }
                 ${rating > 0 ? `<span class="mh-poster-rating mono">★ ${rating.toFixed(1)}</span>` : ''}
-                ${bestSpec ? `<span class="mh-poster-spec">${esc(bestSpec)}</span>` : ''}
-              </div>
-              <div class="mh-poster-info">
-                <h4 class="mh-poster-title" title="${esc(title)}">${esc(title)}</h4>
-                ${subParts.length ? `<div class="mh-poster-sub">${esc(subParts.join(' · '))}</div>` : ''}
-                ${mediums.length ? `<div class="mh-poster-mediums">${renderMediumBadgesHtml(mediums)}</div>` : ''}
+                ${highSpec ? `<span class="mh-poster-spec">${esc(highSpec)}</span>` : ''}
+                <div class="mh-poster-scrim" aria-hidden="true"></div>
+                ${storagePillHtml}
                 ${
-                  embyWatch || fnosWatch || openlistWatch
+                  hasHoverLinks
                     ? `
-                      <div class="mh-poster-foot">
+                      <div class="mh-poster-hover-bar">
                         ${
                           embyWatch
-                            ? `<a class="mh-watch-chip is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="在 Emby 中直接播放">
-                                ${svgPlay(10)}<span>Emby</span>
+                            ? `<a class="mh-poster-pill is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="在 Emby 中直接播放">
+                                ${svgPlay(9)}<span>Emby</span>
                               </a>`
                             : ''
                         }
                         ${
                           fnosWatch
-                            ? `<a class="mh-watch-chip is-fnos" href="${esc(fnosWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" data-mh-action="fnos-jump" data-title="${esc(title)}" title="打开飞牛影视并复制片名">
-                                ${svgExternal(10)}<span>飞牛</span>
+                            ? `<a class="mh-poster-pill is-fnos" href="${esc(fnosWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" data-mh-action="fnos-jump" data-title="${esc(title)}" title="打开飞牛影视并复制片名">
+                                <span>飞牛</span>
                               </a>`
                             : ''
                         }
                         ${
                           openlistWatch
-                            ? `<a class="mh-watch-chip is-openlist" href="${esc(openlistWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="打开 OpenList 115 外链">
-                                ${svgExternal(10)}<span>OpenList</span>
+                            ? `<a class="mh-poster-pill is-openlist" href="${esc(openlistWatch)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="打开 OpenList 115 外链">
+                                <span>115 外链</span>
                               </a>`
                             : ''
                         }
@@ -2527,6 +3082,10 @@ export async function renderView(container, ctx = {}) {
                     : ''
                 }
               </div>
+              <div class="mh-poster-caption">
+                <h4 class="mh-poster-title" title="${esc(title)}">${esc(title)}</h4>
+                <div class="mh-poster-sub">${esc(subParts.join(' · ') || (item.mediaType === 'tv' ? '剧集' : '电影'))}</div>
+              </div>
             </article>
           `;
         })
@@ -2534,50 +3093,72 @@ export async function renderView(container, ctx = {}) {
       gridContentHtml = `<div class="mh-poster-grid">${cardsHtml}</div>`;
     }
 
+    const totalCountLabel =
+      libraryTotal > libraryItems.length
+        ? `显示 <strong class="mono">${libraryItems.length}</strong> / 共 <strong class="mono">${libraryTotal}</strong> 部`
+        : `共 <strong class="mono">${libraryItems.length}</strong> 部`;
+
     paneLibraryEl.innerHTML = `
-      <div class="mh-page-inner">
-        <div class="mh-lib-toolbar">
-          <div class="mh-lib-bar-row">
-            <div class="mh-search-wrap">
-              <span class="mh-search-ico">${svgSearch(14)}</span>
-              <input
-                type="search"
-                id="mhLibSearchInput"
-                class="mh-search-input"
-                value="${esc(libraryFilters.q)}"
-                placeholder="搜索片名、原名、类型或标签…"
-                aria-label="搜索海报墙"
-              />
+      <div class="mh-page-inner is-cinema-wall">
+        <header class="mh-lib-header">
+          <div class="mh-lib-head-row">
+            <div class="mh-cat-tabs" role="group" aria-label="影片分类筛选">
+              ${categoryTabsHtml}
             </div>
 
-            <div class="mh-pill-group" role="group" aria-label="媒体类型筛选">${typePills}</div>
+            <div class="mh-lib-head-controls">
+              <div class="mh-search-wrap is-wall">
+                <span class="mh-search-ico">${svgSearch(13)}</span>
+                <input
+                  type="search"
+                  id="mhLibSearchInput"
+                  class="mh-search-input is-wall"
+                  value="${esc(libraryFilters.q)}"
+                  placeholder="搜索片名、原名、标签…"
+                  aria-label="搜索海报墙"
+                />
+              </div>
 
-            <div class="mh-lib-bar-right">
-              <select class="mh-select" id="mhLibSortSelect" aria-label="排序方式">
+              <select class="mh-select is-wall" id="mhLibSortSelect" aria-label="排序方式">
                 <option value="latest"${libraryFilters.sort === 'latest' || libraryFilters.sort === 'recent' ? ' selected' : ''}>最新入库</option>
                 <option value="rating"${libraryFilters.sort === 'rating' ? ' selected' : ''}>评分最高</option>
                 <option value="title"${libraryFilters.sort === 'title' ? ' selected' : ''}>片名 A-Z</option>
               </select>
-              <button type="button" class="mh-tool-btn" data-mh-action="lib-refresh" ${libraryLoading ? 'disabled' : ''}>
-                ${svgRefresh(13, libraryLoading)}
-                <span>刷新</span>
+
+              <button
+                type="button"
+                class="mh-scrape-btn${libraryMissingPosters > 0 ? ' has-missing' : ''}"
+                data-mh-action="lib-scrape"
+                ${libraryScraping ? 'disabled' : ''}
+                title="自动从 TMDB 补刮缺失的海报、评分与剧情元数据"
+              >
+                ${libraryScraping ? svgRefresh(13, true) : svgWand(13)}
+                <span>${libraryScraping ? '补刮中…' : '补刮海报'}</span>
+                ${!libraryScraping && libraryMissingPosters > 0 ? `<span class="mh-scrape-badge mono">${libraryMissingPosters}</span>` : ''}
+              </button>
+
+              <button
+                type="button"
+                class="mh-icon-tool-btn"
+                data-mh-action="lib-refresh"
+                ${libraryLoading ? 'disabled' : ''}
+                title="刷新资源海报墙"
+                aria-label="刷新资源海报墙"
+              >
+                ${svgRefresh(14, libraryLoading)}
               </button>
             </div>
           </div>
 
-          <div class="mh-lib-bar-row is-mediums">
-            <div class="mh-med-filter-group" role="group" aria-label="存储介质筛选">
-              ${mediumPills}
+          <div class="mh-lib-sub-row">
+            <div class="mh-lib-sub-left">
+              <div class="mh-lib-type-seg" role="group" aria-label="媒体类型筛选">${typePills}</div>
+              <span class="mh-lib-sub-div" aria-hidden="true"></span>
+              <div class="mh-med-filter-group" role="group" aria-label="存储介质筛选">${mediumPills}</div>
             </div>
-            <span class="mh-lib-count-note">共 <strong class="mono">${libraryItems.length}</strong> 部展示${libraryTotal > libraryItems.length ? ` / 总计 ${libraryTotal}` : ''}</span>
+            <span class="mh-lib-count-note">${totalCountLabel}</span>
           </div>
-
-          ${
-            libraryCategories.length
-              ? `<div class="mh-cat-strip" role="group" aria-label="影片分类筛选">${categoryPillsHtml}</div>`
-              : ''
-          }
-        </div>
+        </header>
 
         ${gridContentHtml}
       </div>
@@ -2707,7 +3288,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   function renderActivePane() {
-    if (destroyed || !paneActiveEl) return;
+    if (isStale() || !paneActiveEl) return;
 
     const filteredTorrents = filterActiveTorrentsList(activeTorrents);
     const safeQb = safeUrl(configData.qbUrl);
@@ -2747,22 +3328,65 @@ export async function renderView(container, ctx = {}) {
           const pct = Math.min(100, Math.max(0, Number(t.progressPct ?? Math.round((Number(t.progress) || 0) * 100))));
           const hash = String(t.fullHash || t.hash || t.hash8 || '');
           const isBusy = busyHashes.has(hash);
-          const specs = Array.isArray(t.specs) ? t.specs.filter(Boolean) : [];
+          const displayTitle = String(t.cleanTitle || t.title || t.name || hash).trim();
+          const rawName = String(t.name || '').trim();
+          const showRawSub = Boolean(rawName && rawName !== displayTitle);
+          const poster = safePosterSrc(t.posterUrl || t.poster || '');
+          const specs = Array.isArray(t.specs) ? t.specs.filter(Boolean).slice(0, 4) : [];
           const mediums = extractItemMediums(t);
           const seeds = t.numSeeds ?? t.seeds ?? t.num_seeds;
 
           return `
             <article class="mh-task-card">
-              <div class="mh-task-head">
-                <div class="mh-task-title-wrap">
-                  <div class="mh-task-title" title="${esc(t.name)}">${esc(t.name || hash)}</div>
-                  <div class="mh-task-tags">
-                    <span class="badge ${st.badgeCls}">${esc(st.label)}</span>
-                    ${renderMediumBadgesHtml(mediums)}
-                    ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+              <div
+                class="mh-task-poster"
+                data-mh-action="inspect-active-torrent"
+                data-hash="${esc(hash)}"
+                role="button"
+                tabindex="0"
+                title="查看《${esc(displayTitle)}》详情"
+              >
+                ${
+                  poster
+                    ? `<img src="${esc(poster)}" alt="${esc(displayTitle)}" data-mh-img="poster-sm" data-mh-title="${esc(displayTitle)}" loading="lazy" decoding="async" />`
+                    : buildPosterFallbackHtml(displayTitle, true)
+                }
+              </div>
+
+              <div class="mh-task-body">
+                <div class="mh-task-head">
+                  <div class="mh-task-title-wrap">
+                    <div
+                      class="mh-task-title is-clickable"
+                      data-mh-action="inspect-active-torrent"
+                      data-hash="${esc(hash)}"
+                      title="${esc(rawName || displayTitle)}"
+                    >${esc(displayTitle)}</div>
+                    ${showRawSub ? `<div class="mh-task-raw-name mono" title="${esc(rawName)}">${esc(rawName)}</div>` : ''}
                   </div>
+                  <span class="badge ${st.badgeCls}">${esc(st.label)}</span>
                 </div>
-                <div class="mh-task-ops">
+
+                <div class="mh-task-tags">
+                  ${renderMediumBadgesHtml(mediums)}
+                  ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                </div>
+
+                <div class="mh-torrent-bar-wrap">
+                  <div class="mh-torrent-bar">
+                    <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
+                  </div>
+                  <span class="mh-torrent-pct mono">${pct}%</span>
+                </div>
+
+                <div class="mh-task-metrics mono">
+                  <span>↓ ${esc(fmtSpeedFromBytesOrMbps(t, 'dl'))}</span>
+                  ${t.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(t.eta))}</span>` : ''}
+                  ${seeds !== undefined && seeds !== null ? `<span>${esc(seeds)} 做种</span>` : ''}
+                  ${fmtSizeAny(t) ? `<span>${esc(fmtSizeAny(t))}</span>` : ''}
+                </div>
+
+                <div class="mh-task-foot">
                   <button
                     type="button"
                     class="mh-mini-btn"
@@ -2770,7 +3394,7 @@ export async function renderView(container, ctx = {}) {
                     data-hash="${esc(hash)}"
                     ${isBusy ? 'disabled' : ''}
                   >
-                    ${isBusy ? svgRefresh(12, true) : st.isPaused ? svgPlay(12) : svgPause(12)}
+                    ${isBusy ? svgRefresh(11, true) : st.isPaused ? svgPlay(11) : svgPause(11)}
                     <span>${st.isPaused ? '恢复' : '暂停'}</span>
                   </button>
                   <button
@@ -2778,7 +3402,7 @@ export async function renderView(container, ctx = {}) {
                     class="mh-mini-btn"
                     data-mh-action="remove-torrent"
                     data-hash="${esc(hash)}"
-                    data-name="${esc(t.name || hash)}"
+                    data-name="${esc(displayTitle)}"
                     data-delete-files="0"
                     ${isBusy ? 'disabled' : ''}
                   >
@@ -2789,29 +3413,14 @@ export async function renderView(container, ctx = {}) {
                     class="mh-mini-btn is-danger"
                     data-mh-action="remove-torrent"
                     data-hash="${esc(hash)}"
-                    data-name="${esc(t.name || hash)}"
+                    data-name="${esc(displayTitle)}"
                     data-delete-files="1"
                     ${isBusy ? 'disabled' : ''}
                   >
-                    ${svgTrash(12)}
-                    <span>连文件删除</span>
+                    ${svgTrash(11)}
+                    <span>删文件</span>
                   </button>
                 </div>
-              </div>
-
-              <div class="mh-torrent-bar-wrap">
-                <div class="mh-torrent-bar is-lg">
-                  <div class="mh-torrent-bar-fill is-${st.kind}" style="width:${pct}%"></div>
-                </div>
-                <span class="mh-torrent-pct mono">${pct}%</span>
-              </div>
-
-              <div class="mh-task-metrics mono">
-                <span>↓ ${esc(fmtSpeedFromBytesOrMbps(t, 'dl'))} · ↑ ${esc(fmtSpeedFromBytesOrMbps(t, 'up'))}</span>
-                ${t.eta >= 0 && pct < 100 ? `<span>ETA ${esc(fmtEta(t.eta))}</span>` : ''}
-                ${seeds !== undefined && seeds !== null ? `<span>做种 ${esc(seeds)}</span>` : ''}
-                ${fmtSizeAny(t) ? `<span>${esc(fmtSizeAny(t))}</span>` : ''}
-                ${t.savePath ? `<span class="mh-task-path" title="${esc(t.savePath)}">${esc(t.savePath)}</span>` : ''}
               </div>
             </article>
           `;
@@ -2855,7 +3464,7 @@ export async function renderView(container, ctx = {}) {
                   </div>
                   <div class="mh-sub-card-foot">
                     <button type="button" class="mh-mini-btn" data-mh-action="inspect-sub" data-idx="${idx}">
-                      <span>查看详情</span>
+                      <span>详情</span>
                     </button>
                     <button type="button" class="mh-mini-btn is-danger" data-mh-action="cancel-sub" data-idx="${idx}" ${isBusy ? 'disabled' : ''}>
                       ${isBusy ? svgRefresh(11, true) : svgX(11)}
@@ -2938,23 +3547,29 @@ export async function renderView(container, ctx = {}) {
               ${safeMp ? `<a class="mh-ext-link" href="${esc(safeMp)}" target="_blank" rel="noopener noreferrer">MP 后台 ${svgExternal(11)}</a>` : ''}
             </div>
           </div>
-          <div class="mh-task-list">${torrentsHtml}</div>
+          <div class="${filteredTorrents.length ? 'mh-task-grid' : 'mh-task-list'}">${torrentsHtml}</div>
         </section>
 
         <section class="mh-section-block">
           <div class="mh-section-head">
             <h3 class="mh-section-title">MoviePilot 进行中追剧 / 洗版订阅（${activeSubscriptions.length}）</h3>
           </div>
-          <div class="mh-sub-grid">${subsHtml}</div>
+          <div class="${activeSubscriptions.length ? 'mh-sub-grid' : 'mh-task-list'}">${subsHtml}</div>
         </section>
 
-        <section class="mh-section-block">
-          <div class="mh-section-head">
-            <h3 class="mh-section-title">收件箱完成提醒监控队列（${watchTasks.length}）</h3>
-            <span class="mh-sec-sub">下载完成后将自动通知管家收件箱</span>
-          </div>
-          ${watchHtml}
-        </section>
+        ${
+          watchTasks.length
+            ? `
+              <section class="mh-section-block">
+                <div class="mh-section-head">
+                  <h3 class="mh-section-title">收件箱盯梢监控队列（${watchTasks.length}）</h3>
+                  <span class="mh-sec-sub">下载完成后将自动通知管家收件箱</span>
+                </div>
+                ${watchHtml}
+              </section>
+            `
+            : ''
+        }
       </div>
     `;
   }
@@ -2963,7 +3578,7 @@ export async function renderView(container, ctx = {}) {
    * Tab 4: 已完成 (qB Completed/Seeding + MP Transfer/Organize History)
    * ========================================================================== */
   function renderCompletedPane() {
-    if (destroyed || !paneCompletedEl) return;
+    if (isStale() || !paneCompletedEl) return;
 
     const activeEl = document.activeElement;
     const keepFocus = activeEl && activeEl.id === 'mhCompSearchInput';
@@ -2974,7 +3589,13 @@ export async function renderView(container, ctx = {}) {
     const matchQ = (str) => !qLow || String(str || '').toLowerCase().includes(qLow);
 
     const filteredQb = completedTorrents.filter(
-      (t) => matchQ(t.name) || matchQ(t.savePath) || matchQ(t.category) || matchQ(t.tags)
+      (t) =>
+        matchQ(t.cleanTitle) ||
+        matchQ(t.title) ||
+        matchQ(t.name) ||
+        matchQ(t.savePath) ||
+        matchQ(t.category) ||
+        matchQ(t.tags)
     );
     const filteredMp = completedHistory.filter(
       (h) => matchQ(h.title || h.name) || matchQ(h.dest || h.destPath || h.targetPath) || matchQ(h.category)
@@ -3006,32 +3627,78 @@ export async function renderView(container, ctx = {}) {
           ${
             filteredQb.length
               ? `
-                <div class="mh-task-list">
+                <div class="mh-comp-qb-grid">
                   ${filteredQb
                     .map((t) => {
                       const hash = String(t.fullHash || t.hash || t.hash8 || '');
                       const isBusy = busyHashes.has(hash);
-                      const specs = Array.isArray(t.specs) ? t.specs.filter(Boolean) : [];
+                      const displayTitle = String(t.cleanTitle || t.title || t.name || hash).trim();
+                      const rawName = String(t.name || '').trim();
+                      const showRawSub = Boolean(rawName && rawName !== displayTitle);
+                      const poster = safePosterSrc(t.posterUrl || t.poster || '');
+                      const rating = Number(t.rating ?? t.tmdbRating ?? 0);
+                      const specs = Array.isArray(t.specs) ? t.specs.filter(Boolean).slice(0, 4) : [];
                       const mediums = extractItemMediums(t);
                       const ratio = Number(t.ratio ?? 0);
                       const doneTime = fmtTimestampRelative(t.completionOn ?? t.completion_on ?? t.completedAt ?? t.addedOn);
+                      const st = classifyTorrentState(t.state);
+                      const statusPill = st.kind === 'seeding' ? '做种中' : '已完成';
+                      const embyWatch = safeUrl(t.embyWatchUrl || '', { allowRelative: false });
                       return `
-                        <article class="mh-task-card is-completed">
-                          <div class="mh-task-head">
-                            <div class="mh-task-title-wrap">
-                              <div class="mh-task-title" title="${esc(t.name)}">${esc(t.name || hash)}</div>
-                              <div class="mh-task-tags">
-                                <span class="badge badge-ok">已完成做种</span>
-                                ${renderMediumBadgesHtml(mediums)}
-                                ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                        <article class="mh-comp-card">
+                          <div
+                            class="mh-comp-poster"
+                            data-mh-action="inspect-completed-torrent"
+                            data-hash="${esc(hash)}"
+                            role="button"
+                            tabindex="0"
+                            title="查看《${esc(displayTitle)}》详情"
+                          >
+                            ${
+                              poster
+                                ? `<img src="${esc(poster)}" alt="${esc(displayTitle)}" data-mh-img="poster-sm" data-mh-title="${esc(displayTitle)}" loading="lazy" decoding="async" />`
+                                : buildPosterFallbackHtml(displayTitle, true)
+                            }
+                          </div>
+
+                          <div class="mh-comp-body">
+                            <div class="mh-comp-head">
+                              <div class="mh-task-title-wrap">
+                                <div
+                                  class="mh-comp-title"
+                                  data-mh-action="inspect-completed-torrent"
+                                  data-hash="${esc(hash)}"
+                                  title="${esc(rawName || displayTitle)}"
+                                >${esc(displayTitle)}</div>
+                                ${showRawSub ? `<div class="mh-task-raw-name mono" title="${esc(rawName)}">${esc(rawName)}</div>` : ''}
+                              </div>
+                              <div class="mh-comp-head-badges">
+                                ${rating > 0 ? `<span class="mh-inline-rating mono">★ ${rating.toFixed(1)}</span>` : ''}
+                                <span class="badge badge-ok">${esc(statusPill)}</span>
                               </div>
                             </div>
-                            <div class="mh-task-ops">
+
+                            <div class="mh-task-tags">
+                              ${renderMediumBadgesHtml(mediums)}
+                              ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
+                            </div>
+
+                            <div class="mh-task-metrics mono">
+                              ${fmtSizeAny(t) ? `<span>${esc(fmtSizeAny(t))}</span>` : ''}
+                              <span>分享率 ${Number.isFinite(ratio) ? ratio.toFixed(2) : '0.00'}</span>
+                              <span>↑ ${esc(fmtSpeedFromBytesOrMbps(t, 'up'))}</span>
+                              ${doneTime ? `<span>${esc(doneTime)}</span>` : ''}
+                            </div>
+
+                            <div class="mh-task-foot">
+                              <button type="button" class="mh-mini-btn" data-mh-action="inspect-completed-torrent" data-hash="${esc(hash)}">
+                                <span>详情</span>
+                              </button>
                               ${
-                                t.savePath
-                                  ? `<button type="button" class="mh-mini-btn" data-mh-action="copy-text" data-text="${esc(t.savePath)}" title="复制保存路径">
-                                      ${svgCopy(11)}<span>路径</span>
-                                    </button>`
+                                embyWatch
+                                  ? `<a class="mh-mini-btn is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer">
+                                      ${svgPlay(10)}<span>Emby</span>
+                                    </a>`
                                   : ''
                               }
                               <button
@@ -3039,7 +3706,7 @@ export async function renderView(container, ctx = {}) {
                                 class="mh-mini-btn"
                                 data-mh-action="remove-torrent"
                                 data-hash="${esc(hash)}"
-                                data-name="${esc(t.name || hash)}"
+                                data-name="${esc(displayTitle)}"
                                 data-delete-files="0"
                                 ${isBusy ? 'disabled' : ''}
                               >
@@ -3050,21 +3717,14 @@ export async function renderView(container, ctx = {}) {
                                 class="mh-mini-btn is-danger"
                                 data-mh-action="remove-torrent"
                                 data-hash="${esc(hash)}"
-                                data-name="${esc(t.name || hash)}"
+                                data-name="${esc(displayTitle)}"
                                 data-delete-files="1"
                                 ${isBusy ? 'disabled' : ''}
                               >
-                                ${svgTrash(12)}
-                                <span>连文件删除</span>
+                                ${svgTrash(11)}
+                                <span>删文件</span>
                               </button>
                             </div>
-                          </div>
-                          <div class="mh-task-metrics mono">
-                            ${fmtSizeAny(t) ? `<span>体积 ${esc(fmtSizeAny(t))}</span>` : ''}
-                            <span>分享率 ${Number.isFinite(ratio) ? ratio.toFixed(2) : '0.00'}</span>
-                            <span>↑ ${esc(fmtSpeedFromBytesOrMbps(t, 'up'))}</span>
-                            ${doneTime ? `<span>完成于 ${esc(doneTime)}</span>` : ''}
-                            ${t.savePath ? `<span class="mh-task-path" title="${esc(t.savePath)}">${esc(t.savePath)}</span>` : ''}
                           </div>
                         </article>
                       `;
@@ -3082,78 +3742,90 @@ export async function renderView(container, ctx = {}) {
       ? `
         <section class="mh-section-block">
           <div class="mh-section-head">
-            <h3 class="mh-section-title">MoviePilot 整理入库历史（${filteredMp.length}）</h3>
+            <h3 class="mh-section-title">MoviePilot 整理入库记录（${filteredMp.length}）</h3>
           </div>
           ${
             filteredMp.length
               ? `
-                <div class="mh-history-list">
+                <div class="mh-history-grid">
                   ${filteredMp
                     .map((h, idx) => {
                       const title = String(h.title || h.name || '未知影片').trim();
                       const poster = safePosterSrc(h.posterUrl || h.poster || '');
-                      const specs = Array.isArray(h.specs) ? h.specs.filter(Boolean) : [];
+                      const specs = Array.isArray(h.specs) ? h.specs.filter(Boolean).slice(0, 4) : [];
                       const modeLabel = normalizeTransferMode(h.mode || h.transferMode);
                       const mediums = extractItemMediums(h);
                       const ok = h.status !== false && String(h.status || '').toLowerCase() !== 'failed' && String(h.status || '').toLowerCase() !== 'error';
                       const dateText = h.date ? String(h.date) : fmtTimestampRelative(h.createdAt || h.updatedAt);
+                      const destPath = String(h.dest || h.destPath || h.targetPath || '').trim();
                       const embyWatch = safeUrl(h.embyWatchUrl || '', { allowRelative: false });
                       const fnosWatch = safeUrl(h.fnosWatchUrl || '', { allowRelative: false });
                       const openlistWatch = safeUrl(h.openlistWatchUrl || '', { allowRelative: false });
 
                       return `
-                        <article class="mh-history-row">
-                          <div class="mh-history-poster" data-mh-action="inspect-history" data-idx="${idx}" role="button" tabindex="0">
+                        <article class="mh-history-card">
+                          <div
+                            class="mh-history-poster"
+                            data-mh-action="inspect-history"
+                            data-idx="${idx}"
+                            role="button"
+                            tabindex="0"
+                            title="查看《${esc(title)}》详情"
+                          >
                             ${
                               poster
                                 ? `<img src="${esc(poster)}" alt="${esc(title)}" data-mh-img="poster-sm" data-mh-title="${esc(title)}" loading="lazy" decoding="async" />`
                                 : buildPosterFallbackHtml(title, true)
                             }
                           </div>
+
                           <div class="mh-history-body">
                             <div class="mh-history-top">
                               <div class="mh-history-title-group">
-                                <h4 class="mh-history-title">${esc(title)}</h4>
+                                <h4 class="mh-history-title" data-mh-action="inspect-history" data-idx="${idx}" title="${esc(title)}">${esc(title)}</h4>
                                 ${h.year ? `<span class="mh-meta-chip">${esc(h.year)}</span>` : ''}
                                 ${h.seasons || h.episodes ? `<span class="mh-meta-chip">${esc([h.seasons, h.episodes].filter(Boolean).join(' '))}</span>` : ''}
                               </div>
                               <div class="mh-history-badges">
                                 <span class="badge ${ok ? 'badge-ok' : 'badge-danger'}">${ok ? '入库成功' : '失败'}</span>
                                 ${modeLabel ? `<span class="mh-meta-chip">${esc(modeLabel)}</span>` : ''}
-                                ${renderMediumBadgesHtml(mediums)}
                               </div>
                             </div>
-                            <div class="mh-history-mid">
+
+                            <div class="mh-task-tags">
+                              ${renderMediumBadgesHtml(mediums)}
                               ${specs.map((sp) => `<span class="mh-spec-tag">${esc(sp)}</span>`).join('')}
                               ${dateText ? `<span class="mh-history-date mono">${esc(dateText)}</span>` : ''}
-                              ${h.dest || h.destPath || h.targetPath ? `<span class="mh-task-path mono" title="${esc(h.dest || h.destPath || h.targetPath)}">${esc(h.dest || h.destPath || h.targetPath)}</span>` : ''}
                             </div>
-                          </div>
-                          <div class="mh-history-ops">
-                            <button type="button" class="mh-mini-btn" data-mh-action="inspect-history" data-idx="${idx}">
-                              <span>详情</span>
-                            </button>
-                            ${
-                              embyWatch
-                                ? `<a class="mh-mini-btn is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer">
-                                    ${svgPlay(11)}<span>Emby 观看</span>
-                                  </a>`
-                                : ''
-                            }
-                            ${
-                              fnosWatch
-                                ? `<a class="mh-mini-btn" href="${esc(fnosWatch)}" target="_blank" rel="noopener noreferrer" data-mh-action="fnos-jump" data-title="${esc(title)}">
-                                    ${svgExternal(11)}<span>飞牛影视</span>
-                                  </a>`
-                                : ''
-                            }
-                            ${
-                              openlistWatch
-                                ? `<a class="mh-mini-btn is-openlist" href="${esc(openlistWatch)}" target="_blank" rel="noopener noreferrer" title="打开 OpenList 115 外链">
-                                    ${svgExternal(11)}<span>OpenList</span>
-                                  </a>`
-                                : ''
-                            }
+
+                            ${destPath ? `<div class="mh-history-path mono" title="${esc(destPath)}">${esc(destPath)}</div>` : ''}
+
+                            <div class="mh-task-foot">
+                              ${
+                                embyWatch
+                                  ? `<a class="mh-mini-btn is-emby" href="${esc(embyWatch)}" target="_blank" rel="noopener noreferrer">
+                                      ${svgPlay(10)}<span>Emby</span>
+                                    </a>`
+                                  : ''
+                              }
+                              ${
+                                fnosWatch
+                                  ? `<a class="mh-mini-btn" href="${esc(fnosWatch)}" target="_blank" rel="noopener noreferrer" data-mh-action="fnos-jump" data-title="${esc(title)}">
+                                      ${svgExternal(10)}<span>飞牛</span>
+                                    </a>`
+                                  : ''
+                              }
+                              ${
+                                openlistWatch
+                                  ? `<a class="mh-mini-btn is-openlist" href="${esc(openlistWatch)}" target="_blank" rel="noopener noreferrer" title="打开 OpenList 115 外链">
+                                      ${svgExternal(10)}<span>115 外链</span>
+                                    </a>`
+                                  : ''
+                              }
+                              <button type="button" class="mh-mini-btn" data-mh-action="inspect-history" data-idx="${idx}">
+                                <span>详情</span>
+                              </button>
+                            </div>
                           </div>
                         </article>
                       `;
@@ -3183,6 +3855,16 @@ export async function renderView(container, ctx = {}) {
                 aria-label="筛选已完成记录"
               />
             </div>
+            <button
+              type="button"
+              class="mh-scrape-btn${libraryMissingPosters > 0 ? ' has-missing' : ''}"
+              data-mh-action="lib-scrape"
+              ${libraryScraping ? 'disabled' : ''}
+              title="补刮缺失的电影与剧集海报"
+            >
+              ${libraryScraping ? svgRefresh(13, true) : svgWand(13)}
+              <span>${libraryScraping ? '补刮中…' : '补刮海报'}</span>
+            </button>
             <button type="button" class="mh-tool-btn" data-mh-action="refresh-tasks" ${tasksLoading ? 'disabled' : ''}>
               ${svgRefresh(13, tasksLoading)}
               <span>刷新</span>
@@ -3690,25 +4372,77 @@ export async function renderView(container, ctx = {}) {
     let receivedFinal = false;
 
     const commitFinalPayload = (payload) => {
+      if (isStale()) return;
       receivedFinal = true;
-      if (payload?.session) {
-        activeSessionId = payload.session.id || activeSessionId;
-        activeSessionMeta = payload.session;
-        upsertSessionInList(payload.session);
+      const safePayload = payload && typeof payload === 'object' ? payload : {};
+      if (safePayload.session && typeof safePayload.session === 'object') {
+        activeSessionId = safePayload.session.id || activeSessionId;
+        activeSessionMeta = safePayload.session;
+        upsertSessionInList(safePayload.session);
       }
       const uIdx = messages.findIndex((m) => m.id === tempUserId);
-      if (payload?.userMessage) {
-        if (uIdx >= 0) messages[uIdx] = payload.userMessage;
-        else messages.push(payload.userMessage);
+      if (safePayload.userMessage && typeof safePayload.userMessage === 'object') {
+        if (uIdx >= 0) messages[uIdx] = safePayload.userMessage;
+        else messages.push(safePayload.userMessage);
       }
-      if (payload?.assistantMessage) {
-        messages.push(payload.assistantMessage);
+      const rawFinalMsg =
+        safePayload.assistantMessage ||
+        safePayload.message ||
+        (typeof safePayload.content === 'string' || Array.isArray(safePayload.blocks) || Array.isArray(safePayload.uiBlocks)
+          ? {
+              id: safePayload.id || liveTurn?.tempId || `msg-${Date.now()}`,
+              sessionId: activeSessionId,
+              role: 'assistant',
+              content: String(safePayload.content || liveTurn?.content || ''),
+              blocks: Array.isArray(safePayload.blocks)
+                ? safePayload.blocks
+                : Array.isArray(safePayload.uiBlocks)
+                  ? safePayload.uiBlocks
+                  : [],
+              toolTrace: Array.isArray(safePayload.toolTrace)
+                ? safePayload.toolTrace
+                : (liveTurn?.toolTrace || []).map((t) => ({ ...t, running: false })),
+              createdAt: safePayload.createdAt || new Date().toISOString(),
+            }
+          : null);
+      if (rawFinalMsg && typeof rawFinalMsg === 'object') {
+        const finalMsg = { ...rawFinalMsg };
+        const resolvedModel =
+          safePayload.modelUsed || safePayload.model || finalMsg.modelUsed || finalMsg.model || '';
+        if (resolvedModel && !finalMsg.modelUsed) {
+          finalMsg.modelUsed = resolvedModel;
+        }
+        if (resolvedModel) {
+          activeSessionMeta = {
+            ...(activeSessionMeta || { id: activeSessionId }),
+            lastModel: resolvedModel,
+          };
+          if (activeSessionMeta.id) {
+            upsertSessionInList(activeSessionMeta);
+          }
+        }
+        const existingIdx = finalMsg.id
+          ? messages.findIndex((m) => String(m.id) === String(finalMsg.id))
+          : -1;
+        if (existingIdx >= 0) {
+          messages[existingIdx] = finalMsg;
+        } else {
+          messages.push(finalMsg);
+        }
       }
       liveTurn = null;
-      renderTopbar();
-      renderStream({ autoScroll: true });
+      try {
+        renderTopbar();
+      } catch {
+        // non-fatal UI refresh guard
+      }
+      try {
+        renderStream({ autoScroll: true });
+      } catch {
+        // non-fatal UI refresh guard
+      }
 
-      const trace = payload?.assistantMessage?.toolTrace;
+      const trace = rawFinalMsg?.toolTrace;
       if (Array.isArray(trace) && trace.length > 0) {
         loadOverview({ silent: true });
         loadTasks({ silent: true });
@@ -3716,6 +4450,14 @@ export async function renderView(container, ctx = {}) {
     };
 
     try {
+      const requestBody = {
+        ...(sid ? { sessionId: sid } : {}),
+        message: text,
+        stream: true,
+        ...(selectedModel?.providerId && selectedModel?.modelId
+          ? { providerId: selectedModel.providerId, modelId: selectedModel.modelId }
+          : {}),
+      };
       const res = await fetch(`${API_BASE}/chat/send`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -3723,11 +4465,7 @@ export async function renderView(container, ctx = {}) {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
-        body: JSON.stringify({
-          ...(sid ? { sessionId: sid } : {}),
-          message: text,
-          stream: true,
-        }),
+        body: JSON.stringify(requestBody),
         signal: streamAbort.signal,
       });
 
@@ -3756,7 +4494,7 @@ export async function renderView(container, ctx = {}) {
 
       if (ct.includes('application/json')) {
         const json = await res.json();
-        if (destroyed) return;
+        if (isStale()) return;
         if (json?.ok === false) {
           throw new Error(json?.error || '对话请求失败');
         }
@@ -3771,6 +4509,7 @@ export async function renderView(container, ctx = {}) {
       const reader = res.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
+      let streamError = null;
 
       const processFrame = (rawFrame) => {
         const frame = rawFrame.replace(/\r\n/g, '\n').trim();
@@ -3797,51 +4536,74 @@ export async function renderView(container, ctx = {}) {
         }
 
         if (eventName === 'status') {
-          if (liveTurn && payload?.text) {
+          if (liveTurn && payload && typeof payload === 'object' && payload.text) {
             liveTurn.statusText = String(payload.text);
             scheduleLiveTurnUpdate();
           }
         } else if (eventName === 'tool_start') {
-          applyToolStart(payload);
+          if (payload && typeof payload === 'object') applyToolStart(payload);
         } else if (eventName === 'tool_end') {
-          applyToolEnd(payload);
+          if (payload && typeof payload === 'object') applyToolEnd(payload);
         } else if (eventName === 'delta') {
           if (liveTurn && typeof payload?.text === 'string') {
             liveTurn.content += payload.text;
             scheduleLiveTurnUpdate();
           }
-        } else if (eventName === 'final') {
+        } else if (eventName === 'final' || eventName === 'done') {
           commitFinalPayload(payload);
+        } else if (eventName === 'message') {
+          if (payload && typeof payload === 'object' && (payload.assistantMessage || payload.message || Array.isArray(payload.blocks))) {
+            commitFinalPayload(payload);
+          } else if (liveTurn && typeof payload?.text === 'string' && !receivedFinal) {
+            liveTurn.content += payload.text;
+            scheduleLiveTurnUpdate();
+          }
         } else if (eventName === 'error') {
-          throw new Error(String(payload?.error || '生成回复时发生错误'));
+          if (!receivedFinal) {
+            streamError = new Error(String(payload?.error || payload?.message || '生成回复时发生错误'));
+            throw streamError;
+          }
         }
       };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (destroyed) {
-          try {
-            reader.cancel();
-          } catch {
-            // ignore
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (isStale()) {
+            try {
+              reader.cancel();
+            } catch {
+              // ignore
+            }
+            return;
           }
+          if (value) {
+            buffer += decoder.decode(value, { stream: !done });
+            const parts = buffer.split(/\r?\n\r?\n/);
+            buffer = parts.pop() || '';
+            for (const part of parts) {
+              processFrame(part);
+            }
+          }
+          if (done) {
+            if (buffer.trim()) processFrame(buffer);
+            break;
+          }
+        }
+      } catch (readErr) {
+        try {
+          reader.cancel();
+        } catch {
+          // ignore
+        }
+        if (receivedFinal) {
+          // Server already delivered the final payload cleanly; ignore trailing stream close errors.
           return;
         }
-        if (value) {
-          buffer += decoder.decode(value, { stream: !done });
-          const parts = buffer.split(/\r?\n\r?\n/);
-          buffer = parts.pop() || '';
-          for (const part of parts) {
-            processFrame(part);
-          }
-        }
-        if (done) {
-          if (buffer.trim()) processFrame(buffer);
-          break;
-        }
+        throw readErr;
       }
 
-      if (!receivedFinal && liveTurn) {
+      if (!receivedFinal && !streamError && liveTurn) {
         const fallbackContent = liveTurn.content.trim();
         const fallbackTrace = liveTurn.toolTrace.map((t) => ({ ...t, running: false }));
         if (fallbackContent || fallbackTrace.length) {
@@ -3859,7 +4621,7 @@ export async function renderView(container, ctx = {}) {
         renderStream({ autoScroll: true });
       }
     } catch (err) {
-      if (destroyed) return;
+      if (isStale()) return;
       if (isAbortError(err)) {
         if (liveTurn) {
           const partial = liveTurn.content.trim();
@@ -3888,6 +4650,7 @@ export async function renderView(container, ctx = {}) {
           sessionId: activeSessionId,
           role: 'assistant',
           isError: true,
+          retryPrompt: text,
           content: partialText ? `${partialText}\n\n> ⚠️ ${errMsg}` : `⚠️ ${errMsg}`,
           blocks: [],
           toolTrace: partialTrace,
@@ -3897,7 +4660,7 @@ export async function renderView(container, ctx = {}) {
         renderStream({ autoScroll: true });
       }
     } finally {
-      if (!destroyed) {
+      if (!isStale()) {
         streaming = false;
         streamAbort = null;
         if (liveRafId !== null) {
@@ -4054,7 +4817,7 @@ export async function renderView(container, ctx = {}) {
   }
 
   function renderConfigDrawerBody() {
-    if (destroyed || activeDrawerKind !== 'config' || !activeDrawerBodyEl) return;
+    if (isStale() || activeDrawerKind !== 'config' || !activeDrawerBodyEl) return;
     if (!document.body.contains(activeDrawerBodyEl)) {
       cleanupActiveDrawer();
       return;
@@ -4451,6 +5214,17 @@ export async function renderView(container, ctx = {}) {
       if (handleDetailInteraction(e)) return;
     }
 
+    // Inline Markdown image click -> Lightbox preview (zero inline handlers)
+    const lightboxHit = e.target?.closest?.('[data-mh-lightbox-src]');
+    if (lightboxHit && shellEl.contains(lightboxHit)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const src = lightboxHit.getAttribute('data-mh-lightbox-src') || '';
+      const alt = lightboxHit.getAttribute('data-mh-lightbox-alt') || lightboxHit.getAttribute('alt') || '';
+      if (src) openInlineImageLightbox(src, alt);
+      return;
+    }
+
     // Copy fenced code block button
     const copyCodeBtn = e.target?.closest?.('[data-mh-copy-code]');
     if (copyCodeBtn && shellEl.contains(copyCodeBtn)) {
@@ -4459,11 +5233,15 @@ export async function renderView(container, ctx = {}) {
       return;
     }
 
-    // Click poster / title on Gen-UI media_cards -> inspect in desktop right panel (or modal on narrow)
-    const posterOrTitleHit = e.target?.closest?.('.gui-media-poster, .gui-media-title, .gui-media-head');
-    if (posterOrTitleHit && streamEl.contains(posterOrTitleHit) && !e.target?.closest?.('button, a')) {
-      const card = posterOrTitleHit.closest('.gui-media-card');
-      const info = extractCardFallbackInfo(card);
+    // Click ANY .gui-media-card (poster, title, or card body — excluding inner action buttons/links)
+    // -> inspect immediately in desktop right panel (or detail modal on narrow screens)
+    const mediaCardHit = e.target?.closest?.('.gui-media-card');
+    if (
+      mediaCardHit &&
+      streamEl.contains(mediaCardHit) &&
+      !e.target?.closest?.('button, a, input, select, textarea, [data-genui-action]')
+    ) {
+      const info = extractCardFallbackInfo(mediaCardHit);
       if (info && (info.tmdbId || info.embyId || info.title)) {
         inspectMediaInChatSidePanel(info);
         return;
@@ -4538,6 +5316,18 @@ export async function renderView(container, ctx = {}) {
         if (found?.content) copyText(found.content, '已复制回复文本');
         break;
       }
+      case 'retry-msg': {
+        if (streaming) break;
+        const mid = String(actionEl.getAttribute('data-msg-id') || '');
+        const idx = messages.findIndex((m) => String(m.id) === mid);
+        const found = idx >= 0 ? messages[idx] : null;
+        const retryText = String(found?.retryPrompt || '').trim();
+        if (retryText) {
+          if (idx >= 0) messages.splice(idx, 1);
+          sendChatMessage(retryText);
+        }
+        break;
+      }
       case 'copy-text': {
         const txt = actionEl.getAttribute('data-text') || '';
         if (txt) copyText(txt, '已复制到剪贴板');
@@ -4574,6 +5364,9 @@ export async function renderView(container, ctx = {}) {
       }
       case 'lib-refresh':
         loadLibrary({ refresh: true });
+        break;
+      case 'lib-scrape':
+        handleScrapeLibraryPosters();
         break;
       case 'lib-reset-filters':
         libraryFilters = { q: '', type: 'all', medium: 'all', category: 'all', sort: 'latest' };
@@ -4632,6 +5425,47 @@ export async function renderView(container, ctx = {}) {
         handleCancelSubscription(activeSubscriptions[idx]);
         break;
       }
+      case 'inspect-active-torrent': {
+        const hash = String(actionEl.getAttribute('data-hash') || '').trim();
+        const t = activeTorrents.find((it) => String(it.fullHash || it.hash || it.hash8 || '') === hash);
+        if (!t) break;
+        const cleanName = String(t.cleanTitle || t.title || t.name || '').trim();
+        const payload = {
+          embyId: t.embyId || '',
+          tmdbId: t.tmdbId || t.tmdbid || t.tmdb_id || '',
+          title: cleanName,
+          mediaType: t.mediaType || t.type || '',
+          fallbackItem: {
+            ...t,
+            title: cleanName,
+            posterUrl: t.posterUrl || t.poster || '',
+          },
+        };
+        if (activeTab === 'chat' && isDesktopSplit()) {
+          inspectMediaInChatSidePanel(payload);
+        } else {
+          openMediaDetailModal(payload);
+        }
+        break;
+      }
+      case 'inspect-completed-torrent': {
+        const hash = String(actionEl.getAttribute('data-hash') || '').trim();
+        const t = completedTorrents.find((it) => String(it.fullHash || it.hash || it.hash8 || '') === hash);
+        if (!t) break;
+        const cleanName = String(t.cleanTitle || t.title || t.name || '').trim();
+        openMediaDetailModal({
+          embyId: t.embyId || '',
+          tmdbId: t.tmdbId || t.tmdbid || t.tmdb_id || '',
+          title: cleanName,
+          mediaType: t.mediaType || t.type || '',
+          fallbackItem: {
+            ...t,
+            title: cleanName,
+            posterUrl: t.posterUrl || t.poster || '',
+          },
+        });
+        break;
+      }
       case 'inspect-sub': {
         const idx = Number(actionEl.getAttribute('data-idx'));
         const sub = activeSubscriptions[idx];
@@ -4684,7 +5518,9 @@ export async function renderView(container, ctx = {}) {
   const onShellKeydown = (e) => {
     if (destroyed) return;
     if (e.key === 'Enter' || e.key === ' ') {
-      const card = e.target?.closest?.('.mh-poster-card[data-mh-action="lib-open-detail"]');
+      const card = e.target?.closest?.(
+        '.mh-poster-card[data-mh-action="lib-open-detail"], .mh-task-poster[role="button"], .mh-comp-poster[role="button"], .mh-sub-poster[role="button"], .mh-history-poster[role="button"], .mh-side-task-poster[role="button"]'
+      );
       if (card && shellEl.contains(card) && e.target === card) {
         e.preventDefault();
         card.click();
@@ -4709,11 +5545,27 @@ export async function renderView(container, ctx = {}) {
   };
 
   const onShellChange = (e) => {
-    if (destroyed) return;
+    if (isStale()) return;
     const t = e.target;
     if (t?.id === 'mhLibSortSelect') {
       libraryFilters.sort = t.value || 'recent';
       loadLibrary();
+    } else if (t?.id === 'mhModelSelect') {
+      const val = String(t.value || 'auto').trim();
+      if (!val || val === 'auto') {
+        selectedModel = null;
+        writeStoredModelSelection(null);
+      } else {
+        const sepIdx = val.indexOf('::');
+        if (sepIdx > 0) {
+          selectedModel = {
+            providerId: val.slice(0, sepIdx).trim(),
+            modelId: val.slice(sepIdx + 2).trim(),
+          };
+          writeStoredModelSelection(selectedModel);
+        }
+      }
+      renderTopbar();
     }
   };
 
@@ -4801,37 +5653,15 @@ export async function renderView(container, ctx = {}) {
   composerInput.addEventListener('keydown', onComposerKeydown);
   sendBtn.addEventListener('click', onSendBtnClick);
 
-  // Initial render & hydration
-  syncTabPanes();
-  renderTopbar();
-  renderStream();
-  renderChatSidePanel();
-  syncComposerControls();
-  syncTasksPolling();
-
-  const initialDraft = String(ctx?.params?.draftText || ctx?.draftText || '').trim();
-  if (initialDraft) {
-    fillComposer(initialDraft);
-  }
-
-  const initialHydrate = [
-    loadSessions({ selectFirstIfNone: true }),
-    loadOverview({ silent: true }),
-    loadTasks({ silent: true }),
-  ];
-  if (activeTab === 'library') {
-    initialHydrate.push(loadLibrary());
-  }
-  await Promise.allSettled(initialHydrate);
-
-  overviewPollTimer = setInterval(() => {
-    if (destroyed || document.hidden) return;
-    loadOverview({ silent: true });
-  }, OVERVIEW_POLL_MS);
-
+  let cleanedUp = false;
   const cleanup = () => {
-    if (destroyed) return;
     destroyed = true;
+    if (cleanedUp) return;
+    cleanedUp = true;
+
+    if (ctx?.signal && typeof ctx.signal.removeEventListener === 'function') {
+      ctx.signal.removeEventListener('abort', onCtxAbort);
+    }
 
     stopTasksPolling();
     if (overviewPollTimer) {
@@ -4853,6 +5683,7 @@ export async function renderView(container, ctx = {}) {
     abortSafe(messagesAbort);
     abortSafe(libraryAbort);
     abortSafe(tasksAbort);
+    abortSafe(modelsAbort);
     abortSafe(sideDetailAbort);
     abortSafe(modalDetailAbort);
 
@@ -4891,7 +5722,41 @@ export async function renderView(container, ctx = {}) {
     }
   };
 
+  cleanupRef = cleanup;
   activeCleanupFn = cleanup;
+
+  // Initial synchronous shell render
+  syncTabPanes();
+  renderTopbar();
+  renderStream();
+  renderChatSidePanel();
+  syncComposerControls();
+  syncTasksPolling();
+
+  const initialDraft = String(ctx?.params?.draftText || ctx?.draftText || '').trim();
+  if (initialDraft) {
+    fillComposer(initialDraft);
+  }
+
+  overviewPollTimer = setInterval(() => {
+    if (isStale() || document.hidden) return;
+    loadOverview({ silent: true });
+  }, OVERVIEW_POLL_MS);
+
+  // Kick off async hydration without blocking cleanup return (route-switch race safety)
+  if (!isStale()) {
+    const initialHydrate = [
+      loadSessions({ selectFirstIfNone: true }),
+      loadOverview({ silent: true }),
+      loadTasks({ silent: true }),
+      loadAvailableModels(),
+    ];
+    if (activeTab === 'library') {
+      initialHydrate.push(loadLibrary());
+    }
+    Promise.allSettled(initialHydrate).catch(() => {});
+  }
+
   return cleanup;
 }
 

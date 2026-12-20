@@ -275,6 +275,48 @@ export async function renderView(hostEl, ctx) {
   ensureHomeBentoStyles();
 
   let destroyed = false;
+  let notesCarouselTimer = null;
+  let persistTimer = null;
+  let clockTimer = null;
+  let poller = null;
+  let initialDataLoaded = false;
+
+  const isStale = () => destroyed || Boolean(ctx?.signal?.aborted) || Boolean(ctx?.isStale?.());
+
+  function clearTimers() {
+    if (notesCarouselTimer) {
+      clearInterval(notesCarouselTimer);
+      notesCarouselTimer = null;
+    }
+    if (clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (poller) {
+      try {
+        poller.stop?.();
+      } catch {
+        // ignore poller stop errors
+      }
+      poller = null;
+    }
+  }
+
+  ctx?.signal?.addEventListener(
+    'abort',
+    () => {
+      destroyed = true;
+      clearTimers();
+    },
+    { once: true }
+  );
+
+  if (isStale()) return () => {};
+
   let overview = ctx.store.get().overview || null;
   let portal = null;
   let pveData = null;
@@ -283,12 +325,8 @@ export async function renderView(hostEl, ctx) {
   let statusLoaded = false;
   let notesTotal = 0;
 
-  // Plugin bootstrap & 4-slot Home Bento state
+  // Plugin bootstrap & 4-slot Home Bento state (resolved synchronously from cache; refreshed non-blocking below)
   let pluginsBootstrap = ctx.getPluginsBootstrap?.() || ctx.store.get().pluginsBootstrap || null;
-  if (!pluginsBootstrap) {
-    pluginsBootstrap = await apiGet('/api/plugins/bootstrap').catch(() => null);
-  }
-  if (destroyed) return;
 
   let homeLayout = normalizeLocalHomeLayout(pluginsBootstrap?.homeLayout || {});
   let homeEditMode = false;
@@ -297,7 +335,6 @@ export async function renderView(hostEl, ctx) {
   let armedDragWid = '';
   let isCanvasInteracting = false;
   let activeResizeCancel = null;
-  let persistTimer = null;
   let persistSeq = 0;
   let layoutRev = 0;
   let pendingPveRefreshAfterEdit = false;
@@ -375,10 +412,10 @@ export async function renderView(hostEl, ctx) {
     return { images, enabled, intervalSec };
   }
 
-  let notesCarouselTimer = null;
   let notesCarouselIndex = 0;
 
   function renderNotesCoverSlides(coverConfig) {
+    if (isStale()) return;
     const slidesHost = hostEl.querySelector('#homeNotesCoverSlides');
     const dotsHost = hostEl.querySelector('#homeNotesCoverDots');
     if (!slidesHost || !dotsHost) return;
@@ -425,6 +462,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function setNotesCoverSlide(nextIdx) {
+    if (isStale()) return;
     const slides = hostEl.querySelectorAll('#homeNotesCoverSlides .home-notes-cover-img');
     const dots = hostEl.querySelectorAll('#homeNotesCoverDots .home-notes-cover-dot');
     if (!slides.length) return;
@@ -439,12 +477,13 @@ export async function renderView(hostEl, ctx) {
       clearInterval(notesCarouselTimer);
       notesCarouselTimer = null;
     }
+    if (isStale()) return;
     const cfg = resolveQuickNotesCoverConfig();
     renderNotesCoverSlides(cfg);
     if (!cfg.enabled || cfg.images.length <= 1) return;
 
     notesCarouselTimer = setInterval(() => {
-      if (destroyed || document.hidden) return;
+      if (isStale() || document.hidden) return;
       const card = hostEl.querySelector('#homeNotesCard');
       if (
         !card ||
@@ -641,7 +680,7 @@ export async function renderView(hostEl, ctx) {
     layoutSaving = true;
     try {
       const res = await apiPut('/api/home-layout', { layout: nextLayout });
-      if (destroyed || seq !== persistSeq) return;
+      if (isStale() || seq !== persistSeq) return;
       // Only adopt server response if no newer local edits occurred while request was in flight
       if (reqRev === layoutRev && !persistTimer) {
         homeLayout = normalizeLocalHomeLayout(res?.layout || nextLayout);
@@ -666,7 +705,7 @@ export async function renderView(hostEl, ctx) {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
-      if (destroyed) return;
+      if (isStale()) return;
       persistHomeLayout(homeLayout, { silent: true }).catch(() => {});
     }, 320);
   }
@@ -690,7 +729,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function playFlipTransition(prevRects) {
-    if (!prevRects || prevRects.size === 0) return;
+    if (isStale() || !prevRects || prevRects.size === 0) return;
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
       return;
     }
@@ -720,8 +759,9 @@ export async function renderView(hostEl, ctx) {
     });
     if (!animated.length) return;
     // Force single layout flush before enabling transition
-    void hostEl.offsetHeight;
+    void (hostEl.firstElementChild?.offsetHeight ?? document.body.offsetHeight);
     requestAnimationFrame(() => {
+      if (isStale()) return;
       for (const el of animated) {
         el.classList.add('is-flip-animating');
         el.style.transform = '';
@@ -837,7 +877,7 @@ export async function renderView(hostEl, ctx) {
     layoutSaving = true;
     try {
       const res = await apiDelete('/api/home-layout');
-      if (destroyed || seq !== persistSeq) return;
+      if (isStale() || seq !== persistSeq) return;
       homeLayout = normalizeLocalHomeLayout(res?.layout || {});
       if (pluginsBootstrap) {
         pluginsBootstrap = { ...pluginsBootstrap, homeLayout };
@@ -991,11 +1031,11 @@ export async function renderView(hostEl, ctx) {
       const res = await apiGet(
         `/api/plugins/${encodeURIComponent(widget.pluginId)}/widget/${encodeURIComponent(widget.id)}/data`
       );
-      if (destroyed) return;
+      if (isStale()) return;
       dynamicWidgetData.set(widget.id, res?.data ?? {});
       dynamicWidgetErrors.delete(widget.id);
     } catch (err) {
-      if (destroyed) return;
+      if (isStale()) return;
       dynamicWidgetErrors.set(widget.id, err?.message || '数据加载失败');
     }
   }
@@ -1026,16 +1066,19 @@ export async function renderView(hostEl, ctx) {
   };
 
   function syncQuickDraftClass() {
+    if (isStale()) return;
     const card = hostEl.querySelector('#homeNotesCard');
     if (card) card.classList.toggle('is-draft-active', isQuickDraftActive());
   }
 
   function syncNotesCountUi() {
+    if (isStale()) return;
     const cntEl = hostEl.querySelector('#homeNotesCoverCnt');
     if (cntEl) cntEl.textContent = String(notesTotal);
   }
 
   function syncQuickComposerUi() {
+    if (isStale()) return;
     const pickBtn = hostEl.querySelector('#btnHomeQuickPickImg');
     const saveBtn = hostEl.querySelector('#btnHomeSaveQuickNote');
     const uploading = quickUploadingCount > 0;
@@ -1052,7 +1095,7 @@ export async function renderView(hostEl, ctx) {
   async function refreshHomeNotesCount() {
     try {
       const res = await apiGet('/api/personal/notes?status=active&limit=1');
-      if (destroyed || !res) return;
+      if (isStale() || !res) return;
       notesTotal = Number(res.total || 0);
       ctx.store.set({ personalNotesSummary: { total: notesTotal } });
       syncNotesCountUi();
@@ -1075,7 +1118,7 @@ export async function renderView(hostEl, ctx) {
       throw err;
     } finally {
       quickUploadingCount = Math.max(0, quickUploadingCount - 1);
-      if (!destroyed) {
+      if (!isStale()) {
         syncQuickComposerUi();
         syncQuickDraftClass();
       }
@@ -1102,23 +1145,23 @@ export async function renderView(hostEl, ctx) {
     if (!files.length) return;
     let okCount = 0;
     for (const file of files) {
-      if (destroyed) return;
+      if (isStale()) return;
       try {
         const res = await uploadQuickImage(file);
-        if (destroyed || !res?.url) continue;
+        if (isStale() || !res?.url) continue;
         insertQuickImageIntoEditor(res.url, res.alt);
         okCount++;
       } catch {
         // uploadQuickImage already reported the error toast
       }
     }
-    if (okCount > 0 && !destroyed) {
+    if (okCount > 0 && !isStale()) {
       toast(`已插入 ${okCount} 张图片`, 'ok');
     }
   }
 
   async function submitQuickNote() {
-    if (destroyed || quickSaving || quickUploadingCount > 0) return;
+    if (isStale() || quickSaving || quickUploadingCount > 0) return;
     const rawMd = quickEditor && typeof quickEditor.getMarkdown === 'function' ? String(quickEditor.getMarkdown() || '') : quickBody;
     const bodyText = rawMd.trim();
     if (!bodyText) {
@@ -1144,7 +1187,7 @@ export async function renderView(hostEl, ctx) {
       toast(err?.message || '保存随手记失败', 'danger');
     } finally {
       quickSaving = false;
-      if (!destroyed) {
+      if (!isStale()) {
         const notesCard = hostEl.querySelector('#homeNotesCard');
         if (notesCard && document.activeElement && notesCard.contains(document.activeElement)) {
           try {
@@ -1177,6 +1220,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function applyHomeStatusDots() {
+    if (isStale()) return;
     hostEl.querySelectorAll('[data-home-status-dot]').forEach((dot) => {
       const svcId = dot.getAttribute('data-home-status-dot') || '';
       const meta = getHomeStatusMeta(svcId);
@@ -1187,10 +1231,10 @@ export async function renderView(hostEl, ctx) {
   }
 
   async function loadHomePortalStatuses() {
-    if (destroyed || !isPluginEnabled('portal')) return;
+    if (isStale() || !isPluginEnabled('portal')) return;
     try {
       const res = await apiGet('/api/portal/status');
-      if (destroyed) return;
+      if (isStale()) return;
       if (res && typeof res.statuses === 'object' && res.statuses !== null) {
         serviceStatuses = res.statuses;
       }
@@ -1202,6 +1246,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   async function loadAll() {
+    if (isStale()) return;
     const portalOn = isPluginEnabled('portal');
     const pveOn = isPluginEnabled('pve');
     const notesOn = isPluginEnabled('personal-notes');
@@ -1214,7 +1259,7 @@ export async function renderView(hostEl, ctx) {
       gwOn ? apiGet('/api/gateway/routes') : Promise.resolve(null),
       notesOn ? apiGet('/api/personal/notes?status=active&limit=1') : Promise.resolve(null),
     ]);
-    if (destroyed) return;
+    if (isStale()) return;
     if (ovRes.status === 'fulfilled' && ovRes.value) overview = ovRes.value;
     if (portalOn && portalRes.status === 'fulfilled' && portalRes.value) {
       portal = portalRes.value;
@@ -1241,11 +1286,12 @@ export async function renderView(hostEl, ctx) {
     const dynWidgets = getDynamicSlotWidgets().filter((w) => w.renderMode === 'template-card');
     if (dynWidgets.length) {
       await Promise.allSettled(dynWidgets.map((w) => fetchDynamicWidgetData(w)));
-      if (destroyed) return;
+      if (isStale()) return;
     }
 
+    initialDataLoaded = true;
     render();
-    if (portalOn) {
+    if (portalOn && !isStale()) {
       loadHomePortalStatuses();
     }
   }
@@ -1284,7 +1330,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function ensureShell() {
-    if (shellMounted || destroyed) return;
+    if (shellMounted || isStale()) return;
     hostEl.innerHTML = `
       <div class="home-page-stack" id="homePageStack">
         <div class="home-header-bar" id="homeHeaderBar">
@@ -1523,7 +1569,7 @@ export async function renderView(hostEl, ctx) {
 
       // Handle-gated dragging: arm draggable on pointerdown over .home-drag-handle (keep armed across pointercancel until pointerup/dragend)
       hostEl.addEventListener('pointerdown', (e) => {
-        if (destroyed || !homeEditMode) return;
+        if (isStale() || !homeEditMode) return;
         const target = e.target instanceof Element ? e.target : null;
         if (!target) return;
 
@@ -1697,9 +1743,9 @@ export async function renderView(hostEl, ctx) {
           stackEl?.classList.remove('is-resizing-active');
           isCanvasInteracting = false;
 
-          if (!destroyed && commit && (previewSize !== startSize || previewRow !== startRow)) {
+          if (!isStale() && commit && (previewSize !== startSize || previewRow !== startRow)) {
             updateWidgetSizeAndSpan(wid, { size: previewSize, rowSpan: previewRow });
-          } else if (!destroyed) {
+          } else if (!isStale()) {
             withFlipTransition(() => applyCardSizeAndOrderInPlace());
           }
         };
@@ -1715,7 +1761,7 @@ export async function renderView(hostEl, ctx) {
 
       // Delegated click handler for edit overlay controls (size chips, 1x/2x, hide)
       hostEl.addEventListener('click', (e) => {
-        if (destroyed || !homeEditMode) return;
+        if (isStale() || !homeEditMode) return;
         const target = e.target instanceof Element ? e.target : null;
         if (!target) return;
 
@@ -1752,7 +1798,7 @@ export async function renderView(hostEl, ctx) {
 
       // Delegated smooth HTML5 drag & drop with strict target validation & directional indicator
       hostEl.addEventListener('dragstart', (e) => {
-        if (destroyed || !homeEditMode) return;
+        if (isStale() || !homeEditMode) return;
         const cardEl = e.target instanceof Element ? e.target.closest('[data-canvas-wid]') : null;
         const wid = cardEl?.getAttribute('data-canvas-wid') || '';
         if (!cardEl || !wid || (armedDragWid !== wid && cardEl.getAttribute('draggable') !== 'true')) {
@@ -1784,7 +1830,7 @@ export async function renderView(hostEl, ctx) {
       }, listenerOpts);
 
       hostEl.addEventListener('dragover', (e) => {
-        if (destroyed || !homeEditMode || !draggedWidgetId) return;
+        if (isStale() || !homeEditMode || !draggedWidgetId) return;
         const target = e.target instanceof Element ? e.target : null;
         if (!target) return;
 
@@ -1806,7 +1852,7 @@ export async function renderView(hostEl, ctx) {
         if (dragOverRaf) cancelAnimationFrame(dragOverRaf);
         dragOverRaf = requestAnimationFrame(() => {
           dragOverRaf = 0;
-          if (destroyed || !draggedWidgetId) return;
+          if (isStale() || !draggedWidgetId) return;
           if (check.kind === 'card' && check.targetCard) {
             hostEl.querySelectorAll('.home-bento-slot.is-drag-over').forEach((s) => s.classList.remove('is-drag-over'));
             const r = check.targetCard.getBoundingClientRect();
@@ -1840,7 +1886,7 @@ export async function renderView(hostEl, ctx) {
       }, listenerOpts);
 
       hostEl.addEventListener('dragleave', (e) => {
-        if (destroyed || !homeEditMode || !draggedWidgetId) return;
+        if (isStale() || !homeEditMode || !draggedWidgetId) return;
         const rel = e.relatedTarget instanceof Node ? e.relatedTarget : null;
         if (!rel || !hostEl.contains(rel)) {
           clearDropHints();
@@ -1848,7 +1894,7 @@ export async function renderView(hostEl, ctx) {
       }, listenerOpts);
 
       hostEl.addEventListener('drop', (e) => {
-        if (destroyed || !homeEditMode || !draggedWidgetId) return;
+        if (isStale() || !homeEditMode || !draggedWidgetId) return;
         const target = e.target instanceof Element ? e.target : null;
         const targetCard = target?.closest('[data-canvas-wid]') || null;
         const targetSlotEl = target?.closest('[data-home-slot]') || null;
@@ -1952,7 +1998,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function renderLeftCol() {
-    if (destroyed) return;
+    if (isStale()) return;
     const colLeft = hostEl.querySelector('#homeColLeft');
     if (!colLeft) return;
 
@@ -2159,7 +2205,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function renderSvcCard() {
-    if (destroyed) return;
+    if (isStale()) return;
     const svcCard = hostEl.querySelector('#homeSvcCard');
     if (!svcCard) return;
 
@@ -2220,11 +2266,16 @@ export async function renderView(hostEl, ctx) {
                 })
                 .join('')}
             </div>`
-          : `<div class="empty-state" style="padding:20px 12px;">
-              <div class="empty-state-title">暂无首页常用服务</div>
-              <div class="empty-state-desc">前往「Homepage 管理」添加或从 OpenLucky 一键导入服务入口</div>
-              <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px;" data-home-nav="homepage">前往管理</button>
-            </div>`
+          : !initialDataLoaded
+            ? `<div class="empty-state" style="padding:20px 12px;">
+                <div class="empty-state-title">正在加载常用服务…</div>
+                <div class="empty-state-desc">正在同步首页服务入口与在线状态</div>
+              </div>`
+            : `<div class="empty-state" style="padding:20px 12px;">
+                <div class="empty-state-title">暂无首页常用服务</div>
+                <div class="empty-state-desc">前往「Homepage 管理」添加或从 OpenLucky 一键导入服务入口</div>
+                <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px;" data-home-nav="homepage">前往管理</button>
+              </div>`
       }
       </div>
       <div class="home-svc-pager">
@@ -2272,7 +2323,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function renderPveCard() {
-    if (destroyed) return;
+    if (isStale()) return;
     const pveCard = hostEl.querySelector('#homePveCard');
     if (!pveCard) return;
 
@@ -2361,10 +2412,15 @@ export async function renderView(hostEl, ctx) {
                 })
                 .join('')}
             </div>`
-          : `<div class="empty-state" style="padding:36px 16px;">
-              <div class="empty-state-title">暂无匹配的 PVE 实例</div>
-              <div class="empty-state-desc">前往「虚拟机 PVE」配置主机连接或切换筛选条件</div>
-            </div>`
+          : !initialDataLoaded
+            ? `<div class="empty-state" style="padding:36px 16px;">
+                <div class="empty-state-title">正在加载 PVE 实时状态…</div>
+                <div class="empty-state-desc">正在同步主机虚拟机与容器监控数据</div>
+              </div>`
+            : `<div class="empty-state" style="padding:36px 16px;">
+                <div class="empty-state-title">暂无匹配的 PVE 实例</div>
+                <div class="empty-state-desc">前往「虚拟机 PVE」配置主机连接或切换筛选条件</div>
+              </div>`
       }
     `;
 
@@ -2408,6 +2464,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function syncNotesAndTopRowVisibility() {
+    if (isStale()) return;
     const svcVisible = isPluginEnabled('portal') && !isWidgetHidden('portal-quick-links');
     const notesVisible = isPluginEnabled('personal-notes') && !isWidgetHidden('quick-notes');
     const notesCard = hostEl.querySelector('#homeNotesCard');
@@ -2449,7 +2506,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function renderDynamicSlots() {
-    if (destroyed) return;
+    if (isStale()) return;
     cleanupNativeWidgets();
 
     const dynWidgets = getDynamicSlotWidgets();
@@ -2576,14 +2633,14 @@ export async function renderView(hostEl, ctx) {
         injectWidgetStyles(w.styles || w.render?.styles);
         import(safeEntry)
           .then(async (mod) => {
-            if (destroyed || !hostNode.isConnected) return;
+            if (isStale() || !hostNode.isConnected) return;
             const fn = typeof mod.renderWidget === 'function' ? mod.renderWidget : typeof mod.default === 'function' ? mod.default : null;
             if (!fn) {
               hostNode.innerHTML = `<div class="hbw-error-box"><span>模块 ${esc(safeEntry)} 未导出 renderWidget</span></div>`;
               return;
             }
             const cleanup = await fn(hostNode, { ...ctx, widget: w });
-            if (destroyed || !hostNode.isConnected) {
+            if (isStale() || !hostNode.isConnected) {
               if (typeof cleanup === 'function') cleanup();
               return;
             }
@@ -2592,7 +2649,7 @@ export async function renderView(hostEl, ctx) {
             }
           })
           .catch((err) => {
-            if (destroyed || !hostNode.isConnected) return;
+            if (isStale() || !hostNode.isConnected) return;
             hostNode.innerHTML = `<div class="hbw-error-box"><span>加载卡片失败：${esc(err?.message || '模块加载错误')}</span></div>`;
           });
       }
@@ -2600,6 +2657,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function bindCanvasEditInteractions() {
+    if (isStale()) return;
     const stack = hostEl.querySelector('#homePageStack');
     const banner = hostEl.querySelector('#homeEditBanner');
     const editBtn = hostEl.querySelector('#btnHomeToggleEdit');
@@ -2619,7 +2677,7 @@ export async function renderView(hostEl, ctx) {
   }
 
   function render() {
-    if (destroyed) return;
+    if (isStale()) return;
     ensureShell();
     renderLeftCol();
     renderSvcCard();
@@ -2630,29 +2688,30 @@ export async function renderView(hostEl, ctx) {
     bindCanvasEditInteractions();
   }
 
-  await loadAll();
+  // Render initial shell/skeleton synchronously so cleanup is returned immediately
+  render();
 
   // Live clock tick (15s)
-  const clockTimer = setInterval(() => {
-    if (destroyed || document.hidden) return;
+  clockTimer = setInterval(() => {
+    if (isStale() || document.hidden) return;
     const clk = formatClock();
-    const cEl = document.getElementById('homeLiveClock');
-    const dEl = document.getElementById('homeLiveDate');
+    const cEl = hostEl.querySelector('#homeLiveClock');
+    const dEl = hostEl.querySelector('#homeLiveDate');
     if (cEl) cEl.textContent = clk.time;
     if (dEl) dEl.textContent = clk.date;
   }, 15000);
 
   // Zero-404 protected PVE telemetry polling: ONLY started when `pve` plugin is enabled,
   // and paused automatically while `document.hidden` or Home Edit Mode is active!
-  let poller = null;
-  if (isPluginEnabled('pve')) {
+  function startPvePoller() {
+    if (isStale() || poller || !isPluginEnabled('pve')) return;
     poller = createPollingLoop({
       foregroundMs: 8000,
       backgroundMs: 30000,
       request: async () => {
-        if (destroyed || document.hidden || !isPluginEnabled('pve')) return;
+        if (isStale() || document.hidden || !isPluginEnabled('pve')) return;
         const next = await apiGet('/api/pve/overview');
-        if (destroyed || !next) return;
+        if (isStale() || !next) return;
         pveData = next;
         if (next.summary) ctx.store.set({ pveSummary: next.summary });
         if (homeEditMode || isCanvasInteracting) {
@@ -2671,10 +2730,32 @@ export async function renderView(hostEl, ctx) {
     poller.start({ immediate: false });
   }
 
+  // Non-blocking initial bootstrap + data load so navigating away mid-load can abort & clean up immediately
+  (async () => {
+    try {
+      if (isStale()) return;
+      if (!pluginsBootstrap) {
+        const fetchedBootstrap = await apiGet('/api/plugins/bootstrap').catch(() => null);
+        if (isStale()) return;
+        if (fetchedBootstrap) {
+          pluginsBootstrap = fetchedBootstrap;
+          homeLayout = normalizeLocalHomeLayout(pluginsBootstrap?.homeLayout || {});
+          setupNotesCoverCarousel();
+        }
+      }
+      if (isStale()) return;
+      await loadAll();
+      if (isStale()) return;
+      startPvePoller();
+    } catch {
+      // keep initial shell interactive even if initial bootstrap/loadAll fails
+    }
+  })();
+
   // Zero-click hover paste: when hovering over the revealed notes card without focusing another input,
   // pressing Ctrl+V directly pastes text and/or clipboard screenshots into the rich quick note editor.
   const onDocHoverPaste = (e) => {
-    if (destroyed) return;
+    if (isStale()) return;
     const card = hostEl.querySelector('#homeNotesCard');
     if (!card) return;
     const richHost = hostEl.querySelector('#homeNoteRichHost');
@@ -2719,9 +2800,9 @@ export async function renderView(hostEl, ctx) {
   document.addEventListener('paste', onDocHoverPaste);
 
   const onPluginsUpdated = async () => {
-    if (destroyed) return;
+    if (isStale()) return;
     const fresh = ctx.getPluginsBootstrap?.() || (await apiGet('/api/plugins/bootstrap').catch(() => null));
-    if (fresh && !destroyed) {
+    if (fresh && !isStale()) {
       pluginsBootstrap = fresh;
       setupNotesCoverCarousel();
     }
@@ -2733,14 +2814,9 @@ export async function renderView(hostEl, ctx) {
     editAbortController?.abort();
     flushPersistHomeLayout();
     destroyed = true;
+    clearTimers();
     document.removeEventListener('paste', onDocHoverPaste);
     window.removeEventListener('kuro:plugins-updated', onPluginsUpdated);
-    if (notesCarouselTimer) {
-      clearInterval(notesCarouselTimer);
-      notesCarouselTimer = null;
-    }
-    clearInterval(clockTimer);
-    poller?.stop?.();
     cleanupNativeWidgets();
     if (quickEditor) {
       try {

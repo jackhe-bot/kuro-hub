@@ -466,7 +466,13 @@ export function buildSensitiveCredentialIronLawPrompt({
 }
 
 const GEN_UI_TRIGGER_RE =
-  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu|vnc|novnc|控制台|终端|terminal|虚拟机|vmid|lxc|容器|关机|重启|开机|复位|跳转|电影|剧集|电视剧|番剧|动漫|综艺|纪录片|选片|找片|搜片|片源|海报|豆瓣|tmdb|imdb|emby|moviepilot|\bmp\b|qbittorrent|\bqb\b|openlist|库存|洗版|蓝光|remux|4k|杜比|追剧|想看)/i;
+  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu|vnc|novnc|控制台|终端|terminal|虚拟机|vmid|lxc|容器|关机|重启|开机|复位|跳转|电影|剧集|电视剧|番剧|动漫|综艺|纪录片|选片|找片|搜片|片源|海报|豆瓣|tmdb|imdb|emby|moviepilot|\bmp\b|qbittorrent|\bqb\b|openlist|库存|洗版|蓝光|remux|4k|杜比|追剧|想看|图片|配图|搜图|找图|视频|教程|预告片|b站|bilibili|youtube)/i;
+
+const GEN_UI_WEB_MEDIA_PROMPT = [
+  '[联网图文与视频渲染 · 豆包风 web_media]',
+  '当联网搜索或外部查询返回了相关图片或视频（如 B站、YouTube、直接 mp4/webm 或网页配图）时，可直接输出 ```genui `{"type":"web_media","title":"相关图文与视频","images":[{"url":"","proxyUrl":"","title":"","source":"","sourceUrl":""}],"videos":[{"title":"","url":"","embedUrl":"","thumbnail":"","platform":"bilibili|youtube|direct|web","duration":"","author":"","source":""}]}` 块按豆包风格内嵌画廊与 16:9 可播放视频卡。',
+  '也支持在正文中直接使用标准 Markdown `![标题](图片URL)` 渲染可点击放大的缩略图卡；仅使用真实检索到的 URL，禁止编造链接或嵌入 HTML。',
+].join('\n');
 
 const CAPABILITY_INQUIRY_RE =
   /^(?:你|小黑|群管家|系统|这里|助手)?(?:可以|能不能|能否|支持|会|是否可以|是否支持|可不可以|怎么|如何).{0,56}(?:吗|么|呢|？|\?)?$/i;
@@ -6347,8 +6353,8 @@ export function assembleRoomContext({
   const genUiMode = skipPageContextForChitchat ? 'none' : resolveGenUiPromptMode(currentQuery);
   if (genUiMode === 'full' && budgetTokens >= 800) {
     const candidateGenUi = truncateToTokens(
-      GEN_UI_SYSTEM_PROMPT,
-      Math.max(520, Math.floor(budgetTokens * 0.18))
+      `${GEN_UI_SYSTEM_PROMPT}\n${GEN_UI_WEB_MEDIA_PROMPT}`,
+      Math.max(580, Math.floor(budgetTokens * 0.2))
     );
     const genUiTok = estimateTokens(candidateGenUi);
     if (usedTokens + genUiTok <= budgetTokens) {
@@ -6357,16 +6363,17 @@ export function assembleRoomContext({
     }
   } else if (genUiMode === 'interactive' && budgetTokens >= 300) {
     const remainingBudget = Math.max(0, budgetTokens - usedTokens);
+    const interactiveWithWebMedia = `${GEN_UI_INTERACTIVE_PROMPT}\n${GEN_UI_WEB_MEDIA_PROMPT}`;
     const candidateGenUi = truncateToTokens(
-      GEN_UI_INTERACTIVE_PROMPT,
-      Math.max(400, Math.floor(budgetTokens * 0.16))
+      interactiveWithWebMedia,
+      Math.max(460, Math.floor(budgetTokens * 0.18))
     );
     const genUiTok = estimateTokens(candidateGenUi);
     if (usedTokens + genUiTok <= budgetTokens) {
       genUiPromptText = candidateGenUi;
       usedTokens += genUiTok;
     } else if (remainingBudget >= 180) {
-      const compactGenUi = truncateToTokens(GEN_UI_INTERACTIVE_PROMPT, remainingBudget);
+      const compactGenUi = truncateToTokens(interactiveWithWebMedia, remainingBudget);
       const compactTok = estimateTokens(compactGenUi);
       if (usedTokens + compactTok <= budgetTokens) {
         genUiPromptText = compactGenUi;
@@ -30208,9 +30215,9 @@ function scheduleModelGatewayExecution(
         ? 'none'
         : resolveGenUiPromptMode(effectiveContent, { panelCards });
       if (genUiMode === 'full') {
-        dynamicCtxLines.push(GEN_UI_SYSTEM_PROMPT);
+        dynamicCtxLines.push(`${GEN_UI_SYSTEM_PROMPT}\n${GEN_UI_WEB_MEDIA_PROMPT}`);
       } else if (genUiMode === 'interactive') {
-        dynamicCtxLines.push(GEN_UI_INTERACTIVE_PROMPT);
+        dynamicCtxLines.push(`${GEN_UI_INTERACTIVE_PROMPT}\n${GEN_UI_WEB_MEDIA_PROMPT}`);
       }
       if (panelCards.length > 0) {
         dynamicCtxLines.push(

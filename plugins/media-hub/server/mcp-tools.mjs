@@ -27,7 +27,7 @@ import {
   setShortCache,
   upsertWatchTask,
 } from './store.mjs';
-import { signPosterUrl } from './poster-proxy.mjs';
+import { signPosterUrl, signWebImageUrl } from './poster-proxy.mjs';
 import { normalizeBaseUrl, redactSecretText } from './adapters/http-client.mjs';
 import { discoverMedia, getTmdbMediaDetail, probeTmdb } from './adapters/tmdb-douban.mjs';
 import { probeWebSearch, searchMediaWeb } from './adapters/web-search.mjs';
@@ -560,6 +560,7 @@ export function createDefaultMediaDeps(overrides = {}) {
     probeOpenList,
     searchOpenList,
     signPosterUrl,
+    signWebImageUrl,
     normalizeBaseUrl,
     redactSecretText,
     sourceTimeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
@@ -761,7 +762,7 @@ function enforceCompactPayload(payload, maxBytes = MAX_TOOL_RESULT_BYTES) {
     return payload;
   }
   const copy = { ...payload };
-  const arrayKeys = ['items', 'results', 'subscriptions', 'torrents', 'endpoints'];
+  const arrayKeys = ['items', 'results', 'subscriptions', 'torrents', 'endpoints', 'images', 'videos'];
   for (const key of arrayKeys) {
     if (Array.isArray(copy[key]) && copy[key].length > 1) {
       while (copy[key].length > 1 && Buffer.byteLength(JSON.stringify(copy), 'utf8') > maxBytes) {
@@ -1595,6 +1596,9 @@ export function createMediaHubMcpTools(defaultPluginCtx = null, rawDeps = {}) {
           fetchImpl: deps.fetchImpl,
         });
 
+        const baseDir = String(pluginCtx?.storage?.baseDir || pluginCtx?.dataDir || '').trim();
+        const signWeb = typeof deps.signWebImageUrl === 'function' ? deps.signWebImageUrl : signWebImageUrl;
+
         const results = extractList(res).slice(0, limit).map((r) => ({
           title: scrubText(r.title || '', secretList, deps).slice(0, 90),
           url: scrubText(r.url || '', secretList, deps).slice(0, 160),
@@ -1602,18 +1606,60 @@ export function createMediaHubMcpTools(defaultPluginCtx = null, rawDeps = {}) {
           engine: String(r.engine || r.source || res?.provider || 'web'),
         }));
 
-        return enforceCompactPayload({
-          ok: res?.ok !== false,
-          query,
-          provider: res?.provider || cfg.webSearchProvider || 'auto',
-          tierUsed: res?.tierUsed || 'L0',
-          count: results.length,
-          results,
-          ...(Array.isArray(res?.tips) && res.tips.length > 0 ? { tips: res.tips.slice(0, 2) } : {}),
-          l2DshHint:
-            res?.l2DshHint ||
-            '如需深度查证网页正文或压制组排雷帖，可交由 DSH 执行 L2 深度网页检索。',
-        });
+        const images = (Array.isArray(res?.images) ? res.images : [])
+          .slice(0, 8)
+          .map((img) => {
+            const rawUrl = scrubText(img?.url || '', secretList, deps).slice(0, 512);
+            const proxyUrl = rawUrl ? signWeb({ baseDir, imageUrl: rawUrl }) : '';
+            return {
+              url: rawUrl,
+              ...(proxyUrl ? { proxyUrl } : {}),
+              title: scrubText(img?.title || '', secretList, deps).slice(0, 90),
+              source: scrubText(img?.source || res?.provider || 'web', secretList, deps).slice(0, 40),
+              sourceUrl: scrubText(img?.sourceUrl || '', secretList, deps).slice(0, 240),
+              ...(img?.aspectRatio ? { aspectRatio: String(img.aspectRatio).slice(0, 16) } : {}),
+            };
+          })
+          .filter((img) => img.url || img.proxyUrl);
+
+        const videos = (Array.isArray(res?.videos) ? res.videos : [])
+          .slice(0, 4)
+          .map((v) => {
+            const rawThumb = scrubText(v?.thumbnail || '', secretList, deps).slice(0, 512);
+            const proxyThumb = rawThumb ? signWeb({ baseDir, imageUrl: rawThumb }) : '';
+            return {
+              url: scrubText(v?.url || '', secretList, deps).slice(0, 240),
+              ...(v?.embedUrl ? { embedUrl: scrubText(v.embedUrl, secretList, deps).slice(0, 240) } : {}),
+              platform: String(v?.platform || 'web'),
+              ...(v?.videoId ? { videoId: String(v.videoId).slice(0, 64) } : {}),
+              title: scrubText(v?.title || '', secretList, deps).slice(0, 100),
+              thumbnail: proxyThumb || rawThumb,
+              ...(proxyThumb ? { proxyUrl: proxyThumb } : {}),
+              ...(v?.duration ? { duration: String(v.duration).slice(0, 24) } : {}),
+              ...(v?.author ? { author: scrubText(v.author, secretList, deps).slice(0, 48) } : {}),
+              source: scrubText(v?.source || v?.platform || 'web', secretList, deps).slice(0, 40),
+              sourceUrl: scrubText(v?.sourceUrl || v?.url || '', secretList, deps).slice(0, 240),
+            };
+          })
+          .filter((v) => v.url || v.embedUrl);
+
+        return enforceCompactPayload(
+          {
+            ok: res?.ok !== false,
+            query,
+            provider: res?.provider || cfg.webSearchProvider || 'auto',
+            tierUsed: res?.tierUsed || 'L0',
+            count: results.length,
+            results,
+            images,
+            videos,
+            ...(Array.isArray(res?.tips) && res.tips.length > 0 ? { tips: res.tips.slice(0, 2) } : {}),
+            l2DshHint:
+              res?.l2DshHint ||
+              '如需深度查证网页正文或压制组排雷帖，可交由 DSH 执行 L2 深度网页检索。',
+          },
+          6144
+        );
       },
     },
 

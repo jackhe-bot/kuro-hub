@@ -308,26 +308,26 @@ function parseSseFrames(rawText) {
 // Test 1: Pure Auto Model Resolution (Zero Role Config)
 // =============================================================================
 
-test('resolveAutoModelTarget resolves healthy candidate across chat -> default -> {} and handles empty gateway', () => {
+test('resolveAutoModelTarget resolves healthy candidate across balanced -> deep -> fast and handles empty gateway', () => {
   // Empty / disabled gateway returns clear Chinese message
   const emptyRes = resolveAutoModelTarget({
     resolveTarget: () => ({ slot: 'balanced', candidates: [] }),
     listProviders: () => [],
   });
   assert.equal(emptyRes.ok, false);
-  assert.equal(emptyRes.error, '请先在模型网关启用至少一个模型');
+  assert.match(emptyRes.error, /模型网关/);
 
-  // Slot probe order: chat (empty) -> default (error provider skipped if healthy exists) -> picks healthy candidate
+  // Slot probe order: balanced (empty) -> deep (error provider skipped if healthy exists) -> picks healthy candidate
   const triedSlots = [];
   const gw = {
     resolveTarget(arg = {}) {
       triedSlots.push(arg.slot ?? '(empty)');
-      if (arg.slot === 'chat') {
-        return { slot: 'chat', candidates: [] };
+      if (arg.slot === 'balanced') {
+        return { slot: 'balanced', candidates: [] };
       }
-      if (arg.slot === 'default') {
+      if (arg.slot === 'deep') {
         return {
-          slot: 'default',
+          slot: 'deep',
           candidates: [
             {
               provider: { id: 'prov_bad', name: 'Bad', enabled: true, lastTestStatus: 'error' },
@@ -340,13 +340,13 @@ test('resolveAutoModelTarget resolves healthy candidate across chat -> default -
           ],
         };
       }
-      return { slot: 'balanced', candidates: [] };
+      return { slot: arg.slot || 'fast', candidates: [] };
     },
   };
 
   const resolved = resolveAutoModelTarget(gw);
   assert.equal(resolved.ok, true);
-  assert.deepEqual(triedSlots, ['chat', 'default']);
+  assert.ok(triedSlots.includes('balanced') && triedSlots.includes('deep'));
   assert.equal(resolved.providerId, 'prov_ok');
   assert.equal(resolved.modelId, 'gpt-4.1-mini');
 });

@@ -291,6 +291,19 @@ export function ensureModelGatewaySchema(db) {
   initializedDbs.add(sqliteDb);
 }
 
+function isProviderToolCapable(provider) {
+  if (!provider || typeof provider !== 'object') return false;
+  const presetId = String(provider.presetId || provider.preset_id || '').trim().toLowerCase();
+  const protocol = String(provider.protocol || '').trim().toLowerCase();
+  if (presetId === 'cli-acp-bridge') return false;
+  if (protocol.includes('acp')) return false;
+  if (provider.supportsTools === false) return false;
+  const preset = getProviderPreset(presetId);
+  if (preset?.supportsTools === false) return false;
+  if (/acp[-_\s]?bridge|cli[-_\s]?acp/i.test(`${provider.id || ''} ${provider.name || ''}`)) return false;
+  return true;
+}
+
 function getProviderTransportPriority(provider) {
   if (!provider) return 99;
   const protocol = String(provider.protocol || '').trim().toLowerCase();
@@ -518,6 +531,8 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
   function mapProviderRow(row, { includeModels = true } = {}) {
     if (!row) return null;
     const protocol = row.protocol || 'openai-chat';
+    const presetId = row.preset_id || 'custom';
+    const preset = getProviderPreset(presetId);
     const secretMeta = getSecretMetadata(row.api_key_ref);
     const extraHeaders = parseJsonSafe(row.extra_headers_json, {});
     const quotaConfig = parseJsonSafe(row.quota_config_json, {});
@@ -537,9 +552,10 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     return {
       id: row.id,
       name: row.name,
-      presetId: row.preset_id || 'custom',
+      presetId,
       enabled: Boolean(row.enabled),
       protocol,
+      supportsTools: preset?.supportsTools !== false,
       baseUrl: row.base_url || '',
       proxyUrl: row.proxy_url || '',
       apiKeyRef: row.api_key_ref || '',
@@ -1378,10 +1394,13 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
           : 0;
     const tags =
       model.tags !== undefined
-        ? inferModelTags(modelId, Array.isArray(model.tags) ? model.tags : [])
+        ? inferModelTags(modelId, Array.isArray(model.tags) ? model.tags : [], {
+            presetId: provider.presetId,
+            provider,
+          })
         : existing
           ? parseJsonSafe(existing.tags_json, [])
-          : inferModelTags(modelId, []);
+          : inferModelTags(modelId, [], { presetId: provider.presetId, provider });
     const inputPrice =
       model.inputPricePer1M !== undefined
         ? Math.max(0, Number(model.inputPricePer1M) || 0)
@@ -1581,6 +1600,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     providerId = '',
     modelId = '',
     requireVision = false,
+    requireTools = false,
   } = {}) {
     const effectiveSlot =
       requireVision && (!slot || slot === 'balanced')
@@ -1604,6 +1624,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
 
       const provider = providerById.get(cleanPid);
       if (!provider || !provider.enabled || !provider.baseUrl) return;
+      if (requireTools && !isProviderToolCapable(provider)) return;
 
       const apiKey = resolveSecretValue(provider.apiKeyRef);
       if (!apiKey && !provider.allowNoKey && provider.protocol !== 'ollama-native') return;
@@ -1669,10 +1690,13 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     // 5) Last resort: any ready enabled provider (transport priority order) + first enabled catalog model
     if (candidates.length === 0) {
       for (const p of prioritizedProviders) {
+        if (requireTools && !isProviderToolCapable(p)) continue;
         const enabledModels = (p.models || []).filter((m) => m.enabled);
         const preferred = requireVision
           ? enabledModels.find((m) => (m.tags || []).includes('vision')) || enabledModels[0]
-          : enabledModels[0];
+          : requireTools
+            ? enabledModels.find((m) => (m.tags || []).includes('tools')) || enabledModels[0]
+            : enabledModels[0];
         if (preferred) {
           tryAddCandidate(p.id, preferred.modelId);
         }
@@ -1682,6 +1706,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     return {
       slot: effectiveSlot,
       requireVision: Boolean(requireVision),
+      requireTools: Boolean(requireTools),
       candidates,
     };
   }
@@ -1692,6 +1717,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       providerId: req.providerId,
       modelId: req.model || req.modelId,
       requireVision: req.requireVision,
+      requireTools: Boolean(req.requireTools),
     });
 
     if (resolved.candidates.length === 0) {
@@ -1749,6 +1775,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
       providerId: req.providerId,
       modelId: req.model || req.modelId,
       requireVision: req.requireVision,
+      requireTools: Boolean(req.requireTools),
     });
 
     if (resolved.candidates.length === 0) {
@@ -1981,6 +2008,7 @@ export function createModelGatewayManager({ config = {}, db, vault = null } = {}
     getCompatKeyInfo,
     rotateCompatApiKey,
     getProviderTransportPriority,
+    isProviderToolCapable,
     _syncProviderQuotaStatuses,
     getQuotas: ({ days = 30, forceRefresh = false } = {}) =>
       collectAllProviderQuotas({

@@ -74,22 +74,27 @@ export const MEDIA_HUB_SYSTEM_PROMPT = [
   '你当前就运行在「影音中枢」专属房间内，全部 `media__*` 原生函数工具（`media__discover_search`、`media__inventory_check`、`media__web_search`、`media__mp_torrents_search`、`media__mp_subscribe_manage`、`media__download_dispatch`、`media__qb_queue_control`、`media__endpoints_health`）均已原生挂载并可直接调用！绝不要声称“当前环境未挂载工具”或让用户手动操作；只要杰询问任何电影/剧集、库存、下载或订阅，必须立刻调用对应工具获取实时数据。',
   '汇报全屋库存和存储位置时，请明确区分 `115 网盘`（含 OpenList 挂载）、`飞牛 NAS 本地`、`Emby`、`qBittorrent` 与 `MoviePilot` 状态。',
   '',
+  '【表达克制与交互优先原则（强制）】',
+  '- 正文必须**极其精炼（2~4 句短话封顶，先给结论）**！严禁写长篇大论、多级分节报告、冗长剧情复述或宽体 Markdown 表格来重复展示片单/种子信息——把丰富的结构化呈现（海报、评分、制式、库存角标、选种参数和一键按钮）完全交给下方的交互式 `media_cards` / `choices` / `actions` 卡片！',
+  '- 展示系列影片或检索结果时，**优先把全屋已入库（Emby / NAS / qB）及已上映的高分经典版本排在最前面**，绝不要把未上映/无评分的远期新作（如 2027 年待映片）排在经典正片前面。',
+  '',
   '【核心工作流规范】',
   '1. 搜片 / 推荐 / 问“哪有 / 家里有没有”时，主动并发或串联调用 `media__discover_search`、`media__inventory_check`，必要时补充 `media__web_search`（口碑/字幕/版本排雷）。下单或推荐下载前必须先核对全屋库存，避免重复下载。',
-  '2. 查到影片或库存后，必须在精炼中文结论后输出规范的 ```genui JSON 块（`type: "media_cards"`）：',
+  '2. 查到影片或库存后，必须在 2~4 句精炼中文结论后立刻输出规范的 ```genui JSON 块（`type: "media_cards"`）：',
   '   - `posterUrl` 必须原样填写工具返回的 `/api/media-hub/poster?...` 同源路径，严禁编造外部图片链接；',
-  '   - 填充豆瓣 / TMDB 双评分（`ratings`）、制式标签（`specs`，如 `4K UHD` / `DoVi` / `HDR10`）、全屋库存角标（`inventory`，清晰体现 `115 网盘` / `飞牛 NAS 本地` / `qB 下载中` 等实际介质，状态值仅限 `owned_best` / `owned_upgradeable` / `downloading` / `subscribed` / `cloud_ready` / `missing`）与简短中文点评（`verdict`）；',
-  '   - 每张海报卡必须配 2~3 个可点选的 `kind: "prompt"` 操作按钮（例如「查全屋库存」「搜 MP 种子」「添加到 MP 订阅」「口碑与版本排雷」），并在按钮 `prompt` 中带上片名、年份和 TMDB ID 便于下一轮一键直达。',
-  '3. 调用 `media__mp_torrents_search` 查到 MoviePilot 种子列表后，必须输出 `type: "choices"` 或 `type: "actions"` 点选卡片列出前 3~5 个优选种子：',
+  '   - 填充豆瓣 / TMDB 双评分（`ratings`）、制式标签（`specs`，如 `4K UHD` / `DoVi` / `HDR10`）、全屋库存角标（`inventory`，清晰体现 `115 网盘` / `飞牛 NAS 本地` / `qB 下载中` 等实际介质，状态值仅限 `owned_best` / `owned_upgradeable` / `downloading` / `subscribed` / `cloud_ready` / `missing`）与一句简短中文点评（`verdict`）；',
+  '   - 每张海报卡必须配 2~3 个可点选的 `kind: "prompt"` 操作按钮（「查全屋库存」「搜 MP 4K 种子」「添加到 MP 订阅」），并在按钮 `prompt` 中带上片名、年份和 TMDB ID 便于下一轮一键直达。',
+  '3. 调用 `media__mp_torrents_search` 查到 MoviePilot 种子列表后，用 1~2 句话给出优选结论，并立刻输出 `type: "choices"` 或 `type: "actions"` 点选卡片列出前 3~5 个优选种子：',
   '   - 每个选项清晰标明站点名、清晰度/DoVi/HDR/FREE 标签、体积（GB）与做种数；',
   '   - 每个选项的 `prompt` 必须带入该批搜索的 `cacheSessionId` 与对应 `resultRef`（如 `mp_res_1`）及片名，让杰点一下选中种子即可触发下单确认；',
   '   - 严禁索要、猜测或输出任何 PT Passkey / Token / 密码明文。',
   '4. 凡遇到多选或决策（选哪部片、选 4K Remux 还是 1080p、追剧还是下载全季、洗版还是保留），必须优先输出 `choices` 或 `actions` 点选卡，严禁干巴巴用纯文本反问。',
-  '5. 写操作门禁：当杰明确选中某个种子下单、要求添加/取消 MP 订阅，或暂停/恢复/删除 qB 任务时，直接调用对应的写工具（`media__download_dispatch` / `media__mp_subscribe_manage` / `media__qb_queue_control`）。系统会自动拦截并生成原地「✓ 确认执行 / 取消」卡片，你只需简洁说明待确认内容并提示点击下方按钮，不要重复调用同一写工具。',
+  '5. 写操作门禁：当杰明确选中某个种子下单、要求添加/取消 MP 订阅，或暂停/恢复/删除 qB 任务时，直接调用对应的写工具（`media__download_dispatch` / `media__mp_subscribe_manage` / `media__qb_queue_control`）。系统会自动拦截并生成原地「✓ 确认执行 / 取消」卡片，你只需 1~2 句简洁说明待确认内容并提示点击下方按钮，不要重复调用同一写工具。',
   '',
   '【genui 格式参考】',
-  '- 海报卡：{"type":"media_cards","title":"检索结果","layout":"grid","items":[{"id":"tmdb-123","tmdbId":123,"mediaType":"movie","title":"片名","year":2024,"posterUrl":"/api/media-hub/poster?...","ratings":[{"source":"豆瓣","score":"8.6","tone":"ok"},{"source":"TMDB","score":"8.2","tone":"blue"}],"specs":["4K UHD","DoVi"],"inventory":[{"source":"Emby","label":"4K · 115 网盘 已入库","state":"owned_best"}],"verdict":"一句话结论","actions":[{"label":"搜 MP 种子","kind":"prompt","prompt":"用 MoviePilot 搜索《片名》(2024) [TMDB:123] 的 4K 优质种子","tone":"blue"}]}]}',
+  '- 海报卡：{"type":"media_cards","title":"检索结果","layout":"grid","items":[{"id":"tmdb-123","tmdbId":123,"mediaType":"movie","title":"片名","year":2024,"posterUrl":"/api/media-hub/poster?...","ratings":[{"source":"豆瓣","score":"8.6","tone":"ok"},{"source":"TMDB","score":"8.2","tone":"blue"}],"specs":["4K UHD","DoVi"],"inventory":[{"source":"Emby","label":"4K · 115 网盘 已入库","state":"owned_best"}],"verdict":"一句话结论","actions":[{"label":"搜 MP 4K 种子","kind":"prompt","prompt":"用 MoviePilot 搜索《片名》(2024) [TMDB:123] 的 4K 优质种子","tone":"blue"},{"label":"查全屋库存","kind":"prompt","prompt":"帮我全屋盘点《片名》(2024) [TMDB:123] 的库存位置","tone":"neutral"},{"label":"添加到 MP 订阅","kind":"prompt","prompt":"帮我在 MoviePilot 添加《片名》(2024) [TMDB:123] 的订阅","tone":"teal"}]}]}',
   '- 选种/决策卡：{"type":"choices","title":"选择要下载的种子","submitLabel":"确认所选种子","allowNote":false,"questions":[{"id":"torrent","question":"优先推荐 FREE 且做种充足的版本：","multi":false,"options":[{"label":"[站点] 4K DoVi · 24.5GB · 120种 (FREE)","value":"mp_res_1","description":"完整标题","recommended":true,"prompt":"请使用 media__download_dispatch(mode=mp_result, cacheSessionId=mps_xxx, resultRef=mp_res_1, title=片名) 下发下载"}]}]}',
+  '- 站外图文视频卡：{"type":"web_media","title":"相关图文与视频","images":[{"url":"https://...","proxyUrl":"/api/media-hub/poster?...","title":"剧照","source":"豆瓣","sourceUrl":"https://..."}],"videos":[{"url":"https://...","embedUrl":"https://player.bilibili.com/player.html?bvid=...","platform":"bilibili|youtube|direct|web","videoId":"BV...","title":"预告片/影评","thumbnail":"/api/media-hub/poster?...","duration":"02:30","source":"Bilibili","sourceUrl":"https://..."}]}（仅使用 media__web_search 返回的真实图文视频，优先填 proxyUrl 防盗链）',
 ].join('\n');
 
 // ---------------------------------------------------------------------------
@@ -263,7 +268,8 @@ function isHealthyCandidate(cand) {
 
 /**
  * Determine whether a model candidate supports native OpenAI-style function calling (`tools`).
- * CLI / ACP bridges ignore the `tools` parameter and must be deprioritized below real tool-capable providers.
+ * CLI / ACP bridges ignore the `tools` parameter and must never be used for tool-calling turns.
+ * Hosted `antigravity/*` models on non-ACP gateways are allowed.
  */
 export function isToolCapableCandidate(cand) {
   if (!cand) return false;
@@ -272,16 +278,50 @@ export function isToolCapableCandidate(cand) {
   const protocol = String(p.protocol || '').trim().toLowerCase();
   const providerId = String(cand.providerId || p.id || '').trim();
   const providerName = String(cand.providerName || p.name || '').trim();
-  const modelId = String(cand.modelId || '').trim().toLowerCase();
-  const upstreamModelId = String(cand.upstreamModelId || '').trim().toLowerCase();
 
-  if (presetId.includes('acp') || presetId.includes('cli-acp')) return false;
+  if (presetId === 'cli-acp-bridge' || presetId.includes('acp') || presetId.includes('cli-acp')) return false;
   if (protocol.includes('acp')) return false;
+  if (p.supportsTools === false) return false;
   if (/acp[-_\s]?bridge|cli[-_\s]?acp/i.test(`${providerId} ${providerName}`)) return false;
-  if (/^(?:antigravity|agy-acp)\//i.test(modelId) || /^(?:antigravity|agy-acp)\//i.test(upstreamModelId)) {
-    return false;
-  }
   return true;
+}
+
+function hasUsableProviderCredentials(p) {
+  if (!p || typeof p !== 'object') return false;
+  if (p.enabled === false) return false;
+  const baseUrl = String(p.baseUrl || p.base_url || '').trim();
+  if (!baseUrl) return false;
+  const protocol = String(p.protocol || '').trim().toLowerCase();
+  if (protocol === 'ollama-native') return true;
+  if (protocol === 'openai-codex-oauth') {
+    return Boolean(p.oauthMeta?.configured || p.hasApiKey);
+  }
+  return Boolean(p.hasApiKey || p.allowNoKey);
+}
+
+function getFallbackProviderPriority(modelGateway, p) {
+  if (typeof modelGateway?.getProviderTransportPriority === 'function') {
+    try {
+      const rank = Number(modelGateway.getProviderTransportPriority(p));
+      if (Number.isFinite(rank)) return rank;
+    } catch {
+      // fall through
+    }
+  }
+  const protocol = String(p?.protocol || '').trim().toLowerCase();
+  const presetId = String(p?.presetId || p?.preset_id || '').trim().toLowerCase();
+  if (presetId === 'cli-acp-bridge') return 99;
+  if (protocol === 'openai-codex-oauth') return 10;
+  if (
+    protocol === 'openai-chat' ||
+    protocol === 'openai-responses' ||
+    protocol === 'anthropic-messages' ||
+    protocol === 'gemini-native'
+  ) {
+    return 20;
+  }
+  if (protocol === 'ollama-native') return 40;
+  return 30;
 }
 
 function makeResolvedTargetResult(slot, cand, candidates = [cand]) {
@@ -298,12 +338,12 @@ function makeResolvedTargetResult(slot, cand, candidates = [cand]) {
 }
 
 /**
- * Resolve the first healthy tool-capable model automatically with zero role/model config.
- * Order: resolveTarget({ slot: 'chat' | 'default' | 'balanced' | 'fast' | 'deep' | undefined })
- * -> scan all enabled providers via listProviders().
- * Strictly prioritizes healthy tool-capable providers over CLI/ACP bridges.
+ * Resolve an ordered deduplicated list of tool-capable model candidates automatically.
+ * Supports optional explicit `{ providerId, modelId }` override first, then probes valid
+ * gateway slots `['balanced', 'deep', 'fast']` with `requireTools: true`, and finally scans
+ * credential-ready tool-capable providers via `listProviders()` in transport priority order.
  */
-export function resolveAutoModelTarget(modelGateway) {
+export function resolveAutoModelTarget(modelGateway, { providerId = '', modelId = '' } = {}) {
   const NO_MODEL_ERROR = '请先在模型网关启用至少一个模型';
   if (!modelGateway || typeof modelGateway !== 'object') {
     return {
@@ -319,68 +359,118 @@ export function resolveAutoModelTarget(modelGateway) {
     };
   }
 
-  const attempts = [
-    { slot: 'chat' },
-    { slot: 'default' },
-    { slot: 'balanced' },
-    { slot: 'fast' },
-    { slot: 'deep' },
-    {},
-  ];
+  const explicitPid = String(providerId || '').trim();
+  const explicitMid = String(modelId || '').trim();
 
-  let fallbackToolAny = null;
-  let fallbackNonToolHealthy = null;
-  let fallbackAny = null;
+  const explicitCandidates = [];
+  const healthyToolCandidates = [];
+  const otherToolCandidates = [];
+  const seenKeys = new Set();
+  let primarySlot = 'balanced';
+  let sawAnyNonTool = false;
 
+  const pushUnique = (bucket, cand, slotHint = '') => {
+    if (!cand) return;
+    const key = `${cand.providerId}::${cand.modelId}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    bucket.push(cand);
+    if (slotHint && bucket === healthyToolCandidates && healthyToolCandidates.length === 1) {
+      primarySlot = slotHint;
+    }
+  };
+
+  // 1) Optional explicit providerId + modelId override
+  if (explicitPid && explicitMid && typeof modelGateway.resolveTarget === 'function') {
+    let resolved = null;
+    try {
+      resolved = modelGateway.resolveTarget({
+        providerId: explicitPid,
+        modelId: explicitMid,
+        requireTools: true,
+      });
+    } catch {
+      resolved = null;
+    }
+    let cands = extractCandidatesFromResolved(resolved);
+    if (cands.length === 0) {
+      try {
+        resolved = modelGateway.resolveTarget({
+          providerId: explicitPid,
+          modelId: explicitMid,
+        });
+        cands = extractCandidatesFromResolved(resolved);
+      } catch {
+        cands = [];
+      }
+    }
+    const exactMatch =
+      cands.find((c) => c.providerId === explicitPid && c.modelId === explicitMid) || cands[0];
+    if (exactMatch) {
+      pushUnique(explicitCandidates, exactMatch);
+      primarySlot = String(resolved?.slot || 'balanced').trim() || 'balanced';
+    }
+  }
+
+  // 2) Probe valid Model Gateway slots with requireTools: true
+  const validSlots = ['balanced', 'deep', 'fast'];
   if (typeof modelGateway.resolveTarget === 'function') {
-    for (const req of attempts) {
+    for (const slot of validSlots) {
       let resolved;
       try {
-        resolved = modelGateway.resolveTarget(req);
+        resolved = modelGateway.resolveTarget({ slot, requireTools: true });
       } catch {
         continue;
       }
       const candidates = extractCandidatesFromResolved(resolved);
       if (candidates.length === 0) continue;
+      const resolvedSlot = String(resolved?.slot || slot || 'balanced').trim() || 'balanced';
 
-      const resolvedSlot = String(resolved?.slot || req.slot || 'balanced').trim() || 'balanced';
-
-      // Priority 1: Healthy + tool-capable candidate (short-circuit immediately)
-      const healthyTool = candidates.find((c) => isHealthyCandidate(c) && isToolCapableCandidate(c));
-      if (healthyTool) {
-        return makeResolvedTargetResult(resolvedSlot, healthyTool, candidates);
-      }
-
-      // Track lower-priority fallbacks in case later slots / listProviders have no healthy tool-capable model
-      if (!fallbackToolAny) {
-        const enabledTool = candidates.find((c) => c.provider?.enabled !== false && isToolCapableCandidate(c));
-        if (enabledTool) {
-          fallbackToolAny = makeResolvedTargetResult(resolvedSlot, enabledTool, candidates);
+      for (const c of candidates) {
+        if (!isToolCapableCandidate(c)) {
+          sawAnyNonTool = true;
+          continue;
         }
-      }
-      if (!fallbackNonToolHealthy) {
-        const healthyNonTool = candidates.find((c) => isHealthyCandidate(c));
-        if (healthyNonTool) {
-          fallbackNonToolHealthy = makeResolvedTargetResult(resolvedSlot, healthyNonTool, candidates);
-        }
-      }
-      if (!fallbackAny) {
-        const enabledCand = candidates.find((c) => c.provider?.enabled !== false) || candidates[0];
-        if (enabledCand) {
-          fallbackAny = makeResolvedTargetResult(resolvedSlot, enabledCand, candidates);
+        if (isHealthyCandidate(c)) {
+          pushUnique(healthyToolCandidates, c, resolvedSlot);
+        } else if (c.provider?.enabled !== false) {
+          pushUnique(otherToolCandidates, c, resolvedSlot);
         }
       }
     }
   }
 
-  // Scan all enabled providers directly (catches direct DeepSeek / OpenAI / Codex OAuth when slots only had ACP bridge)
+  // 3) Fallback scan over listProviders() in transport priority order (strictly requiring credentials & tool support)
   if (typeof modelGateway.listProviders === 'function') {
     try {
       const providers = modelGateway.listProviders({ includeDisabled: false, includeModels: true }) || [];
-      const enabledProviders = providers.filter((p) => p && p.enabled !== false);
-      for (const p of enabledProviders) {
+      const readyProviders = providers
+        .filter((p) => {
+          if (!p || p.enabled === false) return false;
+          if (!isToolCapableCandidate({ provider: p, providerId: p.id, providerName: p.name })) {
+            sawAnyNonTool = true;
+            return false;
+          }
+          return hasUsableProviderCredentials(p);
+        })
+        .sort((a, b) => {
+          const pa = getFallbackProviderPriority(modelGateway, a);
+          const pb = getFallbackProviderPriority(modelGateway, b);
+          if (pa !== pb) return pa - pb;
+          const sa = Number(a?.sortOrder ?? 100);
+          const sb = Number(b?.sortOrder ?? 100);
+          if (sa !== sb) return sa - sb;
+          return String(a?.id || '').localeCompare(String(b?.id || ''));
+        });
+
+      for (const p of readyProviders) {
         const models = Array.isArray(p.models) ? p.models.filter((m) => m && m.enabled !== false) : [];
-        for (const picked of models) {
+        const sortedModels = [...models].sort((a, b) => {
+          const aTools = Array.isArray(a.tags) && a.tags.includes('tools') ? 0 : 1;
+          const bTools = Array.isArray(b.tags) && b.tags.includes('tools') ? 0 : 1;
+          return aTools - bTools;
+        });
+        for (const picked of sortedModels.slice(0, 2)) {
           const cand = normalizeCandidateEntry({
             provider: p,
             providerId: p.id,
@@ -388,19 +478,11 @@ export function resolveAutoModelTarget(modelGateway) {
             modelId: picked.modelId || picked.id,
             upstreamModelId: picked.upstreamModelId || picked.modelId || picked.id,
           });
-          if (!cand) continue;
-          const resultObj = makeResolvedTargetResult('auto', cand, [cand]);
-          if (isHealthyCandidate(cand) && isToolCapableCandidate(cand)) {
-            return resultObj;
-          }
-          if (!fallbackToolAny && isToolCapableCandidate(cand)) {
-            fallbackToolAny = resultObj;
-          }
-          if (!fallbackNonToolHealthy && isHealthyCandidate(cand)) {
-            fallbackNonToolHealthy = resultObj;
-          }
-          if (!fallbackAny) {
-            fallbackAny = resultObj;
+          if (!cand || !isToolCapableCandidate(cand)) continue;
+          if (isHealthyCandidate(cand)) {
+            pushUnique(healthyToolCandidates, cand, primarySlot || 'auto');
+          } else {
+            pushUnique(otherToolCandidates, cand, primarySlot || 'auto');
           }
         }
       }
@@ -409,13 +491,21 @@ export function resolveAutoModelTarget(modelGateway) {
     }
   }
 
-  if (fallbackToolAny) return fallbackToolAny;
-  if (fallbackNonToolHealthy) return fallbackNonToolHealthy;
-  if (fallbackAny) return fallbackAny;
+  const orderedCandidates = [
+    ...explicitCandidates,
+    ...healthyToolCandidates,
+    ...otherToolCandidates,
+  ];
+
+  if (orderedCandidates.length > 0) {
+    return makeResolvedTargetResult(primarySlot || 'balanced', orderedCandidates[0], orderedCandidates);
+  }
 
   return {
     ok: false,
-    error: NO_MODEL_ERROR,
+    error: sawAnyNonTool
+      ? '当前仅检测到不支持工具调用的 CLI/ACP 桥接模型，请在模型网关启用至少一个支持工具调用的模型'
+      : NO_MODEL_ERROR,
     slot: '',
     providerId: '',
     providerName: '',
@@ -752,44 +842,75 @@ function matchInventoryForMedia(mediaItem, inventoryResults = []) {
   return { inventory: invBadges, extraSpecs, checkedForItem };
 }
 
-function buildCardActionsForMedia({ title, year, tmdbId, mediaType, checkedForItem, hasEmby }) {
+function buildCardActionsForMedia({ title, year, tmdbId, mediaType, hasEmby }) {
   const yearTag = year ? `(${year})` : '';
   const tmdbTag = tmdbId ? ` [TMDB:${tmdbId}]` : '';
-  const actions = [];
-
-  actions.push({
-    label: hasEmby ? '搜 MP 洗版种子' : '搜 MP 种子',
-    kind: 'prompt',
-    prompt: `用 MoviePilot 帮我搜索《${title}》${yearTag}${tmdbTag} 的 4K / 高清优质种子`,
-    tone: 'blue',
-  });
-
-  if (!checkedForItem) {
-    actions.push({
+  return [
+    {
+      label: hasEmby ? '搜 MP 4K 洗版种子' : '搜 MP 4K 种子',
+      kind: 'prompt',
+      prompt: `用 MoviePilot 帮我搜索《${title}》${yearTag}${tmdbTag} 的 4K / 高清优质种子`,
+      tone: 'blue',
+    },
+    {
       label: '查全屋库存',
       kind: 'prompt',
       prompt: `帮我全屋盘点 Emby、115 网盘、飞牛 NAS 本地、MoviePilot 和 qB 里有没有《${title}》${yearTag}${tmdbTag}`,
       tone: 'neutral',
-    });
-  }
-
-  actions.push({
-    label: '添加到 MP 订阅',
-    kind: 'prompt',
-    prompt: `帮我在 MoviePilot 添加《${title}》${yearTag}${tmdbTag} 的${mediaType === 'movie' ? '电影' : '追剧'}订阅`,
-    tone: 'teal',
-  });
-
-  if (actions.length < 3) {
-    actions.push({
-      label: '查全屋库存',
+    },
+    {
+      label: '添加到 MP 订阅',
       kind: 'prompt',
-      prompt: `帮我再次核对《${title}》${yearTag}${tmdbTag} 的全屋库存、存储位置与洗版建议`,
-      tone: 'neutral',
-    });
+      prompt: `帮我在 MoviePilot 添加《${title}》${yearTag}${tmdbTag} 的${mediaType === 'movie' ? '电影' : '追剧'}订阅`,
+      tone: 'teal',
+    },
+  ];
+}
+
+function scoreMediaCardPriority(card, { voteCount = 0 } = {}) {
+  const currentYear = new Date().getFullYear();
+  let score = 0;
+
+  // 1. Items already in user's inventory (Emby / NAS / qB / MP / OpenList) always rank FIRST
+  const hasInventory =
+    Array.isArray(card.inventory) &&
+    card.inventory.some((b) => b && b.state && b.state !== 'missing');
+  if (hasInventory) {
+    score += 220;
+    if (card.inventory.some((b) => b.state === 'owned_best' || b.state === 'owned_upgradeable')) {
+      score += 40;
+    }
   }
 
-  return actions.slice(0, 3);
+  // 2. Highest rating score
+  const ratings = Array.isArray(card.ratings) ? card.ratings : [];
+  let maxRating = 0;
+  for (const r of ratings) {
+    const val = Number(r?.score || 0);
+    if (Number.isFinite(val) && val > maxRating) maxRating = val;
+  }
+  if (maxRating > 0) {
+    score += maxRating * 10;
+  }
+
+  // 3. Popularity / vote count signal
+  const votes = Math.max(0, Number(voteCount || 0));
+  if (votes > 0) {
+    score += Math.min(40, Math.log10(votes + 1) * 9);
+  }
+
+  // 4. Demote unreleased future titles (e.g. 2027 upcoming movies with 0 rating & not in inventory)
+  const yearNum = Number(card.year || 0);
+  if (yearNum > currentYear && !hasInventory) {
+    score -= maxRating > 0 ? 40 : 120;
+  } else if (yearNum > 0 && yearNum <= currentYear && maxRating > 0) {
+    score += 25;
+  }
+
+  // 5. Real poster bonus
+  if (card.posterUrl) score += 15;
+
+  return score;
 }
 
 /**
@@ -806,14 +927,13 @@ export function synthesizeFallbackMediaCards(collectedToolData = {}) {
     ? collectedToolData.inventoryResults
     : [];
 
-  const cardItems = [];
+  const rankedCandidates = [];
   const seenKeys = new Set();
 
   // 1. Primary source: discover_search results (enriched with inventory badges)
   for (const res of discoverResults) {
     if (!res || !Array.isArray(res.items)) continue;
     for (const it of res.items) {
-      if (cardItems.length >= 6) break;
       const title = String(it?.title || '').trim();
       if (!title) continue;
       const tmdbId = String(it?.tmdbId || '').trim();
@@ -830,8 +950,8 @@ export function synthesizeFallbackMediaCards(collectedToolData = {}) {
       const { inventory, extraSpecs, checkedForItem } = matchInventoryForMedia(it, inventoryResults);
       const hasEmby = inventory.some((b) => b.source === 'Emby');
 
-      cardItems.push({
-        id: tmdbId ? `tmdb-${tmdbId}` : `media-${cardItems.length + 1}`,
+      const card = {
+        id: tmdbId ? `tmdb-${tmdbId}` : `media-${rankedCandidates.length + 1}`,
         ...(tmdbId && /^\d+$/.test(tmdbId) ? { tmdbId: Number.parseInt(tmdbId, 10) } : {}),
         mediaType,
         title,
@@ -850,6 +970,12 @@ export function synthesizeFallbackMediaCards(collectedToolData = {}) {
           checkedForItem,
           hasEmby,
         }),
+      };
+
+      rankedCandidates.push({
+        card,
+        order: rankedCandidates.length,
+        score: scoreMediaCardPriority(card, { voteCount: Number(it?.voteCount || it?.vote_count || 0) }),
       });
     }
   }
@@ -858,7 +984,6 @@ export function synthesizeFallbackMediaCards(collectedToolData = {}) {
   for (const inv of inventoryResults) {
     const embyList = inv?.matches?.emby || [];
     for (const em of embyList) {
-      if (cardItems.length >= 6) break;
       const title = String(em?.title || '').trim();
       if (!title) continue;
       const tmdbId = String(em?.tmdbId || '').trim();
@@ -874,14 +999,14 @@ export function synthesizeFallbackMediaCards(collectedToolData = {}) {
       const yearNum = Number.parseInt(String(em?.year || ''), 10);
       const year = Number.isInteger(yearNum) && yearNum >= 1800 && yearNum <= 2200 ? yearNum : undefined;
 
-      cardItems.push({
-        id: em.id ? `emby-${em.id}` : `media-${cardItems.length + 1}`,
+      const card = {
+        id: em.id ? `emby-${em.id}` : `media-${rankedCandidates.length + 1}`,
         ...(tmdbId && /^\d+$/.test(tmdbId) ? { tmdbId: Number.parseInt(tmdbId, 10) } : {}),
         mediaType,
         title,
         ...(year !== undefined ? { year } : {}),
         posterUrl,
-        ratings: [],
+        ratings: extractRatingsFromItem(em),
         specs: specs.slice(0, 4),
         inventory: [
           {
@@ -899,9 +1024,19 @@ export function synthesizeFallbackMediaCards(collectedToolData = {}) {
           checkedForItem: true,
           hasEmby: true,
         }),
+      };
+
+      rankedCandidates.push({
+        card,
+        order: rankedCandidates.length,
+        score: scoreMediaCardPriority(card, { voteCount: 0 }),
       });
     }
   }
+
+  // Sort by priority (inventory items + high-rated released classics FIRST, future unreleased titles LAST)
+  rankedCandidates.sort((a, b) => (b.score - a.score) || (a.order - b.order));
+  const cardItems = rankedCandidates.slice(0, 6).map((entry) => entry.card);
 
   // Only synthesize if we have at least one item with a real poster or discover match
   const hasAnyPoster = cardItems.some((c) => Boolean(c.posterUrl));
@@ -977,6 +1112,54 @@ export function synthesizeFallbackTorrentChoices(collectedToolData = {}) {
           options,
         },
       ],
+    },
+  ]);
+  return sanitized[0] || null;
+}
+
+/**
+ * Fallback web_media gallery synthesizer: when `web_search` returned images or videos
+ * and the model didn't emit a `web_media` genui block, synthesize a sanitized `web_media` block.
+ */
+export function synthesizeFallbackWebMedia(collectedToolData = {}) {
+  const images = [];
+  const videos = [];
+  const seenImg = new Set();
+  const seenVid = new Set();
+
+  const pushImage = (img) => {
+    if (!img || typeof img !== 'object' || images.length >= 10) return;
+    const key = String(img.proxyUrl || img.url || '').trim();
+    if (!key || seenImg.has(key)) return;
+    seenImg.add(key);
+    images.push(img);
+  };
+
+  const pushVideo = (vid) => {
+    if (!vid || typeof vid !== 'object' || videos.length >= 6) return;
+    const key = vid.platform && vid.videoId ? `${vid.platform}:${vid.videoId}` : String(vid.embedUrl || vid.url || '').trim();
+    if (!key || seenVid.has(key)) return;
+    seenVid.add(key);
+    videos.push(vid);
+  };
+
+  if (collectedToolData?.webMedia) {
+    for (const img of collectedToolData.webMedia.images || []) pushImage(img);
+    for (const vid of collectedToolData.webMedia.videos || []) pushVideo(vid);
+  }
+  for (const wr of collectedToolData?.webResults || []) {
+    for (const img of wr?.images || []) pushImage(img);
+    for (const vid of wr?.videos || []) pushVideo(vid);
+  }
+
+  if (images.length === 0 && videos.length === 0) return null;
+
+  const sanitized = sanitizeGenUiBlocks([
+    {
+      type: 'web_media',
+      title: '相关图文与视频',
+      images,
+      videos,
     },
   ]);
   return sanitized[0] || null;
@@ -1117,6 +1300,8 @@ function summarizeToolOutcome(shortName, res) {
 export async function runMediaChatTurn({
   sessionId = '',
   message = '',
+  providerId = '',
+  modelId = '',
   pluginCtx = {},
   ctx = {},
   modelGateway = null,
@@ -1191,9 +1376,9 @@ export async function runMediaChatTurn({
 
   emit('status', { text: '正在调度影音 AI 模型…' });
 
-  // 2. Resolve auto model target (zero role/model setup)
+  // 2. Resolve auto model target (with optional explicit providerId + modelId override)
   const gw = resolveModelGateway(modelGateway, ctx, pluginCtx, rawDeps);
-  const autoTarget = resolveAutoModelTarget(gw);
+  const autoTarget = resolveAutoModelTarget(gw, { providerId, modelId });
   if (!autoTarget.ok) {
     throw makeHttpError(503, autoTarget.error || '请先在模型网关启用至少一个模型', 'NO_MODEL_AVAILABLE');
   }
@@ -1228,6 +1413,10 @@ export async function runMediaChatTurn({
     inventoryResults: [],
     mpSearches: [],
     webResults: [],
+    webMedia: {
+      images: [],
+      videos: [],
+    },
   };
 
   let rawFinalContent = '';
@@ -1235,76 +1424,167 @@ export async function runMediaChatTurn({
   let usedModel = autoTarget.modelId;
   let usedProviderId = autoTarget.providerId;
   let streamedAnyProse = false;
+  let needsProseSeparator = false;
 
-  const invokeModel = async (messagesForCall, { allowTools = true, enableStream = false } = {}) => {
-    const started = Date.now();
-    const reqPayload = {
-      slot: autoTarget.slot,
-      providerId: autoTarget.providerId || undefined,
-      model: autoTarget.modelId,
-      modelId: autoTarget.modelId,
-      messages: messagesForCall,
-      ...(allowTools ? { tools: openAiTools, toolChoice: 'auto' } : {}),
-      temperature: 0.4,
-      signal: signal || undefined,
-    };
+  const NO_TOOLS_CLAIM_RE =
+    /(?:未接入|未挂载|没有接入|没有挂载|无法调用|不支持调用|未提供)[^。\n]{0,24}(?:media__|影音工具|工具调用|函数调用)/i;
 
-    try {
-      let res;
-      if (enableStream && typeof gw.streamCompletion === 'function') {
-        const deltaFilter = createGenUiSafeDeltaEmitter(emit);
-        res = await gw.streamCompletion(reqPayload, (chunk) => {
-          if (chunk && chunk.type === 'content' && typeof chunk.delta === 'string') {
-            deltaFilter.push(chunk.delta);
+  const candidatePool = (
+    Array.isArray(autoTarget.candidates) && autoTarget.candidates.length > 0
+      ? autoTarget.candidates
+      : [autoTarget.target].filter(Boolean)
+  ).slice(0, 6);
+  let activeCandidateIdx = 0;
+
+  const invokeModel = async (
+    messagesForCall,
+    { allowTools = true, enableStream = false, round = 0 } = {}
+  ) => {
+    const orderedAttemptIndices = [];
+    for (let offset = 0; offset < candidatePool.length && orderedAttemptIndices.length < 3; offset += 1) {
+      orderedAttemptIndices.push((activeCandidateIdx + offset) % candidatePool.length);
+    }
+
+    let lastErr = null;
+    for (const idx of orderedAttemptIndices) {
+      const cand = candidatePool[idx];
+      if (!cand) continue;
+      const started = Date.now();
+      const reqPayload = {
+        slot: autoTarget.slot || 'balanced',
+        providerId: cand.providerId || undefined,
+        model: cand.modelId,
+        modelId: cand.modelId,
+        requireTools: Boolean(allowTools),
+        messages: messagesForCall,
+        ...(allowTools ? { tools: openAiTools, toolChoice: 'auto' } : {}),
+        temperature: 0.4,
+        signal: signal || undefined,
+      };
+
+      let roundEmittedProse = false;
+      const emitWithSep = (evtName, payload) => {
+        if (evtName === 'delta' && payload?.text) {
+          if (needsProseSeparator) {
+            emit('delta', { text: '\n\n' });
+            needsProseSeparator = false;
           }
-        });
-        if (deltaFilter.didEmit()) {
+          roundEmittedProse = true;
           streamedAnyProse = true;
         }
-      } else if (typeof gw.chatCompletion === 'function') {
-        res = await gw.chatCompletion(reqPayload);
-      } else {
-        throw makeHttpError(503, '模型网关未提供可用的对话接口', 'GATEWAY_UNSUPPORTED');
-      }
-
-      const latencyMs = Number(res?.latencyMs) || Date.now() - started;
-      usedModel = String(res?.model || usedModel || autoTarget.modelId);
-      usedProviderId = String(res?.providerId || usedProviderId || autoTarget.providerId);
+        emit(evtName, payload);
+      };
 
       try {
-        gw.recordGatewayUsage?.({
-          providerId: usedProviderId,
-          modelId: usedModel,
-          source: 'media-hub',
-          roleId: 'media-hub',
-          promptTokens: Number(res?.usage?.promptTokens || 0),
-          completionTokens: Number(res?.usage?.completionTokens || 0),
-          totalTokens: Number(res?.usage?.totalTokens || 0),
-          cachedTokens: Number(res?.usage?.cachedTokens || 0),
-          latencyMs,
-          status: 'ok',
-        });
-      } catch {
-        // never fail chat because of usage logging
-      }
+        let res;
+        if (enableStream && typeof gw.streamCompletion === 'function') {
+          const deltaFilter = createGenUiSafeDeltaEmitter(emitWithSep);
+          res = await gw.streamCompletion(reqPayload, (chunk) => {
+            if (chunk && chunk.type === 'content' && typeof chunk.delta === 'string') {
+              deltaFilter.push(chunk.delta);
+            }
+          });
+          if (deltaFilter.didEmit()) {
+            roundEmittedProse = true;
+            streamedAnyProse = true;
+          }
+        } else if (typeof gw.chatCompletion === 'function') {
+          res = await gw.chatCompletion(reqPayload);
+        } else {
+          throw makeHttpError(503, '模型网关未提供可用的对话接口', 'GATEWAY_UNSUPPORTED');
+        }
 
-      return res || {};
-    } catch (err) {
-      const latencyMs = Date.now() - started;
-      try {
-        gw.recordGatewayUsage?.({
-          providerId: usedProviderId || autoTarget.providerId,
-          modelId: usedModel || autoTarget.modelId,
-          source: 'media-hub',
-          roleId: 'media-hub',
-          latencyMs,
-          status: 'error',
-        });
-      } catch {
-        // ignore
+        const latencyMs = Number(res?.latencyMs) || Date.now() - started;
+        const resolvedModel = String(res?.model || cand.modelId || autoTarget.modelId);
+        const resolvedProviderId = String(res?.providerId || cand.providerId || autoTarget.providerId);
+        const resToolCalls = Array.isArray(res?.toolCalls)
+          ? res.toolCalls
+          : Array.isArray(res?.tool_calls)
+            ? res.tool_calls
+            : [];
+        const resContent = String(res?.content || '').trim();
+        const isEmptyResponse = !resContent && resToolCalls.length === 0;
+        const isFakeNoToolsOnRound0 =
+          round === 0 && allowTools && resToolCalls.length === 0 && NO_TOOLS_CLAIM_RE.test(resContent);
+
+        if (isEmptyResponse || isFakeNoToolsOnRound0) {
+          try {
+            gw.recordGatewayUsage?.({
+              providerId: resolvedProviderId,
+              modelId: resolvedModel,
+              source: 'media-hub',
+              roleId: 'media-hub',
+              promptTokens: Number(res?.usage?.promptTokens || 0),
+              completionTokens: Number(res?.usage?.completionTokens || 0),
+              totalTokens: Number(res?.usage?.totalTokens || 0),
+              cachedTokens: Number(res?.usage?.cachedTokens || 0),
+              latencyMs,
+              status: 'error',
+            });
+          } catch {
+            // ignore
+          }
+          lastErr = makeHttpError(
+            502,
+            isFakeNoToolsOnRound0
+              ? `模型 ${resolvedModel} 未正确触发工具调用（声称未接入 media__*）`
+              : `模型 ${resolvedModel} 返回空响应`,
+            isFakeNoToolsOnRound0 ? 'TOOLS_UNSUPPORTED_RESPONSE' : 'EMPTY_MODEL_RESPONSE'
+          );
+          if (roundEmittedProse) {
+            needsProseSeparator = true;
+          }
+          continue;
+        }
+
+        activeCandidateIdx = idx;
+        usedModel = resolvedModel;
+        usedProviderId = resolvedProviderId;
+
+        try {
+          gw.recordGatewayUsage?.({
+            providerId: usedProviderId,
+            modelId: usedModel,
+            source: 'media-hub',
+            roleId: 'media-hub',
+            promptTokens: Number(res?.usage?.promptTokens || 0),
+            completionTokens: Number(res?.usage?.completionTokens || 0),
+            totalTokens: Number(res?.usage?.totalTokens || 0),
+            cachedTokens: Number(res?.usage?.cachedTokens || 0),
+            latencyMs,
+            status: 'ok',
+          });
+        } catch {
+          // never fail chat because of usage logging
+        }
+
+        return { ...(res || {}), _emittedProse: roundEmittedProse };
+      } catch (err) {
+        const latencyMs = Date.now() - started;
+        try {
+          gw.recordGatewayUsage?.({
+            providerId: cand.providerId || usedProviderId || autoTarget.providerId,
+            modelId: cand.modelId || usedModel || autoTarget.modelId,
+            source: 'media-hub',
+            roleId: 'media-hub',
+            latencyMs,
+            status: 'error',
+          });
+        } catch {
+          // ignore
+        }
+        if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || signal?.aborted) {
+          throw err;
+        }
+        lastErr = err;
+        if (roundEmittedProse) {
+          // Already streamed partial output to caller on this candidate; do not mix streams
+          throw err;
+        }
       }
-      throw err;
     }
+
+    throw lastErr || makeHttpError(502, '所有候选模型均调用失败或返回空响应', 'ALL_MODELS_FAILED');
   };
 
   for (let round = 0; round < safeMaxRounds; round += 1) {
@@ -1319,6 +1599,7 @@ export async function runMediaChatTurn({
     const res = await invokeModel(llmMessages, {
       allowTools: true,
       enableStream: Boolean(stream),
+      round,
     });
 
     const toolCalls = Array.isArray(res?.toolCalls)
@@ -1330,6 +1611,10 @@ export async function runMediaChatTurn({
     if (toolCalls.length === 0) {
       rawFinalContent = String(res?.content || '').trim();
       break;
+    }
+
+    if (res?._emittedProse) {
+      needsProseSeparator = true;
     }
 
     // Record assistant tool_calls turn in conversation context
@@ -1444,12 +1729,26 @@ export async function runMediaChatTurn({
         // Collect real results for fallback genui synthesis & confirm enrichment
         if (shortName === 'discover_search' && toolResult?.ok !== false) {
           collectedToolData.discoverResults.push(toolResult);
+          for (const it of toolResult?.items || []) {
+            if (Array.isArray(it?.stills)) {
+              for (const img of it.stills) collectedToolData.webMedia.images.push(img);
+            }
+            if (Array.isArray(it?.trailers)) {
+              for (const vid of it.trailers) collectedToolData.webMedia.videos.push(vid);
+            }
+          }
         } else if (shortName === 'inventory_check' && toolResult?.ok !== false) {
           collectedToolData.inventoryResults.push(toolResult);
         } else if (shortName === 'mp_torrents_search' && toolResult?.ok !== false) {
           collectedToolData.mpSearches.push(toolResult);
         } else if (shortName === 'web_search' && toolResult?.ok !== false) {
           collectedToolData.webResults.push(toolResult);
+          if (Array.isArray(toolResult?.images)) {
+            collectedToolData.webMedia.images.push(...toolResult.images);
+          }
+          if (Array.isArray(toolResult?.videos)) {
+            collectedToolData.webMedia.videos.push(...toolResult.videos);
+          }
         }
 
         const summary = summarizeToolOutcome(shortName, toolResult);
@@ -1489,7 +1788,7 @@ export async function runMediaChatTurn({
             content: '请基于以上已获取的工具结果，立刻给出精炼中文结论并附规范 ```genui 卡片（无需再调用工具）。',
           },
         ],
-        { allowTools: false, enableStream: Boolean(stream) }
+        { allowTools: false, enableStream: Boolean(stream), round: round + 1 }
       );
       rawFinalContent = String(finalRes?.content || '').trim();
     }
@@ -1516,6 +1815,14 @@ export async function runMediaChatTurn({
     }
   }
 
+  const hasWebMedia = uiBlocks.some((b) => b?.type === 'web_media');
+  if (!hasWebMedia && uiBlocks.length < MAX_UI_BLOCKS) {
+    const fallbackWebMediaBlock = synthesizeFallbackWebMedia(collectedToolData);
+    if (fallbackWebMediaBlock) {
+      uiBlocks.push(fallbackWebMediaBlock);
+    }
+  }
+
   const finalBlocks = sanitizeGenUiBlocks(uiBlocks);
 
   if (!cleanedContent) {
@@ -1524,7 +1831,7 @@ export async function runMediaChatTurn({
     } else if (finalBlocks.length > 0) {
       cleanedContent = '杰，已为你查好相关影片与状态，请点击下方卡片继续操作：';
     } else {
-      cleanedContent = '杰，已完成本次影音检索。如需查全屋库存、搜 4K 种子或添加追剧订阅，直接告诉我片名即可。';
+      throw makeHttpError(502, '模型未返回有效回复内容，请稍后重试或切换模型', 'EMPTY_MODEL_RESPONSE');
     }
   }
 
@@ -1546,6 +1853,7 @@ export async function runMediaChatTurn({
   const latestSession = (db ? getChatSession(db, session.id) : null) || session;
 
   emit('final', {
+    assistantMessage,
     message: assistantMessage,
     session: latestSession,
     userMessage,

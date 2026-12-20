@@ -1,5 +1,22 @@
 export const MAX_UI_BLOCKS = 4;
 
+export const GEN_UI_BLOCK_TYPES = Object.freeze([
+  'metrics',
+  'chart',
+  'table',
+  'comparison',
+  'steps',
+  'kv',
+  'actions',
+  'checklist',
+  'choices',
+  'media_cards',
+  'web_media',
+]);
+
+const VALID_WEB_VIDEO_PLATFORMS = new Set(['bilibili', 'youtube', 'direct', 'web']);
+const SAFE_ASPECT_RATIO_RE = /^\d+(?:\.\d+)?(?:\s*[:/]\s*\d+(?:\.\d+)?)?$/;
+
 const VALID_TONES = new Set(['blue', 'indigo', 'teal', 'ok', 'warn', 'danger', 'neutral']);
 const VALID_CHART_TYPES = new Set(['bar', 'line', 'donut']);
 const VALID_STEP_STATUSES = new Set(['done', 'in_progress', 'todo', 'warn']);
@@ -804,6 +821,127 @@ function sanitizeMediaCardsBlock(raw, state = { autoRunUsed: false }) {
   };
 }
 
+function sanitizeWebMediaUrl(raw, { allowRelativeApi = true, maxLen = 1024 } = {}) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > maxLen) return '';
+  if (/[\s"'<>\\]/.test(s)) return '';
+  if (allowRelativeApi && s.startsWith('/api/') && !s.includes('..')) {
+    return s;
+  }
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.username || parsed.password) return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeWebVideoEmbedUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s || s.length > 1024 || /[\s"'<>\\]/.test(s)) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+    const href = parsed.toString();
+    if (
+      href.startsWith('https://player.bilibili.com/') ||
+      href.startsWith('https://www.youtube-nocookie.com/embed/') ||
+      href.startsWith('https://www.youtube.com/embed/')
+    ) {
+      return href;
+    }
+    if (/\.(?:mp4|webm)$/i.test(parsed.pathname)) {
+      return href;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeWebMediaBlock(raw) {
+  const rawImages = Array.isArray(raw.images) ? raw.images : [];
+  const images = [];
+  for (const img of rawImages) {
+    if (images.length >= 10) break;
+    if (!img || typeof img !== 'object' || Array.isArray(img)) continue;
+    const rawUrl = sanitizeWebMediaUrl(img.url ?? img.src, { allowRelativeApi: true });
+    const proxyUrl = sanitizeWebMediaUrl(img.proxyUrl ?? img.proxy_url, { allowRelativeApi: true });
+    const url = rawUrl || proxyUrl;
+    if (!url) continue;
+    const title = cleanStr(img.title ?? img.alt ?? img.caption, 100);
+    const source = cleanStr(img.source ?? img.engine ?? img.site, 48);
+    const sourceUrl = sanitizeWebMediaUrl(img.sourceUrl ?? img.source_url ?? img.pageUrl, {
+      allowRelativeApi: false,
+    });
+    const rawAspect = String(img.aspectRatio ?? img.aspect_ratio ?? '').trim();
+    const aspectRatio =
+      rawAspect && rawAspect.length <= 16 && SAFE_ASPECT_RATIO_RE.test(rawAspect) ? rawAspect : '';
+
+    images.push({
+      url,
+      ...(proxyUrl ? { proxyUrl } : {}),
+      title,
+      source,
+      sourceUrl,
+      ...(aspectRatio ? { aspectRatio } : {}),
+    });
+  }
+
+  const rawVideos = Array.isArray(raw.videos) ? raw.videos : [];
+  const videos = [];
+  for (const vid of rawVideos) {
+    if (videos.length >= 6) break;
+    if (!vid || typeof vid !== 'object' || Array.isArray(vid)) continue;
+    const url = sanitizeWebMediaUrl(vid.url, { allowRelativeApi: false });
+    const embedUrl = sanitizeWebVideoEmbedUrl(vid.embedUrl ?? vid.embed_url);
+    if (!url && !embedUrl) continue;
+    const rawPlatform = String(vid.platform || '').trim().toLowerCase();
+    const platform = VALID_WEB_VIDEO_PLATFORMS.has(rawPlatform) ? rawPlatform : 'web';
+    const videoId = cleanStr(vid.videoId ?? vid.video_id, 64);
+    const title = cleanStr(vid.title, 120);
+    const thumbnail = sanitizeWebMediaUrl(vid.proxyUrl ?? vid.thumbnail ?? vid.poster, {
+      allowRelativeApi: true,
+    });
+    const duration = cleanStr(vid.duration, 32);
+    const author = cleanStr(vid.author ?? vid.uploader, 64);
+    const source = cleanStr(vid.source ?? vid.engine ?? platform, 48);
+    const sourceUrl = sanitizeWebMediaUrl(vid.sourceUrl ?? vid.source_url ?? vid.url, {
+      allowRelativeApi: false,
+    });
+
+    videos.push({
+      url: url || embedUrl,
+      ...(embedUrl ? { embedUrl } : {}),
+      platform,
+      ...(videoId ? { videoId } : {}),
+      title,
+      thumbnail,
+      ...(duration ? { duration } : {}),
+      ...(author ? { author } : {}),
+      source,
+      sourceUrl,
+    });
+  }
+
+  if (images.length === 0 && videos.length === 0) return null;
+
+  const title = cleanStr(raw.title ?? raw.heading, 80);
+  const subtitle = cleanStr(raw.subtitle ?? raw.description, 160);
+  return {
+    type: 'web_media',
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    images,
+    videos,
+  };
+}
+
 function sanitizeChecklistItem(it, fallbackId, groupTone) {
   if (!it || typeof it !== 'object' || Array.isArray(it)) return null;
   const label = cleanStr(it.label ?? it.name ?? it.title, 80);
@@ -1067,6 +1205,7 @@ export function sanitizeGenUiBlocks(blocks) {
     else if (CHECKLIST_TYPE_ALIASES.has(type)) sanitized = sanitizeChecklistBlock(raw, type);
     else if (CHOICES_TYPE_ALIASES.has(type)) sanitized = sanitizeChoicesBlock(raw);
     else if (MEDIA_CARDS_TYPE_ALIASES.has(type)) sanitized = sanitizeMediaCardsBlock(raw, state);
+    else if (type === 'web_media') sanitized = sanitizeWebMediaBlock(raw);
     if (sanitized) out.push(sanitized);
   }
   return out;

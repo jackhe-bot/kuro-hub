@@ -124,6 +124,7 @@ const freezePreset = (p) =>
     protocol: p.protocol,
     defaultBaseUrl: p.defaultBaseUrl || '',
     requiresApiKey: p.requiresApiKey !== false,
+    supportsTools: p.supportsTools !== false,
     adminExtension: p.adminExtension || 'none',
     defaultQuotaMode: p.defaultQuotaMode || 'local-metering',
     defaultQuotaAdapterId: p.defaultQuotaAdapterId || '',
@@ -409,15 +410,16 @@ export const MODEL_PROVIDER_PRESETS = Object.freeze([
     protocol: 'openai-chat',
     defaultBaseUrl: 'http://127.0.0.1:8788/v1',
     requiresApiKey: false,
+    supportsTools: false,
     adminExtension: 'none',
     defaultQuotaMode: 'local-metering',
     icon: 'terminal',
     description: '通过本地 CLI/ACP OpenAI 兼容桥接（如 agy acp / codex / claude / opencode bridge）零配置接入模型',
     sampleModels: [
-      { id: 'agy-acp/default', label: 'Antigravity ACP', contextWindow: 200000, tags: ['reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
-      { id: 'codex/gpt-5', label: 'Codex CLI', contextWindow: 200000, tags: ['reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
-      { id: 'claude-code/sonnet', label: 'Claude Code CLI', contextWindow: 200000, tags: ['vision', 'reasoning', 'tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
-      { id: 'opencode/default', label: 'OpenCode CLI', contextWindow: 128000, tags: ['tools'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'agy-acp/default', label: 'Antigravity ACP', contextWindow: 200000, tags: ['reasoning'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'codex/gpt-5', label: 'Codex CLI', contextWindow: 200000, tags: ['reasoning'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'claude-code/sonnet', label: 'Claude Code CLI', contextWindow: 200000, tags: ['vision', 'reasoning'], inputPricePer1M: 0, outputPricePer1M: 0 },
+      { id: 'opencode/default', label: 'OpenCode CLI', contextWindow: 128000, tags: [], inputPricePer1M: 0, outputPricePer1M: 0 },
     ],
   }),
   freezePreset({
@@ -516,12 +518,27 @@ export function isValidWireProtocol(protocol) {
   return VALID_WIRE_PROTOCOL_SET.has(String(protocol || '').trim().toLowerCase());
 }
 
-export function inferModelTags(modelId = '', existingTags = []) {
+export function inferModelTags(modelId = '', existingTags = [], opts = {}) {
   const tags = new Set(
     (Array.isArray(existingTags) ? existingTags : [])
       .map((t) => String(t || '').trim().toLowerCase())
       .filter(Boolean)
   );
+  const presetId = String(
+    typeof opts === 'string'
+      ? opts
+      : opts?.presetId || opts?.provider?.presetId || opts?.provider?.preset_id || ''
+  )
+    .trim()
+    .toLowerCase();
+  const isCliAcpBridge =
+    presetId === 'cli-acp-bridge' ||
+    opts?.supportsTools === false ||
+    opts?.provider?.supportsTools === false;
+  if (isCliAcpBridge) {
+    tags.delete('tools');
+  }
+
   const id = String(modelId || '').trim().toLowerCase();
   if (!id) return [...tags];
 
@@ -543,6 +560,7 @@ export function inferModelTags(modelId = '', existingTags = []) {
     tags.add('free');
   }
   if (
+    !isCliAcpBridge &&
     !/(?:embedding|embed|tts|whisper|dall-e|imagen|moderation|rerank|bge-)/i.test(id) &&
     tags.size === 0
   ) {

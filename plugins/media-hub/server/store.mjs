@@ -61,6 +61,21 @@ CREATE TABLE IF NOT EXISTS poster_cache_index (
 );
 
 CREATE INDEX IF NOT EXISTS idx_poster_lru ON poster_cache_index(last_hit_at ASC);
+
+CREATE TABLE IF NOT EXISTS media_metadata_cache (
+  cache_key TEXT PRIMARY KEY,
+  tmdb_id TEXT NOT NULL DEFAULT '',
+  media_type TEXT NOT NULL DEFAULT 'movie',
+  title TEXT NOT NULL DEFAULT '',
+  original_title TEXT NOT NULL DEFAULT '',
+  year TEXT NOT NULL DEFAULT '',
+  rating REAL NOT NULL DEFAULT 0,
+  genres_json TEXT NOT NULL DEFAULT '[]',
+  overview TEXT NOT NULL DEFAULT '',
+  poster_path TEXT NOT NULL DEFAULT '',
+  backdrop_path TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT ''
+);
 `;
 
 export const MEDIA_CHAT_SCHEMA_SQL = `
@@ -806,4 +821,131 @@ export function clearMessagePendingConfirm(sqliteDb, messageId, resultNote = '')
     )
     .get(id);
   return normalizeChatMessageRow(updated);
+}
+
+// ---------------------------------------------------------------------------
+// Persistent TMDB Media Metadata & Poster Cache (30-day TTL)
+// ---------------------------------------------------------------------------
+
+export const MEDIA_METADATA_CACHE_TTL_MS = 30 * 86400 * 1000;
+
+function isMetadataCacheFresh(updatedAt, ttlMs = MEDIA_METADATA_CACHE_TTL_MS) {
+  if (!ttlMs || ttlMs <= 0) return true;
+  const ts = Date.parse(String(updatedAt || ''));
+  if (!Number.isFinite(ts)) return false;
+  return Date.now() - ts <= ttlMs;
+}
+
+function normalizeMediaMetadataRow(row) {
+  if (!row) return null;
+  const parsedGenres = safeJsonParse(row.genres_json, []);
+  return {
+    cacheKey: String(row.cache_key || ''),
+    tmdbId: String(row.tmdb_id || ''),
+    mediaType: String(row.media_type || 'movie') === 'tv' ? 'tv' : 'movie',
+    title: String(row.title || ''),
+    originalTitle: String(row.original_title || ''),
+    year: String(row.year || ''),
+    rating: Number(row.rating || 0),
+    genres: Array.isArray(parsedGenres)
+      ? parsedGenres.map((g) => String(g || '').trim()).filter(Boolean)
+      : [],
+    overview: String(row.overview || ''),
+    posterPath: String(row.poster_path || ''),
+    backdropPath: String(row.backdrop_path || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getMediaMetadataCache(sqliteDb, cacheKey, { ttlMs = MEDIA_METADATA_CACHE_TTL_MS } = {}) {
+  const key = String(cacheKey || '').trim();
+  if (!sqliteDb || !key) return null;
+  const row = sqliteDb
+    .prepare('SELECT * FROM media_metadata_cache WHERE cache_key = ?')
+    .get(key);
+  if (!row) return null;
+  if (!isMetadataCacheFresh(row.updated_at, ttlMs)) return null;
+  return normalizeMediaMetadataRow(row);
+}
+
+export function getMediaMetadataCacheMap(sqliteDb, keys = [], { ttlMs = MEDIA_METADATA_CACHE_TTL_MS } = {}) {
+  const result = new Map();
+  if (!sqliteDb || !Array.isArray(keys) || keys.length === 0) return result;
+  const uniqueKeys = [...new Set(keys.map((k) => String(k || '').trim()).filter(Boolean))];
+  if (uniqueKeys.length === 0) return result;
+
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < uniqueKeys.length; i += CHUNK_SIZE) {
+    const chunk = uniqueKeys.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = sqliteDb
+      .prepare(`SELECT * FROM media_metadata_cache WHERE cache_key IN (${placeholders})`)
+      .all(...chunk);
+    for (const row of rows) {
+      if (!isMetadataCacheFresh(row.updated_at, ttlMs)) continue;
+      const norm = normalizeMediaMetadataRow(row);
+      if (norm && norm.cacheKey) {
+        result.set(norm.cacheKey, norm);
+      }
+    }
+  }
+  return result;
+}
+
+export function upsertMediaMetadataCache(sqliteDb, entry = {}) {
+  const cacheKey = String(entry?.cacheKey ?? entry?.cache_key ?? '').trim();
+  if (!sqliteDb || !cacheKey) return null;
+
+  const tmdbId = String(entry?.tmdbId ?? entry?.tmdb_id ?? '').trim();
+  const rawType = String(entry?.mediaType ?? entry?.media_type ?? 'movie').trim().toLowerCase();
+  const mediaType = rawType === 'tv' ? 'tv' : 'movie';
+  const title = String(entry?.title ?? '').trim();
+  const originalTitle = String(entry?.originalTitle ?? entry?.original_title ?? '').trim();
+  const year = String(entry?.year ?? '').trim().slice(0, 4);
+  const rawRating = Number(entry?.rating ?? 0);
+  const rating = Number.isFinite(rawRating) && rawRating > 0 ? Number(rawRating.toFixed(1)) : 0;
+  const genresArr = Array.isArray(entry?.genres)
+    ? entry.genres.map((g) => String(g || '').trim()).filter(Boolean).slice(0, 12)
+    : [];
+  const genresJson = JSON.stringify(genresArr);
+  const overview = String(entry?.overview ?? '').trim().slice(0, 400);
+  const posterPath = String(entry?.posterPath ?? entry?.poster_path ?? '').trim();
+  const backdropPath = String(entry?.backdropPath ?? entry?.backdrop_path ?? '').trim();
+  const updatedAt = String(entry?.updatedAt ?? entry?.updated_at ?? '').trim() || new Date().toISOString();
+
+  sqliteDb
+    .prepare(
+      `INSERT INTO media_metadata_cache (
+         cache_key, tmdb_id, media_type, title, original_title, year,
+         rating, genres_json, overview, poster_path, backdrop_path, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         tmdb_id = CASE WHEN excluded.tmdb_id != '' THEN excluded.tmdb_id ELSE media_metadata_cache.tmdb_id END,
+         media_type = excluded.media_type,
+         title = CASE WHEN excluded.title != '' THEN excluded.title ELSE media_metadata_cache.title END,
+         original_title = CASE WHEN excluded.original_title != '' THEN excluded.original_title ELSE media_metadata_cache.original_title END,
+         year = CASE WHEN excluded.year != '' THEN excluded.year ELSE media_metadata_cache.year END,
+         rating = CASE WHEN excluded.rating > 0 THEN excluded.rating ELSE media_metadata_cache.rating END,
+         genres_json = CASE WHEN excluded.genres_json != '[]' THEN excluded.genres_json ELSE media_metadata_cache.genres_json END,
+         overview = CASE WHEN excluded.overview != '' THEN excluded.overview ELSE media_metadata_cache.overview END,
+         poster_path = CASE WHEN excluded.poster_path != '' THEN excluded.poster_path ELSE media_metadata_cache.poster_path END,
+         backdrop_path = CASE WHEN excluded.backdrop_path != '' THEN excluded.backdrop_path ELSE media_metadata_cache.backdrop_path END,
+         updated_at = excluded.updated_at`
+    )
+    .run(
+      cacheKey,
+      tmdbId,
+      mediaType,
+      title,
+      originalTitle,
+      year,
+      rating,
+      genresJson,
+      overview,
+      posterPath,
+      backdropPath,
+      updatedAt
+    );
+
+  return getMediaMetadataCache(sqliteDb, cacheKey, { ttlMs: 0 });
 }

@@ -391,11 +391,11 @@ test('frontend renderer & bindGenUiInteractions: CSP-safe rendering, capture-pha
   assert.equal(fallbackEl.hidden, false);
   assert.equal(fallbackEl.getAttribute('hidden'), null);
 
-  // Clicking prompt button fires once and marks block acted to prevent duplicate submission
+  // Clicking prompt button fires once (900ms per-button debounce) WITHOUT locking the entire media_cards wall
   await root.dispatch('click', promptBtn, false);
   await root.dispatch('click', promptBtn, false);
   assert.deepEqual(sentPrompts, ['订阅沙丘2 4K 洗版']);
-  assert.equal(blockEl.classList.contains('is-acted'), true);
+  assert.equal(blockEl.classList.contains('is-acted'), false);
   assert.equal(promptBtn.disabled, true);
 
   cleanup1();

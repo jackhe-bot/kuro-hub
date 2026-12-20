@@ -9,7 +9,10 @@
 import { fetchWithTimeout, normalizeBaseUrl, redactSecretText } from './http-client.mjs';
 
 const L1_TIMEOUT_MS = 4500;
+const L1_MEDIA_TIMEOUT_MS = 3000;
 const DOUBAN_TIMEOUT_MS = 2000;
+const MAX_WEB_IMAGES = 8;
+const MAX_WEB_VIDEOS = 4;
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -59,6 +62,130 @@ function trimSnippet(raw, maxLen = 220) {
   return `${clean.slice(0, maxLen - 1)}…`;
 }
 
+function normalizeWebUrl(rawUrl, { upgradeHttp = false } = {}) {
+  let s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('//')) s = `https:${s}`;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (upgradeHttp && parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function detectVideoInfo(url, item = {}) {
+  const cleanUrl = normalizeWebUrl(url);
+  if (!cleanUrl) return null;
+
+  // Bilibili BV video
+  const biliMatch = cleanUrl.match(/bilibili\.com\/video\/(BV[A-Za-z0-9]+)/i);
+  if (biliMatch && biliMatch[1]) {
+    const bvid = biliMatch[1];
+    return {
+      platform: 'bilibili',
+      videoId: bvid,
+      embedUrl: `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&high_quality=1&autoplay=0`,
+    };
+  }
+
+  // YouTube watch / short / youtu.be
+  const ytMatch = cleanUrl.match(
+    /(?:youtube\.com\/watch\?(?:[^#]*&)?v=|youtu\.be\/|youtube\.com\/shorts\/)([A-Za-z0-9_-]{11})/i
+  );
+  if (ytMatch && ytMatch[1]) {
+    const id = ytMatch[1];
+    return {
+      platform: 'youtube',
+      videoId: id,
+      embedUrl: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}`,
+    };
+  }
+
+  // Direct video file URL
+  if (/\.(?:mp4|webm|m3u8)(?:\?|#|$)/i.test(cleanUrl)) {
+    return {
+      platform: 'direct',
+      embedUrl: cleanUrl,
+    };
+  }
+
+  // Generic video result from SearXNG / Brave video categories
+  const isVideoMeta = Boolean(
+    item?.isVideo ||
+      item?.category === 'videos' ||
+      item?.type === 'video' ||
+      item?.duration ||
+      item?.length ||
+      item?.iframe_src ||
+      item?.video?.duration
+  );
+  if (isVideoMeta) {
+    return {
+      platform: 'web',
+      embedUrl: '',
+    };
+  }
+
+  return null;
+}
+
+function dedupeImages(rawImages = [], max = MAX_WEB_IMAGES) {
+  const out = [];
+  const seen = new Set();
+  for (const img of rawImages) {
+    if (out.length >= max) break;
+    if (!img || typeof img !== 'object') continue;
+    const url = normalizeWebUrl(img.url, { upgradeHttp: img.upgradeHttp !== false });
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      url,
+      title: String(img.title || '').trim().slice(0, 100),
+      source: String(img.source || 'web').trim().slice(0, 48),
+      sourceUrl: normalizeWebUrl(img.sourceUrl || ''),
+      ...(img.aspectRatio ? { aspectRatio: String(img.aspectRatio).trim().slice(0, 16) } : {}),
+    });
+  }
+  return out;
+}
+
+function dedupeVideos(rawVideos = [], max = MAX_WEB_VIDEOS) {
+  const out = [];
+  const seen = new Set();
+  for (const v of rawVideos) {
+    if (out.length >= max) break;
+    if (!v || typeof v !== 'object') continue;
+    const url = normalizeWebUrl(v.url);
+    const embedUrl = normalizeWebUrl(v.embedUrl || '');
+    if (!url && !embedUrl) continue;
+    const key = v.platform && v.videoId ? `${v.platform}:${v.videoId}` : embedUrl || url;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let thumbnail = normalizeWebUrl(v.thumbnail || '', { upgradeHttp: true });
+    if (!thumbnail && v.platform === 'youtube' && v.videoId) {
+      thumbnail = `https://i.ytimg.com/vi/${encodeURIComponent(v.videoId)}/hqdefault.jpg`;
+    }
+    out.push({
+      url: url || embedUrl,
+      ...(embedUrl ? { embedUrl } : {}),
+      platform: String(v.platform || 'web'),
+      ...(v.videoId ? { videoId: String(v.videoId) } : {}),
+      title: String(v.title || '').trim().slice(0, 120),
+      thumbnail,
+      ...(v.duration ? { duration: String(v.duration).trim().slice(0, 32) } : {}),
+      ...(v.author ? { author: String(v.author).trim().slice(0, 64) } : {}),
+      source: String(v.source || v.platform || 'web').trim().slice(0, 48),
+      sourceUrl: normalizeWebUrl(v.sourceUrl || url || ''),
+    });
+  }
+  return out;
+}
+
 function resolveL1Provider({ provider = 'auto', searxngUrl = '', customUrl = '', apiKey = '' }) {
   const p = String(provider || 'auto').trim().toLowerCase();
   const normSearx = normalizeBaseUrl(searxngUrl);
@@ -88,29 +215,131 @@ function resolveL1Provider({ provider = 'auto', searxngUrl = '', customUrl = '',
   return null;
 }
 
-async function runSearxngSearch(baseUrl, q, limit, fetchImpl) {
-  const url = `${baseUrl}/search?format=json&q=${encodeURIComponent(q)}&language=zh-CN`;
-  const res = await fetchWithTimeout(url, {
+async function runSearxngSearch(baseUrl, q, limit, fetchImpl, { includeMedia = true } = {}) {
+  const textUrl = `${baseUrl}/search?format=json&q=${encodeURIComponent(q)}&language=zh-CN`;
+  const textPromise = fetchWithTimeout(textUrl, {
     method: 'GET',
     headers: { Accept: 'application/json', 'User-Agent': DESKTOP_UA },
     timeoutMs: L1_TIMEOUT_MS,
     allowPrivateLan: true,
     fetchImpl,
   });
+
+  const imgPromise = includeMedia
+    ? fetchWithTimeout(
+        `${baseUrl}/search?format=json&categories=images&q=${encodeURIComponent(q)}&language=zh-CN`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'User-Agent': DESKTOP_UA },
+          timeoutMs: L1_MEDIA_TIMEOUT_MS,
+          allowPrivateLan: true,
+          fetchImpl,
+        }
+      )
+    : Promise.resolve(null);
+
+  const vidPromise = includeMedia
+    ? fetchWithTimeout(
+        `${baseUrl}/search?format=json&categories=videos&q=${encodeURIComponent(q)}&language=zh-CN`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'User-Agent': DESKTOP_UA },
+          timeoutMs: L1_MEDIA_TIMEOUT_MS,
+          allowPrivateLan: true,
+          fetchImpl,
+        }
+      )
+    : Promise.resolve(null);
+
+  const [textSettled, imgSettled, vidSettled] = await Promise.allSettled([
+    textPromise,
+    imgPromise,
+    vidPromise,
+  ]);
+
+  if (textSettled.status === 'rejected') {
+    throw textSettled.reason;
+  }
+  const res = textSettled.value;
   if (!res.ok || !res.json) {
     throw new Error(`SearXNG HTTP ${res.status}`);
   }
+
   const list = Array.isArray(res.json.results) ? res.json.results : [];
-  return list.slice(0, limit).map((item) => ({
-    title: String(item?.title || '').trim(),
-    url: String(item?.url || '').trim(),
-    snippet: trimSnippet(item?.content || item?.snippet || ''),
-    engine: String(item?.engine || 'searxng'),
-    publishedDate: String(item?.publishedDate || '').trim(),
-  }));
+  const results = [];
+  const images = [];
+  const videos = [];
+
+  for (const item of list.slice(0, limit)) {
+    const title = String(item?.title || '').trim();
+    const url = String(item?.url || '').trim();
+    const engine = String(item?.engine || 'searxng');
+    results.push({
+      title,
+      url,
+      snippet: trimSnippet(item?.content || item?.snippet || ''),
+      engine,
+      publishedDate: String(item?.publishedDate || '').trim(),
+    });
+    const thumb = item?.img_src || item?.thumbnail_src || item?.thumbnail || '';
+    if (thumb) {
+      images.push({ url: thumb, title, source: engine, sourceUrl: url });
+    }
+    const vInfo = detectVideoInfo(url, item);
+    if (vInfo) {
+      videos.push({
+        url,
+        ...vInfo,
+        title,
+        thumbnail: thumb,
+        duration: String(item?.duration || item?.length || '').trim(),
+        author: String(item?.author || '').trim(),
+        source: engine,
+        sourceUrl: url,
+      });
+    }
+  }
+
+  if (imgSettled.status === 'fulfilled' && imgSettled.value?.ok && Array.isArray(imgSettled.value.json?.results)) {
+    for (const item of imgSettled.value.json.results.slice(0, 6)) {
+      const imgUrl = item?.img_src || item?.thumbnail_src || item?.thumbnail || '';
+      if (!imgUrl) continue;
+      images.push({
+        url: imgUrl,
+        title: String(item?.title || '').trim(),
+        source: String(item?.engine || 'searxng'),
+        sourceUrl: String(item?.url || '').trim(),
+      });
+    }
+  }
+
+  if (vidSettled.status === 'fulfilled' && vidSettled.value?.ok && Array.isArray(vidSettled.value.json?.results)) {
+    for (const item of vidSettled.value.json.results.slice(0, 4)) {
+      const url = String(item?.url || '').trim();
+      if (!url) continue;
+      const vInfo = detectVideoInfo(url, { ...item, isVideo: true });
+      if (!vInfo) continue;
+      videos.push({
+        url,
+        ...vInfo,
+        title: String(item?.title || '').trim(),
+        thumbnail: String(item?.thumbnail_src || item?.thumbnail || item?.img_src || '').trim(),
+        duration: String(item?.duration || item?.length || '').trim(),
+        author: String(item?.author || '').trim(),
+        source: String(item?.engine || 'searxng'),
+        sourceUrl: url,
+      });
+    }
+  }
+
+  return {
+    results,
+    images: dedupeImages(images),
+    videos: dedupeVideos(videos),
+  };
 }
 
-async function runTavilySearch(apiKey, q, limit, fetchImpl) {
+async function runTavilySearch(apiKey, q, limit, fetchImpl, { includeMedia = true } = {}) {
   const res = await fetchWithTimeout('https://api.tavily.com/search', {
     method: 'POST',
     headers: {
@@ -123,6 +352,7 @@ async function runTavilySearch(apiKey, q, limit, fetchImpl) {
       query: q,
       max_results: limit,
       search_depth: 'basic',
+      ...(includeMedia ? { include_images: true, include_image_descriptions: true } : {}),
     }),
     timeoutMs: L1_TIMEOUT_MS,
     allowPrivateLan: false,
@@ -132,18 +362,58 @@ async function runTavilySearch(apiKey, q, limit, fetchImpl) {
     throw new Error(`Tavily HTTP ${res.status}`);
   }
   const list = Array.isArray(res.json.results) ? res.json.results : [];
-  return list.slice(0, limit).map((item) => ({
-    title: String(item?.title || '').trim(),
-    url: String(item?.url || '').trim(),
-    snippet: trimSnippet(item?.content || ''),
-    engine: 'tavily',
-    publishedDate: String(item?.published_date || '').trim(),
-  }));
+  const results = [];
+  const images = [];
+  const videos = [];
+
+  for (const item of list.slice(0, limit)) {
+    const title = String(item?.title || '').trim();
+    const url = String(item?.url || '').trim();
+    results.push({
+      title,
+      url,
+      snippet: trimSnippet(item?.content || ''),
+      engine: 'tavily',
+      publishedDate: String(item?.published_date || '').trim(),
+    });
+    const vInfo = detectVideoInfo(url, item);
+    if (vInfo) {
+      videos.push({
+        url,
+        ...vInfo,
+        title,
+        thumbnail: String(item?.thumbnail || '').trim(),
+        source: 'tavily',
+        sourceUrl: url,
+      });
+    }
+  }
+
+  if (Array.isArray(res.json.images)) {
+    for (const img of res.json.images) {
+      if (typeof img === 'string') {
+        images.push({ url: img, title: q, source: 'tavily', sourceUrl: '' });
+      } else if (img && typeof img === 'object' && img.url) {
+        images.push({
+          url: img.url,
+          title: String(img.description || img.title || q).trim(),
+          source: 'tavily',
+          sourceUrl: String(img.source_url || img.sourceUrl || '').trim(),
+        });
+      }
+    }
+  }
+
+  return {
+    results,
+    images: dedupeImages(images),
+    videos: dedupeVideos(videos),
+  };
 }
 
-async function runBraveSearch(apiKey, q, limit, fetchImpl) {
-  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&count=${limit}`;
-  const res = await fetchWithTimeout(url, {
+async function runBraveSearch(apiKey, q, limit, fetchImpl, { includeMedia = true } = {}) {
+  const webUrl = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&count=${limit}`;
+  const webPromise = fetchWithTimeout(webUrl, {
     method: 'GET',
     headers: {
       Accept: 'application/json',
@@ -153,17 +423,108 @@ async function runBraveSearch(apiKey, q, limit, fetchImpl) {
     allowPrivateLan: false,
     fetchImpl,
   });
+
+  const imgPromise = includeMedia
+    ? fetchWithTimeout(
+        `https://api.search.brave.com/res/v1/images/search?q=${encodeURIComponent(q)}&count=6`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'X-Subscription-Token': apiKey,
+          },
+          timeoutMs: L1_MEDIA_TIMEOUT_MS,
+          allowPrivateLan: false,
+          fetchImpl,
+        }
+      )
+    : Promise.resolve(null);
+
+  const [webSettled, imgSettled] = await Promise.allSettled([webPromise, imgPromise]);
+  if (webSettled.status === 'rejected') {
+    throw webSettled.reason;
+  }
+  const res = webSettled.value;
   if (!res.ok || !res.json) {
     throw new Error(`Brave Search HTTP ${res.status}`);
   }
+
   const list = Array.isArray(res.json?.web?.results) ? res.json.web.results : [];
-  return list.slice(0, limit).map((item) => ({
-    title: String(item?.title || '').trim(),
-    url: String(item?.url || '').trim(),
-    snippet: trimSnippet(item?.description || ''),
-    engine: 'brave',
-    publishedDate: String(item?.age || '').trim(),
-  }));
+  const results = [];
+  const images = [];
+  const videos = [];
+
+  for (const item of list.slice(0, limit)) {
+    const title = String(item?.title || '').trim();
+    const url = String(item?.url || '').trim();
+    const thumb = String(item?.thumbnail?.src || '').trim();
+    results.push({
+      title,
+      url,
+      snippet: trimSnippet(item?.description || ''),
+      engine: 'brave',
+      publishedDate: String(item?.age || '').trim(),
+    });
+    if (thumb) {
+      images.push({
+        url: thumb,
+        title,
+        source: String(item?.meta_url?.hostname || 'brave'),
+        sourceUrl: url,
+      });
+    }
+    const vInfo = detectVideoInfo(url, item);
+    if (vInfo) {
+      videos.push({
+        url,
+        ...vInfo,
+        title,
+        thumbnail: thumb,
+        duration: String(item?.video?.duration || '').trim(),
+        author: String(item?.video?.creator || '').trim(),
+        source: String(item?.meta_url?.hostname || 'brave'),
+        sourceUrl: url,
+      });
+    }
+  }
+
+  if (Array.isArray(res.json?.videos?.results)) {
+    for (const item of res.json.videos.results.slice(0, 4)) {
+      const url = String(item?.url || '').trim();
+      if (!url) continue;
+      const vInfo = detectVideoInfo(url, { ...item, isVideo: true });
+      if (!vInfo) continue;
+      videos.push({
+        url,
+        ...vInfo,
+        title: String(item?.title || '').trim(),
+        thumbnail: String(item?.thumbnail?.src || '').trim(),
+        duration: String(item?.video?.duration || '').trim(),
+        author: String(item?.video?.creator || item?.video?.publisher || '').trim(),
+        source: String(item?.meta_url?.hostname || 'brave'),
+        sourceUrl: url,
+      });
+    }
+  }
+
+  if (imgSettled.status === 'fulfilled' && imgSettled.value?.ok && Array.isArray(imgSettled.value.json?.results)) {
+    for (const item of imgSettled.value.json.results.slice(0, 6)) {
+      const imgUrl = item?.properties?.url || item?.thumbnail?.src || '';
+      if (!imgUrl) continue;
+      images.push({
+        url: imgUrl,
+        title: String(item?.title || q).trim(),
+        source: String(item?.source || 'brave'),
+        sourceUrl: String(item?.url || '').trim(),
+      });
+    }
+  }
+
+  return {
+    results,
+    images: dedupeImages(images),
+    videos: dedupeVideos(videos),
+  };
 }
 
 async function runCustomSearch(customUrl, apiKey, q, limit, fetchImpl) {
@@ -188,17 +549,62 @@ async function runCustomSearch(customUrl, apiKey, q, limit, fetchImpl) {
       : Array.isArray(res.json.items)
         ? res.json.items
         : [];
-  return rawList.slice(0, limit).map((item) => ({
-    title: String(item?.title || item?.name || '').trim(),
-    url: String(item?.url || item?.link || '').trim(),
-    snippet: trimSnippet(item?.snippet || item?.content || item?.description || ''),
-    engine: 'custom',
-    publishedDate: String(item?.publishedDate || item?.date || '').trim(),
-  }));
+  const results = [];
+  const images = [];
+  const videos = [];
+
+  for (const item of rawList.slice(0, limit)) {
+    const title = String(item?.title || item?.name || '').trim();
+    const itemUrl = String(item?.url || item?.link || '').trim();
+    results.push({
+      title,
+      url: itemUrl,
+      snippet: trimSnippet(item?.snippet || item?.content || item?.description || ''),
+      engine: 'custom',
+      publishedDate: String(item?.publishedDate || item?.date || '').trim(),
+    });
+    const thumb = item?.image || item?.thumbnail || item?.img_src || '';
+    if (thumb) {
+      images.push({ url: thumb, title, source: 'custom', sourceUrl: itemUrl });
+    }
+    const vInfo = detectVideoInfo(itemUrl, item);
+    if (vInfo) {
+      videos.push({
+        url: itemUrl,
+        ...vInfo,
+        title,
+        thumbnail: thumb,
+        source: 'custom',
+        sourceUrl: itemUrl,
+      });
+    }
+  }
+
+  if (Array.isArray(res.json?.images)) {
+    for (const img of res.json.images) {
+      if (typeof img === 'string') images.push({ url: img, title: q, source: 'custom', sourceUrl: '' });
+      else if (img?.url) images.push({ ...img, source: img.source || 'custom' });
+    }
+  }
+  if (Array.isArray(res.json?.videos)) {
+    for (const v of res.json.videos) {
+      if (!v?.url) continue;
+      const vInfo = detectVideoInfo(v.url, { ...v, isVideo: true });
+      if (vInfo) videos.push({ ...v, ...vInfo, source: v.source || 'custom' });
+    }
+  }
+
+  return {
+    results,
+    images: dedupeImages(images),
+    videos: dedupeVideos(videos),
+  };
 }
 
 async function buildL0Fallback({ query, intent, limit, tmdbApiKey, fetchImpl }) {
   const results = [];
+  const images = [];
+  const videos = [];
   const q = String(query || '').trim();
 
   // Best-effort Douban public suggest
@@ -219,9 +625,10 @@ async function buildL0Fallback({ query, intent, limit, tmdbApiKey, fetchImpl }) 
       for (const item of dRes.json.slice(0, Math.min(limit, 3))) {
         const title = String(item?.title || '').trim();
         if (!title) continue;
+        const subjectUrl = String(item?.url || (item?.id ? `https://movie.douban.com/subject/${item.id}/` : ''));
         results.push({
           title: `${title}${item?.year ? ` (${item.year})` : ''} — 豆瓣条目`,
-          url: String(item?.url || (item?.id ? `https://movie.douban.com/subject/${item.id}/` : '')),
+          url: subjectUrl,
           snippet: trimSnippet(
             [item?.sub_title ? `原名/别名：${item.sub_title}` : '', item?.episode ? `共 ${item.episode} 集` : '']
               .filter(Boolean)
@@ -230,15 +637,24 @@ async function buildL0Fallback({ query, intent, limit, tmdbApiKey, fetchImpl }) 
           engine: 'douban-suggest',
           publishedDate: String(item?.year || ''),
         });
+        if (item?.img) {
+          images.push({
+            url: item.img,
+            title: `${title}${item?.year ? ` (${item.year})` : ''}`,
+            source: '豆瓣',
+            sourceUrl: subjectUrl,
+            upgradeHttp: true,
+          });
+        }
       }
     }
   } catch {
     // non-blocking
   }
 
-  // Best-effort TMDB search summary if API key is provided
+  // Best-effort TMDB search summary + HD images + YouTube trailers if API key is provided
   const key = String(tmdbApiKey || '').trim();
-  if (key && results.length < limit) {
+  if (key) {
     try {
       const isV4 = key.length > 60 || key.includes('.');
       const tUrl = new URL('https://api.themoviedb.org/3/search/multi');
@@ -256,19 +672,87 @@ async function buildL0Fallback({ query, intent, limit, tmdbApiKey, fetchImpl }) 
         fetchImpl,
       });
       const list = Array.isArray(tRes.json?.results) ? tRes.json.results : [];
-      for (const item of list.slice(0, Math.max(1, limit - results.length))) {
+      const tmdbHitsForVideos = [];
+      for (const item of list.slice(0, Math.max(2, limit))) {
         if (item?.media_type === 'person') continue;
         const mType = item?.media_type === 'tv' ? 'tv' : 'movie';
         const title = String(item?.title || item?.name || '').trim();
         if (!title) continue;
+        const itemPageUrl = `https://www.themoviedb.org/${mType}/${item.id}`;
         const rating = typeof item?.vote_average === 'number' ? item.vote_average.toFixed(1) : 'N/A';
-        results.push({
-          title: `${title} — TMDB (${rating}分)`,
-          url: `https://www.themoviedb.org/${mType}/${item.id}`,
-          snippet: trimSnippet(item?.overview || `TMDB 评分 ${rating}（${item?.vote_count || 0} 人评价）`),
-          engine: 'tmdb-meta',
-          publishedDate: String(item?.release_date || item?.first_air_date || ''),
-        });
+
+        if (results.length < limit) {
+          results.push({
+            title: `${title} — TMDB (${rating}分)`,
+            url: itemPageUrl,
+            snippet: trimSnippet(item?.overview || `TMDB 评分 ${rating}（${item?.vote_count || 0} 人评价）`),
+            engine: 'tmdb-meta',
+            publishedDate: String(item?.release_date || item?.first_air_date || ''),
+          });
+        }
+        if (item?.backdrop_path) {
+          images.push({
+            url: `https://image.tmdb.org/t/p/w780${item.backdrop_path}`,
+            title: `${title} 剧照`,
+            source: 'TMDB',
+            sourceUrl: itemPageUrl,
+            aspectRatio: '16/9',
+          });
+        }
+        if (item?.poster_path) {
+          images.push({
+            url: `https://image.tmdb.org/t/p/w780${item.poster_path}`,
+            title: `${title} 海报`,
+            source: 'TMDB',
+            sourceUrl: itemPageUrl,
+            aspectRatio: '2/3',
+          });
+        }
+        if (item?.id && tmdbHitsForVideos.length < 2) {
+          tmdbHitsForVideos.push({ id: item.id, mType, title, itemPageUrl });
+        }
+      }
+
+      // Best-effort fetch YouTube trailers for top 2 TMDB hits
+      if (tmdbHitsForVideos.length > 0) {
+        const videoSettled = await Promise.allSettled(
+          tmdbHitsForVideos.map(async (hit) => {
+            const vUrl = new URL(`https://api.themoviedb.org/3/${hit.mType}/${hit.id}/videos`);
+            if (!isV4) vUrl.searchParams.set('api_key', key);
+            const vRes = await fetchWithTimeout(vUrl.toString(), {
+              method: 'GET',
+              headers,
+              timeoutMs: 2500,
+              allowPrivateLan: false,
+              fetchImpl,
+            });
+            const vList = Array.isArray(vRes.json?.results) ? vRes.json.results : [];
+            return { hit, vList };
+          })
+        );
+        for (const outcome of videoSettled) {
+          if (outcome.status !== 'fulfilled') continue;
+          const { hit, vList } = outcome.value;
+          const ytItems = vList
+            .filter((v) => String(v?.site || '') === 'YouTube' && /^[A-Za-z0-9_-]{11}$/.test(String(v?.key || '')))
+            .sort((a, b) => {
+              const score = (v) => (v?.type === 'Trailer' ? 2 : v?.type === 'Teaser' ? 1 : 0);
+              return score(b) - score(a);
+            });
+          for (const v of ytItems.slice(0, 2)) {
+            const vidKey = String(v.key);
+            videos.push({
+              url: `https://www.youtube.com/watch?v=${vidKey}`,
+              embedUrl: `https://www.youtube-nocookie.com/embed/${vidKey}`,
+              platform: 'youtube',
+              videoId: vidKey,
+              title: v.name ? `${hit.title} — ${v.name}` : `${hit.title} 官方预告片`,
+              thumbnail: `https://i.ytimg.com/vi/${vidKey}/hqdefault.jpg`,
+              source: 'TMDB / YouTube',
+              sourceUrl: hit.itemPageUrl,
+            });
+          }
+        }
       }
     } catch {
       // non-blocking
@@ -277,6 +761,8 @@ async function buildL0Fallback({ query, intent, limit, tmdbApiKey, fetchImpl }) 
 
   return {
     results: results.slice(0, limit),
+    images: dedupeImages(images),
+    videos: dedupeVideos(videos),
     tips: buildL0Tips(intent),
   };
 }
@@ -301,6 +787,8 @@ export async function searchMediaWeb({
       ok: false,
       tierUsed: 'L0',
       results: [],
+      images: [],
+      videos: [],
       error: '请提供搜索关键词',
       l2DshHint: L2_DSH_HINT,
     };
@@ -313,15 +801,15 @@ export async function searchMediaWeb({
 
   if (selected) {
     try {
-      let l1Results = [];
+      let l1Out = { results: [], images: [], videos: [] };
       if (selected.name === 'searxng') {
-        l1Results = await runSearxngSearch(selected.url, effectiveQuery, safeLimit, fetchImpl);
+        l1Out = await runSearxngSearch(selected.url, effectiveQuery, safeLimit, fetchImpl);
       } else if (selected.name === 'tavily') {
-        l1Results = await runTavilySearch(selected.apiKey, effectiveQuery, safeLimit, fetchImpl);
+        l1Out = await runTavilySearch(selected.apiKey, effectiveQuery, safeLimit, fetchImpl);
       } else if (selected.name === 'brave') {
-        l1Results = await runBraveSearch(selected.apiKey, effectiveQuery, safeLimit, fetchImpl);
+        l1Out = await runBraveSearch(selected.apiKey, effectiveQuery, safeLimit, fetchImpl);
       } else if (selected.name === 'custom') {
-        l1Results = await runCustomSearch(
+        l1Out = await runCustomSearch(
           selected.url,
           selected.apiKey,
           effectiveQuery,
@@ -330,7 +818,7 @@ export async function searchMediaWeb({
         );
       }
 
-      if (l1Results.length > 0) {
+      if (l1Out.results.length > 0) {
         return {
           ok: true,
           tierUsed: 'L1',
@@ -338,7 +826,9 @@ export async function searchMediaWeb({
           query: q,
           effectiveQuery,
           intent,
-          results: l1Results,
+          results: l1Out.results,
+          images: dedupeImages(l1Out.images),
+          videos: dedupeVideos(l1Out.videos),
           tips: [],
           l2DshHint: L2_DSH_HINT,
         };
@@ -367,6 +857,8 @@ export async function searchMediaWeb({
     effectiveQuery,
     intent,
     results: l0.results,
+    images: dedupeImages(l0.images),
+    videos: dedupeVideos(l0.videos),
     tips: l0.tips,
     fallbackReason,
     l2DshHint: L2_DSH_HINT,
@@ -398,11 +890,11 @@ export async function probeWebSearch({
   const startedAt = Date.now();
   try {
     if (selected.name === 'searxng') {
-      await runSearxngSearch(selected.url, 'movie', 1, fetchImpl);
+      await runSearxngSearch(selected.url, 'movie', 1, fetchImpl, { includeMedia: false });
     } else if (selected.name === 'tavily') {
-      await runTavilySearch(selected.apiKey, 'movie', 1, fetchImpl);
+      await runTavilySearch(selected.apiKey, 'movie', 1, fetchImpl, { includeMedia: false });
     } else if (selected.name === 'brave') {
-      await runBraveSearch(selected.apiKey, 'movie', 1, fetchImpl);
+      await runBraveSearch(selected.apiKey, 'movie', 1, fetchImpl, { includeMedia: false });
     } else if (selected.name === 'custom') {
       await runCustomSearch(selected.url, selected.apiKey, 'movie', 1, fetchImpl);
     }

@@ -569,3 +569,338 @@ export async function probeTmdb({ tmdbApiKey = '', fetchImpl = globalThis.fetch 
     };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Torrent / Folder Name Parser & TMDB Metadata Scraper
+// ---------------------------------------------------------------------------
+
+const VIDEO_EXT_RE = /\.(?:mkv|mp4|avi|ts|m2ts|mov|wmv|flv|iso|strm|torrent|rmvb|webm)$/i;
+const TV_TOKEN_RE =
+  /(?:^|[\s._\-[\]()（）【】])(?:S\d{1,2}(?:E\d{1,3}(?:-?E?\d{1,3})?)?|S\d{1,2}-S\d{1,2}|Season\s*\d{1,2}|EP?\d{1,3}(?:-EP?\d{1,3})|Complete\s+Series|第[一二三四五六七八九十\d]+[季部话集]|全\d+[集话])(?=$|[\s._\-[\]()（）【】])/i;
+const ANIME_EP_RE = /\s[-–—]\s*\d{1,3}(?:v\d)?(?=\s*[\[\(【（]|$)/i;
+const SEASON_CUT_RE =
+  /(?:^|[\s._\-[\]()（）【】])(?:S\d{1,2}(?:E\d{1,3})?|Season\s*\d{1,2}|E\d{1,3}-E?\d{1,3}|EP\d{1,3}|第[一二三四五六七八九十\d]+[季部话集]|全\d+[集话])(?=$|[\s._\-[\]()（）【】])/i;
+const TECH_CUT_RE =
+  /(?:^|[\s._\-[\]()（）【】])(?:2160p|1080[pi]|720p|480p|4K|UHD|REMUX|Blu-?Ray|BDRip|BDMV|WEB-?DL|WEBRip|HDTV|DVDRip|IMAX|DoVi|DV|Dolby[\s._-]*Vision|HDR10\+?|HDR|x265|x264|H\.?265|H\.?264|HEVC|AVC|AV1|10bit|8bit|AAC\d?|AC3|DTS(?:-?HD)?|TrueHD|Atmos|FLAC|DDP\d?|DD5\.?1|EE|EXTENDED|REMASTERED|PROPER|REPACK|UNRATED|Directors?[\s._-]*Cut|COMPLETE|INTERNAL|MULTi|NF|AMZN|DSNP|ATVP|HMAX)(?=$|[\s._\-[\]()（）【】])/i;
+const YEAR_TOKEN_RE = /(?<!\d)(19[5-9]\d|20[0-2]\d|203[0-5])(?!\d)/g;
+
+/**
+ * Cleanly extract `{ title, year, mediaType }` from raw torrent or NAS folder names.
+ */
+export function parseTorrentMediaQuery(rawName = '') {
+  let working = String(rawName || '').trim();
+  if (!working) {
+    return { title: '', year: '', mediaType: 'movie' };
+  }
+
+  // 1. Strip extension & {tmdbid=...} / {imdb-...} tags
+  working = working.replace(VIDEO_EXT_RE, '').trim();
+  working = working
+    .replace(/(?:\{|\[)\s*(?:tmdb|imdb|tvdb)(?:id)?\s*[=-][^}\]]+(?:\}|\])/gi, ' ')
+    .trim();
+
+  // 2. Detect TV series / anime markers before cutting
+  const mediaType =
+    TV_TOKEN_RE.test(working) || ANIME_EP_RE.test(working) ? 'tv' : 'movie';
+
+  // 3. Handle leading [Group] / 【站点】 vs [Movie Title].2001...
+  for (let guard = 0; guard < 3; guard += 1) {
+    const leadMatch = working.match(/^[\[\【]([^\]\】]+)[\]\】][\s._-]*(.*)$/);
+    if (!leadMatch) break;
+    const inside = String(leadMatch[1] || '').trim();
+    const rest = String(leadMatch[2] || '').trim();
+    // If `rest` immediately starts with year, season, or tech token (or is empty), the bracket holds the actual title
+    const restStartsWithMeta =
+      !rest ||
+      /^(?:19[5-9]\d|20[0-2]\d|203[0-5])(?=$|[\s._\-[\]()])/.test(rest) ||
+      SEASON_CUT_RE.test(` ${rest}`) && rest.search(SEASON_CUT_RE) === 0 ||
+      TECH_CUT_RE.test(` ${rest}`) && rest.search(TECH_CUT_RE) === 0;
+    if (restStartsWithMeta) {
+      working = `${inside} ${rest}`.trim();
+      break;
+    }
+    working = rest;
+  }
+
+  // 4. Find release year (1950..2035); avoid treating leading title-year like "2001 A Space Odyssey (1968)" as the release year
+  let year = '';
+  let yearCutIndex = -1;
+  const yearMatches = [...working.matchAll(YEAR_TOKEN_RE)];
+  for (const m of yearMatches) {
+    const idx = m.index ?? 0;
+    // Skip a year at index 0 unless there is only that token
+    if (idx === 0) continue;
+    // Prefer the first plausible year after title text, or wrapped in parentheses
+    const prevChar = working[idx - 1] || '';
+    const nextChar = working[idx + 4] || '';
+    const isWrapped = /[\(\[（【]/.test(prevChar) && /[\)\]）】]/.test(nextChar);
+    if (!year || isWrapped) {
+      year = m[1];
+      yearCutIndex = isWrapped ? idx - 1 : idx;
+      if (isWrapped) break;
+    }
+  }
+
+  // 5. Determine earliest cutoff among year, season marker, anime episode marker, and technical release tokens
+  let cutIndex = working.length;
+  if (yearCutIndex > 0 && yearCutIndex < cutIndex) {
+    cutIndex = yearCutIndex;
+  }
+  const seasonMatch = SEASON_CUT_RE.exec(working);
+  if (seasonMatch && seasonMatch.index > 0 && seasonMatch.index < cutIndex) {
+    cutIndex = seasonMatch.index;
+  }
+  const animeEpMatch = ANIME_EP_RE.exec(working);
+  if (animeEpMatch && animeEpMatch.index > 0 && animeEpMatch.index < cutIndex) {
+    cutIndex = animeEpMatch.index;
+  }
+  const techMatch = TECH_CUT_RE.exec(working);
+  if (techMatch && techMatch.index > 0 && techMatch.index < cutIndex) {
+    cutIndex = techMatch.index;
+  }
+
+  let candidate = working.slice(0, cutIndex).trim();
+
+  // Strip trailing bracketed release/tag chunks
+  candidate = candidate.replace(/(?:\s*[\[\【\(（][^\]\】\)）]*[\]\】\)）]\s*)+$/, '').trim();
+  // Replace dots and underscores with spaces
+  candidate = candidate.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // Remove trailing punctuation / dashes
+  candidate = candidate.replace(/[\s\-–—/|]+$/g, '').replace(/^[\s\-–—/|]+/g, '').trim();
+
+  // 6. Bilingual preference: if Chinese title precedes English counterpart (e.g. "人生切割术 Severance" or "葬送的芙莉莲 / Sousou no Frieren"), prefer the Chinese title
+  const cjkPrefixMatch = candidate.match(
+    /^([\u4e00-\u9fff][\u4e00-\u9fff0-9：:·\-—！？!?&\s]{0,36}?)(?:\s*\/\s*|\s+)(?=[A-Za-z]{2,})/
+  );
+  if (cjkPrefixMatch && cjkPrefixMatch[1]) {
+    const cjkPart = cjkPrefixMatch[1].replace(/[\s\-–—/]+$/g, '').trim();
+    if (cjkPart.length >= 2) {
+      candidate = cjkPart;
+    }
+  }
+
+  return {
+    title: candidate || working.replace(/[._]+/g, ' ').trim(),
+    year,
+    mediaType,
+  };
+}
+
+function normalizeRawTmdbImagePath(rawPath = '') {
+  const s = String(rawPath || '').trim();
+  if (!s) return '';
+  const clean = s.replace(/^\/+/, '');
+  if (!/^[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(clean)) return '';
+  return `/${clean}`;
+}
+
+function formatScrapedTmdbObject(d, resolvedType) {
+  const genres = Array.isArray(d?.genres)
+    ? d.genres.map((g) => String(g?.name || '').trim()).filter(Boolean)
+    : Array.isArray(d?.genre_ids)
+      ? d.genre_ids.map((gid) => TMDB_GENRE_MAP[gid]).filter(Boolean)
+      : [];
+
+  return {
+    ok: true,
+    tmdbId: String(d?.id ?? '').trim(),
+    mediaType: resolvedType === 'tv' ? 'tv' : 'movie',
+    title: String(d?.title || d?.name || '').trim(),
+    originalTitle: String(d?.original_title || d?.original_name || '').trim(),
+    year: extractYear(d?.release_date || d?.first_air_date),
+    rating: typeof d?.vote_average === 'number' ? Number(d.vote_average.toFixed(1)) : 0,
+    genres,
+    overview: truncateOverview(d?.overview, 220),
+    posterPath: normalizeRawTmdbImagePath(d?.poster_path || ''),
+    backdropPath: normalizeRawTmdbImagePath(d?.backdrop_path || ''),
+  };
+}
+
+function pickBestTmdbSearchResult(results, { title, year, mediaType }) {
+  const normQuery = normalizeTitleForMatch(title);
+  const yearNum = /^\d{4}$/.test(String(year || '')) ? Number(year) : 0;
+
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (const r of Array.isArray(results) ? results : []) {
+    if (!r || typeof r !== 'object') continue;
+    const itemType = r.media_type || (mediaType === 'tv' ? 'tv' : mediaType === 'movie' ? 'movie' : r.first_air_date ? 'tv' : 'movie');
+    if (itemType === 'person') continue;
+
+    let score = 0;
+    const rTitles = [r.title, r.name, r.original_title, r.original_name]
+      .map(normalizeTitleForMatch)
+      .filter(Boolean);
+
+    if (normQuery && rTitles.includes(normQuery)) {
+      score += 100;
+    } else if (
+      normQuery &&
+      normQuery.length >= 2 &&
+      rTitles.some((rt) => rt.includes(normQuery) || normQuery.includes(rt))
+    ) {
+      score += 45;
+    }
+
+    const rYear = Number(extractYear(r.release_date || r.first_air_date)) || 0;
+    if (yearNum && rYear) {
+      if (rYear === yearNum) score += 55;
+      else if (Math.abs(rYear - yearNum) === 1) score += 20;
+      else score -= 15;
+    }
+
+    if (r.poster_path) score += 30;
+    if (Number(r.vote_count || 0) > 0) {
+      score += Math.min(25, Math.log10(Number(r.vote_count) + 1) * 6);
+    }
+    if (mediaType !== 'all' && itemType === mediaType) {
+      score += 12;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = { item: r, resolvedType: itemType === 'tv' ? 'tv' : 'movie' };
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Scrape TMDB metadata & raw `/xxx.jpg` poster/backdrop paths by `tmdbId` or `title` + `year`.
+ */
+export async function scrapeTmdbMetadata({
+  tmdbId = '',
+  title = '',
+  year = '',
+  mediaType = 'all',
+  tmdbApiKey = '',
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const key = extractTmdbCredential(tmdbApiKey);
+  if (!key) {
+    return {
+      ok: false,
+      error: '尚未配置 TMDB API 密钥（vault://tmdb_api）',
+    };
+  }
+
+  const cleanId = String(tmdbId || '').trim();
+  const normType = String(mediaType || 'all').trim().toLowerCase();
+
+  // 1. Direct lookup by numeric TMDB ID
+  if (cleanId && /^\d+$/.test(cleanId)) {
+    const primaryType = normType === 'tv' ? 'tv' : 'movie';
+    const tryOrder = primaryType === 'movie' ? ['movie', 'tv'] : ['tv', 'movie'];
+
+    for (let i = 0; i < tryOrder.length; i += 1) {
+      const kind = tryOrder[i];
+      const reqSpec = buildTmdbRequest(`/${kind}/${encodeURIComponent(cleanId)}`, { language: 'zh-CN' }, key);
+      try {
+        const res = await fetchWithTimeout(reqSpec.url, {
+          method: 'GET',
+          headers: reqSpec.headers,
+          timeoutMs: TMDB_TIMEOUT_MS,
+          allowPrivateLan: false,
+          fetchImpl,
+        });
+        if (res.ok && res.json && res.json.id) {
+          return formatScrapedTmdbObject(res.json, kind);
+        }
+        // Only retry alternate mediaType on 404
+        if (res.status !== 404) {
+          return {
+            ok: false,
+            status: res.status,
+            error: redactSecretText(res.json?.status_message || `TMDB HTTP ${res.status}`),
+          };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: redactSecretText(err?.message || 'TMDB 刮削请求失败'),
+        };
+      }
+    }
+    return { ok: false, status: 404, error: `TMDB 未找到 ID ${cleanId}` };
+  }
+
+  // 2. Search lookup by title (+ optional year)
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) {
+    return { ok: false, error: '缺少 tmdbId 或 title 参数' };
+  }
+
+  const yearStr = /^\d{4}$/.test(String(year || '').trim()) ? String(year).trim() : '';
+  const searchKind = normType === 'tv' ? 'tv' : normType === 'movie' ? 'movie' : 'multi';
+
+  const runSearch = async (kind, useYear) => {
+    const params = {
+      query: cleanTitle,
+      language: 'zh-CN',
+      include_adult: 'false',
+      page: '1',
+    };
+    if (useYear && yearStr) {
+      if (kind === 'movie') params.year = yearStr;
+      else if (kind === 'tv') params.first_air_date_year = yearStr;
+    }
+    const reqSpec = buildTmdbRequest(`/search/${kind}`, params, key);
+    const res = await fetchWithTimeout(reqSpec.url, {
+      method: 'GET',
+      headers: reqSpec.headers,
+      timeoutMs: TMDB_TIMEOUT_MS,
+      allowPrivateLan: false,
+      fetchImpl,
+    });
+    if (!res.ok || !res.json) {
+      return {
+        ok: false,
+        status: res.status,
+        results: [],
+        error: redactSecretText(res.json?.status_message || `TMDB HTTP ${res.status}`),
+      };
+    }
+    return {
+      ok: true,
+      results: Array.isArray(res.json.results) ? res.json.results : [],
+    };
+  };
+
+  try {
+    let searchRes = await runSearch(searchKind, Boolean(yearStr));
+    if (!searchRes.ok) {
+      return { ok: false, status: searchRes.status, error: searchRes.error };
+    }
+    // Retry without year if year-constrained search returned empty
+    if (searchRes.results.length === 0 && yearStr && searchKind !== 'multi') {
+      const retryNoYear = await runSearch(searchKind, false);
+      if (retryNoYear.ok && retryNoYear.results.length > 0) {
+        searchRes = retryNoYear;
+      }
+    }
+    // Fallback to /search/multi if single-type search still returned empty
+    if (searchRes.results.length === 0 && searchKind !== 'multi') {
+      const retryMulti = await runSearch('multi', false);
+      if (retryMulti.ok && retryMulti.results.length > 0) {
+        searchRes = retryMulti;
+      }
+    }
+
+    const picked = pickBestTmdbSearchResult(searchRes.results, {
+      title: cleanTitle,
+      year: yearStr,
+      mediaType: normType === 'tv' || normType === 'movie' ? normType : 'all',
+    });
+    if (!picked) {
+      return { ok: false, error: `TMDB 未找到「${cleanTitle}」` };
+    }
+    return formatScrapedTmdbObject(picked.item, picked.resolvedType);
+  } catch (err) {
+    return {
+      ok: false,
+      error: redactSecretText(err?.message || 'TMDB 搜索刮削失败'),
+    };
+  }
+}

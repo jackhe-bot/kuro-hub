@@ -1024,8 +1024,37 @@ let authCleanup = null;
 let shellDocClickHandler = null;
 let shellScrollHandler = null;
 let renderedViewKey = null;
+let mountingViewKey = null;
 let renderSeq = 0;
+let currentMountAbortController = null;
 let settingsModPromise = null;
+
+function abortCurrentMount() {
+  if (currentMountAbortController) {
+    try {
+      currentMountAbortController.abort();
+    } catch {
+      // ignore abort errors
+    }
+    currentMountAbortController = null;
+  }
+  mountingViewKey = null;
+}
+
+function recoverViewIfHostMismatch(targetView) {
+  if (!shellMounted || !store.get().authenticated) return;
+  const viewHost = document.getElementById('viewHost');
+  if (!viewHost) return;
+  const requested = targetView || store.get().currentView || 'home';
+  const resolvedKey =
+    VIEW_LOADERS[requested] || findBootstrapView(requested) || getDisabledPluginInfoForView(requested)
+      ? requested
+      : 'home';
+  const activeSlotKey = viewHost.querySelector(':scope > .view-mount-slot')?.dataset?.viewKey || '';
+  if (activeSlotKey !== resolvedKey || (renderedViewKey !== resolvedKey && mountingViewKey !== resolvedKey)) {
+    mountCurrentView(true);
+  }
+}
 let pendingOpenSettings = isSettingsHash(window.location.hash);
 
 /* ============================================================================
@@ -1096,6 +1125,7 @@ let notifRefreshDebounceTimer = null;
 
 export async function refreshCurrentView() {
   renderedViewKey = null;
+  mountingViewKey = null;
   await mountCurrentView(true);
 }
 
@@ -1135,7 +1165,7 @@ async function refreshPluginsBootstrap(preloaded = null) {
   return pluginsBootstrap;
 }
 
-function buildViewCtx() {
+function buildViewCtx(extra = {}) {
   return {
     store,
     routeParams: store.get().routeParams,
@@ -1152,6 +1182,7 @@ function buildViewCtx() {
     getTheme,
     applyTheme,
     toggleTheme,
+    ...extra,
   };
 }
 
@@ -4874,6 +4905,7 @@ async function handleLogout() {
   closeCommandPalette();
   hideRichTooltip();
   shellMounted = false;
+  abortCurrentMount();
   renderedViewKey = null;
   document.body.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
   document.getElementById('appShell')?.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
@@ -5077,7 +5109,11 @@ function bindWorkSidebarPaneEvents(paneEl) {
       hideNavFloatTip();
       hideRichTooltip();
       closeMobileNav();
+      const wasActive = store.get().currentView === target;
       store.navigate(target);
+      if (wasActive && target) {
+        recoverViewIfHostMismatch(target);
+      }
     });
     if (btn.getAttribute('data-nav-view') === 'logs') {
       btn.addEventListener('mouseenter', () => showNavFloatTip(btn));
@@ -5902,7 +5938,11 @@ function mountShell(state) {
       hideNavFloatTip();
       hideRichTooltip();
       closeMobileNav();
+      const wasActive = store.get().currentView === target;
       store.navigate(target);
+      if (wasActive && target) {
+        recoverViewIfHostMismatch(target);
+      }
     });
   });
 
@@ -6459,14 +6499,27 @@ async function mountCurrentView(force = false, opts = {}) {
     appShellEl.classList.toggle('is-ai-space-shell', isAiSpaceShell);
     appShellEl.classList.toggle('is-agent-chat-view', isChatView);
   }
-  if (!force && renderedViewKey === viewKey) return;
-
   const viewHost = document.getElementById('viewHost');
   if (!viewHost) return;
 
-  const prevViewKey = renderedViewKey;
+  const activeSlotKey = viewHost.querySelector(':scope > .view-mount-slot')?.dataset?.viewKey || '';
+  if (!force) {
+    if (mountingViewKey === viewKey && activeSlotKey === viewKey) return;
+    if (renderedViewKey === viewKey && mountingViewKey === null && activeSlotKey === viewKey) return;
+  }
+
+  const prevViewKey = renderedViewKey || mountingViewKey;
+
+  // Abort any in-flight previous mount immediately before starting the new mount
+  abortCurrentMount();
+
   const seq = ++renderSeq;
-  renderedViewKey = viewKey;
+  const mountController = new AbortController();
+  currentMountAbortController = mountController;
+  mountingViewKey = viewKey;
+  renderedViewKey = null;
+  const isStale = () => seq !== renderSeq || mountController.signal.aborted;
+
   closeDrawer(true);
   closeModal(true);
   if (viewKey !== 'settings') closeSettings(true);
@@ -6475,14 +6528,21 @@ async function mountCurrentView(force = false, opts = {}) {
   runCleanup(currentCleanup);
   currentCleanup = null;
 
+  // Mount each view into an isolated slot so a late-resolving stale view can never overwrite live DOM
+  const mountSlot = document.createElement('div');
+  mountSlot.className = 'view-mount-slot';
+  mountSlot.dataset.viewKey = viewKey;
+  mountSlot.style.display = 'contents';
+
   // 1. Explicitly disabled plugin guard (Zero 404 + clean empty card)
   if (disabledInfo) {
+    viewHost.replaceChildren(mountSlot);
     try {
       const { ensureHomeBentoStyles } = await import('./components/home-bento-widgets.js');
       ensureHomeBentoStyles();
     } catch {}
-    if (seq !== renderSeq) return;
-    viewHost.innerHTML = `
+    if (isStale()) return;
+    mountSlot.innerHTML = `
       <div class="pm-disabled-view-card">
         <div class="pm-disabled-view-icon" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
@@ -6497,10 +6557,12 @@ async function mountCurrentView(force = false, opts = {}) {
         </div>
       </div>
     `;
-    viewHost.querySelector('#btnDisabledBackHome')?.addEventListener('click', () => store.navigate('home'));
-    viewHost.querySelector('#btnDisabledOpenPlugins')?.addEventListener('click', () =>
+    mountSlot.querySelector('#btnDisabledBackHome')?.addEventListener('click', () => store.navigate('home'));
+    mountSlot.querySelector('#btnDisabledOpenPlugins')?.addEventListener('click', () =>
       store.navigate('plugins', disabledInfo?.pluginId ? { pluginId: disabledInfo.pluginId } : null)
     );
+    renderedViewKey = viewKey;
+    mountingViewKey = null;
     return;
   }
 
@@ -6516,11 +6578,15 @@ async function mountCurrentView(force = false, opts = {}) {
   const isCrossViewSwitch = prevViewKey !== viewKey;
   if (isCrossViewSwitch || force) {
     viewHost.classList.remove(...VIEW_ANIM_CLASSES);
-    viewHost.innerHTML = renderViewLoadingStageHtml(getViewLoadingMeta(viewKey));
+    mountSlot.innerHTML = renderViewLoadingStageHtml(getViewLoadingMeta(viewKey));
   }
+  viewHost.replaceChildren(mountSlot);
 
   try {
-    const ctx = buildViewCtx();
+    const ctx = buildViewCtx({
+      signal: mountController.signal,
+      isStale,
+    });
     let cleanup = null;
 
     // 2. Dynamic bootstrap view NOT in static VIEW_LOADERS (zero-core-edit native-esm, iframe-embed, declarative-card, http-service)
@@ -6528,6 +6594,10 @@ async function mountCurrentView(force = false, opts = {}) {
       if (dynBootstrapView.zone === 'settings-tab') {
         const targetTab = String(dynBootstrapView.render?.tab || dynBootstrapView.view || '').trim();
         await openSettings({ tab: targetTab });
+        if (!isStale()) {
+          renderedViewKey = viewKey;
+          mountingViewKey = null;
+        }
         return;
       }
       const renderSpec = dynBootstrapView.render && typeof dynBootstrapView.render === 'object' ? dynBootstrapView.render : {};
@@ -6544,20 +6614,20 @@ async function mountCurrentView(force = false, opts = {}) {
           ? `${safeEntry}${safeEntry.includes('?') ? '&' : '?'}retry=${Date.now()}`
           : safeEntry;
         const mod = await import(importUrl);
-        if (seq !== renderSeq) return;
+        if (isStale()) return;
         if (typeof mod.renderView !== 'function') {
           throw new Error(`插件视图模块 ${safeEntry} 未导出 renderView`);
         }
-        cleanup = await mod.renderView(viewHost, ctx);
+        cleanup = await mod.renderView(mountSlot, ctx);
       } else if (dynBootstrapView.protocol === 'iframe-embed' || dynBootstrapView.iframe?.url) {
-        cleanup = await renderDynamicIframePluginView(viewHost, dynBootstrapView, ctx);
+        cleanup = await renderDynamicIframePluginView(mountSlot, dynBootstrapView, ctx);
       } else {
-        cleanup = await renderDeclarativePluginView(viewHost, dynBootstrapView, ctx);
+        cleanup = await renderDeclarativePluginView(mountSlot, dynBootstrapView, ctx);
       }
     } else {
       // 3. Built-in static view module
       const mod = await loadViewModuleWithRetry(viewKey, { bustCache: Boolean(opts?.bustCache) });
-      if (seq !== renderSeq) {
+      if (isStale()) {
         return;
       }
 
@@ -6565,13 +6635,15 @@ async function mountCurrentView(force = false, opts = {}) {
         throw new Error(`视图模块 ${viewKey}.js 未导出 renderView`);
       }
 
-      cleanup = await mod.renderView(viewHost, ctx);
+      cleanup = await mod.renderView(mountSlot, ctx);
     }
 
-    if (seq !== renderSeq) {
+    if (isStale()) {
       runCleanup(cleanup);
       return;
     }
+    renderedViewKey = viewKey;
+    mountingViewKey = null;
     currentCleanup = typeof cleanup === 'function' ? cleanup : null;
     if (isCrossViewSwitch) {
       let enterCls = 'hn-view-enter';
@@ -6585,9 +6657,12 @@ async function mountCurrentView(force = false, opts = {}) {
       viewHost.classList.remove(...VIEW_ANIM_CLASSES);
     }
   } catch (err) {
-    if (seq !== renderSeq) return;
+    if (isStale()) return;
+    renderedViewKey = viewKey;
+    mountingViewKey = null;
+    mountSlot.dataset.viewKey = '';
     console.error(`[app] failed to render view "${viewKey}":`, err);
-    viewHost.innerHTML = `
+    mountSlot.innerHTML = `
       <div class="bento-card">
         <div class="empty-state">
           <div class="empty-state-title">视图加载异常 (${esc(viewKey)})</div>
@@ -6596,7 +6671,7 @@ async function mountCurrentView(force = false, opts = {}) {
         </div>
       </div>
     `;
-    viewHost
+    mountSlot
       .querySelector('#btnRetryViewMount')
       ?.addEventListener('click', () => mountCurrentView(true, { bustCache: true }));
   }
@@ -6632,6 +6707,7 @@ async function bootstrap() {
     stopOverviewPoll();
     stopAssistantNotifPoll();
     shellMounted = false;
+    abortCurrentMount();
     renderedViewKey = null;
     runCleanup(currentCleanup);
     currentCleanup = null;
@@ -7494,7 +7570,7 @@ window.addEventListener('homenet:schedules-unread', (e) => {
 store.subscribe((nextState) => {
   if (nextState.authenticated && shellMounted) {
     updateShellChrome(nextState);
-    if (renderedViewKey !== nextState.currentView) {
+    if (renderedViewKey !== nextState.currentView && mountingViewKey !== nextState.currentView) {
       mountCurrentView(false);
     }
   }
@@ -7604,6 +7680,7 @@ window.addEventListener('homenet:unauthorized', (e) => {
   closeCommandPalette();
   hideRichTooltip();
   shellMounted = false;
+  abortCurrentMount();
   renderedViewKey = null;
   document.body.classList.remove('is-agent-chat-view', 'is-ai-space-shell');
   document.getElementById('appShell')?.classList.remove('is-agent-chat-view', 'is-ai-space-shell');

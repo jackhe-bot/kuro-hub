@@ -840,3 +840,530 @@ export async function searchMpMediaHistory({
     fetchImpl,
   });
 }
+
+// ---------------------------------------------------------------------------
+// MoviePilot V2 Local NAS Media Library Scanner & TrimeMedia (飞牛影视) Links
+// ---------------------------------------------------------------------------
+
+const IGNORED_MEDIA_DIR_RE =
+  /^(?:Season\s*\d+|S\d{1,2}|Specials|Extras|Featurettes|Behind\s+The\s+Scenes|Sample|Subs?|Subtitles|BDMV|CERTIFICATE|STREAM|lost\+found|@eaDir|#recycle|System\s+Volume\s+Information|\$RECYCLE\.BIN)$/i;
+const TV_HINT_RE = /电视|剧集|国产剧|欧美剧|日韩剧|港台剧|日番|番剧|动漫|动画剧|综艺|纪录剧|\btv\b|series|shows|anime/i;
+const MOVIE_HINT_RE = /电影|外语电影|华语电影|动画电影|港台电影|日韩电影|欧美电影|纪录片|movies?|films?/i;
+const MEDIA_FOLDER_YEAR_OR_TMDB_RE =
+  /(?:\{|\[)\s*tmdb(?:id)?\s*[=-]\s*\d+\s*(?:\}|\])|[\(\[]\s*(?:19[5-9]\d|20[0-3]\d)\s*[\)\]]\s*$/i;
+
+function normalizeDirPathWithSlash(rawPath = '') {
+  const clean = sanitizeMpPath(rawPath).replace(/\\/g, '/').replace(/\/+/g, '/').trim();
+  if (!clean) return '';
+  const withLead = clean.startsWith('/') ? clean : `/${clean}`;
+  return withLead.endsWith('/') ? withLead : `${withLead}/`;
+}
+
+function normalizeMatchKey(raw = '') {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\s·\-_:：,.，。!！?？()（）【】[\]《》'"/\\]+/g, '')
+    .trim();
+}
+
+function inferMediaTypeFromPath(text = '', fallback = 'movie') {
+  const s = String(text || '');
+  if (!s) return fallback;
+  // Check more specific movie keywords like "动画电影" before general "动画"
+  if (/动画电影|电影|\bmovies?\b/i.test(s) && !/电视剧|剧集/i.test(s)) return 'movie';
+  if (TV_HINT_RE.test(s)) return 'tv';
+  if (MOVIE_HINT_RE.test(s)) return 'movie';
+  return fallback;
+}
+
+export function parseLocalMediaFolderName(
+  folderName = '',
+  { parentMediaType = 'movie', category = '', folderPath = '', modifyTime = 0 } = {}
+) {
+  let working = String(folderName || '').trim();
+  let tmdbId = '';
+  let year = '';
+
+  const tmdbMatch = working.match(/(?:\{|\[)\s*tmdb(?:id)?\s*[=-]\s*(\d+)\s*(?:\}|\])/i);
+  if (tmdbMatch && tmdbMatch[1]) {
+    tmdbId = tmdbMatch[1];
+    working = working.replace(tmdbMatch[0], ' ').trim();
+  }
+
+  // Strip optional {imdb-...} or {tvdb-...}
+  working = working.replace(/(?:\{|\[)\s*(?:imdb|tvdb)(?:id)?\s*[=-][^}\]]+(?:\}|\])/gi, ' ').trim();
+
+  const yearMatch = working.match(/[\(\[（【]\s*((?:19[5-9]\d|20[0-3]\d))\s*[\)\]）】]\s*$/);
+  if (yearMatch && yearMatch[1]) {
+    year = yearMatch[1];
+    working = working.slice(0, yearMatch.index).trim();
+  }
+
+  const title = working.replace(/\s+/g, ' ').replace(/[-–—_\s]+$/g, '').trim() || String(folderName || '').trim();
+  const mediaType = inferMediaTypeFromPath(category || folderPath, parentMediaType === 'tv' ? 'tv' : 'movie');
+  const modTs = Number(modifyTime || 0);
+  const dateCreated =
+    Number.isFinite(modTs) && modTs > 0
+      ? new Date(modTs > 1e12 ? modTs : modTs * 1000).toISOString()
+      : '';
+
+  return {
+    title,
+    year,
+    tmdbId,
+    mediaType,
+    category: String(category || (mediaType === 'tv' ? '电视剧' : '电影')).trim(),
+    path: sanitizeMpPath(folderPath),
+    storageMedium: '飞牛 NAS 本地',
+    mediumKey: 'fnos_local',
+    dateCreated,
+  };
+}
+
+function extractSettingValueArray(json) {
+  if (Array.isArray(json)) return json;
+  if (!json || typeof json !== 'object') return [];
+  if (Array.isArray(json.data?.value)) return json.data.value;
+  if (Array.isArray(json.value)) return json.value;
+  if (Array.isArray(json.data)) return json.data;
+  return [];
+}
+
+/**
+ * List MoviePilot V2 configured directories (`/api/v1/system/setting/Directories`).
+ */
+export async function listMpDirectories({
+  baseUrl = '',
+  tokenOrCreds = '',
+  fetchImpl = globalThis.fetch,
+  auth: preAuth = null,
+  timeoutMs = 4000,
+} = {}) {
+  const base = normalizeBaseUrl(baseUrl);
+  if (!base) return { ok: false, directories: [], error: 'MoviePilot 地址未配置' };
+
+  let auth = preAuth;
+  try {
+    if (!auth) {
+      auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
+    }
+    const res = await mpRequest({
+      base,
+      apiPath: '/api/v1/system/setting/Directories',
+      method: 'GET',
+      auth,
+      tokenOrCreds,
+      timeoutMs,
+      fetchImpl,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        directories: [],
+        error: redactMpError(res.json?.detail || res.json?.message || `HTTP ${res.status}`, auth.secrets),
+      };
+    }
+    const rawList = extractSettingValueArray(res.json);
+    const directories = rawList
+      .filter((d) => d && typeof d === 'object')
+      .map((d) => ({
+        name: String(d.name || '').trim(),
+        storage: String(d.storage || '').trim(),
+        downloadPath: sanitizeMpPath(d.download_path || d.downloadPath || ''),
+        libraryStorage: String(d.library_storage || d.libraryStorage || '').trim(),
+        libraryPath: sanitizeMpPath(d.library_path || d.libraryPath || ''),
+        mediaType: String(d.media_type || d.mediaType || '').trim(),
+        mediaCategory: String(d.media_category || d.mediaCategory || '').trim(),
+      }));
+    return { ok: true, directories };
+  } catch (err) {
+    return {
+      ok: false,
+      directories: [],
+      error: redactMpError(err?.message || '读取 MoviePilot 目录配置失败', auth?.secrets || []),
+    };
+  }
+}
+
+/**
+ * List entries in a MoviePilot V2 storage directory (`POST /api/v1/storage/list?sort=name`).
+ */
+export async function listMpStorageDir({
+  baseUrl = '',
+  tokenOrCreds = '',
+  storage = 'local',
+  path = '/',
+  fetchImpl = globalThis.fetch,
+  auth: preAuth = null,
+  timeoutMs = 4000,
+} = {}) {
+  const base = normalizeBaseUrl(baseUrl);
+  if (!base) return { ok: false, items: [], error: 'MoviePilot 地址未配置' };
+
+  const dirPath = normalizeDirPathWithSlash(path || '/');
+  let auth = preAuth;
+  try {
+    if (!auth) {
+      auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
+    }
+    const res = await mpRequest({
+      base,
+      apiPath: '/api/v1/storage/list',
+      query: { sort: 'name' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storage: String(storage || 'local').trim() || 'local',
+        type: 'dir',
+        path: dirPath,
+      }),
+      auth,
+      tokenOrCreds,
+      timeoutMs,
+      fetchImpl,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        items: [],
+        error: redactMpError(res.json?.detail || res.json?.message || `HTTP ${res.status}`, auth.secrets),
+      };
+    }
+    const items = extractArrayPayload(res.json)
+      .filter((e) => e && typeof e === 'object')
+      .map((e) => ({
+        name: String(e.name || '').trim(),
+        type: String(e.type || '').trim().toLowerCase(),
+        path: sanitizeMpPath(e.path || `${dirPath}${String(e.name || '').trim()}`),
+        size: Number(e.size || 0),
+        modifyTime: Number(e.modify_time ?? e.modifyTime ?? 0),
+      }))
+      .filter((e) => Boolean(e.name));
+    return { ok: true, items };
+  } catch (err) {
+    return {
+      ok: false,
+      items: [],
+      error: redactMpError(err?.message || '读取 MoviePilot 存储目录失败', auth?.secrets || []),
+    };
+  }
+}
+
+async function runPool(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, list.length));
+  const results = new Array(list.length);
+  let cursor = 0;
+
+  async function next() {
+    while (cursor < list.length) {
+      const idx = cursor;
+      cursor += 1;
+      try {
+        results[idx] = await worker(list[idx], idx);
+      } catch {
+        results[idx] = null;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => next()));
+  return results;
+}
+
+function isHiddenOrSystemDir(name = '') {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  if (s.startsWith('.') || s.startsWith('@') || s.startsWith('#')) return true;
+  return IGNORED_MEDIA_DIR_RE.test(s);
+}
+
+/**
+ * Scan local NAS media library via MoviePilot V2 Directories + Storage API (up to 3 levels).
+ */
+export async function scanMpLocalLibrary({
+  baseUrl = '',
+  tokenOrCreds = '',
+  fetchImpl = globalThis.fetch,
+  maxItems = 600,
+  timeoutMs = 8000,
+} = {}) {
+  const base = normalizeBaseUrl(baseUrl);
+  if (!base) {
+    return { ok: false, items: [], scannedRoots: [], error: 'MoviePilot 地址未配置' };
+  }
+
+  const cap = Math.max(1, Math.min(1200, Math.floor(Number(maxItems) || 600)));
+  const deadline = Date.now() + Math.max(1500, Math.floor(Number(timeoutMs) || 8000));
+  const remainingMs = () => Math.max(400, deadline - Date.now());
+
+  let auth = null;
+  try {
+    auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
+
+    // 1. Discover unique local library roots from MoviePilot Directories setting
+    const dirRes = await listMpDirectories({
+      baseUrl: base,
+      tokenOrCreds,
+      fetchImpl,
+      auth,
+      timeoutMs: Math.min(3000, remainingMs()),
+    });
+
+    const rawRoots = [];
+    if (dirRes.ok && Array.isArray(dirRes.directories)) {
+      for (const d of dirRes.directories) {
+        if (String(d.libraryStorage || '').toLowerCase() === 'local' && d.libraryPath) {
+          const norm = normalizeDirPathWithSlash(d.libraryPath);
+          if (norm) rawRoots.push(norm);
+        }
+      }
+    }
+    if (rawRoots.length === 0) {
+      rawRoots.push('/media/媒体库/');
+    }
+
+    // Deduplicate nested roots (keep shallower root so subtrees aren't scanned twice)
+    const sortedUniqueRoots = [...new Set(rawRoots)].sort((a, b) => a.length - b.length);
+    const scannedRoots = [];
+    for (const candidate of sortedUniqueRoots) {
+      if (scannedRoots.some((parent) => candidate === parent || candidate.startsWith(parent))) {
+        continue;
+      }
+      scannedRoots.push(candidate);
+    }
+
+    const items = [];
+    const seenPaths = new Set();
+
+    const pushMediaDir = (entry, { parentMediaType, category }) => {
+      if (items.length >= cap) return;
+      const cleanPath = sanitizeMpPath(entry.path || '');
+      if (cleanPath && seenPaths.has(cleanPath)) return;
+      if (cleanPath) seenPaths.add(cleanPath);
+      items.push(
+        parseLocalMediaFolderName(entry.name, {
+          parentMediaType,
+          category,
+          folderPath: cleanPath,
+          modifyTime: entry.modifyTime,
+        })
+      );
+    };
+
+    const listDirsSafe = async (targetPath) => {
+      if (Date.now() >= deadline || items.length >= cap) return [];
+      const res = await listMpStorageDir({
+        baseUrl: base,
+        tokenOrCreds,
+        storage: 'local',
+        path: targetPath,
+        fetchImpl,
+        auth,
+        timeoutMs: Math.min(3500, remainingMs()),
+      });
+      if (!res.ok || !Array.isArray(res.items)) return [];
+      return res.items.filter((e) => e.type === 'dir' && !isHiddenOrSystemDir(e.name));
+    };
+
+    // Walk up to 3 levels concurrently per level:
+    // Level 1 (e.g. /media/媒体库/ -> 电影, 电视剧)
+    // Level 2 (e.g. /media/媒体库/电影/ -> 外语电影, 华语电影, 动画电影)
+    // Level 3 (e.g. /media/媒体库/电影/外语电影/ -> 三傻大闹宝莱坞 (2009) {tmdbid=20453})
+    let frontier = scannedRoots.map((rootPath) => {
+      const segs = rootPath.split('/').filter(Boolean);
+      const lastSeg = segs[segs.length - 1] || '';
+      const initType = inferMediaTypeFromPath(rootPath, 'movie');
+      const initCategory =
+        lastSeg && lastSeg !== '媒体库' && lastSeg !== 'media' ? lastSeg : '';
+      return {
+        path: rootPath,
+        depth: 0,
+        parentMediaType: initType,
+        category: initCategory,
+      };
+    });
+
+    for (let level = 1; level <= 3 && frontier.length > 0; level += 1) {
+      if (Date.now() >= deadline || items.length >= cap) break;
+      const nextFrontier = [];
+
+      await runPool(frontier, 6, async (node) => {
+        if (Date.now() >= deadline || items.length >= cap) return;
+        const subDirs = await listDirsSafe(node.path);
+        for (const entry of subDirs) {
+          if (items.length >= cap) break;
+          const isExplicitMediaFolder = MEDIA_FOLDER_YEAR_OR_TMDB_RE.test(entry.name);
+          const nextType = inferMediaTypeFromPath(entry.name, node.parentMediaType);
+
+          if (level === 3 || isExplicitMediaFolder) {
+            pushMediaDir(entry, {
+              parentMediaType: nextType,
+              category: node.category || (nextType === 'tv' ? '电视剧' : '电影'),
+            });
+          } else {
+            nextFrontier.push({
+              path: normalizeDirPathWithSlash(entry.path || `${node.path}${entry.name}`),
+              depth: level,
+              parentMediaType: nextType,
+              category: entry.name,
+            });
+          }
+        }
+      });
+
+      frontier = nextFrontier;
+    }
+
+    return {
+      ok: true,
+      items,
+      scannedRoots,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      items: [],
+      scannedRoots: [],
+      error: redactMpError(err?.message || '扫描本地 NAS 媒体库失败', auth?.secrets || []),
+    };
+  }
+}
+
+function extractRelativeFnosLink(rawLink = '') {
+  const s = sanitizeMpPath(rawLink);
+  if (!s) return '';
+  if (s.startsWith('/')) return s;
+  try {
+    const parsed = new URL(s);
+    const p = `${parsed.pathname || ''}${parsed.hash || ''}`.trim();
+    return p.startsWith('/') ? p : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Best-effort query of MoviePilot enabled `trimemedia` (飞牛影视) media server
+ * library & latest deep links (`/v/movie/...`, `/v/tv/...`, `/v/library/...`).
+ * Never throws and enforces a 3.5s budget so library load is never blocked.
+ */
+export async function listMpMediaServerLatest({
+  baseUrl = '',
+  tokenOrCreds = '',
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 3500,
+} = {}) {
+  const emptyResult = {
+    ok: false,
+    serverName: '',
+    fnosItemLinks: new Map(),
+    fnosLibraryLinks: new Map(),
+  };
+  const base = normalizeBaseUrl(baseUrl);
+  if (!base) return emptyResult;
+
+  const deadline = Date.now() + Math.max(1000, Math.floor(Number(timeoutMs) || 3500));
+  const remainingMs = () => Math.max(400, deadline - Date.now());
+
+  try {
+    const auth = await resolveMpAuthHeaders({ baseUrl: base, tokenOrCreds, fetchImpl });
+    const serversRes = await mpRequest({
+      base,
+      apiPath: '/api/v1/system/setting/MediaServers',
+      method: 'GET',
+      auth,
+      tokenOrCreds,
+      timeoutMs: Math.min(2000, remainingMs()),
+      fetchImpl,
+    });
+    if (!serversRes.ok) {
+      return emptyResult;
+    }
+
+    const servers = extractSettingValueArray(serversRes.json).filter(
+      (s) => s && typeof s === 'object'
+    );
+    const trimeServer =
+      servers.find(
+        (s) => s.enabled !== false && String(s.type || '').trim().toLowerCase() === 'trimemedia'
+      ) ||
+      servers.find((s) => String(s.type || '').trim().toLowerCase() === 'trimemedia') ||
+      servers.find((s) => s.enabled !== false && /飞牛|fnos|trime/i.test(String(s.name || '')));
+
+    const serverName = String(trimeServer?.name || '').trim();
+    if (!serverName) {
+      return { ...emptyResult, ok: true };
+    }
+
+    const [latestSettled, librarySettled] = await Promise.allSettled([
+      mpRequest({
+        base,
+        apiPath: '/api/v1/mediaserver/latest',
+        query: { server: serverName },
+        method: 'GET',
+        auth,
+        tokenOrCreds,
+        timeoutMs: Math.min(2500, remainingMs()),
+        fetchImpl,
+      }),
+      mpRequest({
+        base,
+        apiPath: '/api/v1/mediaserver/library',
+        query: { server: serverName },
+        method: 'GET',
+        auth,
+        tokenOrCreds,
+        timeoutMs: Math.min(2500, remainingMs()),
+        fetchImpl,
+      }),
+    ]);
+
+    const fnosItemLinks = new Map();
+    const fnosLibraryLinks = new Map();
+
+    if (latestSettled.status === 'fulfilled' && latestSettled.value?.ok) {
+      const latestItems = extractArrayPayload(latestSettled.value.json);
+      for (const item of latestItems) {
+        const relLink = extractRelativeFnosLink(item?.link || item?.url || '');
+        if (!relLink) continue;
+        const titleKey = normalizeMatchKey(item?.title || item?.name || '');
+        if (titleKey && !fnosItemLinks.has(titleKey)) {
+          fnosItemLinks.set(titleKey, relLink);
+        }
+        const origKey = normalizeMatchKey(item?.original_title || item?.originalTitle || '');
+        if (origKey && !fnosItemLinks.has(origKey)) {
+          fnosItemLinks.set(origKey, relLink);
+        }
+      }
+    }
+
+    if (librarySettled.status === 'fulfilled' && librarySettled.value?.ok) {
+      const libItems = extractArrayPayload(librarySettled.value.json);
+      for (const lib of libItems) {
+        const relLink = extractRelativeFnosLink(lib?.link || lib?.url || '');
+        if (!relLink) continue;
+        const rawName = String(lib?.name || lib?.title || '').trim();
+        if (rawName && !fnosLibraryLinks.has(rawName)) {
+          fnosLibraryLinks.set(rawName, relLink);
+        }
+        const normName = normalizeMatchKey(rawName);
+        if (normName && !fnosLibraryLinks.has(normName)) {
+          fnosLibraryLinks.set(normName, relLink);
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      serverName,
+      fnosItemLinks,
+      fnosLibraryLinks,
+    };
+  } catch {
+    return emptyResult;
+  }
+}

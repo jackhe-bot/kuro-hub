@@ -13,6 +13,7 @@ import {
   renderGenUiBlocksHtml,
   bindGenUiInteractions,
   hasInteractiveGenUiBlocks,
+  openWebMediaLightbox,
 } from '../gen-ui.js';
 import {
   mountAssistantBrainPane,
@@ -4697,7 +4698,10 @@ function isSafeInlineMediaUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s || /[\s"'<>\\]/.test(s)) return false;
   if (/^(?:javascript|data|file|vbscript|blob):/i.test(s)) return false;
-  if (/^\/api\/agent-chat\/artifacts\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+$/.test(s)) {
+  if (/^\/api\/(?:agent-chat\/artifacts|web-media|media-hub\/poster|plugins\/media-hub\/poster)[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]*$/.test(s)) {
+    return !s.includes('..');
+  }
+  if (/^\/i\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+$/.test(s)) {
     return !s.includes('..');
   }
   if (/^https?:\/\/[^\s"'<>\\]+$/i.test(s)) {
@@ -4709,6 +4713,104 @@ function isSafeInlineMediaUrl(rawUrl) {
 function isInlineVideoUrl(rawUrl) {
   const clean = String(rawUrl || '').split(/[?#]/)[0];
   return /\.(mp4|webm|mov)$/i.test(clean);
+}
+
+function extractInlineMediaDomain(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/')) return '';
+  try {
+    const u = new URL(s);
+    return u.hostname.replace(/^www\./i, '').slice(0, 48);
+  } catch {
+    return '';
+  }
+}
+
+function parseInlineWebVideoUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!isSafeInlineMediaUrl(s)) return null;
+  if (/^https?:\/\//i.test(s)) {
+    const bvMatch = s.match(/(?:^|\/)(BV[0-9A-Za-z]{10,12})(?:[/?#]|$)/);
+    if (/bilibili\.com/i.test(s) && bvMatch) {
+      return {
+        platform: 'bilibili',
+        platformLabel: 'B站',
+        embedUrl: `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvMatch[1])}&high_quality=1&autoplay=1`,
+        openHref: s,
+        domain: 'bilibili.com',
+      };
+    }
+    if (/^https:\/\/player\.bilibili\.com\/[^\s"'<>\\]+$/i.test(s)) {
+      return {
+        platform: 'bilibili',
+        platformLabel: 'B站',
+        embedUrl: s,
+        openHref: s,
+        domain: 'bilibili.com',
+      };
+    }
+    const ytMatch = s.match(/(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/)|youtube-nocookie\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{11})(?:[?&#/]|$)/i);
+    if (ytMatch) {
+      return {
+        platform: 'youtube',
+        platformLabel: 'YouTube',
+        embedUrl: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytMatch[1])}?autoplay=1&rel=0`,
+        openHref: s,
+        domain: 'youtube.com',
+      };
+    }
+    if (isInlineVideoUrl(s) && /^https:\/\//i.test(s)) {
+      return {
+        platform: 'direct',
+        platformLabel: '视频',
+        embedUrl: s,
+        openHref: s,
+        domain: extractInlineMediaDomain(s) || '视频',
+      };
+    }
+  }
+  return null;
+}
+
+const INLINE_WM_PLAY_SVG =
+  '<svg class="gui-ic gui-wm-play-ic" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.14-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>';
+const INLINE_WM_VIDEO_SVG =
+  '<svg class="gui-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="14" height="14" rx="2.5"/><polygon points="22 7 16 12 22 17 22 7"/></svg>';
+const INLINE_WM_ARROW_SVG =
+  '<svg class="gui-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>';
+
+function renderInlineWebVideoCardHtml(title, videoMeta) {
+  const cleanTitle = String(title || '').trim() || `${videoMeta.platformLabel} 视频`;
+  return `
+    <div class="gui-wm-inline-video">
+      <article class="gui-wm-vid-card">
+        <div class="gui-wm-vid-stage">
+          <div class="gui-wm-vid-placeholder" aria-hidden="true">${INLINE_WM_VIDEO_SVG}<span>${esc(videoMeta.platformLabel)}</span></div>
+          <div class="gui-wm-vid-scrim" aria-hidden="true"></div>
+          <span class="gui-wm-platform-pill is-${esc(videoMeta.platform)}">${esc(videoMeta.platformLabel)}</span>
+          <button
+            type="button"
+            class="gui-wm-play-btn"
+            data-gui-wm-play="1"
+            data-gui-wm-platform="${esc(videoMeta.platform)}"
+            data-gui-wm-embed="${esc(videoMeta.embedUrl)}"
+            data-gui-wm-url="${esc(videoMeta.openHref)}"
+            data-gui-wm-title="${esc(cleanTitle)}"
+            title="点击播放：${esc(cleanTitle)}"
+            aria-label="播放视频：${esc(cleanTitle)}"
+          >${INLINE_WM_PLAY_SVG}</button>
+        </div>
+        <div class="gui-wm-vid-meta">
+          <h5 class="gui-wm-vid-title">${esc(cleanTitle)}</h5>
+          <div class="gui-wm-vid-sub">
+            <span class="gui-wm-vid-author">${esc(videoMeta.domain || videoMeta.platformLabel)}</span>
+            <a class="gui-wm-ext-link" href="${esc(videoMeta.openHref)}" target="_blank" rel="noopener noreferrer">原站观看 ${INLINE_WM_ARROW_SVG}</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  `.trim();
 }
 
 function normalizeMediaUrlForDedup(rawUrl) {
@@ -4949,7 +5051,8 @@ function renderInlineMediaTokenHtml(rawAlt, rawUrl, { block = false, attachedMed
   if (!isSafeInlineMediaUrl(url)) {
     return null;
   }
-  const isVid = isInlineVideoUrl(url);
+  const webVideoMeta = parseInlineWebVideoUrl(url);
+  const isVid = isInlineVideoUrl(url) || Boolean(webVideoMeta);
   const normUrl = normalizeMediaUrlForDedup(url);
   const dlUrl = buildMediaDownloadUrl(url);
   const fallbackName = (() => {
@@ -4967,12 +5070,19 @@ function renderInlineMediaTokenHtml(rawAlt, rawUrl, { block = false, attachedMed
     return `<button type="button" class="ac-md-img-ref-pill" data-chat-lightbox-url="${esc(url)}" data-chat-lightbox-title="${esc(title)}" data-chat-lightbox-dl="${esc(dlUrl)}" title="点击查看大图：${esc(title)}">🖼️ ${esc(title)}</button>`;
   }
 
-  if (isVid) {
+  if (webVideoMeta && (webVideoMeta.platform === 'bilibili' || webVideoMeta.platform === 'youtube' || (block && webVideoMeta.platform === 'direct'))) {
+    return renderInlineWebVideoCardHtml(alt || title, webVideoMeta);
+  }
+
+  if (isInlineVideoUrl(url)) {
     const tag = block ? 'div' : 'span';
     return `<${tag} class="ac-md-video-wrap"><video class="ac-md-video" src="${esc(url)}" controls playsinline preload="metadata"></video></${tag}>`;
   }
 
-  const btnHtml = `<button type="button" class="ac-md-img-btn" data-chat-lightbox-url="${esc(url)}" data-chat-lightbox-title="${esc(title)}" data-chat-lightbox-dl="${esc(dlUrl)}" title="点击查看大图：${esc(title)}"><img class="ac-md-img" src="${esc(url)}" alt="${esc(title)}" loading="lazy" /></button>`;
+  const domain = extractInlineMediaDomain(url);
+  const sourceUrl = /^https?:\/\//i.test(url) ? url : '';
+  const captionText = alt && alt !== fallbackName ? alt : alt || domain;
+  const btnHtml = `<button type="button" class="gui-wm-inline-img-card" data-gui-wm-inline-img="1" data-gui-wm-src="${esc(url)}" data-gui-wm-title="${esc(title)}" data-gui-wm-domain="${esc(domain)}" data-gui-wm-source-url="${esc(sourceUrl)}" title="点击查看大图：${esc(title)}"><span class="gui-wm-inline-img-frame"><img class="gui-wm-inline-img" src="${esc(url)}" alt="${esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${domain ? `<span class="gui-wm-source-pill">${esc(domain)}</span>` : ''}</span>${captionText ? `<span class="gui-wm-caption">${esc(captionText)}</span>` : ''}</button>`;
   return block ? `<div class="ac-md-img-block">${btnHtml}</div>` : btnHtml;
 }
 
@@ -5595,18 +5705,48 @@ export function renderMarkdownLite(
       // Standalone Markdown image / video line (![alt](url))
       const standaloneMediaMatch = trimmed.match(/^!\[([^\]\n]{0,160})\]\(((?:[^\s()<>"']|\([^\s()<>"']*\))+)\)$/);
       if (standaloneMediaMatch && isSafeInlineMediaUrl(standaloneMediaMatch[2])) {
-        const mediaBlockHtml = renderInlineMediaTokenHtml(standaloneMediaMatch[1], standaloneMediaMatch[2], {
-          block: true,
+        const rawAlt = standaloneMediaMatch[1];
+        const rawUrl = standaloneMediaMatch[2];
+        const normStandaloneUrl = normalizeMediaUrlForDedup(rawUrl);
+        if (attachedMediaUrls && attachedMediaUrls.has(normStandaloneUrl)) {
+          skippedDuplicateMedia = true;
+          idx += 1;
+          continue;
+        }
+        const isVideoMedia = isInlineVideoUrl(rawUrl) || Boolean(parseInlineWebVideoUrl(rawUrl));
+        const mediaBlockHtml = renderInlineMediaTokenHtml(rawAlt, rawUrl, {
+          block: isVideoMedia,
           attachedMediaUrls,
         });
         if (mediaBlockHtml === '') {
           skippedDuplicateMedia = true;
         } else if (mediaBlockHtml) {
           flushPara(false);
-          renderedBlocks.push({ kind: 'media', html: mediaBlockHtml });
+          if (!isVideoMedia && mediaBlockHtml.includes('data-gui-wm-inline-img="1"')) {
+            renderedBlocks.push({ kind: 'media-img', cardHtml: mediaBlockHtml });
+          } else {
+            renderedBlocks.push({ kind: 'media', html: mediaBlockHtml });
+          }
         }
         idx += 1;
         continue;
+      }
+
+      // Standalone Markdown playable video link ([title](bilibili/youtube/direct-mp4))
+      const standaloneVideoLinkMatch = trimmed.match(
+        /^\[([^\]\n]{1,160})\]\((https:\/\/(?:[^\s()<>"']|\([^\s()<>"']*\))+)\)$/
+      );
+      if (standaloneVideoLinkMatch) {
+        const vidMeta = parseInlineWebVideoUrl(standaloneVideoLinkMatch[2]);
+        if (vidMeta) {
+          flushPara(false);
+          renderedBlocks.push({
+            kind: 'media',
+            html: renderInlineWebVideoCardHtml(standaloneVideoLinkMatch[1], vidMeta),
+          });
+          idx += 1;
+          continue;
+        }
       }
 
       // Horizontal rule
@@ -5802,11 +5942,34 @@ export function renderMarkdownLite(
     flushPara(hasNextCodeSeg);
   }
 
-  const totalBlocks = renderedBlocks.length;
-  const out = renderedBlocks
+  // Group consecutive standalone inline image cards into a Doubao-style responsive gallery strip
+  const groupedBlocks = [];
+  for (let gi = 0; gi < renderedBlocks.length; gi += 1) {
+    const cur = renderedBlocks[gi];
+    if (cur.kind === 'media-img') {
+      const run = [cur.cardHtml];
+      while (gi + 1 < renderedBlocks.length && renderedBlocks[gi + 1].kind === 'media-img') {
+        gi += 1;
+        run.push(renderedBlocks[gi].cardHtml);
+      }
+      if (run.length === 1) {
+        groupedBlocks.push({ kind: 'media', html: `<div class="ac-md-img-block">${run[0]}</div>` });
+      } else {
+        groupedBlocks.push({
+          kind: 'media',
+          html: `<div class="gui-wm-inline-strip${run.length === 2 ? ' is-pair' : ''}">${run.join('')}</div>`,
+        });
+      }
+    } else {
+      groupedBlocks.push(cur);
+    }
+  }
+
+  const totalBlocks = groupedBlocks.length;
+  const out = groupedBlocks
     .map((blk, bIdx) => {
-      const prev = bIdx > 0 ? renderedBlocks[bIdx - 1] : null;
-      const next = bIdx + 1 < totalBlocks ? renderedBlocks[bIdx + 1] : null;
+      const prev = bIdx > 0 ? groupedBlocks[bIdx - 1] : null;
+      const next = bIdx + 1 < totalBlocks ? groupedBlocks[bIdx + 1] : null;
 
       if (blk.kind === 'h') {
         const cls = ['ac-md-h', `ac-md-h${blk.level}`];
@@ -10124,6 +10287,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       contentHtml: `<div class="ac-digest-drawer-body">${thinkBlockHtml}${fullOutputHtml}</div>`,
       onMount: (bodyEl) => {
         if (!bodyEl) return;
+        bindGenUiInteractions(bodyEl, createGenUiInteractionHandlers());
         hydrateHtmlPreviewCards(bodyEl);
         hydrateMermaidCards(bodyEl, { toast });
         bodyEl.addEventListener('click', (e) => {
@@ -42264,6 +42428,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (id) {
         insertAttachmentChipInComposer({ id, label, category });
         toast(`已引用 ${label}`, 'info');
+      }
+      return;
+    }
+    const inlineWmImg = e.target?.closest?.('[data-gui-wm-inline-img]');
+    if (inlineWmImg && hostEl.contains(inlineWmImg)) {
+      // Handled by bindGenUiInteractions when inside a bound container; fallback here if unbound
+      if (!inlineWmImg.closest?.('#acStream, .ac-split-pane, #acMissionDrawer, #acChiefDeckSlot')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const scopeEl = inlineWmImg.closest?.('.ac-msg-body, .ac-msg-text') || hostEl;
+        const cardEls = Array.from(scopeEl.querySelectorAll?.('[data-gui-wm-inline-img]') || []).filter(
+          (el) => !el.hidden && !el.classList?.contains?.('is-broken')
+        );
+        const targets = cardEls.length ? cardEls : [inlineWmImg];
+        const items = targets
+          .map((el) => ({
+            src: el.getAttribute('data-gui-wm-src') || '',
+            fallbackSrc: el.getAttribute('data-gui-wm-fallback-src') || '',
+            title: el.getAttribute('data-gui-wm-title') || '',
+            domain: el.getAttribute('data-gui-wm-domain') || '',
+            sourceUrl: el.getAttribute('data-gui-wm-source-url') || '',
+          }))
+          .filter((it) => Boolean(it.src));
+        if (items.length) openWebMediaLightbox(items, Math.max(0, targets.indexOf(inlineWmImg)));
       }
       return;
     }

@@ -60,7 +60,7 @@ export const PLACEHOLDER_POSTER_SVG = [
   '</svg>',
 ].join('\n');
 
-const VALID_SOURCE_KINDS = new Set(['tmdb', 'douban', 'emby', 'mp']);
+const VALID_SOURCE_KINDS = new Set(['tmdb', 'douban', 'emby', 'mp', 'web']);
 
 const TARGET_VALIDATORS = Object.freeze({
   tmdb: /^(w\d+|original)\/[A-Za-z0-9._-]+$/,
@@ -137,6 +137,34 @@ export function getOrCreatePosterHmacKey(baseDir) {
   return buf;
 }
 
+function validateWebImageUrl(rawUrl) {
+  const tgt = String(rawUrl || '').trim();
+  if (!tgt || tgt.length > 1024) {
+    return { ok: false, reason: 'invalid_web_url_length' };
+  }
+  if (/[\r\n\0\\\s]/.test(tgt)) {
+    return { ok: false, reason: 'unsafe_target' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(tgt);
+  } catch {
+    return { ok: false, reason: 'invalid_web_url' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'https_required' };
+  }
+  if (parsed.username || parsed.password || !parsed.hostname) {
+    return { ok: false, reason: 'unsafe_web_url' };
+  }
+  try {
+    assertSafeOutboundTargetUrl(parsed.toString(), { allowPrivateLan: false });
+  } catch {
+    return { ok: false, reason: 'ssrf_blocked' };
+  }
+  return { ok: true, sourceKind: 'web', target: parsed.toString() };
+}
+
 function validateStructuredSource(sourceKind, target) {
   const kind = String(sourceKind || '').trim();
   const tgt = String(target || '').trim();
@@ -145,6 +173,9 @@ function validateStructuredSource(sourceKind, target) {
   }
   if (!tgt) {
     return { ok: false, reason: 'empty_target' };
+  }
+  if (kind === 'web') {
+    return validateWebImageUrl(tgt);
   }
   if (/[\r\n\0\\]/.test(tgt) || tgt.includes('..') || tgt.includes('://')) {
     return { ok: false, reason: 'unsafe_target' };
@@ -177,6 +208,27 @@ export function signPosterUrl({ baseDir = '', sourceKind, target, ttlSec = 86400
 }
 
 /**
+ * Safely sign a public HTTPS web image URL for same-origin proxy delivery.
+ * Returns `''` if the URL is invalid, non-HTTPS, has credentials, or points to a private/loopback host.
+ */
+export function signWebImageUrl({ baseDir = '', imageUrl = '', ttlSec = 86400 } = {}) {
+  const check = validateWebImageUrl(imageUrl);
+  if (!check.ok) {
+    return '';
+  }
+  try {
+    return signPosterUrl({
+      baseDir,
+      sourceKind: 'web',
+      target: check.target,
+      ttlSec,
+    });
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Verify poster proxy query parameters using constant-time HMAC comparison,
  * expiry check, and strict structured-source validation.
  */
@@ -194,7 +246,7 @@ export function verifyPosterToken({
   if (!srcStr || !expStr || !sigStr) {
     return { ok: false, reason: 'missing_params' };
   }
-  if (!/^[A-Za-z0-9_-]{4,512}$/.test(srcStr)) {
+  if (!/^[A-Za-z0-9_-]{4,1536}$/.test(srcStr)) {
     return { ok: false, reason: 'invalid_src_encoding' };
   }
   if (!/^\d{1,12}$/.test(expStr)) {
@@ -226,7 +278,7 @@ export function verifyPosterToken({
     return { ok: false, reason: 'decode_failed' };
   }
 
-  if (/[\r\n\0\\]/.test(decoded) || decoded.includes('..') || decoded.includes('://')) {
+  if (/[\r\n\0\\]/.test(decoded)) {
     return { ok: false, reason: 'unsafe_payload' };
   }
 
@@ -237,6 +289,9 @@ export function verifyPosterToken({
 
   const sourceKind = decoded.slice(0, colonIdx);
   const target = decoded.slice(colonIdx + 1);
+  if (sourceKind !== 'web' && (decoded.includes('..') || decoded.includes('://'))) {
+    return { ok: false, reason: 'unsafe_payload' };
+  }
   return validateStructuredSource(sourceKind, target);
 }
 
@@ -309,6 +364,8 @@ async function resolveServiceToken(config, service, resolveSecret) {
           cfg.endpoints?.emby?.apiKeyRef,
           cfg.emby?.apiKey,
           cfg.embyApiKey,
+          'vault://media_emby_api_key',
+          'media_emby_api_key',
           'vault://emby_api',
           'emby_api',
         ]
@@ -322,6 +379,8 @@ async function resolveServiceToken(config, service, resolveSecret) {
           cfg.moviepilot?.apiKey,
           cfg.mp?.apiKey,
           cfg.moviepilotApiKey,
+          'vault://media_mp_token',
+          'media_mp_token',
           'vault://moviepilot_api',
           'moviepilot_api',
           'mp_api',
@@ -331,7 +390,14 @@ async function resolveServiceToken(config, service, resolveSecret) {
     const val = String(raw || '').trim();
     if (!val) continue;
     if (typeof resolveSecret === 'function') {
-      if (val.startsWith('vault://') || val === 'emby_api' || val === 'moviepilot_api' || val === 'mp_api') {
+      if (
+        val.startsWith('vault://') ||
+        val === 'media_emby_api_key' ||
+        val === 'media_mp_token' ||
+        val === 'emby_api' ||
+        val === 'moviepilot_api' ||
+        val === 'mp_api'
+      ) {
         const resolved = await resolveSecret(val);
         if (resolved) return String(resolved).trim();
         continue;
@@ -410,6 +476,31 @@ function buildUpstreamSpec({ sourceKind, target, config, token }) {
       allowPrivateLan: true,
       headers,
       authHeaderNames: ['X-API-KEY'],
+    };
+  }
+  if (sourceKind === 'web') {
+    let parsed;
+    try {
+      parsed = new URL(target);
+    } catch {
+      return { ok: false, reason: 'invalid_web_url' };
+    }
+    const host = parsed.hostname.toLowerCase();
+    const referer = host.endsWith('doubanio.com')
+      ? 'https://movie.douban.com/'
+      : host.endsWith('hdslb.com')
+        ? 'https://www.bilibili.com/'
+        : `${parsed.origin}/`;
+    return {
+      ok: true,
+      url: parsed.toString(),
+      allowPrivateLan: false,
+      headers: {
+        Referer: referer,
+        'User-Agent': DESKTOP_USER_AGENT,
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8',
+      },
+      authHeaderNames: [],
     };
   }
   return { ok: false, reason: 'unsupported_source' };
@@ -539,7 +630,9 @@ export async function handlePosterProxyRequest({
   let upstreamRes = null;
 
   try {
-    assertSafeOutboundTargetUrl(currentUrl, { allowPrivateLan: spec.allowPrivateLan });
+    await Promise.resolve(
+      assertSafeOutboundTargetUrl(currentUrl, { allowPrivateLan: spec.allowPrivateLan })
+    );
 
     for (let hop = 0; hop <= 1; hop += 1) {
       upstreamRes = await fetchWithTimeout(currentUrl, {

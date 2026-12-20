@@ -611,7 +611,29 @@ async function rawGatewayStreamRequest(
         let currentEventName = '';
         let currentDataLines = [];
 
+        const safeOnEvent = (payloadEvt) => {
+          if (settled) return false;
+          try {
+            onEvent(payloadEvt);
+            return true;
+          } catch (err) {
+            doneReject(err);
+            try {
+              req.destroy();
+            } catch {
+              // ignore
+            }
+            try {
+              res.destroy();
+            } catch {
+              // ignore
+            }
+            return false;
+          }
+        };
+
         const flushSseFrame = () => {
+          if (settled) return;
           if (currentDataLines.length === 0) {
             currentEventName = '';
             return;
@@ -622,17 +644,18 @@ async function rawGatewayStreamRequest(
           currentDataLines = [];
           if (!rawData) return;
           if (rawData === '[DONE]') {
-            onEvent({ event: 'done', done: true, raw: rawData, data: null });
+            safeOnEvent({ event: 'done', done: true, raw: rawData, data: null });
             return;
           }
           const parsed = parseJsonSafe(rawData, null);
           if (parsed !== null) {
-            onEvent({ event: eventName || parsed.type || '', done: false, raw: rawData, data: parsed });
+            safeOnEvent({ event: eventName || parsed.type || '', done: false, raw: rawData, data: parsed });
           }
         };
 
         res.setEncoding('utf8');
         res.on('data', (chunk) => {
+          if (settled) return;
           if (!firstChunkSeen) {
             firstChunkSeen = true;
             clearFirstTokenTimer();
@@ -643,15 +666,17 @@ async function rawGatewayStreamRequest(
 
           if (mode === 'ndjson') {
             for (const line of lines) {
+              if (settled) return;
               const trimmed = line.trim();
               if (!trimmed) continue;
               const parsed = parseJsonSafe(trimmed, null);
               if (parsed !== null) {
-                onEvent({ event: 'ndjson', done: Boolean(parsed.done), raw: trimmed, data: parsed });
+                safeOnEvent({ event: 'ndjson', done: Boolean(parsed.done), raw: trimmed, data: parsed });
               }
             }
           } else {
             for (const line of lines) {
+              if (settled) return;
               if (line === '') {
                 flushSseFrame();
                 continue;
@@ -667,11 +692,12 @@ async function rawGatewayStreamRequest(
         });
 
         res.on('end', () => {
+          if (settled) return;
           if (buffer.trim()) {
             if (mode === 'ndjson') {
               const parsed = parseJsonSafe(buffer.trim(), null);
               if (parsed !== null) {
-                onEvent({ event: 'ndjson', done: Boolean(parsed.done), raw: buffer.trim(), data: parsed });
+                safeOnEvent({ event: 'ndjson', done: Boolean(parsed.done), raw: buffer.trim(), data: parsed });
               }
             } else {
               for (const line of buffer.split(/\r?\n/)) {
@@ -774,14 +800,14 @@ async function rawGatewayStreamRequest(
 // Model Listing & Connection Testing
 // ============================================================================
 
-function normalizeDiscoveredModel(entry, source = 'synced') {
+function normalizeDiscoveredModel(entry, source = 'synced', provider = null) {
   if (!entry || typeof entry !== 'object') return null;
   const id = String(entry.id || '').trim();
   if (!id) return null;
   const label = String(entry.label || id).trim() || id;
   const ownedBy = String(entry.ownedBy || '').trim();
   const contextWindow = Number(entry.contextWindow || 0) || 0;
-  const tags = inferModelTags(id, entry.tags || []);
+  const tags = inferModelTags(id, entry.tags || [], provider ? { provider } : {});
   return {
     id,
     label,
@@ -793,7 +819,7 @@ function normalizeDiscoveredModel(entry, source = 'synced') {
   };
 }
 
-function parseOpenAiModelsList(json) {
+function parseOpenAiModelsList(json, provider = null) {
   const arr = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
   const seen = new Set();
   const out = [];
@@ -815,14 +841,18 @@ function parseOpenAiModelsList(json) {
     if (item.model_info?.supports_function_calling) tags.push('tools');
     if (item.model_info?.supports_reasoning) tags.push('reasoning');
     out.push(
-      normalizeDiscoveredModel({
-        id,
-        label: String(item.display_name || item.name || id).trim(),
-        ownedBy: String(item.owned_by || item.litellm_params?.custom_llm_provider || '').trim(),
-        contextWindow,
-        tags,
-        raw: item,
-      })
+      normalizeDiscoveredModel(
+        {
+          id,
+          label: String(item.display_name || item.name || id).trim(),
+          ownedBy: String(item.owned_by || item.litellm_params?.custom_llm_provider || '').trim(),
+          contextWindow,
+          tags,
+          raw: item,
+        },
+        'synced',
+        provider
+      )
     );
   }
   return out.filter(Boolean);
@@ -942,7 +972,7 @@ export async function listModels(provider = {}, apiKey = '', opts = {}) {
         { code: errCode, protocol }
       );
     }
-    return parseOpenAiModelsList(res.json);
+    return parseOpenAiModelsList(res.json, provider);
   }
 
   // 2) ollama-native
@@ -2167,6 +2197,17 @@ export async function streamCompletion(provider = {}, apiKey = '', req = {}, onC
     if (!data || typeof data !== 'object') return;
 
     if (protocol === 'openai-chat') {
+      if (data?.error) {
+        const errMsg =
+          typeof data.error === 'string'
+            ? data.error
+            : data.error.message || JSON.stringify(data.error);
+        throw createProtocolError(502, errMsg, {
+          code: String(data.error?.code || 'UPSTREAM_STREAM_ERROR'),
+          providerId: provider.id || '',
+          protocol,
+        });
+      }
       if (data.model) actualModel = String(data.model);
       const choice = Array.isArray(data.choices) ? data.choices[0] : null;
       const delta = choice?.delta || {};
