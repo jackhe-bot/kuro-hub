@@ -1,5 +1,5 @@
 /* ============================================================================
- * Kuro Hub — Standalone Inbox Workbench (Apple Mail / Superhuman × Linear)
+ * Kuro Hub — Standalone Inbox Workbench (T3 Christmas Eve × Gelatin Flat)
  * Left: 5-View Single-Line Mail/Inbox List
  * Right: Dual-Zone Fusion — Upper Immersive Reader + Lower Persistent 小黑 Chat
  * ============================================================================ */
@@ -26,7 +26,7 @@
   color: var(--text-primary);
   font-family: var(--font-sans);
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 12px;
 }
 
 @media (min-width: 961px) {
@@ -91,12 +91,10 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--ios-surface-glass);
-  backdrop-filter: blur(22px) saturate(170%);
-  -webkit-backdrop-filter: blur(22px) saturate(170%);
-  border: 1px solid var(--ios-outline-variant);
-  border-radius: 20px;
-  box-shadow: var(--ios-glass-chrome-shadow);
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
@@ -107,7 +105,7 @@
 
 .ibx-detail-pane {
   flex: 1 1 0%;
-  background: var(--ios-surface-glass-card);
+  background: var(--g-card);
 }
 
 .ibx-resizer {
@@ -151,20 +149,20 @@
 }
 
 .ibx-scroll::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.22);
+  background: var(--g-border-strong);
   border-radius: 999px;
 }
 
 .ibx-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.42);
+  background: var(--g-muted-fg);
 }
 
 [data-theme="dark"] .ibx-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: var(--g-border-strong);
 }
 
 [data-theme="dark"] .ibx-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.42);
+  background: var(--g-muted-fg);
 }
 
 /* ----------------------------------------------------------------------------
@@ -369,30 +367,28 @@
 }
 
 .ibx-pill.is-auto {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.34);
-  color: #047857;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 [data-theme="dark"] .ibx-pill.is-auto {
-  background: rgba(16, 185, 129, 0.18);
-  border-color: rgba(52, 211, 153, 0.38);
-  color: #6ee7b7;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 .ibx-pill.is-full-auto {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.17), rgba(217, 119, 6, 0.11));
-  border-color: rgba(217, 119, 6, 0.44);
-  color: #b45309;
+  background: var(--g-gold-soft);
+  border-color: var(--g-gold-border);
+  color: var(--g-gold-text);
   font-weight: 660;
-  box-shadow: 0 1px 2px rgba(217, 119, 6, 0.08);
 }
 
 [data-theme="dark"] .ibx-pill.is-full-auto {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(217, 119, 6, 0.17));
-  border-color: rgba(251, 191, 36, 0.48);
-  color: #fcd34d;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  background: var(--g-gold-soft);
+  border-color: var(--g-gold-border);
+  color: var(--g-gold-text);
 }
 
 /* Auto-Receipt Status Pills (List Row & Detail Header) */
@@ -419,15 +415,15 @@
 }
 
 .ibx-auto-pill.is-auto-ok {
-  background: rgba(16, 185, 129, 0.13);
-  border-color: rgba(16, 185, 129, 0.34);
-  color: #047857;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 .ibx-auto-pill.is-auto-warn {
-  background: var(--warn-dim);
-  border-color: var(--warn-border);
-  color: var(--warn-text);
+  background: var(--g-gold-soft);
+  border-color: var(--g-gold-border);
+  color: var(--g-gold-text);
 }
 
 .ibx-auto-pill.is-auto-err {
@@ -437,9 +433,9 @@
 }
 
 [data-theme="dark"] .ibx-auto-pill.is-auto-ok {
-  background: rgba(16, 185, 129, 0.19);
-  border-color: rgba(52, 211, 153, 0.4);
-  color: #6ee7b7;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 /* Semantic Status & Unread Dots */
@@ -458,13 +454,13 @@
 
 .ibx-dot.is-unread,
 .ibx-dot.is-notice {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+  background: var(--g-primary);
+  box-shadow: 0 0 0 3px var(--g-primary-soft);
 }
 
 .ibx-dot.is-action {
-  background: var(--warn);
-  box-shadow: 0 0 0 3px var(--warn-dim);
+  background: var(--g-gold);
+  box-shadow: 0 0 0 3px var(--g-gold-soft);
 }
 
 .ibx-dot.is-critical {
@@ -473,17 +469,17 @@
 }
 
 .ibx-dot.is-alert {
-  background: var(--warn);
-  box-shadow: 0 0 0 3px var(--warn-dim);
+  background: var(--g-gold);
+  box-shadow: 0 0 0 3px var(--g-gold-soft);
 }
 
 .ibx-dot.is-done {
-  background: var(--ok);
-  opacity: 0.65;
+  background: var(--g-pine);
+  opacity: 0.78;
 }
 
 .ibx-dot.is-running {
-  background: var(--accent);
+  background: var(--g-primary);
   animation: ibxPulse 1.4s ease-in-out infinite;
 }
 
@@ -955,11 +951,11 @@
 
 /* Unread: subtly luminous tint + bold title */
 .ibx-row.is-unread:not(.is-selected) {
-  background: color-mix(in srgb, var(--accent-dim) 28%, transparent);
+  background: color-mix(in srgb, var(--g-primary-soft) 36%, transparent);
 }
 
 [data-theme="dark"] .ibx-row.is-unread:not(.is-selected) {
-  background: rgba(56, 139, 253, 0.085);
+  background: color-mix(in srgb, var(--g-primary-soft) 45%, transparent);
 }
 
 .ibx-row.is-unread .ibx-row-title {
@@ -1004,18 +1000,18 @@
 
 .ibx-row.is-selected {
   opacity: 1;
-  background: var(--ios-surface-glass-strong);
-  border-color: var(--accent-border);
+  background: var(--g-muted);
+  border-color: var(--g-primary-border);
   box-shadow:
-    inset 3px 0 0 var(--accent),
-    0 2px 10px -4px rgba(15, 23, 42, 0.12);
+    inset 3px 0 0 var(--g-primary),
+    var(--shadow-xs);
 }
 
 [data-theme="dark"] .ibx-row.is-selected {
-  background: rgba(30, 44, 70, 0.76);
+  background: var(--g-secondary);
   box-shadow:
-    inset 3px 0 0 var(--accent),
-    0 4px 16px -6px rgba(0, 0, 0, 0.50);
+    inset 3px 0 0 var(--g-primary),
+    var(--shadow-card);
 }
 
 .ibx-row.is-selected .ibx-row-title {
@@ -1239,10 +1235,8 @@
   gap: 2px;
   padding: 3px 4px;
   border-radius: 9px;
-  background: var(--ios-surface-glass-strong);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--ios-outline-variant);
+  background: var(--g-popover);
+  border: 1px solid var(--g-border-strong);
   box-shadow: var(--shadow-xs);
   opacity: 0;
   pointer-events: none;
@@ -1505,7 +1499,7 @@
 }
 
 [data-theme="dark"] .ibx-detail-stage {
-  background: rgba(9, 14, 26, 0.28);
+  background: var(--g-background);
 }
 
 /* Card 1: Unified Main Group Card (Detail Reader <-> 小黑对话 Segmented Tabs) */
@@ -1514,21 +1508,17 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
-  border: 1px solid var(--ios-outline-variant);
-  background: color-mix(in srgb, var(--ios-surface-glass-strong) 84%, var(--ios-surface-low));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    0 4px 18px -10px rgba(15, 23, 42, 0.14);
+  border-radius: 12px;
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
 [data-theme="dark"] .ibx-main-group {
-  background: rgba(20, 29, 46, 0.72);
-  border-color: rgba(148, 163, 184, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 8px 24px -12px rgba(0, 0, 0, 0.48);
+  background: var(--g-card);
+  border-color: var(--g-border);
+  box-shadow: var(--shadow-card);
 }
 
 .ibx-group-head {
@@ -1537,13 +1527,13 @@
   justify-content: space-between;
   gap: 12px;
   padding: 8px 14px;
-  border-bottom: 1px solid var(--ios-divider);
-  background: color-mix(in srgb, var(--ios-surface-low) 60%, transparent);
+  border-bottom: 1px solid var(--g-border);
+  background: var(--g-muted);
   flex-shrink: 0;
 }
 
 [data-theme="dark"] .ibx-group-head {
-  background: rgba(15, 23, 38, 0.52);
+  background: var(--g-muted);
 }
 
 .ibx-group-tabs {
@@ -1765,7 +1755,7 @@
 }
 
 [data-theme="dark"] .ibx-summary-callout {
-  background: rgba(56, 139, 253, 0.09);
+  background: var(--g-primary-soft);
 }
 
 .ibx-summary-callout-label {
@@ -2411,8 +2401,8 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-md-table-wrap {
-  background: rgba(15, 23, 42, 0.45);
-  border-color: rgba(148, 163, 184, 0.2);
+  background: var(--g-field);
+  border-color: var(--g-border);
 }
 
 .ibx-md-table {
@@ -2434,8 +2424,8 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-md-table thead th {
-  background: rgba(30, 41, 59, 0.72);
-  border-bottom-color: rgba(148, 163, 184, 0.22);
+  background: var(--g-muted);
+  border-bottom-color: var(--g-border-strong);
 }
 
 .ibx-md-table tbody td {
@@ -2569,16 +2559,16 @@ ol.ibx-md-list > li::marker {
   margin-top: 15px;
   font-size: 11.5px;
   font-weight: 750;
-  background: linear-gradient(135deg, #1E293B, #0F172A);
-  color: #F8FAFC;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.32);
+  background: #14241C;
+  color: #FAF7F2;
+  border: 1px solid var(--g-border-strong);
+  box-shadow: var(--shadow-xs);
 }
 
 [data-theme="dark"] .ibx-bot-avatar {
-  background: linear-gradient(135deg, #334155, #1E293B);
-  color: #F8FAFC;
-  border-color: rgba(148, 163, 184, 0.32);
+  background: var(--g-secondary);
+  color: var(--g-foreground);
+  border-color: var(--g-border-strong);
 }
 
 .ibx-bot-avatar.is-thinking {
@@ -2628,8 +2618,8 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-msg.is-assistant .ibx-msg-bubble {
-  background: rgba(28, 39, 60, 0.74);
-  border-color: rgba(148, 163, 184, 0.16);
+  background: var(--g-muted);
+  border-color: var(--g-border);
 }
 
 .ibx-typing-dots {
@@ -2800,8 +2790,6 @@ ol.ibx-md-list > li::marker {
   background: transparent;
   border: 0;
   box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 .ibx-msg.is-room-msg.is-failed .ibx-msg-bubble {
@@ -3105,29 +3093,17 @@ ol.ibx-md-list > li::marker {
 .ibx-card-suggest {
   flex: 0 0 auto;
   border-radius: 15px;
-  border: 1px solid var(--ios-outline-variant);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--ios-surface-glass-strong) 88%, var(--accent-dim)) 0%,
-    color-mix(in srgb, var(--ios-surface-low) 92%, var(--ios-surface-glass-card)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.6),
-    0 4px 16px -10px rgba(15, 23, 42, 0.12);
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  box-shadow: var(--shadow-card);
   padding: 10px 13px 11px;
   transition: padding 160ms var(--ios-ease);
 }
 
 [data-theme="dark"] .ibx-card-suggest {
-  background: linear-gradient(
-    180deg,
-    rgba(24, 35, 56, 0.84) 0%,
-    rgba(17, 25, 42, 0.78) 100%
-  );
-  border-color: rgba(148, 163, 184, 0.18);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 6px 20px -10px rgba(0, 0, 0, 0.45);
+  background: var(--g-card);
+  border-color: var(--g-border);
+  box-shadow: var(--shadow-card);
 }
 
 .ibx-card-suggest.is-collapsed {
@@ -3156,16 +3132,15 @@ ol.ibx-md-list > li::marker {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  background: linear-gradient(135deg, #1E293B, #0F172A);
-  color: #38BDF8;
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.35);
+  background: var(--g-gold-soft);
+  color: var(--g-gold-text);
+  border: 1px solid var(--g-gold-border);
 }
 
 [data-theme="dark"] .ibx-suggest-spark-badge {
-  background: linear-gradient(135deg, #1E293B, #0B1220);
-  color: #7DD3FC;
-  border-color: rgba(125, 211, 252, 0.28);
+  background: var(--g-gold-soft);
+  color: var(--g-gold-text);
+  border-color: var(--g-gold-border);
 }
 
 .ibx-suggest-head-title {
@@ -3277,13 +3252,13 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-suggest-card.is-task {
-  background: linear-gradient(145deg, rgba(56, 139, 253, 0.14) 0%, rgba(22, 33, 52, 0.78) 100%);
-  border-color: rgba(56, 189, 248, 0.28);
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
 }
 
 [data-theme="dark"] .ibx-suggest-card.is-ask {
-  background: linear-gradient(145deg, rgba(129, 140, 248, 0.10) 0%, rgba(22, 33, 52, 0.74) 100%);
-  border-color: rgba(148, 163, 184, 0.18);
+  background: var(--g-muted);
+  border-color: var(--g-border);
 }
 
 .ibx-suggest-card:hover:not(:disabled) {
@@ -3479,16 +3454,14 @@ ol.ibx-md-list > li::marker {
 /* Card 3: Pinned Bottom Compact Composer Dock */
 .ibx-composer-dock {
   padding: 10px 16px 12px;
-  border-top: 1px solid var(--ios-divider);
-  background: var(--ios-surface-glass-strong);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-top: 1px solid var(--g-border);
+  background: var(--g-card);
   flex-shrink: 0;
 }
 
 [data-theme="dark"] .ibx-composer-dock {
-  background: rgba(15, 23, 38, 0.76);
-  border-top-color: rgba(148, 163, 184, 0.14);
+  background: var(--g-card);
+  border-top-color: var(--g-border);
 }
 
 .ibx-ask-form {
@@ -3527,12 +3500,12 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-composer-card {
-  background: rgba(20, 29, 46, 0.84);
-  border-color: rgba(148, 163, 184, 0.2);
+  background: var(--g-field);
+  border-color: var(--g-border-strong);
 }
 
 [data-theme="dark"] .ibx-composer-card:focus-within {
-  background: rgba(22, 33, 52, 0.96);
+  background: var(--g-popover);
 }
 
 .ibx-ask-textarea {
@@ -3706,7 +3679,7 @@ ol.ibx-md-list > li::marker {
 }
 
 .ibx-ask-send.is-steer {
-  background: linear-gradient(135deg, #4F46E5, #2563EB);
+  background: var(--g-primary);
 }
 
 .ibx-composer-popover {
@@ -3715,12 +3688,10 @@ ol.ibx-md-list > li::marker {
   bottom: calc(100% + 8px);
   width: min(330px, 100%);
   padding: 6px;
-  border-radius: 12px;
-  border: 1px solid var(--ios-outline-variant);
-  background: var(--bg-elevated, var(--ios-surface-glass-strong));
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  box-shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.28);
+  border-radius: 10px;
+  border: 1px solid var(--g-border-strong);
+  background: var(--g-popover);
+  box-shadow: var(--shadow-popover);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3728,9 +3699,9 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-composer-popover {
-  background: rgba(17, 25, 40, 0.96);
-  border-color: rgba(148, 163, 184, 0.22);
-  box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.6);
+  background: var(--g-popover);
+  border-color: var(--g-border-strong);
+  box-shadow: var(--shadow-popover);
 }
 
 .ibx-composer-pop-head {
@@ -3808,31 +3779,31 @@ ol.ibx-md-list > li::marker {
 }
 
 .ibx-perm-pill.is-full {
-  color: #059669;
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.28);
+  color: var(--g-pine-text);
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
 }
 
 .ibx-perm-pill.is-full:hover {
-  background: rgba(16, 185, 129, 0.2);
+  background: color-mix(in srgb, var(--g-pine) 18%, transparent);
 }
 
 .ibx-perm-pill.is-sandbox {
-  color: #D97706;
-  background: rgba(245, 158, 11, 0.13);
-  border-color: rgba(245, 158, 11, 0.3);
+  color: var(--g-gold-text);
+  background: var(--g-gold-soft);
+  border-color: var(--g-gold-border);
 }
 
 .ibx-perm-pill.is-sandbox:hover {
-  background: rgba(245, 158, 11, 0.22);
+  background: color-mix(in srgb, var(--g-gold) 20%, transparent);
 }
 
 [data-theme="dark"] .ibx-perm-pill.is-full {
-  color: #34D399;
+  color: var(--g-pine-text);
 }
 
 [data-theme="dark"] .ibx-perm-pill.is-sandbox {
-  color: #FBBF24;
+  color: var(--g-gold-text);
 }
 
 .ibx-perm-pill:disabled {
@@ -3936,23 +3907,23 @@ ol.ibx-md-list > li::marker {
 }
 
 .ibx-steer-pill.is-active {
-  color: #4F46E5;
-  background: rgba(99, 102, 241, 0.14);
-  border: 1px solid rgba(99, 102, 241, 0.28);
+  color: var(--g-primary);
+  background: var(--g-primary-soft);
+  border: 1px solid var(--g-primary-border);
 }
 
 .ibx-steer-pill.is-applied {
-  color: #059669;
-  background: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.24);
+  color: var(--g-pine-text);
+  background: var(--g-pine-soft);
+  border: 1px solid var(--g-pine-border);
 }
 
 [data-theme="dark"] .ibx-steer-pill.is-active {
-  color: #A5B4FC;
+  color: var(--accent-text);
 }
 
 [data-theme="dark"] .ibx-steer-pill.is-applied {
-  color: #34D399;
+  color: var(--g-pine-text);
 }
 
 .ibx-steer-banner {
@@ -3963,14 +3934,14 @@ ol.ibx-md-list > li::marker {
   margin-bottom: 8px;
   border-radius: 8px;
   font-size: 11.5px;
-  color: #4F46E5;
-  background: rgba(99, 102, 241, 0.1);
-  border: 1px solid rgba(99, 102, 241, 0.24);
+  color: var(--accent-text);
+  background: var(--g-primary-soft);
+  border: 1px solid var(--g-primary-border);
 }
 
 [data-theme="dark"] .ibx-steer-banner {
-  color: #C7D2FE;
-  background: rgba(99, 102, 241, 0.16);
+  color: var(--accent-text);
+  background: var(--g-primary-soft);
 }
 
 /* Lightbox Modal */
@@ -4025,14 +3996,14 @@ ol.ibx-md-list > li::marker {
   border-radius: 10px;
   font-size: 12px;
   font-weight: 600;
-  color: #B45309;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: var(--g-gold-text);
+  background: var(--g-gold-soft);
+  border: 1px solid var(--g-gold-border);
 }
 
 [data-theme="dark"] .ibx-confirm-warn-pill {
-  color: #FCD34D;
-  background: rgba(245, 158, 11, 0.16);
+  color: var(--g-gold-text);
+  background: var(--g-gold-soft);
 }
 
 .ibx-confirm-info-pill {
@@ -4113,11 +4084,9 @@ ol.ibx-md-list > li::marker {
   inset: 0;
   z-index: 40;
   background: var(--scrim-bg);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
   display: flex;
   justify-content: flex-end;
-  border-radius: 20px;
+  border-radius: 12px;
   animation: ibxFadeIn 160ms ease;
 }
 
@@ -4131,11 +4100,9 @@ ol.ibx-md-list > li::marker {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--ios-surface-glass-strong);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border-left: 1px solid var(--ios-outline-variant);
-  border-radius: 20px;
+  background: var(--g-card);
+  border-left: 1px solid var(--g-border-strong);
+  border-radius: 12px;
   box-shadow: var(--shadow-drawer);
   overflow: hidden;
   animation: ibxSlideIn 220ms var(--ios-ease);
@@ -4440,14 +4407,14 @@ ol.ibx-md-list > li::marker {
 }
 
 [data-theme="dark"] .ibx-rich-editor-host .kre-shell {
-  background: rgba(15, 22, 36, 0.72);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--g-field);
+  border-color: var(--g-border);
 }
 
 [data-theme="dark"] .ibx-rich-editor-host .kre-shell.is-focused,
 [data-theme="dark"] .ibx-rich-editor-host .kre-shell:focus-within {
-  background: rgba(18, 26, 42, 0.92);
-  border-color: var(--accent-border);
+  background: var(--g-card);
+  border-color: var(--g-primary-border);
 }
 
 .ibx-rich-editor-host .kre-toolbar {
@@ -4693,39 +4660,23 @@ ol.ibx-md-list > li::marker {
 }
 
 .ibx-concern-card.is-auto-execute {
-  border-color: rgba(16, 185, 129, 0.36);
-  background: linear-gradient(
-    180deg,
-    rgba(16, 185, 129, 0.05) 0%,
-    var(--ios-surface-glass-strong) 58%
-  );
+  border-color: var(--g-pine-border);
+  background: color-mix(in srgb, var(--g-pine-soft) 50%, var(--g-card));
 }
 
 [data-theme="dark"] .ibx-concern-card.is-auto-execute {
-  border-color: rgba(52, 211, 153, 0.34);
-  background: linear-gradient(
-    180deg,
-    rgba(16, 185, 129, 0.095) 0%,
-    var(--ios-surface-glass-strong) 60%
-  );
+  border-color: var(--g-pine-border);
+  background: color-mix(in srgb, var(--g-pine-soft) 60%, var(--g-card));
 }
 
 .ibx-concern-card.is-full-auto {
-  border-color: rgba(217, 119, 6, 0.44);
-  background: linear-gradient(
-    180deg,
-    rgba(245, 158, 11, 0.08) 0%,
-    var(--ios-surface-glass-strong) 58%
-  );
+  border-color: var(--g-gold-border);
+  background: color-mix(in srgb, var(--g-gold-soft) 55%, var(--g-card));
 }
 
 [data-theme="dark"] .ibx-concern-card.is-full-auto {
-  border-color: rgba(251, 191, 36, 0.4);
-  background: linear-gradient(
-    180deg,
-    rgba(245, 158, 11, 0.125) 0%,
-    var(--ios-surface-glass-strong) 60%
-  );
+  border-color: var(--g-gold-border);
+  background: color-mix(in srgb, var(--g-gold-soft) 60%, var(--g-card));
 }
 
 .ibx-concern-card.is-editing {
@@ -4949,15 +4900,15 @@ ol.ibx-md-list > li::marker {
 }
 
 .ibx-chip-toggle.is-auto.is-selected {
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(16, 185, 129, 0.42);
-  color: #047857;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 [data-theme="dark"] .ibx-chip-toggle.is-auto.is-selected {
-  background: rgba(16, 185, 129, 0.2);
-  border-color: rgba(52, 211, 153, 0.44);
-  color: #6ee7b7;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 .ibx-autonomy-extra {
@@ -4972,9 +4923,9 @@ ol.ibx-md-list > li::marker {
   gap: 7px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: rgba(16, 185, 129, 0.09);
-  border: 1px solid rgba(16, 185, 129, 0.28);
-  color: #065f46;
+  background: var(--g-pine-soft);
+  border: 1px solid var(--g-pine-border);
+  color: var(--g-pine-text);
   font-size: 11.2px;
   line-height: 1.5;
   font-weight: 540;
@@ -4983,17 +4934,17 @@ ol.ibx-md-list > li::marker {
 .ibx-autonomy-guardrail-ico {
   flex-shrink: 0;
   margin-top: 2px;
-  color: #059669;
+  color: var(--g-pine);
 }
 
 [data-theme="dark"] .ibx-autonomy-guardrail {
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(52, 211, 153, 0.34);
-  color: #a7f3d0;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 [data-theme="dark"] .ibx-autonomy-guardrail-ico {
-  color: #34d399;
+  color: var(--g-pine);
 }
 
 .ibx-full-autonomy-toggle {
@@ -5002,29 +4953,29 @@ ol.ibx-md-list > li::marker {
   gap: 4px;
   padding: 9px 10px;
   border-radius: 10px;
-  border: 1px solid var(--ios-divider);
-  background: var(--ios-surface-glass-strong);
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
   cursor: pointer;
   user-select: none;
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .ibx-full-autonomy-toggle:hover {
-  border-color: var(--ios-outline-variant);
+  border-color: var(--g-border-strong);
 }
 
 .ibx-full-autonomy-toggle.is-checked,
 .ibx-full-autonomy-toggle:has(.ibx-full-autonomy-check:checked) {
-  border-color: rgba(217, 119, 6, 0.48);
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.11), rgba(217, 119, 6, 0.06));
-  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.18);
+  border-color: var(--g-gold-border);
+  background: var(--g-gold-soft);
+  box-shadow: 0 0 0 1px var(--g-gold-border);
 }
 
 [data-theme="dark"] .ibx-full-autonomy-toggle.is-checked,
 [data-theme="dark"] .ibx-full-autonomy-toggle:has(.ibx-full-autonomy-check:checked) {
-  border-color: rgba(251, 191, 36, 0.46);
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(217, 119, 6, 0.11));
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.22);
+  border-color: var(--g-gold-border);
+  background: var(--g-gold-soft);
+  box-shadow: 0 0 0 1px var(--g-gold-border);
 }
 
 .ibx-full-autonomy-head {
@@ -5038,12 +4989,12 @@ ol.ibx-md-list > li::marker {
   height: 14px;
   margin: 0;
   flex-shrink: 0;
-  accent-color: #d97706;
+  accent-color: var(--g-gold);
   cursor: pointer;
 }
 
 [data-theme="dark"] .ibx-full-autonomy-check {
-  accent-color: #f59e0b;
+  accent-color: var(--g-gold);
 }
 
 .ibx-full-autonomy-title {
@@ -5055,12 +5006,12 @@ ol.ibx-md-list > li::marker {
 
 .ibx-full-autonomy-toggle.is-checked .ibx-full-autonomy-title,
 .ibx-full-autonomy-toggle:has(.ibx-full-autonomy-check:checked) .ibx-full-autonomy-title {
-  color: #92400e;
+  color: var(--g-gold-text);
 }
 
 [data-theme="dark"] .ibx-full-autonomy-toggle.is-checked .ibx-full-autonomy-title,
 [data-theme="dark"] .ibx-full-autonomy-toggle:has(.ibx-full-autonomy-check:checked) .ibx-full-autonomy-title {
-  color: #fde68a;
+  color: var(--g-gold-text);
 }
 
 .ibx-full-autonomy-hint {
@@ -5072,12 +5023,12 @@ ol.ibx-md-list > li::marker {
 
 .ibx-full-autonomy-toggle.is-checked .ibx-full-autonomy-hint,
 .ibx-full-autonomy-toggle:has(.ibx-full-autonomy-check:checked) .ibx-full-autonomy-hint {
-  color: #92400e;
+  color: var(--g-gold-text);
 }
 
 [data-theme="dark"] .ibx-full-autonomy-toggle.is-checked .ibx-full-autonomy-hint,
 [data-theme="dark"] .ibx-full-autonomy-toggle:has(.ibx-full-autonomy-check:checked) .ibx-full-autonomy-hint {
-  color: #fcd34d;
+  color: var(--g-gold-text);
 }
 
 /* Auto-Receipt Card inside Right Detail Reader */
@@ -5086,29 +5037,29 @@ ol.ibx-md-list > li::marker {
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--ios-divider);
-  background: var(--ios-surface-low);
+  border-radius: 12px;
+  border: 1px solid var(--g-border);
+  background: var(--g-muted);
 }
 
 .ibx-auto-receipt-card.is-auto-ok {
-  border-color: rgba(16, 185, 129, 0.34);
-  background: rgba(16, 185, 129, 0.065);
+  border-color: var(--g-pine-border);
+  background: var(--g-pine-soft);
 }
 
 .ibx-auto-receipt-card.is-auto-warn {
-  border-color: var(--warn-border);
-  background: color-mix(in srgb, var(--warn-dim) 72%, var(--ios-surface-low));
+  border-color: var(--g-gold-border);
+  background: var(--g-gold-soft);
 }
 
 .ibx-auto-receipt-card.is-auto-err {
   border-color: var(--danger-border);
-  background: color-mix(in srgb, var(--danger-dim) 68%, var(--ios-surface-low));
+  background: var(--danger-dim);
 }
 
 [data-theme="dark"] .ibx-auto-receipt-card.is-auto-ok {
-  border-color: rgba(52, 211, 153, 0.36);
-  background: rgba(16, 185, 129, 0.11);
+  border-color: var(--g-pine-border);
+  background: var(--g-pine-soft);
 }
 
 .ibx-auto-receipt-head {
@@ -5140,15 +5091,15 @@ ol.ibx-md-list > li::marker {
 }
 
 .ibx-auto-receipt-card.is-auto-ok .ibx-auto-receipt-ico {
-  background: rgba(16, 185, 129, 0.15);
-  border-color: rgba(16, 185, 129, 0.32);
-  color: #047857;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 [data-theme="dark"] .ibx-auto-receipt-card.is-auto-ok .ibx-auto-receipt-ico {
-  background: rgba(16, 185, 129, 0.22);
-  border-color: rgba(52, 211, 153, 0.38);
-  color: #6ee7b7;
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
 }
 
 .ibx-auto-receipt-card.is-auto-warn .ibx-auto-receipt-ico {

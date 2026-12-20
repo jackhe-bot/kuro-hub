@@ -1,5 +1,5 @@
 /* ============================================================================
- * Kuro Hub — Apple Liquid Glass Motion & Micro-Interaction System
+ * Kuro Hub — T3 Christmas × Gelatin Flat Motion & Micro-Interaction System
  * GPU-composited (transform / opacity / width), spring-tuned, zero-jank,
  * with strict prefers-reduced-motion support and zero polling-flicker rules.
  * ============================================================================ */
@@ -12,7 +12,7 @@
 }
 
 /* ============================================================================
- * 1. Topbar `Chat | Panel` Sliding Liquid Glass Pill (#topbarModeSwitch)
+ * 1. Topbar `Chat | Panel` Christmas Dual-Theme Sliding Pill (#topbarModeSwitch)
  * ============================================================================ */
 .topbar-mode-switch {
   position: relative;
@@ -52,18 +52,18 @@
   border-radius: inherit;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 280ms ease;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transition: opacity 240ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
-/* Chat gradient layer */
+/* Chat solid Christmas Holly Crimson layer */
 .topbar-mode-slider::before {
-  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 52%, #06b6d4 100%);
+  background: var(--g-primary);
 }
 
-/* Panel gradient layer */
+/* Panel solid Evergreen Pine Green layer */
 .topbar-mode-slider::after {
-  background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 58%, #14b8a6 100%);
+  background: var(--g-pine);
 }
 
 .topbar-mode-slider.is-chat::before {
@@ -75,18 +75,14 @@
 }
 
 .topbar-mode-slider.is-chat {
-  box-shadow:
-    0 4px 16px rgba(99, 102, 241, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  box-shadow: 0 2px 10px -2px var(--accent-glow);
 }
 
 .topbar-mode-slider.is-work {
-  box-shadow:
-    0 4px 16px rgba(37, 99, 235, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  box-shadow: 0 2px 10px -2px var(--g-pine-border);
 }
 
-/* Keep buttons crisp above the gliding liquid-glass slider */
+/* Keep buttons crisp above the gliding Christmas solid slider */
 .topbar-mode-switch.has-slider .topbar-mode-btn,
 .topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn {
   position: relative;
@@ -102,7 +98,7 @@
 
 .topbar-mode-switch.has-slider .topbar-mode-btn:hover:not(.active),
 .topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn:hover:not(.active) {
-  background: color-mix(in srgb, var(--ios-surface, #ffffff) 56%, transparent) !important;
+  background: var(--bg-hover) !important;
   color: var(--text-primary);
 }
 
@@ -110,7 +106,7 @@
 .topbar-mode-switch:has(.topbar-mode-slider) .topbar-mode-btn.active {
   background: transparent !important;
   box-shadow: none !important;
-  color: #ffffff;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 .topbar-mode-switch.has-slider .topbar-mode-btn.active:hover,
@@ -156,8 +152,9 @@
   align-items: center;
   gap: 2px;
   padding: 3px;
-  border-radius: 12px;
-  background: var(--ios-seg-track, rgba(15, 23, 42, 0.062));
+  border-radius: 10px;
+  background: var(--ios-seg-track, var(--g-secondary));
+  border: 1px solid var(--border);
 }
 
 .hn-has-slider {
@@ -179,12 +176,10 @@
   top: 0;
   left: 0;
   z-index: 1;
-  border-radius: 9px;
+  border-radius: 8px;
   pointer-events: none;
-  background: var(--ios-seg-thumb, #ffffff);
-  box-shadow:
-    var(--ios-seg-shadow, 0 1px 3px rgba(15, 23, 42, 0.11)),
-    inset 0 1px 0 rgba(255, 255, 255, 0.38);
+  background: var(--ios-seg-thumb, var(--g-card));
+  box-shadow: var(--ios-seg-shadow, var(--shadow-xs));
   will-change: transform, width, height;
   opacity: 0;
   transition:
@@ -196,10 +191,8 @@
 }
 
 [data-theme='dark'] .hn-seg-slider {
-  background: var(--ios-seg-thumb, #2a374e);
-  box-shadow:
-    var(--ios-seg-shadow, 0 1px 4px rgba(0, 0, 0, 0.45)),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  background: var(--ios-seg-thumb, var(--g-secondary));
+  box-shadow: var(--ios-seg-shadow, var(--shadow-xs));
 }
 
 .hn-seg-slider.is-ready {
@@ -216,8 +209,8 @@
   bottom: 0;
   height: 2.5px !important;
   border-radius: 999px !important;
-  background: var(--accent, #2563eb);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent, #2563eb) 42%, transparent);
+  background: var(--g-primary, var(--accent));
+  box-shadow: none;
 }
 
 /* Clear button active fill/shadow while slider is actively mounted so pill glides cleanly */
@@ -240,7 +233,7 @@
 .hn-has-slider.hn-slider-pill > .mg-subtab:hover:not(.active),
 .hn-has-slider.hn-slider-pill > .ios-seg-btn:hover:not(.active),
 .hn-has-slider.hn-slider-pill > .ac-seg-btn:hover:not(.active) {
-  background: color-mix(in srgb, var(--ios-surface, #ffffff) 44%, transparent);
+  background: var(--bg-hover);
 }
 
 /* ============================================================================
@@ -496,8 +489,8 @@
 }
 
 .sidebar .nav-item.active::before {
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent, #2563eb) 55%, transparent);
-  transition: height 200ms var(--hn-spring-pop), opacity 180ms ease, box-shadow 200ms ease;
+  box-shadow: none;
+  transition: height 200ms var(--hn-spring-pop), opacity 180ms ease;
 }
 
 .sidebar-ch-row:hover {

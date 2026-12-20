@@ -1,23 +1,18 @@
 /* ============================================================================
  * HomeNet Hub — Declarative Generative UI Styles (.gui-*)
- * Apple macOS Sonoma / Linear Glass Aesthetic · Light (Porcelain) & Dark (Obsidian)
+ * T3 Christmas Eve × Gelatin Flat · Zero-Blur · Light (Snow Paper) & Dark (Pine Night)
  * Standalone namespace — zero collision with app.css / agent-chat.css
  * ============================================================================ */
 
 .gui-stack {
-  --gui-surface: rgba(255, 255, 255, 0.84);
-  --gui-surface-low: rgba(244, 247, 252, 0.86);
-  --gui-surface-hover: rgba(255, 255, 255, 0.96);
-  --gui-border: rgba(15, 23, 42, 0.085);
-  --gui-border-strong: rgba(15, 23, 42, 0.14);
-  --gui-specular: rgba(255, 255, 255, 0.86);
-  --gui-shadow:
-    inset 0 1px 0 var(--gui-specular),
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 10px 26px -18px rgba(30, 58, 138, 0.16);
-  --gui-shadow-hover:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 6px 18px -8px rgba(37, 99, 235, 0.20);
+  --gui-surface: var(--g-card, #FFFFFF);
+  --gui-surface-low: var(--g-muted, #F3EFE7);
+  --gui-surface-hover: var(--g-card, #FFFFFF);
+  --gui-border: var(--g-border, rgba(20, 48, 34, 0.10));
+  --gui-border-strong: var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  --gui-specular: transparent;
+  --gui-shadow: var(--shadow-card, 0 1px 2px rgba(20, 48, 34, 0.04));
+  --gui-shadow-hover: var(--shadow-card-hover, 0 3px 10px -2px rgba(20, 48, 34, 0.09));
   --gui-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   display: flex;
@@ -29,19 +24,14 @@
 }
 
 [data-theme="dark"] .gui-stack {
-  --gui-surface: rgba(22, 27, 40, 0.82);
-  --gui-surface-low: rgba(29, 36, 52, 0.78);
-  --gui-surface-hover: rgba(36, 44, 64, 0.92);
-  --gui-border: rgba(255, 255, 255, 0.09);
-  --gui-border-strong: rgba(255, 255, 255, 0.15);
-  --gui-specular: rgba(255, 255, 255, 0.08);
-  --gui-shadow:
-    inset 0 1px 0 var(--gui-specular),
-    0 1px 2px rgba(0, 0, 0, 0.32),
-    0 14px 30px -18px rgba(0, 0, 0, 0.56);
-  --gui-shadow-hover:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 8px 22px -8px rgba(56, 152, 255, 0.26);
+  --gui-surface: var(--g-card, #12231B);
+  --gui-surface-low: var(--g-muted, #162B21);
+  --gui-surface-hover: var(--g-secondary, #1C3528);
+  --gui-border: var(--g-border, rgba(182, 224, 198, 0.11));
+  --gui-border-strong: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  --gui-specular: transparent;
+  --gui-shadow: var(--shadow-card, 0 1px 2px rgba(0, 0, 0, 0.25));
+  --gui-shadow-hover: var(--shadow-card-hover, 0 4px 14px -4px rgba(0, 0, 0, 0.45));
 }
 
 .gui-stack.is-compact {
@@ -59,10 +49,8 @@
   position: relative;
   min-width: 0;
   padding: 14px 16px;
-  border-radius: 18px;
+  border-radius: var(--radius-card, 12px);
   background: var(--gui-surface);
-  backdrop-filter: blur(18px) saturate(155%);
-  -webkit-backdrop-filter: blur(18px) saturate(155%);
   border: 1px solid var(--gui-border);
   box-shadow: var(--gui-shadow);
   display: flex;
@@ -72,25 +60,23 @@
 
 .gui-stack.is-compact .gui-block {
   padding: 12px 13px;
-  border-radius: 16px;
+  border-radius: var(--radius-md, 10px);
   gap: 10px;
 }
 
-/* De-glass GenUI blocks inside Agent Chat view (Light & Dark) */
+/* Flat solid GenUI blocks inside Agent Chat view (Light & Dark) */
 body.is-agent-chat-view .gui-block,
 body.is-agent-chat-view .gui-stack.is-compact .gui-block {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   box-shadow: none;
-  border-radius: 12px;
-  background: var(--ac-stage-bg, #ffffff);
-  border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.08));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .gui-block,
 [data-theme="dark"] body.is-agent-chat-view .gui-stack.is-compact .gui-block {
-  background: var(--ac-stage-bg, #12161F);
-  border-color: var(--ac-border, rgba(255, 255, 255, 0.08));
+  background: var(--g-card, #12231B);
+  border-color: var(--g-border, rgba(182, 224, 198, 0.11));
 }
 
 .gui-block-actions {
@@ -355,11 +341,11 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 .gui-svg-track {
-  fill: rgba(15, 23, 42, 0.05);
+  fill: var(--g-secondary, #EAE4D8);
 }
 
 [data-theme="dark"] .gui-svg-track {
-  fill: rgba(255, 255, 255, 0.06);
+  fill: var(--g-secondary, #1C3528);
 }
 
 .gui-svg-bar {
@@ -402,19 +388,19 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 .gui-svg-pt-core {
-  fill: #ffffff;
+  fill: var(--chart-dot-fill, #FFFFFF);
 }
 
 [data-theme="dark"] .gui-svg-pt-core {
-  fill: #151a25;
+  fill: var(--chart-dot-fill, #12231B);
 }
 
 .gui-svg-donut-track {
-  stroke: rgba(15, 23, 42, 0.06);
+  stroke: var(--ios-ring-track, #E7E2D6);
 }
 
 [data-theme="dark"] .gui-svg-donut-track {
-  stroke: rgba(255, 255, 255, 0.08);
+  stroke: var(--ios-ring-track, #1F3B2D);
 }
 
 .gui-svg-donut-slice {
@@ -606,11 +592,11 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
   text-align: left;
   border-bottom: 1px solid var(--gui-border);
   white-space: nowrap;
-  background: rgba(15, 23, 42, 0.02);
+  background: var(--g-muted, #F3EFE7);
 }
 
 [data-theme="dark"] .gui-table thead th {
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--g-muted, #162B21);
 }
 
 .gui-table tbody td {
@@ -708,11 +694,9 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 .gui-cmp-card.is-recommended {
-  background: color-mix(in srgb, var(--accent, #2563eb) 5.5%, var(--gui-surface));
-  border-color: var(--accent-border, rgba(37, 99, 235, 0.36));
-  box-shadow:
-    inset 0 1px 0 var(--gui-specular),
-    0 8px 22px -12px rgba(37, 99, 235, 0.24);
+  background: color-mix(in srgb, var(--g-primary, var(--accent, #C83A36)) 6%, var(--gui-surface));
+  border-color: var(--g-primary-border, var(--accent-border, rgba(200, 58, 54, 0.28)));
+  box-shadow: var(--gui-shadow);
 }
 
 .gui-cmp-title-row {
@@ -1589,23 +1573,23 @@ body.is-agent-chat-view .gui-stack.is-compact .gui-block {
 }
 
 [data-theme="dark"] .gui-choice-opt.is-recommended {
-  background: color-mix(in srgb, var(--accent, #3b82f6) 10%, var(--gui-surface-low));
-  border-color: var(--accent-border, rgba(59, 130, 246, 0.34));
+  background: color-mix(in srgb, var(--g-primary, #E0554B) 10%, var(--gui-surface-low));
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
 }
 
 [data-theme="dark"] .gui-choice-opt.is-selected {
-  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, var(--gui-surface));
-  border-color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--g-primary, #E0554B) 16%, var(--gui-surface));
+  border-color: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] .gui-cmp-card.is-selected {
-  background: color-mix(in srgb, var(--accent, #3b82f6) 14%, var(--gui-surface));
-  border-color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--g-primary, #E0554B) 14%, var(--gui-surface));
+  border-color: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] .gui-acted-badge {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.10);
+  background: var(--g-muted, #162B21);
+  border-color: var(--g-border, rgba(182, 224, 198, 0.11));
   color: var(--text-muted);
 }
 

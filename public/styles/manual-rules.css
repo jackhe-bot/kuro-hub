@@ -1,4 +1,4 @@
-/* Manual rules & Rule Group editor — Clash Verge Rev style workbench using HomeNet Hub tokens */
+/* Manual rules & Rule Group editor — T3 Christmas Eve × Gelatin Flat workbench */
 
 /* ============================================================================
  * Compact Rule Group Metadata Bar & Direct Tag/Chip List Editor
@@ -8,9 +8,9 @@
   grid-template-columns: minmax(170px, 1.05fr) minmax(180px, 0.95fr) minmax(200px, 1.45fr);
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 14px;
-  background: var(--ios-surface-low, var(--bg-tonal));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
+  border: 1px solid var(--border);
   align-items: end;
 }
 
@@ -57,9 +57,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--ios-surface-low, var(--bg-tonal));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
+  border: 1px solid var(--border);
   min-width: 0;
 }
 
@@ -236,9 +236,9 @@
   gap: 10px;
   flex-wrap: wrap;
   padding: 10px 14px;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--accent-dim);
-  border: 1px solid var(--accent-border, var(--ios-divider));
+  border: 1px solid var(--accent-border);
 }
 
 .rg-convert-bar .hint {
@@ -354,9 +354,9 @@
   flex-direction: column;
   gap: 11px;
   padding: 14px;
-  border-radius: 16px;
-  background: var(--ios-surface-low, var(--bg-tonal));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 12px;
+  background: var(--g-muted, var(--bg-tonal));
+  border: 1px solid var(--border);
   min-width: 0;
 }
 
@@ -760,9 +760,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px;
-  border-radius: 14px;
-  background: var(--ios-surface-low, var(--bg-tonal));
-  border: 1.5px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
+  border: 1px solid var(--border);
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -833,9 +833,9 @@
 .mr-shell .mr-rule {
   position: relative;
   padding: 9px 10px;
-  border: 1px solid var(--ios-divider, var(--border));
-  border-radius: 11px;
-  background: var(--ios-surface, var(--bg-card));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--g-card, var(--bg-card));
   transition: border-color 130ms ease, background-color 130ms ease, opacity 130ms ease, box-shadow 130ms ease;
   cursor: grab;
 }
@@ -978,10 +978,10 @@
   left: 0;
   min-width: 128px;
   padding: 5px;
-  border-radius: 12px;
-  background: var(--ios-surface, var(--bg-card));
-  border: 1px solid var(--ios-divider, var(--border-strong));
-  box-shadow: var(--shadow-popover, 0 10px 30px rgba(0, 0, 0, 0.22));
+  border-radius: 10px;
+  background: var(--g-popover, var(--bg-card));
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
   display: flex;
   flex-direction: column;
   gap: 2px;

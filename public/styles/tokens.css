@@ -1,131 +1,206 @@
 /* ============================================================================
- * HomeNet Hub — Apple HIG × Google Material 3 Expressive Design Tokens
- * Default: Apple Porcelain (Light) · Toggleable: Apple Graphite (Dark)
+ * Kuro Hub — T3 Christmas Eve × Gelatin Flat Design Token System
+ * Light: Christmas Snow Paper (Warm Snow × Evergreen Pine × Holly Crimson × Gold)
+ * Dark:  Christmas Pine Night (Deep Forest Pine × Holly Berry × Festive Gold × Snow)
+ * Zero full-page wallpaper · Zero backdrop-blur · Crisp 1px hairlines · Full vibrancy
  * ============================================================================ */
 
 :root,
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Canvas & Bento Surfaces */
-  --bg-canvas: #F4F6FA;
-  --bg-canvas-ambient:
-    radial-gradient(960px 540px at 12% -8%, rgba(0, 122, 255, 0.085), transparent 60%),
-    radial-gradient(780px 460px at 88% 4%, rgba(88, 86, 214, 0.07), transparent 58%),
-    radial-gradient(640px 420px at 52% 100%, rgba(14, 165, 233, 0.055), transparent 60%);
-  --bg-card: #FFFFFF;
-  --bg-surface: #FFFFFF;
-  --bg-tonal: #F1F4F9;
-  --bg-elevated: #E5ECF6;
-  --bg-glass: rgba(255, 255, 255, 0.74);
-  --bg-glass-strong: rgba(255, 255, 255, 0.88);
-  --bg-hover: rgba(15, 23, 42, 0.045);
-  --bg-active: rgba(0, 122, 255, 0.11);
-  --bg-input: #F6F8FC;
-  --bg-input-focus: #FFFFFF;
-  --bg-code: #0F172A;
-  --text-code: #E2E8F0;
+  /* 1. Gelatin × T3 Christmas Core Surfaces (Light — Warm Snow Paper) */
+  --g-background: #FAF7F2;
+  --g-sidebar: #F1F6F2;
+  --g-sidebar-accent: #E3EFE7;
+  --g-sidebar-active: rgba(30, 122, 78, 0.12);
+  --g-card: #FFFFFF;
+  --g-popover: #FFFFFF;
+  --g-muted: #F3EFE7;
+  --g-secondary: #EAE4D8;
+  --g-field: #FFFFFF;
+  --g-stage: #0F1E16;
 
-  /* Glass Backdrop */
-  --glass-blur: saturate(180%) blur(24px);
-  --glass-blur-sm: saturate(160%) blur(16px);
+  /* 2. Text Hierarchy (Deep Pine Ink) */
+  --g-foreground: #14241C;
+  --g-text-secondary: #3D5447;
+  --g-muted-fg: #667C70;
 
-  /* Hairlines & Specular Borders */
-  --border: rgba(15, 23, 42, 0.08);
-  --border-subtle: rgba(15, 23, 42, 0.05);
-  --border-strong: rgba(15, 23, 42, 0.15);
-  --card-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  /* 3. Hairline Borders & Rings */
+  --g-border: rgba(20, 48, 34, 0.10);
+  --g-border-subtle: rgba(20, 48, 34, 0.06);
+  --g-border-strong: rgba(20, 48, 34, 0.17);
+  --g-input: rgba(20, 48, 34, 0.16);
+  --g-ring: rgba(200, 58, 54, 0.34);
+  --g-overlay: rgba(12, 26, 19, 0.42);
+
+  /* 4. T3 Christmas Vibrant Brand Palette (Holly Crimson + Evergreen Pine + Festive Gold) */
+  --g-primary: #C83A36;
+  --g-primary-hover: #AE2E2B;
+  --g-primary-fg: #FFFDF9;
+  --g-primary-soft: rgba(200, 58, 54, 0.11);
+  --g-primary-border: rgba(200, 58, 54, 0.28);
+
+  --g-pine: #1E7A4E;
+  --g-pine-hover: #17633F;
+  --g-pine-soft: rgba(30, 122, 78, 0.11);
+  --g-pine-border: rgba(30, 122, 78, 0.28);
+  --g-pine-text: #145B39;
+
+  --g-gold: #D4941E;
+  --g-gold-soft: rgba(212, 148, 30, 0.13);
+  --g-gold-border: rgba(212, 148, 30, 0.32);
+  --g-gold-text: #9A6408;
+
+  --g-info: #2574C8;
+  --g-info-soft: rgba(37, 116, 200, 0.11);
+  --g-info-border: rgba(37, 116, 200, 0.28);
+  --g-info-text: #1B5AA0;
+
+  --g-success: #1E8254;
+  --g-warning: #D48814;
+  --g-destructive: #D13438;
+
+  /* 5. Legacy Canvas & Surface Bridge (Zero Wallpaper, Zero Blur) */
+  --bg-canvas: var(--g-background);
+  --bg-canvas-ambient: none;
+  --bg-card: var(--g-card);
+  --bg-surface: var(--g-card);
+  --bg-tonal: var(--g-muted);
+  --bg-elevated: var(--g-secondary);
+  --bg-glass: var(--g-card);
+  --bg-glass-strong: var(--g-popover);
+  --bg-hover: rgba(20, 48, 34, 0.05);
+  --bg-active: rgba(200, 58, 54, 0.11);
+  --bg-input: var(--g-field);
+  --bg-input-focus: var(--g-card);
+  --bg-code: #102018;
+  --text-code: #EAF2EC;
+
+  /* Zero Blur Kill Switch */
+  --glass-blur: none;
+  --glass-blur-sm: none;
+
+  /* Hairlines */
+  --border: var(--g-border);
+  --border-subtle: var(--g-border-subtle);
+  --border-strong: var(--g-border-strong);
+  --card-specular: none;
 
   /* Typography */
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
-  --text-inverse: #FFFFFF;
+  --text-primary: var(--g-foreground);
+  --text-secondary: var(--g-text-secondary);
+  --text-muted: var(--g-muted-fg);
+  --text-inverse: #FFFDF9;
 
-  /* Primary Accent — Apple System Blue */
-  --accent: #007AFF;
-  --accent-bright: #38BDF8;
-  --accent-hover: #0066D6;
-  --accent-dim: rgba(0, 122, 255, 0.11);
-  --accent-glow: rgba(0, 122, 255, 0.22);
-  --accent-border: rgba(0, 122, 255, 0.28);
-  --accent-text: #0062CC;
+  /* Primary Accent — T3 Christmas Holly Crimson (Vibrant Focal Anchor!) */
+  --accent: var(--g-primary);
+  --accent-bright: var(--g-gold);
+  --accent-hover: var(--g-primary-hover);
+  --accent-dim: var(--g-primary-soft);
+  --accent-glow: rgba(200, 58, 54, 0.20);
+  --accent-border: var(--g-primary-border);
+  --accent-text: #A82B28;
 
-  /* Pastel Module Semantic Palette */
-  --indigo: #5856D6;
-  --indigo-dim: rgba(88, 86, 214, 0.12);
-  --indigo-border: rgba(88, 86, 214, 0.26);
-  --indigo-text: #4338CA;
+  /* Rich Semantic Module Palette (Keeps Home KPIs, Rings & Badges Alive) */
+  --indigo: #6354C9;
+  --indigo-dim: rgba(99, 84, 201, 0.11);
+  --indigo-border: rgba(99, 84, 201, 0.26);
+  --indigo-text: #4B3DAA;
 
-  --ok: #34C759;
-  --ok-dim: rgba(52, 199, 89, 0.13);
-  --ok-border: rgba(52, 199, 89, 0.28);
-  --ok-text: #15803D;
+  --ok: var(--g-success);
+  --ok-dim: rgba(30, 130, 84, 0.12);
+  --ok-border: rgba(30, 130, 84, 0.28);
+  --ok-text: #156640;
 
-  --teal: #0EA5E9;
-  --teal-dim: rgba(14, 165, 233, 0.12);
-  --teal-border: rgba(14, 165, 233, 0.28);
-  --teal-text: #0369A1;
+  --teal: #1289A7;
+  --teal-dim: rgba(18, 137, 167, 0.11);
+  --teal-border: rgba(18, 137, 167, 0.28);
+  --teal-text: #0C657D;
 
-  --warn: #FF9500;
-  --warn-dim: rgba(255, 149, 0, 0.14);
-  --warn-border: rgba(255, 149, 0, 0.30);
-  --warn-text: #B45309;
+  --warn: var(--g-warning);
+  --warn-dim: rgba(212, 136, 20, 0.13);
+  --warn-border: rgba(212, 136, 20, 0.30);
+  --warn-text: #965C05;
 
-  --danger: #FF3B30;
-  --danger-dim: rgba(255, 59, 48, 0.12);
-  --danger-border: rgba(255, 59, 48, 0.28);
-  --danger-text: #C81E1E;
+  --danger: var(--g-destructive);
+  --danger-dim: rgba(209, 52, 56, 0.12);
+  --danger-border: rgba(209, 52, 56, 0.28);
+  --danger-text: #A82024;
 
-  /* Neutral Tile */
-  --neutral-dim: rgba(100, 116, 139, 0.11);
-  --neutral-text: #475569;
+  --neutral-dim: rgba(20, 48, 34, 0.07);
+  --neutral-text: var(--g-text-secondary);
 
-  /* Dynamic Island / Capsule Toast */
-  --toast-bg: rgba(15, 23, 42, 0.88);
-  --toast-text: #F8FAFC;
-  --toast-border: rgba(255, 255, 255, 0.14);
+  /* Legacy --ios-* Bridge (Solid Flat Gelatin Surfaces, Zero Wallpaper) */
+  --ios-bg: var(--g-background);
+  --ios-surface: var(--g-card);
+  --ios-surface-glass: var(--g-card);
+  --ios-surface-glass-card: var(--g-card);
+  --ios-surface-glass-strong: var(--g-popover);
+  --ios-surface-low: var(--g-muted);
+  --ios-surface-container: var(--g-secondary);
+  --ios-surface-high: #E2DACB;
+  --ios-divider: var(--g-border);
+  --ios-outline-variant: var(--g-border-strong);
+  --ios-specular-top: transparent;
+  --ios-seg-track: var(--g-secondary);
+  --ios-seg-thumb: var(--g-card);
+  --ios-seg-shadow: 0 1px 2px rgba(20, 48, 34, 0.10);
+  --ios-ring-track: #E7E2D6;
+  --ios-ring-missing: #C6C1B5;
+  --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ios-wallpaper: none;
+  --ios-wallpaper-veil: none;
+  --ios-ambient-canvas: none;
+  --ios-glass-chrome-shadow: none;
+  --ios-card-elev-shadow: 0 1px 2px rgba(20, 48, 34, 0.04);
+  --ios-card-hover-shadow: 0 3px 10px -2px rgba(20, 48, 34, 0.09);
+
+  /* Toast */
+  --toast-bg: #14241C;
+  --toast-text: #FAF7F2;
+  --toast-border: rgba(230, 191, 82, 0.26);
 
   /* Chart & Topology Live Variables */
-  --chart-grid: rgba(15, 23, 42, 0.075);
-  --chart-axis: #64748B;
-  --chart-line-up: #8B9BB4;
+  --chart-grid: rgba(20, 48, 34, 0.075);
+  --chart-axis: #667C70;
+  --chart-line-up: #1E7A4E;
   --chart-dot-fill: #FFFFFF;
-  --topo-stage-bg: linear-gradient(180deg, rgba(248, 250, 253, 0.92), rgba(241, 244, 249, 0.96));
-  --topo-grid: rgba(15, 23, 42, 0.035);
+  --topo-stage-bg: #F6F2EA;
+  --topo-grid: rgba(20, 48, 34, 0.045);
   --topo-node-bg: #FFFFFF;
-  --topo-node-sub-bg: #F4F6FA;
-  --topo-pipe: rgba(15, 23, 42, 0.12);
-  --topo-shadow-color: rgba(15, 23, 42, 0.08);
+  --topo-node-sub-bg: #F3EFE7;
+  --topo-pipe: rgba(20, 48, 34, 0.14);
+  --topo-shadow-color: rgba(20, 48, 34, 0.08);
 
-  /* Dual-layer Ambient Elevation */
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -6px rgba(15, 23, 42, 0.065), var(--card-specular);
-  --shadow-card-hover: 0 2px 6px rgba(15, 23, 42, 0.06), 0 16px 36px -8px rgba(15, 23, 42, 0.11), var(--card-specular);
-  --shadow-sidebar: 0 2px 8px rgba(15, 23, 42, 0.04), 0 16px 40px -12px rgba(15, 23, 42, 0.09), var(--card-specular);
-  --shadow-popover: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -8px rgba(15, 23, 42, 0.16);
-  --shadow-drawer: -8px 0 36px rgba(15, 23, 42, 0.14), 0 12px 48px rgba(15, 23, 42, 0.12);
-  --scrim-bg: rgba(15, 23, 42, 0.28);
+  /* Minimal Crisp Elevation */
+  --shadow-xs: 0 1px 2px rgba(20, 48, 34, 0.05);
+  --shadow-card: 0 1px 2px rgba(20, 48, 34, 0.04);
+  --shadow-card-hover: 0 3px 10px -2px rgba(20, 48, 34, 0.09);
+  --shadow-sidebar: none;
+  --shadow-popover: 0 6px 20px -4px rgba(20, 48, 34, 0.14), 0 1px 3px rgba(20, 48, 34, 0.06);
+  --shadow-drawer: -8px 0 28px -6px rgba(20, 48, 34, 0.14);
+  --scrim-bg: var(--g-overlay);
 
   /* Font Stacks */
   --font-sans: 'Inter', 'HarmonyOS Sans SC', 'HarmonyOS_Regular', 'PingFang SC', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-medium: 'Inter', 'HarmonyOS Sans SC', 'HarmonyOS_Medium', 'HarmonyOS_Regular', 'PingFang SC', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Concentric Radii Ladder */
-  --radius-card: 24px;
-  --radius-sub: 16px;
-  --radius-ctrl: 12px;
-  --radius-xs: 8px;
-  --radius-sm: 12px;
-  --radius-md: 16px;
+  /* Crisp Gelatin Concentric Radii */
+  --radius-card: 12px;
+  --radius-sub: 9px;
+  --radius-ctrl: 8px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
   --radius-pill: 999px;
 
   /* Layout Dimensions */
-  --sidebar-w: 248px;
-  --sidebar-collapsed-w: 74px;
-  --sidebar-gap: 12px;
-  --topbar-h: 64px;
+  --sidebar-w: 244px;
+  --sidebar-collapsed-w: 66px;
+  --sidebar-gap: 0px;
+  --topbar-h: 52px;
 
   /* Spring & Physics Motion Tokens */
   --spring-spatial: cubic-bezier(0.32, 0.72, 0, 1);
@@ -133,111 +208,184 @@
   --ease-effects: cubic-bezier(0.2, 0, 0, 1);
   --ease: var(--spring-spatial);
   --ease-fast: var(--ease-effects);
-  --t-fast: 150ms;
-  --t-med: 280ms;
-  --t-slow: 420ms;
+  --t-fast: 140ms;
+  --t-med: 240ms;
+  --t-slow: 360ms;
 }
 
 /* ============================================================================
- * Dark Mode — Apple Graphite / Liquid Obsidian
+ * Dark Mode — T3 Christmas Pine Night (Deep Evergreen × Holly Red × Festive Gold)
  * ============================================================================ */
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Canvas & Bento Surfaces */
-  --bg-canvas: #0D0E12;
-  --bg-canvas-ambient:
-    radial-gradient(960px 520px at 14% -10%, rgba(10, 132, 255, 0.13), transparent 58%),
-    radial-gradient(760px 460px at 88% 4%, rgba(94, 92, 230, 0.11), transparent 56%),
-    radial-gradient(620px 420px at 50% 100%, rgba(56, 189, 248, 0.06), transparent 60%);
-  --bg-card: #181A20;
-  --bg-surface: #181A20;
-  --bg-tonal: #21242D;
-  --bg-elevated: #2A2E3A;
-  --bg-glass: rgba(24, 26, 32, 0.76);
-  --bg-glass-strong: rgba(24, 26, 32, 0.90);
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(10, 132, 255, 0.16);
-  --bg-input: #14161C;
-  --bg-input-focus: #1B1E27;
-  --bg-code: #0A0B0F;
-  --text-code: #DCE4F0;
+  /* 1. Deep Pine Forest Surfaces */
+  --g-background: #0C1812;
+  --g-sidebar: #08120D;
+  --g-sidebar-accent: #14281E;
+  --g-sidebar-active: rgba(224, 85, 75, 0.16);
+  --g-card: #12231B;
+  --g-popover: #172C22;
+  --g-muted: #162B21;
+  --g-secondary: #1C3528;
+  --g-field: #0F2018;
+  --g-stage: #07100B;
 
-  /* Hairlines & Specular Borders */
-  --border: rgba(255, 255, 255, 0.085);
-  --border-subtle: rgba(255, 255, 255, 0.05);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --card-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  /* 2. Warm Snow Typography */
+  --g-foreground: #F5F1E8;
+  --g-text-secondary: #B6C9BE;
+  --g-muted-fg: #819B8D;
 
-  /* Typography */
-  --text-primary: #F5F7FA;
-  --text-secondary: #A1A9BA;
-  --text-muted: #768096;
-  --text-inverse: #0D0E12;
+  /* 3. Pine-Tinted Hairlines */
+  --g-border: rgba(182, 224, 198, 0.11);
+  --g-border-subtle: rgba(182, 224, 198, 0.06);
+  --g-border-strong: rgba(182, 224, 198, 0.20);
+  --g-input: rgba(182, 224, 198, 0.18);
+  --g-ring: rgba(224, 85, 75, 0.45);
+  --g-overlay: rgba(4, 10, 7, 0.66);
 
-  /* Primary Accent — Apple System Blue (Dark) */
-  --accent: #0A84FF;
-  --accent-bright: #5AC8FA;
-  --accent-hover: #3399FF;
-  --accent-dim: rgba(10, 132, 255, 0.16);
-  --accent-glow: rgba(10, 132, 255, 0.30);
-  --accent-border: rgba(10, 132, 255, 0.36);
-  --accent-text: #64B5FF;
+  /* 4. Vibrant Dark Holiday Accents (Holly Berry Red + Festive Gold + Pine Emerald) */
+  --g-primary: #E0554B;
+  --g-primary-hover: #EC665C;
+  --g-primary-fg: #FFFDF9;
+  --g-primary-soft: rgba(224, 85, 75, 0.18);
+  --g-primary-border: rgba(224, 85, 75, 0.40);
 
-  /* Pastel Module Semantic Palette (Dark High-Contrast) */
-  --indigo: #5E5CE6;
-  --indigo-dim: rgba(94, 92, 230, 0.18);
-  --indigo-border: rgba(94, 92, 230, 0.38);
-  --indigo-text: #A5A3FF;
+  --g-pine: #36B87C;
+  --g-pine-hover: #46C98C;
+  --g-pine-soft: rgba(54, 184, 124, 0.16);
+  --g-pine-border: rgba(54, 184, 124, 0.36);
+  --g-pine-text: #7BE4B0;
 
-  --ok: #30D158;
-  --ok-dim: rgba(48, 209, 88, 0.15);
-  --ok-border: rgba(48, 209, 88, 0.34);
-  --ok-text: #6EE78F;
+  --g-gold: #E6BF52;
+  --g-gold-soft: rgba(230, 191, 82, 0.16);
+  --g-gold-border: rgba(230, 191, 82, 0.36);
+  --g-gold-text: #F6DA84;
+
+  --g-info: #53A8FF;
+  --g-info-soft: rgba(83, 168, 255, 0.16);
+  --g-info-border: rgba(83, 168, 255, 0.36);
+  --g-info-text: #8CC5FF;
+
+  --g-success: #38C682;
+  --g-warning: #E8B84B;
+  --g-destructive: #F25C54;
+
+  /* 5. Legacy Canvas & Surface Bridge */
+  --bg-canvas: var(--g-background);
+  --bg-canvas-ambient: none;
+  --bg-card: var(--g-card);
+  --bg-surface: var(--g-card);
+  --bg-tonal: var(--g-muted);
+  --bg-elevated: var(--g-secondary);
+  --bg-glass: var(--g-card);
+  --bg-glass-strong: var(--g-popover);
+  --bg-hover: rgba(182, 224, 198, 0.065);
+  --bg-active: rgba(224, 85, 75, 0.18);
+  --bg-input: var(--g-field);
+  --bg-input-focus: #152A20;
+  --bg-code: #08120D;
+  --text-code: #E5EFE8;
+
+  --glass-blur: none;
+  --glass-blur-sm: none;
+
+  --border: var(--g-border);
+  --border-subtle: var(--g-border-subtle);
+  --border-strong: var(--g-border-strong);
+  --card-specular: none;
+
+  --text-primary: var(--g-foreground);
+  --text-secondary: var(--g-text-secondary);
+  --text-muted: var(--g-muted-fg);
+  --text-inverse: #0C1812;
+
+  /* Primary Accent — Bright Holly Berry Red + Gold Highlight */
+  --accent: var(--g-primary);
+  --accent-bright: var(--g-gold);
+  --accent-hover: var(--g-primary-hover);
+  --accent-dim: var(--g-primary-soft);
+  --accent-glow: rgba(224, 85, 75, 0.30);
+  --accent-border: var(--g-primary-border);
+  --accent-text: #FF948C;
+
+  /* Dark High-Contrast Semantic Palette */
+  --indigo: #8E84F5;
+  --indigo-dim: rgba(142, 132, 245, 0.18);
+  --indigo-border: rgba(142, 132, 245, 0.38);
+  --indigo-text: #BEB8FF;
+
+  --ok: var(--g-success);
+  --ok-dim: rgba(56, 198, 130, 0.16);
+  --ok-border: rgba(56, 198, 130, 0.36);
+  --ok-text: #7BE4B0;
 
   --teal: #38BDF8;
   --teal-dim: rgba(56, 189, 248, 0.16);
-  --teal-border: rgba(56, 189, 248, 0.34);
+  --teal-border: rgba(56, 189, 248, 0.36);
   --teal-text: #7DD3FC;
 
-  --warn: #FF9F0A;
-  --warn-dim: rgba(255, 159, 10, 0.16);
-  --warn-border: rgba(255, 159, 10, 0.36);
-  --warn-text: #FFD166;
+  --warn: var(--g-warning);
+  --warn-dim: rgba(232, 184, 75, 0.16);
+  --warn-border: rgba(232, 184, 75, 0.38);
+  --warn-text: #F6DA84;
 
-  --danger: #FF453A;
-  --danger-dim: rgba(255, 69, 58, 0.16);
-  --danger-border: rgba(255, 69, 58, 0.36);
-  --danger-text: #FF8A80;
+  --danger: var(--g-destructive);
+  --danger-dim: rgba(242, 92, 84, 0.18);
+  --danger-border: rgba(242, 92, 84, 0.40);
+  --danger-text: #FF9690;
 
-  --neutral-dim: rgba(255, 255, 255, 0.075);
-  --neutral-text: #B4BCCB;
+  --neutral-dim: rgba(182, 224, 198, 0.08);
+  --neutral-text: var(--g-text-secondary);
 
-  /* Dynamic Island / Capsule Toast */
-  --toast-bg: rgba(33, 36, 45, 0.92);
-  --toast-text: #F8FAFC;
-  --toast-border: rgba(255, 255, 255, 0.14);
+  /* Legacy --ios-* Bridge (Deep Pine Flat Surfaces) */
+  --ios-bg: var(--g-background);
+  --ios-surface: var(--g-card);
+  --ios-surface-glass: var(--g-card);
+  --ios-surface-glass-card: var(--g-card);
+  --ios-surface-glass-strong: var(--g-popover);
+  --ios-surface-low: var(--g-muted);
+  --ios-surface-container: var(--g-secondary);
+  --ios-surface-high: #244334;
+  --ios-divider: var(--g-border);
+  --ios-outline-variant: var(--g-border-strong);
+  --ios-specular-top: transparent;
+  --ios-seg-track: var(--g-secondary);
+  --ios-seg-thumb: #244434;
+  --ios-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --ios-ring-track: #1F3B2D;
+  --ios-ring-missing: #4B6A5A;
+  --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ios-wallpaper: none;
+  --ios-wallpaper-veil: none;
+  --ios-ambient-canvas: none;
+  --ios-glass-chrome-shadow: none;
+  --ios-card-elev-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --ios-card-hover-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+
+  --toast-bg: #1B3427;
+  --toast-text: #F5F1E8;
+  --toast-border: rgba(230, 191, 82, 0.30);
 
   /* Chart & Topology Live Variables */
-  --chart-grid: rgba(255, 255, 255, 0.065);
-  --chart-axis: #768096;
-  --chart-line-up: #8C96AA;
-  --chart-dot-fill: #181A20;
-  --topo-stage-bg: linear-gradient(180deg, rgba(24, 26, 32, 0.85), rgba(16, 18, 24, 0.95));
-  --topo-grid: rgba(255, 255, 255, 0.028);
-  --topo-node-bg: #1F222B;
-  --topo-node-sub-bg: #15171E;
-  --topo-pipe: rgba(255, 255, 255, 0.14);
+  --chart-grid: rgba(182, 224, 198, 0.075);
+  --chart-axis: #819B8D;
+  --chart-line-up: #38C682;
+  --chart-dot-fill: #12231B;
+  --topo-stage-bg: #0E1D15;
+  --topo-grid: rgba(182, 224, 198, 0.04);
+  --topo-node-bg: #152920;
+  --topo-node-sub-bg: #0F2018;
+  --topo-pipe: rgba(182, 224, 198, 0.16);
   --topo-shadow-color: rgba(0, 0, 0, 0.42);
 
-  /* Dual-layer Ambient Elevation */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.28), 0 12px 32px -8px rgba(0, 0, 0, 0.48), var(--card-specular);
-  --shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.38), 0 20px 44px -10px rgba(0, 0, 0, 0.62), var(--card-specular);
-  --shadow-sidebar: 0 6px 24px rgba(0, 0, 0, 0.45), 0 18px 48px -12px rgba(0, 0, 0, 0.65), var(--card-specular);
-  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.48), 0 24px 56px -10px rgba(0, 0, 0, 0.72);
-  --shadow-drawer: -12px 0 48px rgba(0, 0, 0, 0.68);
-  --scrim-bg: rgba(5, 6, 10, 0.62);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-card-hover: 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+  --shadow-sidebar: none;
+  --shadow-popover: 0 8px 24px -4px rgba(0, 0, 0, 0.55);
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.62);
+  --scrim-bg: var(--g-overlay);
 }
 
 /* ============================================================================
@@ -247,24 +395,24 @@
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important; /* style-gate-allow: functional */
+    animation-iteration-count: 1 !important; /* style-gate-allow: functional */
+    transition-duration: 0.01ms !important; /* style-gate-allow: functional */
+    scroll-behavior: auto !important; /* style-gate-allow: functional */
   }
 
   .reveal-item {
-    opacity: 1 !important;
-    transform: none !important;
+    opacity: 1 !important; /* style-gate-allow: functional */
+    transform: none !important; /* style-gate-allow: functional */
   }
 
   .aurora-blob {
-    animation: none !important;
+    animation: none !important; /* style-gate-allow: functional */
   }
 
   .topo-beam,
   .topo-beam-slow,
   .pulse-dot.ping::after {
-    animation: none !important;
+    animation: none !important; /* style-gate-allow: functional */
   }
 }

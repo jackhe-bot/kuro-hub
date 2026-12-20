@@ -18,8 +18,6 @@
   padding: 9px 12px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -156,8 +154,6 @@
   padding: 13px 14px;
   border-radius: 17px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow: var(--shadow-popover);
   display: none;
@@ -365,8 +361,6 @@
 
 .ac-pane {
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   border-radius: 22px;
   box-shadow: var(--shadow-card);
@@ -1177,8 +1171,6 @@
   overflow-y: auto;
   border-radius: 16px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow: var(--shadow-popover);
   padding: 6px;
@@ -1319,8 +1311,6 @@ select.ac-input option {
   padding: 11px 14px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -1383,8 +1373,6 @@ select.ac-input option {
   padding: 14px 16px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -1481,8 +1469,6 @@ select.ac-input option {
   padding: 14px 16px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -1595,8 +1581,6 @@ select.ac-input option {
   padding: 15px 16px;
   border-radius: 22px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -2152,8 +2136,6 @@ select.ac-input option {
   padding: 9px 11px;
   border-radius: 13px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow: var(--shadow-popover);
   pointer-events: none;
@@ -2397,8 +2379,6 @@ select.ac-input option {
   padding: 16px;
   border-radius: 22px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--accent-border);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -2989,8 +2969,6 @@ select.ac-input option {
   padding: 14px 15px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -4055,8 +4033,6 @@ select.ac-input option {
   z-index: 68;
   border-radius: 24px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow: var(--shadow-popover);
   display: flex;
@@ -5794,8 +5770,6 @@ select.ac-input option {
   flex-direction: column;
   padding: 16px 24px 0;
   background: color-mix(in srgb, var(--ios-surface) 90%, transparent);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
   border-bottom: 1px solid var(--ios-divider);
   z-index: 2;
 }
@@ -7194,8 +7168,6 @@ select.ac-input option {
   font-weight: 600;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--ios-surface) 92%, transparent);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
 }
 
 .ac-html-loading-spinner {
@@ -7258,8 +7230,6 @@ select.ac-input option {
   inset: 0;
   z-index: 2400;
   background: rgba(15, 23, 42, 0.62);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -8770,8 +8740,6 @@ select.ac-input option {
   line-height: 1.4;
   color: #f8fafc;
   background: rgba(15, 23, 42, 0.68);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   pointer-events: none;
   max-width: calc(100% - 16px);
@@ -9601,8 +9569,6 @@ select.ac-input option {
   padding: 5px 8px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--ios-surface) 90%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--ios-divider);
 }
 
@@ -10257,8 +10223,6 @@ select.ac-input option {
   padding: 13px 18px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-card);
 }
@@ -11517,8 +11481,6 @@ select.ac-input option {
 .ac-art-preview-pane,
 .ac-storage-pane,
 .ac-engine-card {
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
     0 8px 26px -14px rgba(15, 23, 42, 0.16),
@@ -11786,8 +11748,6 @@ select.ac-input option {
 /* P2-3: Translucent Apple Liquid Glass Xiaohei Drawer */
 .ai-assistant-drawer {
   background: color-mix(in srgb, var(--ios-surface) 84%, transparent) !important;
-  backdrop-filter: blur(26px) saturate(185%) !important;
-  -webkit-backdrop-filter: blur(26px) saturate(185%) !important;
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #ffffff 60%, transparent),
     -16px 12px 42px -18px rgba(15, 23, 42, 0.24) !important;
@@ -15736,8 +15696,6 @@ body.ac-pane-resizing-body * {
   padding: 6px;
   border-radius: 16px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #ffffff 68%, transparent),
@@ -15873,8 +15831,6 @@ body.ac-pane-resizing-body * {
   padding: 16px 18px;
   border-radius: 20px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-md, var(--glass-blur-sm));
-  -webkit-backdrop-filter: var(--glass-blur-md, var(--glass-blur-sm));
   border: 1px solid var(--ios-divider);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.55) inset,
@@ -16948,8 +16904,6 @@ body.ac-pane-resizing-body * {
   padding: 3px;
   border-radius: 999px;
   background: var(--ios-surface-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   border: 1px solid var(--ios-divider);
   box-shadow: var(--shadow-xs);
 }
@@ -17018,8 +16972,6 @@ body.ac-pane-resizing-body * {
   border-top-left-radius: 6px;
   gap: 11px;
   background: color-mix(in srgb, var(--ios-surface) 94%, transparent);
-  backdrop-filter: saturate(150%) blur(14px);
-  -webkit-backdrop-filter: saturate(150%) blur(14px);
 }
 
 /* Compact steps disclosure pill when collapsed (does not force short bubbles wide) */
@@ -17879,8 +17831,6 @@ body.ac-pane-resizing-body * {
   background: transparent;
   border: 0;
   box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   border-radius: 0;
   max-width: min(640px, 100%);
 }
@@ -18565,8 +18515,6 @@ body.ac-pane-resizing-body * {
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
   background: color-mix(in srgb, var(--ios-surface-glass) 94%, var(--ios-surface));
-  backdrop-filter: saturate(180%) blur(18px);
-  -webkit-backdrop-filter: saturate(180%) blur(18px);
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 620;
@@ -18714,8 +18662,6 @@ body.ac-pane-resizing-body * {
   padding: 9px 11px;
   border-radius: 13px;
   background: color-mix(in srgb, var(--ios-surface) 96%, transparent);
-  backdrop-filter: saturate(180%) blur(18px);
-  -webkit-backdrop-filter: saturate(180%) blur(18px);
   border: 1px solid var(--ios-divider);
   box-shadow:
     0 12px 28px -10px rgba(15, 23, 42, 0.24),
@@ -19307,8 +19253,6 @@ body.ac-pane-resizing-body * {
   max-height: min(460px, calc(100% - 76px));
   border-radius: 17px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow: var(--shadow-popover);
   display: flex;
@@ -20171,8 +20115,6 @@ body.ac-pane-resizing-body * {
   max-height: calc(100% - 196px);
   border-radius: 18px;
   background: var(--ios-surface-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant);
   box-shadow: var(--shadow-popover), 0 12px 34px -12px rgba(0, 0, 0, 0.22);
   display: flex;
@@ -21576,8 +21518,6 @@ body.ac-pane-resizing-body * {
   color: var(--text-muted);
   padding: 8px 10px;
   background: color-mix(in srgb, var(--ios-surface-low) 92%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--ios-divider);
   white-space: nowrap;
 }
@@ -21915,8 +21855,6 @@ body.ac-pane-resizing-body * {
   height: 24px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--ios-surface) 86%, transparent);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   border: 1px solid var(--ios-divider);
   display: inline-flex;
   align-items: center;
@@ -22493,7 +22431,6 @@ body.ac-pane-resizing-body * {
   padding: 2px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(6px);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
   opacity: 0;
   pointer-events: none;
@@ -22899,7 +22836,6 @@ body.ac-pane-resizing-body * {
   padding: 10px 12px;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(14px);
   border: 1px solid rgba(16, 185, 129, 0.28);
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
   animation: acDoneSlideIn 0.22s ease-out;
@@ -23244,7 +23180,6 @@ body.ac-pane-resizing-body * {
   padding: 1px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(6px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.13s ease;
@@ -28040,8 +27975,6 @@ body.ac-pane-resizing-body * {
     rgba(99, 102, 241, 0.04) 55%,
     rgba(99, 102, 241, 0.015) 100%
   );
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .ac-wfc-head {
@@ -28474,8 +28407,6 @@ body.ac-pane-resizing-body * {
   line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 
 .ac-collab-stage-pill.is-plan {
@@ -28655,8 +28586,6 @@ body.ac-pane-resizing-body * {
     rgba(99, 102, 241, 0.045) 100%
   );
   border: 1px solid rgba(99, 102, 241, 0.24);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 
 .ac-steer-banner.is-guiding::after {
@@ -28904,8 +28833,6 @@ body.ac-pane-resizing-body * {
   flex-shrink: 0;
   cursor: pointer;
   user-select: none;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   transition:
     border-color 140ms var(--ios-ease),
     background-color 140ms var(--ios-ease),
@@ -30323,8 +30250,6 @@ body.ac-pane-resizing-body * {
   min-width: 0;
   max-width: 100%;
   background: color-mix(in srgb, var(--ios-surface) 92%, transparent);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--ios-divider));
   border-radius: 13px;
   box-shadow:
@@ -30813,8 +30738,6 @@ body.ac-pane-resizing-body * {
   padding: 12px 14px 14px;
   border-radius: 16px;
   background: color-mix(in srgb, var(--ios-surface) 96%, transparent);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
   box-shadow:
     0 20px 48px -12px rgba(15, 23, 42, 0.24),
@@ -31494,8 +31417,6 @@ body.ac-pane-resizing-body * {
   line-height: 1.4;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--ios-surface) 84%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--ios-divider);
   box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.12);
 }
@@ -31622,8 +31543,6 @@ body.ac-pane-resizing-body * {
   justify-content: center;
   padding: 24px;
   background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   animation: acMcBackdropIn 180ms ease both;
 }
 
@@ -33947,39 +33866,41 @@ body.ac-pane-resizing-body * {
  * Zero-Squeeze Slide-Over Inspector · Compact ~82px Composer · Linear Dark Mode
  * ============================================================================ */
 
-/* A. Calm Surface Palette (Light: Warm Porcelain / Dark: Linear Graphite) */
+/* A. T3 Christmas Eve × Gelatin Flat Surface Palette (Bridged to tokens.css) */
 body.is-ai-space-shell,
 body.is-agent-chat-view {
-  --ac-app-bg: #F8F9FB;
-  --ac-sidebar-bg: #F4F5F7;
-  --ac-stage-bg: #FFFFFF;
-  --ac-surface-subtle: #F6F7F9;
-  --ac-surface-elev: #FFFFFF;
-  --ac-border: rgba(15, 23, 42, 0.08);
-  --ac-border-strong: rgba(15, 23, 42, 0.14);
-  --ac-user-bubble-bg: #F1F5F9;
-  --ac-table-head-bg: #F8FAFC;
-  --ac-text-1: #0F172A;
-  --ac-text-2: #475569;
-  --ac-text-3: #94A3B8;
-  --ac-accent: #2563EB;
+  --ac-app-bg: var(--g-background, #FAF7F2);
+  --ac-sidebar-bg: var(--g-sidebar, #F1F6F2);
+  --ac-stage-bg: var(--g-background, #FAF7F2);
+  --ac-card-bg: var(--g-card, #FFFFFF);
+  --ac-surface-subtle: var(--g-muted, #F3EFE7);
+  --ac-surface-elev: var(--g-card, #FFFFFF);
+  --ac-border: var(--g-border, rgba(20, 48, 34, 0.10));
+  --ac-border-strong: var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  --ac-user-bubble-bg: var(--g-primary, #C83A36);
+  --ac-table-head-bg: var(--g-muted, #F3EFE7);
+  --ac-text-1: var(--g-foreground, #14241C);
+  --ac-text-2: var(--g-text-secondary, #3D5447);
+  --ac-text-3: var(--g-muted-fg, #667C70);
+  --ac-accent: var(--g-primary, #C83A36);
 }
 
 [data-theme="dark"] body.is-ai-space-shell,
 [data-theme="dark"] body.is-agent-chat-view {
-  --ac-app-bg: #0B0E14;
-  --ac-sidebar-bg: #0F131A;
-  --ac-stage-bg: #12161F;
-  --ac-surface-subtle: #181D29;
-  --ac-surface-elev: #1B2130;
-  --ac-border: rgba(255, 255, 255, 0.08);
-  --ac-border-strong: rgba(255, 255, 255, 0.14);
-  --ac-user-bubble-bg: #1E2636;
-  --ac-table-head-bg: #161B26;
-  --ac-text-1: #E6EDF5;
-  --ac-text-2: #9AA6B8;
-  --ac-text-3: #64748B;
-  --ac-accent: #60A5FA;
+  --ac-app-bg: var(--g-background, #0C1812);
+  --ac-sidebar-bg: var(--g-sidebar, #08120D);
+  --ac-stage-bg: var(--g-background, #0C1812);
+  --ac-card-bg: var(--g-card, #12231B);
+  --ac-surface-subtle: var(--g-muted, #162B21);
+  --ac-surface-elev: var(--g-card, #12231B);
+  --ac-border: var(--g-border, rgba(182, 224, 198, 0.11));
+  --ac-border-strong: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  --ac-user-bubble-bg: var(--g-primary, #E0554B);
+  --ac-table-head-bg: var(--g-muted, #162B21);
+  --ac-text-1: var(--g-foreground, #F5F1E8);
+  --ac-text-2: var(--g-text-secondary, #B6C9BE);
+  --ac-text-3: var(--g-muted-fg, #819B8D);
+  --ac-accent: var(--g-primary, #E0554B);
 }
 
 /* B. Restore Original Kuro Hub Ambient Canvas & Rounded Floating Card Shell (matches Panel 100%) */
@@ -34182,24 +34103,24 @@ body.is-agent-chat-view .ac-workbench.is-right-collapsed {
 
 body.is-agent-chat-view .ac-workbench > .ac-pane,
 body.is-agent-chat-view .ac-pane-chat {
-  border-radius: 18px !important;
-  border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.09)) !important;
-  box-shadow: 0 10px 28px -18px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-  background: var(--ac-stage-bg) !important;
+  border-radius: var(--radius-card, 12px);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: var(--shadow-card);
+  background: var(--g-background, var(--ac-stage-bg));
   overflow: hidden;
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-workbench > .ac-pane,
 [data-theme="dark"] body.is-agent-chat-view .ac-pane-chat {
-  border-color: rgba(255, 255, 255, 0.09) !important;
-  box-shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.55) !important;
+  border-color: var(--border, var(--g-border));
+  box-shadow: var(--shadow-card);
 }
 
 body.is-agent-chat-view .ac-pane-sessions {
-  border-radius: 18px !important;
-  border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.09)) !important;
-  box-shadow: 0 10px 28px -18px rgba(15, 23, 42, 0.14) !important;
-  background: var(--ac-sidebar-bg) !important;
+  border-radius: var(--radius-card, 12px);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: none;
+  background: var(--g-sidebar, var(--ac-sidebar-bg));
 }
 
 /* C. Quiet 44px Stage Header & Popovers */
@@ -34214,8 +34135,6 @@ body.is-agent-chat-view .ac-stage-head,
   border-bottom: 1px solid var(--ac-border, var(--ios-divider));
   background: var(--ac-stage-bg, var(--ios-surface));
   box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -34359,8 +34278,6 @@ body.is-agent-chat-view .ac-stage-head,
 body.is-agent-chat-view .ac-ctx-popover,
 body.is-agent-chat-view .ac-more-menu-pop {
   background: var(--ac-surface-elev, var(--ios-surface, #ffffff)) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
   border: 1px solid var(--ac-border-strong, var(--ios-outline-variant, rgba(15, 23, 42, 0.14))) !important;
   border-radius: 12px !important;
   box-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.16) !important;
@@ -34485,8 +34402,6 @@ body.is-agent-chat-view .ac-mc-card {
   border: 1px solid var(--ac-border);
   border-radius: 10px;
   box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 body.is-agent-chat-view .ac-mc-head.ac-mc-bar,
@@ -34826,15 +34741,15 @@ body.is-agent-chat-view .ac-mc-card.is-collapsed .ac-mc-head.ac-mc-bar {
   user-select: none;
 }
 
-/* E. QQ-Style Rounded Message Cards — Distinct Ice-Blue Tinted Agent Bubbles */
+/* E. Gelatin Crisp Flat Message Stream — Clean Solid Cards & Warm Holly User Capsule */
 body.is-agent-chat-view .ac-stream {
   padding: 16px 22px 24px;
-  background: #FAFBFD;
+  background: var(--g-background, #FAF7F2);
   overflow-anchor: none;
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-stream {
-  background: #0B0F17;
+  background: var(--g-background, #0C1812);
 }
 
 body.is-agent-chat-view .ac-stream > .ac-msg,
@@ -34859,55 +34774,55 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-col {
   width: 100%;
 }
 
-/* Restore crisp QQ-style tinted rounded card for all agent replies */
+/* Crisp flat Gelatin solid card for agent replies — zero multi-layer nesting */
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:not(.ac-reply-style-alert):not(.is-tone-danger):not(.is-tone-warn):not(.ac-gc-brief-card) {
-  background: linear-gradient(180deg, #EDF3FC 0%, #F3F7FD 100%) !important;
-  border: 1px solid rgba(59, 130, 246, 0.2) !important;
-  box-shadow: 0 2px 10px -4px rgba(30, 64, 175, 0.12), 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-  padding: 13px 17px !important;
-  border-radius: 6px 18px 18px 18px !important;
-  max-width: 100% !important;
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: var(--shadow-xs);
+  padding: 13px 17px;
+  border-radius: 6px 14px 14px 14px;
+  max-width: 100%;
   width: fit-content;
   min-width: min(260px, 100%);
-  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 
 body.is-agent-chat-view .ac-msg.agent:hover .ac-msg-bubble:not(.ac-reply-style-alert):not(.is-tone-danger):not(.is-tone-warn):not(.ac-gc-brief-card) {
-  border-color: rgba(37, 99, 235, 0.34) !important;
-  box-shadow: 0 4px 16px -6px rgba(30, 64, 175, 0.18), 0 1px 3px rgba(15, 23, 42, 0.05) !important;
+  border-color: var(--border-strong, var(--g-border-strong));
+  box-shadow: var(--shadow-card);
 }
 
-/* Crisp inner elevation for thinking drawer / inline code / quote blocks inside tinted agent bubble */
+/* Clean inner blocks inside solid agent card */
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-think-drawer,
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-quote-ref {
-  background: rgba(255, 255, 255, 0.78);
-  border-color: rgba(59, 130, 246, 0.16);
+  background: var(--g-muted, #F3EFE7);
+  border-color: var(--border, var(--g-border));
 }
 
 body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-inline-code {
-  background: rgba(255, 255, 255, 0.86);
-  border-color: rgba(59, 130, 246, 0.18);
+  background: var(--g-muted, #F3EFE7);
+  border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:not(.ac-reply-style-alert):not(.is-tone-danger):not(.is-tone-warn):not(.ac-gc-brief-card) {
-  background: linear-gradient(180deg, #1C2538 0%, #171F2F 100%) !important;
-  border: 1px solid rgba(96, 165, 250, 0.22) !important;
-  box-shadow: 0 3px 14px -4px rgba(0, 0, 0, 0.5) !important;
+  background: var(--g-card, #12231B);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: var(--shadow-xs);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent:hover .ac-msg-bubble:not(.ac-reply-style-alert):not(.is-tone-danger):not(.is-tone-warn):not(.ac-gc-brief-card) {
-  border-color: rgba(96, 165, 250, 0.4) !important;
+  border-color: var(--border-strong, var(--g-border-strong));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-think-drawer,
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-quote-ref {
-  background: rgba(11, 15, 23, 0.48);
-  border-color: rgba(96, 165, 250, 0.18);
+  background: var(--g-muted, #162B21);
+  border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble .ac-inline-code {
-  background: rgba(11, 15, 23, 0.56);
-  border-color: rgba(96, 165, 250, 0.2);
+  background: var(--g-muted, #162B21);
+  border-color: var(--border, var(--g-border));
 }
 
 /* Preserve semantic alert / error / approval cards with matching QQ rounded geometry */
@@ -35015,7 +34930,7 @@ body.is-agent-chat-view .ac-msg.agent.is-raw-collab-step {
   padding-left: 14px;
 }
 
-/* Restore signature Kuro Hub QQ-style right-aligned gradient blue user bubble */
+/* Warm layered T3 Christmas Holly Crimson right-aligned user capsule */
 body.is-agent-chat-view .ac-msg.user {
   display: flex;
   justify-content: flex-end;
@@ -35030,14 +34945,14 @@ body.is-agent-chat-view .ac-msg.user .ac-msg-col {
 }
 
 body.is-agent-chat-view .ac-msg.user .ac-msg-bubble {
-  max-width: 78% !important;
+  max-width: 78%;
   width: fit-content;
-  background: linear-gradient(135deg, var(--accent, #2563EB) 0%, color-mix(in srgb, var(--accent, #2563EB) 80%, #4F46E5) 100%) !important;
-  color: #FFFFFF !important;
-  border: 1px solid rgba(255, 255, 255, 0.16) !important;
-  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--accent, #2563EB) 48%, transparent) !important;
-  border-radius: 18px 6px 18px 18px !important;
-  padding: 11px 16px !important;
+  background: linear-gradient(135deg, var(--g-primary, #C83A36) 0%, var(--g-primary-hover, #AE2E2B) 100%);
+  color: var(--g-primary-fg, #FFFDF9);
+  border: 1px solid color-mix(in srgb, var(--g-primary, #C83A36) 72%, var(--g-gold, #D4941E));
+  box-shadow: 0 4px 14px -6px var(--accent-glow, rgba(200, 58, 54, 0.30));
+  border-radius: 16px 6px 16px 16px;
+  padding: 11px 16px;
 }
 
 body.is-agent-chat-view .ac-msg.user .ac-msg-text,
@@ -35165,8 +35080,6 @@ body.is-agent-chat-view .ac-right {
   border: 0 !important;
   border-left: 1px solid var(--ac-border) !important;
   box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
   background: var(--ac-stage-bg) !important;
 }
 
@@ -35840,12 +35753,10 @@ body.is-agent-chat-view .ac-scroll-bottom-btn {
   right: max(20px, calc(50% - 430px)) !important;
   bottom: 16px !important;
   transform: translateY(8px) scale(0.96) !important;
-  backdrop-filter: saturate(160%) blur(12px) !important;
-  -webkit-backdrop-filter: saturate(160%) blur(12px) !important;
-  background: color-mix(in srgb, var(--ac-surface-elev, #FFFFFF) 94%, transparent) !important;
-  border: 1px solid var(--ac-border-strong) !important;
-  color: var(--ac-text-1) !important;
-  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.18), 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--border-strong, var(--g-border-strong));
+  color: var(--g-foreground, #14241C);
+  box-shadow: var(--shadow-popover);
 }
 
 body.is-agent-chat-view .ac-workbench:not(.is-right-collapsed) .ac-scroll-bottom-btn,
@@ -35857,32 +35768,32 @@ body.is-agent-chat-view .ac-workbench.has-right-pane .ac-scroll-bottom-btn {
 
 body.is-agent-chat-view .ac-scroll-bottom-btn.has-unread,
 body.is-agent-chat-view .ac-scroll-bottom-btn.is-streaming {
-  border-color: rgba(37, 99, 235, 0.42) !important;
-  background: color-mix(in srgb, #2563EB 9%, var(--ac-surface-elev, #FFFFFF)) !important;
-  color: #1D4ED8 !important;
+  border-color: var(--g-primary-border, rgba(200, 58, 54, 0.28));
+  background: color-mix(in srgb, var(--g-primary, #C83A36) 10%, var(--g-card, #FFFFFF));
+  color: var(--accent-text, #A82B28);
 }
 
 body.is-agent-chat-view .ac-scroll-bottom-btn:hover {
-  border-color: rgba(37, 99, 235, 0.56) !important;
-  box-shadow: 0 10px 24px -8px rgba(37, 99, 235, 0.24), 0 2px 4px rgba(15, 23, 42, 0.08) !important;
+  border-color: var(--g-primary, #C83A36);
+  box-shadow: var(--shadow-card-hover);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn {
-  background: color-mix(in srgb, var(--ac-surface-elev, #1E293B) 92%, #0F172A) !important;
-  border-color: rgba(148, 163, 184, 0.26) !important;
-  color: #F1F5F9 !important;
-  box-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.52) !important;
+  background: var(--g-popover, #172C22);
+  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  color: var(--g-foreground, #F5F1E8);
+  box-shadow: var(--shadow-popover);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn.has-unread,
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn.is-streaming {
-  border-color: rgba(96, 165, 250, 0.48) !important;
-  background: rgba(30, 58, 138, 0.72) !important;
-  color: #DBEAFE !important;
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  background: color-mix(in srgb, var(--g-primary, #E0554B) 22%, var(--g-card, #12231B));
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-scroll-bottom-btn .ac-sb-arrow {
-  color: #93C5FD;
+  color: var(--g-gold, #E6BF52);
 }
 
 body.is-agent-chat-view .ac-scroll-bottom-btn.is-visible {
@@ -35906,8 +35817,6 @@ body.is-agent-chat-view .ac-msg.user .ac-msg-collapse-bar.is-expanded .ac-msg-co
   background: var(--ac-surface-elev) !important;
   border: 1px solid var(--ac-border-strong) !important;
   color: var(--ac-text-2) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
 }
 
 body.is-agent-chat-view .ac-msg.user .ac-msg-collapse-btn:hover {
@@ -35949,8 +35858,6 @@ body.is-agent-chat-view .ac-pane-resizer.is-right {
 [data-theme="dark"] body.is-agent-chat-view .ac-mc-card.is-tone-live {
   background: var(--ac-surface-subtle) !important;
   box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-mc-card.is-tone-done {
@@ -36561,20 +36468,20 @@ body.is-agent-chat-view .ac-msg-text .ac-md-h3::before {
 }
 
 body.is-agent-chat-view .ac-inline-code {
-  background: rgba(15, 23, 42, 0.055) !important;
-  color: #1E293B !important;
-  border: 1px solid rgba(15, 23, 42, 0.08) !important;
-  border-radius: 5px !important;
-  padding: 1px 5px !important;
-  font-size: 0.87em !important;
-  font-weight: 500 !important;
-  box-shadow: none !important;
+  background: var(--g-muted, #F3EFE7);
+  color: var(--g-foreground, #14241C);
+  border: 1px solid var(--border, var(--g-border));
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 0.87em;
+  font-weight: 500;
+  box-shadow: none;
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-inline-code {
-  background: rgba(255, 255, 255, 0.085) !important;
-  color: #E2E8F0 !important;
-  border-color: rgba(255, 255, 255, 0.11) !important;
+  background: var(--g-muted, #162B21);
+  color: var(--g-foreground, #F5F1E8);
+  border-color: var(--border, var(--g-border));
 }
 
 /* 2. Unified Left Sidebar Width (inherits ios-glass.css 266px across Chat & Panel — zero jump) */
@@ -36637,17 +36544,17 @@ body.is-agent-chat-view .sidebar .chat-sb-nav-item.active {
     transform: none !important;
     opacity: 1 !important;
     pointer-events: auto !important;
-    border-radius: 18px !important;
-    border: 1px solid var(--ac-border, rgba(15, 23, 42, 0.09)) !important;
-    box-shadow: 0 10px 28px -18px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-    background: var(--ac-stage-bg) !important;
+    border-radius: var(--radius-card, 12px);
+    border: 1px solid var(--border, var(--g-border));
+    box-shadow: var(--shadow-card);
+    background: var(--g-card, var(--ac-card-bg));
     transition: none !important;
   }
 
   [data-theme="dark"] body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) .ac-pane-right,
   [data-theme="dark"] body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) .ac-right {
-    border-color: rgba(255, 255, 255, 0.09) !important;
-    box-shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.55) !important;
+    border-color: var(--border, var(--g-border));
+    box-shadow: var(--shadow-card);
   }
 
   body.is-agent-chat-view .ac-workbench.is-split-collab-mode:not(.inspector-collapsed) .ac-pane-resizer.is-right {
@@ -36701,13 +36608,13 @@ body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg {
 body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card {
   position: relative;
   overflow: hidden;
-  --ac-brief-stripe: var(--ac-border-strong, rgba(59, 130, 246, 0.42));
-  padding: 11px 14px 11px 17px !important;
-  border-radius: 6px 16px 16px 16px !important;
-  background: linear-gradient(180deg, #EDF3FC 0%, #F3F7FD 100%) !important;
-  border: 1px solid rgba(59, 130, 246, 0.22) !important;
-  box-shadow: 0 2px 10px -4px rgba(30, 64, 175, 0.12), 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  --ac-brief-stripe: var(--g-pine, #1E7A4E);
+  padding: 11px 14px 11px 17px;
+  border-radius: 6px 12px 12px 12px;
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card::before {
@@ -36717,34 +36624,34 @@ body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card::before {
   top: 0;
   bottom: 0;
   width: 3.5px;
-  background: var(--ac-brief-stripe, rgba(59, 130, 246, 0.42));
+  background: var(--ac-brief-stripe, var(--g-pine, #1E7A4E));
   pointer-events: none;
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-qa .ac-gc-brief-card {
-  --ac-brief-stripe: #6366F1;
+  --ac-brief-stripe: var(--indigo, #6354C9);
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-challenge .ac-gc-brief-card {
-  --ac-brief-stripe: #F59E0B;
+  --ac-brief-stripe: var(--g-gold, #D4941E);
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-approve .ac-gc-brief-card {
-  --ac-brief-stripe: #10B981;
+  --ac-brief-stripe: var(--g-pine, #1E7A4E);
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-revision .ac-gc-brief-card {
-  --ac-brief-stripe: #2563EB;
+  --ac-brief-stripe: var(--g-primary, #C83A36);
 }
 
 body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-synthesis .ac-gc-brief-card {
-  --ac-brief-stripe: var(--ac-accent, #2563EB);
+  --ac-brief-stripe: var(--g-primary, #C83A36);
 }
 
 body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card.is-inspecting,
 body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
-  border-color: color-mix(in srgb, var(--ac-accent, #2563EB) 60%, transparent) !important;
-  background: linear-gradient(180deg, #E2ECFF 0%, #EBF2FE 100%) !important;
+  border-color: var(--g-primary-border, rgba(200, 58, 54, 0.28));
+  background: color-mix(in srgb, var(--g-primary, #C83A36) 6%, var(--g-card, #FFFFFF));
 }
 
 .ac-gc-brief-body {
@@ -36821,45 +36728,45 @@ body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card {
-  --ac-brief-stripe: rgba(96, 165, 250, 0.45);
-  background: linear-gradient(180deg, #1C2538 0%, #171F2F 100%) !important;
-  border-color: rgba(96, 165, 250, 0.24) !important;
+  --ac-brief-stripe: var(--g-pine, #36B87C);
+  background: var(--g-card, #12231B);
+  border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-qa .ac-gc-brief-card {
-  --ac-brief-stripe: #818CF8;
+  --ac-brief-stripe: var(--indigo, #8E84F5);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-challenge .ac-gc-brief-card {
-  --ac-brief-stripe: #FBBF24;
+  --ac-brief-stripe: var(--g-gold, #E6BF52);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-approve .ac-gc-brief-card {
-  --ac-brief-stripe: #34D399;
+  --ac-brief-stripe: var(--g-pine, #36B87C);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-revision .ac-gc-brief-card {
-  --ac-brief-stripe: #60A5FA;
+  --ac-brief-stripe: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.agent.is-gc-brief-msg.is-inter-synthesis .ac-gc-brief-card {
-  --ac-brief-stripe: #60A5FA;
+  --ac-brief-stripe: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-msg-bubble.ac-gc-brief-card.is-inspecting,
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.is-inspecting .ac-msg-bubble.ac-gc-brief-card {
-  border-color: rgba(96, 165, 250, 0.62) !important;
-  background: linear-gradient(180deg, #21304B 0%, #1B2840 100%) !important;
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  background: color-mix(in srgb, var(--g-primary, #E0554B) 12%, var(--g-card, #12231B));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-gc-inspect-btn {
-  background: rgba(96, 165, 250, 0.15);
-  color: #93C5FD;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  color: var(--accent-text, #FF948C);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-gc-inspect-btn:hover {
-  background: rgba(96, 165, 250, 0.24);
-  color: #BFDBFE;
+  background: color-mix(in srgb, var(--g-primary, #E0554B) 26%, transparent);
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-gc-trace-btn {
@@ -37215,8 +37122,6 @@ body.is-agent-chat-view .ac-pane-right .ac-right-body.is-split-collab-body {
 [data-theme="dark"] body.is-agent-chat-view .ac-mc-digest {
   background: var(--ac-surface-subtle, #161B26) !important;
   box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
 }
 
 @media (max-width: 960px) {
@@ -39975,28 +39880,28 @@ a.ac-digest-qbtn.is-primary:hover {
 }
 
 /* ============================================================================
- * Refined Modern Agent Thinking & Ephemeral Live-Tool Styling (v130)
+ * Refined Modern Agent Thinking & Ephemeral Live-Tool Styling (T3 × Gelatin)
  * ========================================================================== */
 body.is-agent-chat-view .ac-think-card,
 .ac-digest-drawer-body .ac-think-card {
   position: relative;
-  border-radius: 12px !important;
-  background: rgba(255, 255, 255, 0.88) !important;
-  border: 1px solid rgba(59, 130, 246, 0.18) !important;
-  box-shadow: 0 2px 8px -4px rgba(30, 64, 175, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+  border-radius: 10px;
+  background: var(--g-muted, #F3EFE7);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: none;
   overflow: hidden;
-  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
 
 body.is-agent-chat-view .ac-think-card:hover,
 .ac-digest-drawer-body .ac-think-card:hover {
-  border-color: rgba(59, 130, 246, 0.34) !important;
+  border-color: var(--border-strong, var(--g-border-strong));
 }
 
 body.is-agent-chat-view .ac-think-card.is-running,
 .ac-digest-drawer-body .ac-think-card.is-running {
-  border-color: rgba(59, 130, 246, 0.30) !important;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 248, 255, 0.94) 100%) !important;
+  border-color: var(--g-pine-border, rgba(30, 122, 78, 0.28));
+  background: var(--g-card, #FFFFFF);
 }
 
 body.is-agent-chat-view .ac-think-card.is-running::before,
@@ -40006,47 +39911,47 @@ body.is-agent-chat-view .ac-think-card.is-running::before,
   left: 0;
   top: 0;
   bottom: 0;
-  width: 3.5px;
-  background: #3B82F6;
+  width: 3px;
+  background: var(--g-pine, #1E7A4E);
   z-index: 1;
   pointer-events: none;
 }
 
 body.is-agent-chat-view .ac-think-card.is-running .ac-think-head,
 .ac-digest-drawer-body .ac-think-card.is-running .ac-think-head {
-  padding-left: 16px !important;
+  padding-left: 15px;
 }
 
 body.is-agent-chat-view .ac-think-card.is-running .ac-think-prose,
 .ac-digest-drawer-body .ac-think-card.is-running .ac-think-prose {
-  padding-left: 17px !important;
+  padding-left: 16px;
 }
 
 body.is-agent-chat-view .ac-think-head,
 .ac-digest-drawer-body .ac-think-head {
-  padding: 8px 13px !important;
+  padding: 8px 13px;
   min-height: 36px;
   gap: 8px;
 }
 
 body.is-agent-chat-view .ac-think-spark,
 .ac-digest-drawer-body .ac-think-spark {
-  color: #4F46E5 !important;
+  color: var(--g-gold, #D4941E);
   font-size: 12px;
 }
 
 body.is-agent-chat-view .ac-think-title,
 .ac-digest-drawer-body .ac-think-title {
-  font-size: 12.5px !important;
-  font-weight: 600 !important;
-  color: #1E293B !important;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--g-foreground, #14241C);
 }
 
 body.is-agent-chat-view .ac-think-badge.is-meta,
 .ac-digest-drawer-body .ac-think-badge.is-meta {
-  background: rgba(59, 130, 246, 0.08) !important;
-  color: #3B5B8C !important;
-  border: 1px solid rgba(59, 130, 246, 0.14);
+  background: var(--g-card, #FFFFFF);
+  color: var(--g-text-secondary, #3D5447);
+  border: 1px solid var(--border, var(--g-border));
   font-size: 11px;
   font-weight: 550;
   padding: 1px 7px;
@@ -40055,56 +39960,56 @@ body.is-agent-chat-view .ac-think-badge.is-meta,
 
 body.is-agent-chat-view .ac-think-badge.is-busy,
 .ac-digest-drawer-body .ac-think-badge.is-busy {
-  background: rgba(79, 70, 229, 0.10) !important;
-  color: #4338CA !important;
-  border: 1px solid rgba(79, 70, 229, 0.20);
+  background: var(--g-pine-soft, rgba(30, 122, 78, 0.11));
+  color: var(--g-pine-text, #145B39);
+  border: 1px solid var(--g-pine-border, rgba(30, 122, 78, 0.28));
   padding: 1px 8px;
   border-radius: 999px;
 }
 
 body.is-agent-chat-view .ac-think-card.is-expanded > .ac-think-body,
 .ac-digest-drawer-body .ac-think-card.is-expanded > .ac-think-body {
-  border-top: 1px solid rgba(59, 130, 246, 0.12);
+  border-top: 1px solid var(--border, var(--g-border));
 }
 
 body.is-agent-chat-view .ac-think-prose-sec,
 .ac-digest-drawer-body .ac-think-prose-sec {
-  padding: 0 !important;
+  padding: 0;
 }
 
 body.is-agent-chat-view .ac-think-prose,
 .ac-digest-drawer-body .ac-think-prose {
-  padding: 11px 14px 12px !important;
-  font-size: 12.8px !important;
-  line-height: 1.72 !important;
-  color: #334155 !important;
+  padding: 11px 14px 12px;
+  font-size: 12.8px;
+  line-height: 1.72;
+  color: var(--g-text-secondary, #3D5447);
   max-height: 260px;
   overflow-y: auto;
 }
 
 body.is-agent-chat-view .ac-think-tools-sec,
 .ac-digest-drawer-body .ac-think-tools-sec {
-  margin: 0 10px 10px !important;
-  border-radius: 9px;
-  background: rgba(59, 130, 246, 0.06);
-  border: 1px solid rgba(59, 130, 246, 0.16);
+  margin: 0 10px 10px;
+  border-radius: 8px;
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--border, var(--g-border));
   overflow: hidden;
 }
 
 body.is-agent-chat-view .ac-think-tools-toggle,
 .ac-digest-drawer-body .ac-think-tools-toggle {
-  padding: 7px 11px !important;
+  padding: 7px 11px;
   font-size: 12px;
-  color: #1E40AF;
+  color: var(--g-pine-text, #145B39);
 }
 
 /* Right Split Pane Fold Cards Polish */
 .ac-mc-fold-sec {
   position: relative;
   overflow: hidden;
-  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFE 100%);
-  border: 1px solid rgba(59, 130, 246, 0.18);
-  box-shadow: 0 2px 8px -5px rgba(30, 64, 175, 0.12);
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: none;
 }
 
 .ac-mc-fold-sec.ac-mc-think-sec::before {
@@ -40113,103 +40018,103 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   left: 0;
   top: 0;
   bottom: 0;
-  width: 3.5px;
-  background: #4F46E5;
+  width: 3px;
+  background: var(--g-gold, #D4941E);
   z-index: 1;
   pointer-events: none;
 }
 
 .ac-mc-fold-sec.ac-mc-think-sec > .ac-mc-fold-head,
 .ac-mc-fold-sec.ac-mc-think-sec > .ac-mc-fold-body {
-  padding-left: 17px;
+  padding-left: 16px;
 }
 
 .ac-mc-fold-sec.ac-mc-tools-sec {
-  background: linear-gradient(180deg, #F5F8FF 0%, #EEF4FF 100%);
-  border: 1px solid rgba(59, 130, 246, 0.24);
+  background: var(--g-muted, #F3EFE7);
+  border: 1px solid var(--border, var(--g-border));
 }
 
-/* Dark Mode Overrides */
+/* Dark Mode Overrides — T3 Christmas Pine Night */
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card {
-  background: rgba(15, 23, 42, 0.62) !important;
-  border: 1px solid rgba(96, 165, 250, 0.22) !important;
-  box-shadow: 0 3px 12px -4px rgba(0, 0, 0, 0.45) !important;
+  background: var(--g-muted, #162B21);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: none;
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card:hover,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card:hover {
-  border-color: rgba(96, 165, 250, 0.40) !important;
+  border-color: var(--border-strong, var(--g-border-strong));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card.is-running,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card.is-running {
-  border-color: rgba(96, 165, 250, 0.34) !important;
-  background: linear-gradient(180deg, rgba(24, 34, 54, 0.88) 0%, rgba(15, 23, 42, 0.82) 100%) !important;
+  border-color: var(--g-pine-border, rgba(54, 184, 124, 0.36));
+  background: var(--g-card, #12231B);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card.is-running::before,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card.is-running::before {
-  background: #60A5FA;
+  background: var(--g-pine, #36B87C);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-spark,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-spark {
-  color: #818CF8 !important;
+  color: var(--g-gold, #E6BF52);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-title,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-title {
-  color: #E2E8F0 !important;
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-badge.is-meta,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-badge.is-meta {
-  background: rgba(96, 165, 250, 0.14) !important;
-  color: #BFDBFE !important;
-  border-color: rgba(96, 165, 250, 0.22);
+  background: var(--g-card, #12231B);
+  color: var(--g-text-secondary, #B6C9BE);
+  border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-badge.is-busy,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-badge.is-busy {
-  background: rgba(129, 140, 248, 0.18) !important;
-  color: #C7D2FE !important;
-  border-color: rgba(129, 140, 248, 0.30);
+  background: var(--g-pine-soft, rgba(54, 184, 124, 0.16));
+  color: var(--g-pine-text, #7BE4B0);
+  border-color: var(--g-pine-border, rgba(54, 184, 124, 0.36));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-card.is-expanded > .ac-think-body,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-card.is-expanded > .ac-think-body {
-  border-top-color: rgba(96, 165, 250, 0.16);
+  border-top-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-prose,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-prose {
-  color: #CBD5E1 !important;
+  color: var(--g-text-secondary, #B6C9BE);
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-tools-sec,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-tools-sec {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(96, 165, 250, 0.24);
+  background: var(--g-card, #12231B);
+  border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] body.is-agent-chat-view .ac-think-tools-toggle,
 [data-theme="dark"] .ac-digest-drawer-body .ac-think-tools-toggle {
-  color: #93C5FD;
+  color: var(--g-pine-text, #7BE4B0);
 }
 
 [data-theme="dark"] .ac-mc-fold-sec {
-  background: linear-gradient(180deg, rgba(26, 35, 52, 0.90) 0%, rgba(18, 25, 39, 0.86) 100%);
-  border-color: rgba(96, 165, 250, 0.22);
+  background: var(--g-card, #12231B);
+  border-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] .ac-mc-fold-sec.ac-mc-think-sec::before {
-  background: #818CF8;
+  background: var(--g-gold, #E6BF52);
 }
 
 [data-theme="dark"] .ac-mc-fold-sec.ac-mc-tools-sec {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(96, 165, 250, 0.28);
+  background: var(--g-muted, #162B21);
+  border-color: var(--border, var(--g-border));
 }
 
 /* ============================================================================
@@ -45448,8 +45353,6 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   inset: 0;
   z-index: 1200;
   background: rgba(15, 23, 42, 0.48);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -45466,8 +45369,6 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   overflow: hidden !important;
   border-radius: 20px;
   background: var(--ac-stage-bg, rgba(255, 255, 255, 0.94));
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
   border: 1px solid var(--ac-border-strong, rgba(15, 23, 42, 0.12));
   box-shadow:
     0 24px 64px -16px rgba(15, 23, 42, 0.28),
@@ -45580,8 +45481,6 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   inset: 0;
   z-index: 1250;
   background: rgba(15, 23, 42, 0.5);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -46958,8 +46857,6 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   align-items: center;
   justify-content: center;
   padding-left: 2px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   pointer-events: none;
   transition: transform 180ms var(--ios-ease), background 180ms var(--ios-ease);
@@ -47055,8 +46952,6 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.82);
   border: 1px solid rgba(15, 23, 42, 0.08);
-  backdrop-filter: blur(10px) saturate(140%);
-  -webkit-backdrop-filter: blur(10px) saturate(140%);
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
   opacity: 0;
   transform: translateY(-2px);
@@ -47281,7 +47176,6 @@ body.is-agent-chat-view .ac-think-tools-toggle,
   align-items: center;
   justify-content: center;
   padding-left: 1px;
-  backdrop-filter: blur(3px);
   pointer-events: none;
 }
 
@@ -49751,27 +49645,19 @@ body.is-agent-chat-view .ac-msg.user .ac-msg-bubble:has(.ac-sched-seed-card) {
 .ac-sched-seed-card,
 body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
   width: 100%;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow:
-    0 6px 24px -10px rgba(15, 23, 42, 0.12),
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  color: var(--ac-text-1, #0f172a) !important;
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, #FFFFFF);
+  border: 1px solid var(--border, var(--g-border));
+  box-shadow: var(--shadow-card);
+  color: var(--g-foreground, #14241C);
   overflow: hidden;
   text-align: left;
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .ac-sched-seed-card:hover {
-  border-color: rgba(15, 23, 42, 0.13);
-  box-shadow:
-    0 10px 28px -12px rgba(15, 23, 42, 0.16),
-    0 1px 2px rgba(15, 23, 42, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  border-color: var(--border-strong, var(--g-border-strong));
+  box-shadow: var(--shadow-card-hover);
 }
 
 .ac-sched-seed-head,
@@ -49781,8 +49667,8 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
   flex-wrap: wrap;
   gap: 8px 10px;
   padding: 11px 14px;
-  background: rgba(248, 250, 252, 0.72);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  background: var(--g-muted, #F3EFE7);
+  border-bottom: 1px solid var(--border, var(--g-border));
 }
 
 .ac-sched-seed-badge {
@@ -49794,9 +49680,9 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
   font-size: 11.5px;
   font-weight: 650;
   letter-spacing: 0.01em;
-  background: rgba(37, 99, 235, 0.09);
-  border: 1px solid rgba(37, 99, 235, 0.18);
-  color: #1d4ed8 !important;
+  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
+  border: 1px solid var(--g-primary-border, rgba(200, 58, 54, 0.28));
+  color: var(--accent-text, #A82B28);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -49988,31 +49874,29 @@ body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card .ac-md-table-wrap {
   box-shadow: none;
 }
 
-/* Dark theme for .ac-sched-seed-card */
+/* Dark theme for .ac-sched-seed-card — T3 Christmas Pine Night */
 [data-theme="dark"] .ac-sched-seed-card,
 [data-theme="dark"] body.is-agent-chat-view .ac-msg.user .ac-sched-seed-card {
-  background: rgba(30, 36, 48, 0.82);
-  border-color: rgba(255, 255, 255, 0.10);
-  box-shadow:
-    0 10px 30px -12px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  color: var(--ac-text-1, #e6edf5) !important;
+  background: var(--g-card, #12231B);
+  border-color: var(--border, var(--g-border));
+  box-shadow: var(--shadow-card);
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] .ac-sched-seed-card:hover {
-  border-color: rgba(255, 255, 255, 0.16);
+  border-color: var(--border-strong, var(--g-border-strong));
 }
 
 [data-theme="dark"] .ac-sched-seed-head,
 [data-theme="dark"] .ac-sched-seed-header {
-  background: rgba(15, 23, 42, 0.36);
-  border-bottom-color: rgba(255, 255, 255, 0.08);
+  background: var(--g-muted, #162B21);
+  border-bottom-color: var(--border, var(--g-border));
 }
 
 [data-theme="dark"] .ac-sched-seed-badge {
-  background: rgba(96, 165, 250, 0.16);
-  border-color: rgba(96, 165, 250, 0.3);
-  color: #93c5fd !important;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  color: var(--accent-text, #FF948C);
 }
 
 [data-theme="dark"] .ac-sched-seed-title {
@@ -50334,54 +50218,54 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:has(
 }
 
 [data-theme="dark"] .ac-mermaid-card {
-  border-color: rgba(148, 163, 184, 0.2);
-  background: rgba(15, 23, 42, 0.65);
+  border-color: var(--border, var(--g-border));
+  background: var(--g-card, #12231B);
 }
 
 [data-theme="dark"] .ac-mermaid-bar {
-  border-bottom-color: rgba(148, 163, 184, 0.14);
-  background: rgba(30, 41, 59, 0.72);
+  border-bottom-color: var(--border, var(--g-border));
+  background: var(--g-muted, #162B21);
 }
 
 [data-theme="dark"] .ac-mermaid-stage {
-  background: rgba(15, 23, 42, 0.45);
+  background: var(--g-card, #12231B);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape {
-  fill: rgba(30, 41, 59, 0.92);
-  stroke: rgba(148, 163, 184, 0.55);
+  fill: var(--g-muted, #162B21);
+  stroke: var(--border-strong, rgba(182, 224, 198, 0.26));
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape.is-decision {
-  fill: rgba(30, 58, 138, 0.48);
-  stroke: #60a5fa;
+  fill: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  stroke: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape.is-round,
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-shape.is-stadium {
-  fill: rgba(20, 83, 45, 0.44);
-  stroke: #4ade80;
+  fill: var(--g-pine-soft, rgba(54, 184, 124, 0.16));
+  stroke: var(--g-pine, #36B87C);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-node-txt {
-  fill: #e2e8f0;
+  fill: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-edge {
-  stroke: #94a3b8;
+  stroke: var(--g-muted-fg, #819B8D);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-arrow-head {
-  fill: #94a3b8;
+  fill: var(--g-muted-fg, #819B8D);
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-edge-bg {
-  fill: #0f172a;
-  stroke: rgba(148, 163, 184, 0.35);
+  fill: var(--g-sidebar, #08120D);
+  stroke: var(--border, rgba(182, 224, 198, 0.22));
 }
 
 [data-theme="dark"] .ac-mermaid-svg .mmd-edge-txt {
-  fill: #cbd5e1;
+  fill: var(--g-text-secondary, #B6C9BE);
 }
 
 /* ============================================================================
@@ -50403,3 +50287,396 @@ body.is-agent-chat-view .ac-msg.agent .ac-msg-bubble:has(
 .ac-rs-output .ac-msg-media-grid {
   max-width: 100%;
 }
+
+/* ============================================================================
+ * T3 Christmas Eve × Gelatin Flat — AI Workbench Unified Theme Layer
+ * Clean, restrained, solid-surface unification (zero backdrop-filter, zero !important abuse)
+ * Light: Warm Snow Paper (#FAF7F2) · Pine Sidebar (#F1F6F2) · Holly Red (#C83A36) · Pine (#1E7A4E) · Gold (#D4941E)
+ * Dark:  Deep Pine Forest (#0C1812) · Pine Shadow (#08120D) · Pine Card (#12231B) · Holly Berry (#E0554B) · Emerald (#36B87C)
+ * ============================================================================ */
+
+/* 1. AI Workspace Shell & Flush Pine Sidebar */
+body.is-ai-space-shell,
+body.is-agent-chat-view {
+  background: var(--g-background);
+  color: var(--g-foreground);
+}
+
+body.is-ai-space-shell .sidebar,
+body.is-agent-chat-view .sidebar,
+body.is-agent-chat-view .ac-pane-sessions {
+  background: var(--g-sidebar);
+  border-right: 1px solid var(--border);
+  box-shadow: none;
+}
+
+body.is-ai-space-shell .sidebar .sidebar-channel-row,
+body.is-agent-chat-view .sidebar .sidebar-channel-row,
+body.is-ai-space-shell .sidebar .sidebar-dm-role-row,
+body.is-agent-chat-view .sidebar .sidebar-dm-role-row {
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctrl, 8px);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+body.is-ai-space-shell .sidebar .sidebar-channel-row:hover,
+body.is-agent-chat-view .sidebar .sidebar-channel-row:hover,
+body.is-ai-space-shell .sidebar .sidebar-dm-role-row:hover,
+body.is-agent-chat-view .sidebar .sidebar-dm-role-row:hover {
+  background: var(--g-sidebar-accent);
+  border-color: var(--border-subtle);
+}
+
+/* Active channel / session / nav item — vibrant evergreen pine & holly berry highlight */
+body.is-ai-space-shell .sidebar .sidebar-channel-row.active,
+body.is-agent-chat-view .sidebar .sidebar-channel-row.active,
+body.is-ai-space-shell .sidebar .sidebar-dm-role-row.active,
+body.is-agent-chat-view .sidebar .sidebar-dm-role-row.active {
+  background: var(--g-sidebar-active);
+  border-color: var(--g-pine-border);
+  box-shadow: inset 3px 0 0 var(--g-pine);
+}
+
+[data-theme="dark"] body.is-ai-space-shell .sidebar .sidebar-channel-row.active,
+[data-theme="dark"] body.is-agent-chat-view .sidebar .sidebar-channel-row.active,
+[data-theme="dark"] body.is-ai-space-shell .sidebar .sidebar-dm-role-row.active,
+[data-theme="dark"] body.is-agent-chat-view .sidebar .sidebar-dm-role-row.active {
+  background: var(--g-sidebar-active);
+  border-color: var(--g-primary-border);
+  box-shadow: inset 3px 0 0 var(--g-primary);
+}
+
+body.is-ai-space-shell .sidebar .sidebar-channel-row.active .sidebar-channel-main,
+body.is-agent-chat-view .sidebar .sidebar-channel-row.active .sidebar-channel-main {
+  color: var(--g-pine-text);
+  font-weight: 650;
+}
+
+[data-theme="dark"] body.is-ai-space-shell .sidebar .sidebar-channel-row.active .sidebar-channel-main,
+[data-theme="dark"] body.is-agent-chat-view .sidebar .sidebar-channel-row.active .sidebar-channel-main {
+  color: var(--g-foreground);
+}
+
+body.is-ai-space-shell .sidebar .sidebar-channel-row.active .ch-hash-pill,
+body.is-agent-chat-view .sidebar .sidebar-channel-row.active .ch-hash-pill {
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine);
+}
+
+[data-theme="dark"] body.is-ai-space-shell .sidebar .sidebar-channel-row.active .ch-hash-pill,
+[data-theme="dark"] body.is-agent-chat-view .sidebar .sidebar-channel-row.active .ch-hash-pill {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text);
+}
+
+body.is-ai-space-shell .sidebar .sidebar-channel-row.is-running.active:not(.sidebar-dm-role-row),
+body.is-agent-chat-view .sidebar .sidebar-channel-row.is-running.active:not(.sidebar-dm-role-row) {
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  box-shadow: inset 3px 0 0 var(--g-pine);
+}
+
+[data-theme="dark"] body.is-ai-space-shell .sidebar .sidebar-channel-row.is-running.active:not(.sidebar-dm-role-row),
+[data-theme="dark"] body.is-agent-chat-view .sidebar .sidebar-channel-row.is-running.active:not(.sidebar-dm-role-row) {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  box-shadow: inset 3px 0 0 var(--g-primary);
+}
+
+body.is-ai-space-shell .sidebar .chat-sb-hero-assistant.active,
+body.is-agent-chat-view .sidebar .chat-sb-hero-assistant.active,
+body.is-ai-space-shell .sidebar .chat-sb-nav-item.active,
+body.is-agent-chat-view .sidebar .chat-sb-nav-item.active {
+  background: var(--g-sidebar-active);
+  color: var(--g-foreground);
+}
+
+/* 2. Stage Header, Composer & Vibrant Holly Crimson Send CTA */
+body.is-agent-chat-view .ac-stage-head,
+body.is-agent-chat-view .ac-stage-head.ac-stage-head-v2 {
+  background: var(--g-card);
+  border-bottom: 1px solid var(--border);
+}
+
+body.is-agent-chat-view .ac-composer-box {
+  background: var(--g-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card, 12px);
+  box-shadow: var(--shadow-xs);
+}
+
+body.is-agent-chat-view .ac-composer-box:focus-within {
+  border-color: var(--g-primary);
+  box-shadow: 0 0 0 3px var(--g-primary-soft);
+}
+
+.ac-btn.primary,
+body.is-agent-chat-view .ac-composer-foot .ac-send-btn,
+body.is-agent-chat-view .ac-composer-foot .ac-send-btn.primary {
+  background: var(--g-primary);
+  color: var(--g-primary-fg);
+  border-color: transparent;
+  box-shadow: 0 1px 3px var(--accent-glow);
+}
+
+.ac-btn.primary:hover:not(:disabled),
+body.is-agent-chat-view .ac-composer-foot .ac-send-btn:hover:not(:disabled) {
+  background: var(--g-primary-hover);
+  color: var(--g-primary-fg);
+  box-shadow: 0 3px 10px -2px var(--accent-glow);
+}
+
+body.is-agent-chat-view .ac-msg.user .ac-md-link {
+  color: var(--g-gold-text, #FFF6DC);
+}
+
+[data-theme="dark"] body.is-agent-chat-view .ac-msg.user .ac-md-link {
+  color: var(--g-gold-text, #F6DA84);
+}
+
+/* 3. Mission Deck, Split Workbench, Role Rail & Stream — Solid Gelatin Cards */
+body.is-agent-chat-view .ac-pane-right,
+body.is-agent-chat-view .ac-right,
+.ac-split-collab-host,
+.ac-split-workbench,
+.ac-split-graph-sec,
+.ac-split-detail-sec {
+  background: var(--g-card);
+  border-color: var(--border);
+}
+
+body.is-agent-chat-view .ac-mc-card,
+.ac-mc-dag-wrap,
+.ac-mc-node,
+.ac-mc-anchor-node,
+.ac-mc-digest,
+.ac-sb-mission-card,
+.ac-sb-step-row,
+.ac-inline-run-strip,
+.ac-inline-dag-panel,
+.ac-split-trace-fallback {
+  background: var(--g-card);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.ac-inline-run-strip,
+.ac-sb-mission-card,
+.ac-split-trace-fallback {
+  background: var(--g-muted);
+}
+
+.ac-inline-run-chip,
+.ac-sb-step-row,
+.ac-mc-anchor-node {
+  background: var(--g-card);
+  border-color: var(--border);
+}
+
+.ac-inline-run-chip.is-active,
+.ac-inline-run-chip.is-selected,
+.ac-sb-step-row.is-selected,
+.ac-sb-step-row.active,
+.ac-mc-anchor-node.is-selected {
+  border-color: var(--g-primary);
+  background: var(--g-primary-soft);
+  color: var(--accent-text);
+}
+
+.ac-inline-run-badge.is-done,
+.ac-inter-badge.is-approve {
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+  color: var(--g-pine-text);
+}
+
+.ac-inline-run-badge.is-live,
+.ac-inline-run-badge.is-running,
+.ac-inter-badge.is-live,
+.ac-inter-badge.is-dispatch {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text);
+}
+
+.ac-inline-run-badge.is-warn,
+.ac-inter-badge.is-challenge {
+  background: var(--g-gold-soft);
+  border-color: var(--g-gold-border);
+  color: var(--g-gold-text);
+}
+
+.ac-stage-engine-dot.is-ok,
+.ac-stage-engine-dot.is-live,
+.ac-stage-engine-dot.is-online,
+.ac-inline-run-dot.is-done,
+.ac-sb-step-dot.is-done,
+.ac-mc-anchor-node.is-done .ac-mc-anchor-dot,
+.ac-rep-dot {
+  background: var(--g-pine);
+}
+
+.ac-inline-run-dot.is-live,
+.ac-inline-run-dot.is-running,
+.ac-sb-step-dot.is-running,
+.ac-sb-step-dot.is-live,
+.ac-mc-anchor-node.is-running .ac-mc-anchor-dot {
+  background: var(--g-primary);
+}
+
+/* 4. Deep Pine Forest Night Harmonization for Role Cards, Stream, Modals, Artifacts & Picker */
+[data-theme="dark"] .ac-collab-role-rail,
+[data-theme="dark"] .ac-collab-tree-pane,
+[data-theme="dark"] .ac-split-graph-body.is-live-collab,
+[data-theme="dark"] .ac-lc-rounds-bar,
+[data-theme="dark"] .ac-lc-flow {
+  background: var(--g-sidebar);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ac-cr-card,
+[data-theme="dark"] .ac-lc-role-card,
+[data-theme="dark"] .ac-lc-flow-pill,
+[data-theme="dark"] .ac-rs-turn-fold,
+[data-theme="dark"] .ac-rs-sub-pill,
+[data-theme="dark"] .ac-member-card,
+[data-theme="dark"] .ac-msg-att-file-card,
+[data-theme="dark"] .ac-html-preview-card,
+[data-theme="dark"] .ac-digest-card {
+  background: var(--g-card);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ac-cr-card:hover,
+[data-theme="dark"] .ac-lc-role-card:hover,
+[data-theme="dark"] .ac-lc-flow-pill:hover {
+  background: var(--g-muted);
+  border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .ac-cr-card.is-active,
+[data-theme="dark"] .ac-lc-role-card.is-selected {
+  background: color-mix(in srgb, var(--g-primary) 14%, var(--g-card));
+  border-color: var(--g-primary-border);
+}
+
+[data-theme="dark"] .ac-cr-card.is-running:not(.is-active),
+[data-theme="dark"] .ac-lc-role-card.is-running {
+  background: color-mix(in srgb, var(--g-pine) 12%, var(--g-card));
+  border-color: var(--g-pine-border);
+}
+
+[data-theme="dark"] .ac-cr-card.is-alert:not(.is-active),
+[data-theme="dark"] .ac-lc-role-card.is-alert {
+  background: color-mix(in srgb, var(--g-gold) 12%, var(--g-card));
+  border-color: var(--g-gold-border);
+}
+
+[data-theme="dark"] .ac-rs-sub-bar,
+[data-theme="dark"] .ac-msg-att-bar,
+[data-theme="dark"] .ac-mp-trigger-field,
+[data-theme="dark"] .ac-mp-trig-pill,
+[data-theme="dark"] .ac-mp-search-inp {
+  background: var(--g-field);
+  border-color: var(--border);
+  color: var(--g-foreground);
+}
+
+[data-theme="dark"] .ac-mp-trigger-field:hover:not(:disabled),
+[data-theme="dark"] .ac-mp-search-inp:focus {
+  background: var(--g-muted);
+  border-color: var(--g-primary-border);
+}
+
+/* 5. Solid Modals, Lightbox, Scheduled Tasks & Live Action Pills */
+.ac-sched-modal-backdrop,
+.ac-sched-history-backdrop,
+.ac-html-fs-backdrop,
+.ac-lightbox-dim {
+  background: var(--g-overlay);
+}
+
+.ac-sched-modal-card,
+.ac-sched-history-dialog,
+.ac-sched-hist-detail,
+.ac-sched-item {
+  background: var(--g-card);
+  border: 1px solid var(--border);
+}
+
+[data-theme="dark"] .ac-sched-modal-card,
+[data-theme="dark"] .ac-sched-history-dialog,
+[data-theme="dark"] .ac-sched-hist-detail,
+[data-theme="dark"] .ac-sched-item {
+  background: var(--g-card);
+  border-color: var(--border);
+}
+
+.ac-sched-item.is-running {
+  border-color: var(--g-pine-border);
+  box-shadow: 0 0 0 1px var(--g-pine-soft);
+}
+
+.ac-sched-running-pill {
+  color: var(--g-pine-text);
+  background: var(--g-pine-soft);
+  border-color: var(--g-pine-border);
+}
+
+.ac-sched-pulse-dot {
+  background: var(--g-pine);
+}
+
+.ac-sched-results-btn.is-live,
+.ac-sched-jump-btn.is-live {
+  background: var(--g-primary);
+  color: var(--g-primary-fg);
+  border-color: transparent;
+  box-shadow: 0 2px 8px -2px var(--accent-glow);
+}
+
+.ac-sched-results-btn.is-live:hover,
+.ac-sched-jump-btn.is-live:hover {
+  background: var(--g-primary-hover);
+}
+
+.ac-split-to-output-btn,
+body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed) {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+  color: var(--accent-text);
+}
+
+.ac-split-to-output-btn:hover,
+body.is-agent-chat-view #acBtnToggleRight:not(.is-collapsed):hover {
+  background: color-mix(in srgb, var(--g-primary) 20%, transparent);
+}
+
+.ac-cli-log-callout-ico {
+  background: var(--g-pine-soft);
+  color: var(--g-pine);
+}
+
+/* 6. Active Session Row & Welcome Card — T3 Christmas Harmony */
+.ac-session-rail-body .ac-sess-row.is-current,
+[data-theme="dark"] .ac-session-rail-body .ac-sess-row.is-current {
+  background: var(--g-primary-soft);
+  border-color: var(--g-primary-border);
+}
+
+.ac-session-rail-body .ac-sess-row.is-current .ac-sess-row-title,
+[data-theme="dark"] .ac-session-rail-body .ac-sess-row.is-current .ac-sess-row-title {
+  color: var(--accent-text);
+}
+
+.ac-welcome-card,
+[data-theme="dark"] .ac-welcome-card {
+  background: var(--g-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+}
+
+

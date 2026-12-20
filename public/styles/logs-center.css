@@ -1,6 +1,6 @@
 /* ============================================================================
  * Kuro Hub — Unified Multi-Tab Log Management Center (统一日志管理中心)
- * Apple iOS Liquid Glass Bento Aesthetic (Light & Dark Theme Safe)
+ * T3 Christmas Eve × Gelatin Flat Aesthetic (Light & Dark Theme Safe)
  * ============================================================================ */
 
 .logs-overview-card {
@@ -80,12 +80,12 @@
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 650;
-  background: rgba(15, 23, 42, 0.08);
+  background: var(--neutral-dim);
   color: var(--text-secondary);
 }
 
 [data-theme="dark"] .logs-tab-count {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--neutral-dim);
 }
 
 .ios-seg-btn.active .logs-tab-count {
@@ -122,8 +122,8 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--ios-divider, var(--border));
-  background: var(--ios-surface-low, var(--bg-tonal));
+  border-bottom: 1px solid var(--border);
+  background: var(--g-muted, var(--bg-tonal));
 }
 
 .logs-chip-item {
@@ -154,7 +154,7 @@
   height: 17px;
   border-radius: 50%;
   border: 0;
-  background: rgba(15, 23, 42, 0.1);
+  background: var(--neutral-dim);
   color: inherit;
   font-size: 12px;
   line-height: 1;
@@ -162,11 +162,11 @@
 }
 
 [data-theme="dark"] .logs-chip-x {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--neutral-dim);
 }
 
 .logs-chip-item.is-host .logs-chip-x {
-  background: rgba(0, 122, 255, 0.16);
+  background: var(--accent-dim);
 }
 
 /* ============================================================================
@@ -217,8 +217,8 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-tonal);
-  border-radius: 12px 12px 0 0;
+  background: var(--g-muted, var(--bg-tonal));
+  border-radius: 10px 10px 0 0;
 }
 
 .logs-unified-row {
@@ -241,19 +241,19 @@
 }
 
 .logs-unified-row.is-error {
-  background: linear-gradient(90deg, rgba(255, 59, 48, 0.045), transparent 28%);
+  background: linear-gradient(90deg, var(--danger-dim), transparent 28%);
 }
 
 .logs-unified-row.is-error:hover {
-  background: linear-gradient(90deg, rgba(255, 59, 48, 0.085), var(--bg-hover) 32%);
+  background: linear-gradient(90deg, var(--danger-dim), var(--bg-hover) 32%);
 }
 
 .logs-unified-row.is-denied {
-  background: linear-gradient(90deg, rgba(255, 149, 0, 0.05), transparent 28%);
+  background: linear-gradient(90deg, var(--warn-dim), transparent 28%);
 }
 
 .logs-unified-row.is-denied:hover {
-  background: linear-gradient(90deg, rgba(255, 149, 0, 0.09), var(--bg-hover) 32%);
+  background: linear-gradient(90deg, var(--warn-dim), var(--bg-hover) 32%);
 }
 
 .logs-u-col {
@@ -317,8 +317,8 @@
 .logs-drawer-code {
   margin: 0;
   padding: 12px 13px;
-  border-radius: 12px;
-  background: var(--bg-input, var(--bg-tonal));
+  border-radius: 10px;
+  background: var(--g-field, var(--bg-input));
   border: 1px solid var(--border);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 12px;
@@ -332,8 +332,8 @@
 
 .logs-drawer-json-details {
   border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   overflow: hidden;
 }
 

@@ -1,7 +1,7 @@
 /* ============================================================================
  * Kuro Hub — Plugin Center, Detail Drawer, Custom Plugin Creator,
  * Dynamic Plugin Views & Home 4-Slot Bento Widgets + Layout Editor
- * Apple Liquid Glass Visual System · Light (Porcelain) & Dark (Graphite)
+ * T3 Christmas Eve × Gelatin Flat · Light (Warm Snow) & Dark (Pine Night)
  * ============================================================================ */
 
 /* Widen Settings Modal gracefully when Plugins tab is active */
@@ -155,7 +155,7 @@
 }
 
 .pm-cat-pill.active .pm-cat-count {
-  background: rgba(0, 122, 255, 0.16);
+  background: var(--accent-dim);
   color: var(--accent-text);
 }
 
@@ -212,10 +212,8 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 16px;
-  border-radius: var(--radius-card, 20px);
-  background: var(--bg-glass-strong, var(--bg-glass));
-  backdrop-filter: var(--glass-blur, blur(22px) saturate(165%));
-  -webkit-backdrop-filter: var(--glass-blur, blur(22px) saturate(165%));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   transition: border-color var(--t-fast, 150ms) ease, box-shadow var(--t-fast, 150ms) ease;
@@ -323,7 +321,7 @@
 }
 
 .pm-source-pill.active .pm-cat-count {
-  background: rgba(0, 122, 255, 0.16);
+  background: var(--accent-dim);
   color: var(--accent-text);
 }
 
@@ -361,11 +359,11 @@
 }
 
 .pm-wall-section-head.is-panel {
-  border-left-color: var(--teal, #14b8a6);
+  border-left-color: var(--g-pine, var(--ok));
 }
 
 .pm-wall-section-head.is-background {
-  border-left-color: var(--indigo, #6366f1);
+  border-left-color: var(--g-gold, var(--warn));
 }
 
 .pm-wall-section-title-row {
@@ -402,10 +400,8 @@
   flex-direction: column;
   gap: 11px;
   padding: 15px 16px 13px;
-  border-radius: var(--radius-sub, 18px);
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   cursor: pointer;
@@ -596,7 +592,7 @@
 .pm-card-btn.is-config:hover {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 .pm-card-btn.is-doc:hover {
@@ -646,17 +642,17 @@
 }
 
 .pm-row-mini-tag.is-mcp-on {
-  background: rgba(34, 197, 94, 0.12);
-  color: var(--success-text, var(--ok-text, #16a34a));
+  background: var(--ok-dim);
+  color: var(--ok-text);
 }
 
 .pm-row-mini-tag.is-mcp-off {
-  background: rgba(245, 158, 11, 0.12);
-  color: var(--warn-text, #d97706);
+  background: var(--warn-dim);
+  color: var(--warn-text);
 }
 
 .pm-row-mini-tag.is-key {
-  background: rgba(59, 130, 246, 0.12);
+  background: var(--accent-dim);
   color: var(--accent-text);
 }
 
@@ -710,9 +706,7 @@
   z-index: 11000;
   display: flex;
   justify-content: flex-end;
-  background: rgba(15, 23, 42, 0.34);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: var(--scrim-bg, var(--g-overlay));
   opacity: 0;
   pointer-events: none;
   transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -724,7 +718,7 @@
 }
 
 [data-theme="dark"] .pm-config-drawer-backdrop {
-  background: rgba(0, 0, 0, 0.56);
+  background: var(--scrim-bg, var(--g-overlay));
 }
 
 /* Ensure confirmAction / openModal / toast layer cleanly above the Config Drawer */
@@ -742,11 +736,9 @@ body.pm-config-drawer-open .toast-stack {
   max-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--bg-glass-strong, var(--bg-card));
-  backdrop-filter: var(--glass-blur, blur(28px) saturate(165%));
-  -webkit-backdrop-filter: var(--glass-blur, blur(28px) saturate(165%));
+  background: var(--g-popover, var(--bg-card));
   border-left: 1px solid var(--border-strong, var(--border));
-  box-shadow: -18px 0 56px rgba(15, 23, 42, 0.22), 1px 0 0 rgba(255, 255, 255, 0.14) inset;
+  box-shadow: var(--shadow-drawer);
   overflow: hidden;
   transform: translateX(100%);
   transition: transform 280ms var(--spring-spatial, cubic-bezier(0.22, 1, 0.36, 1));
@@ -758,7 +750,7 @@ body.pm-config-drawer-open .toast-stack {
 }
 
 [data-theme="dark"] .pm-config-drawer {
-  box-shadow: -20px 0 64px rgba(0, 0, 0, 0.52), 1px 0 0 rgba(255, 255, 255, 0.08) inset;
+  box-shadow: var(--shadow-drawer);
 }
 
 .pm-config-drawer-head {
@@ -856,9 +848,9 @@ body.pm-config-drawer-open .toast-stack {
 }
 
 .pm-inspector-toggle-wrap.is-on {
-  color: var(--success-text, var(--ok-text, #16a34a));
-  border-color: rgba(34, 197, 94, 0.28);
-  background: rgba(34, 197, 94, 0.08);
+  color: var(--ok-text);
+  border-color: var(--ok-border);
+  background: var(--ok-dim);
 }
 
 .pm-config-drawer-tabs,
@@ -911,15 +903,15 @@ body.pm-config-drawer-open .toast-stack {
 }
 
 .pm-tab-badge.is-on {
-  background: rgba(34, 197, 94, 0.14);
-  color: var(--success-text, var(--ok-text, #16a34a));
+  background: var(--ok-dim);
+  color: var(--ok-text);
 }
 
 .pm-tab-dirty-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #f59e0b;
+  background: var(--g-gold, var(--warn));
   display: inline-block;
 }
 
@@ -931,8 +923,8 @@ body.pm-config-drawer-open .toast-stack {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  background: rgba(245, 158, 11, 0.14);
-  color: var(--warn-text, #d97706);
+  background: var(--warn-dim);
+  color: var(--warn-text);
 }
 
 .pm-config-drawer-body {
@@ -1016,10 +1008,8 @@ body.pm-config-drawer-open .toast-stack {
   flex-direction: column;
   gap: 10px;
   padding: 15px 16px;
-  border-radius: var(--radius-sub, 16px);
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   transition: transform var(--t-fast, 150ms) var(--ease, ease),
@@ -1356,8 +1346,8 @@ body.pm-config-drawer-open .toast-stack {
   flex-direction: column;
   gap: 10px;
   padding: 14px 15px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
   margin-bottom: 12px;
 }
@@ -1805,10 +1795,8 @@ body.pm-config-drawer-open .toast-stack {
   max-width: 560px;
   margin: 48px auto;
   padding: 34px 28px;
-  border-radius: var(--radius-card, 24px);
-  background: var(--bg-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   text-align: center;
@@ -1821,7 +1809,7 @@ body.pm-config-drawer-open .toast-stack {
 .pm-disabled-view-icon {
   width: 54px;
   height: 54px;
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--warn-dim);
   border: 1px solid var(--warn-border);
   color: var(--warn-text);
@@ -2087,10 +2075,8 @@ body.pm-config-drawer-open .toast-stack {
   flex-direction: column;
   gap: 10px;
   padding: 15px 16px;
-  border-radius: var(--radius-card, 24px);
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   min-width: 0;
@@ -2393,8 +2379,8 @@ body.pm-config-drawer-open .toast-stack {
 
 .hle-slot-section {
   padding: 12px 13px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -2578,12 +2564,10 @@ body.pm-config-drawer-open .toast-stack {
   gap: 12px;
   flex-wrap: wrap;
   padding: 14px 18px;
-  border-radius: var(--radius-card, 20px);
-  background: var(--bg-glass);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
 }
 
 .pm-layout-toolbar-desc {
@@ -2634,7 +2618,7 @@ body.pm-config-drawer-open .toast-stack {
 .pm-tone-dot.tone-green,
 .pm-tone-swatch.tone-green { background: #22c55e; }
 .pm-tone-dot.tone-blue,
-.pm-tone-swatch.tone-blue { background: #007aff; }
+.pm-tone-swatch.tone-blue { background: var(--g-info, #2574C8); }
 .pm-tone-dot.tone-amber,
 .pm-tone-swatch.tone-amber { background: #f59e0b; }
 .pm-tone-dot.tone-danger,
@@ -2712,10 +2696,8 @@ body.pm-config-drawer-open .toast-stack {
 .pm-layout-group-card {
   position: relative;
   padding: 16px 18px;
-  border-radius: var(--radius-card, 20px);
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -2855,7 +2837,7 @@ body.pm-config-drawer-open .toast-stack {
   height: 3.5px;
   border-radius: 999px;
   background: var(--accent);
-  box-shadow: 0 0 10px var(--accent-glow, rgba(0, 122, 255, 0.45));
+  box-shadow: 0 0 10px var(--accent-glow);
   pointer-events: none;
   z-index: 20;
 }
@@ -2932,8 +2914,8 @@ body.pm-config-drawer-open .toast-stack {
 
 .pm-quick-link-box {
   padding: 14px 16px;
-  border-radius: 16px;
-  background: var(--bg-glass);
+  border-radius: 10px;
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--accent-border);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -2956,9 +2938,7 @@ body.pm-config-drawer-open .toast-stack {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: var(--scrim-bg, var(--g-overlay));
   opacity: 0;
   transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -2968,7 +2948,7 @@ body.pm-config-drawer-open .toast-stack {
 }
 
 [data-theme="dark"] .pm-readme-float-backdrop {
-  background: rgba(0, 0, 0, 0.62);
+  background: var(--scrim-bg, var(--g-overlay));
 }
 
 .pm-readme-float-dialog {
@@ -2976,12 +2956,10 @@ body.pm-config-drawer-open .toast-stack {
   max-height: 85vh;
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
-  background: var(--bg-glass-strong, var(--bg-card));
-  backdrop-filter: var(--glass-blur, blur(28px));
-  -webkit-backdrop-filter: var(--glass-blur, blur(28px));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-popover, var(--bg-card));
   border: 1px solid var(--border-strong, var(--border));
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+  box-shadow: var(--shadow-popover);
   overflow: hidden;
   transform: scale(0.96) translateY(8px);
   transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -3262,11 +3240,9 @@ body.pm-config-drawer-open .toast-stack {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 14px;
-  border-radius: 16px;
+  border-radius: 10px;
   background: var(--accent-dim);
   border: 1px solid var(--accent-border);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
   flex-wrap: wrap;
 }
 
@@ -3289,9 +3265,9 @@ body.pm-config-drawer-open .toast-stack {
 .home-page-stack.is-home-edit-mode .home-bento-slot {
   min-height: 64px;
   padding: 10px 12px;
-  border-radius: 20px;
+  border-radius: var(--radius-card, 12px);
   border: 1.5px dashed var(--border-strong);
-  background: var(--bg-tonal);
+  background: var(--g-muted, var(--bg-tonal));
   transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
 }
 
@@ -3469,10 +3445,8 @@ body.pm-config-drawer-open .toast-stack {
   justify-content: space-between;
   gap: 6px;
   padding: 5px 8px;
-  border-radius: 12px;
-  background: var(--bg-glass-strong);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: 10px;
+  background: var(--g-popover, var(--bg-card));
   border: 1px solid var(--accent-border);
   box-shadow: var(--shadow-popover);
   flex-wrap: nowrap;
@@ -3534,7 +3508,7 @@ body.pm-config-drawer-open .toast-stack {
 
 .home-size-chip.active {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 .home-resize-handle {
@@ -3561,24 +3535,24 @@ body.pm-config-drawer-open .toast-stack {
 .home-resize-handle:hover {
   transform: scale(1.08);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 .home-page-stack.is-home-edit-mode .home-resize-handle {
   display: inline-flex;
 }
 
-/* Android-launcher style smooth rubber-band resize frame */
+/* Android-launcher style smooth rubber-band resize frame (T3 Christmas Crimson Highlight) */
 .home-resize-ghost {
   position: fixed;
   top: 0;
   left: 0;
   z-index: 9998;
   pointer-events: none;
-  border-radius: 22px;
+  border-radius: var(--radius-card, 12px);
   border: 2.5px solid var(--accent);
-  background: rgba(0, 122, 255, 0.08);
-  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.14), 0 14px 36px rgba(0, 0, 0, 0.14);
+  background: var(--accent-dim);
+  box-shadow: 0 0 0 4px var(--accent-glow), var(--shadow-popover);
   will-change: transform, width, height;
   transition: border-color 140ms ease;
 }
@@ -3590,9 +3564,9 @@ body.pm-config-drawer-open .toast-stack {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--g-card, #ffffff);
   border: 2.5px solid var(--accent);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-xs);
 }
 
 .home-resize-ghost::before {

@@ -1,5 +1,5 @@
 /* ============================================================================
- * HomeNet Hub — IconHub Workbench (3-Column Apple Concentric Glass Layout)
+ * Kuro Hub — IconHub Workbench (3-Column T3 Christmas Eve × Gelatin Flat)
  * Faithfully reproduces the IconHub 图标工作台 UX in both Light & Dark themes
  * ============================================================================ */
 
@@ -28,11 +28,9 @@
   flex-direction: column;
   gap: 14px;
   padding: 14px 10px 12px;
-  border-radius: 22px;
-  background: var(--ios-surface-glass, var(--bg-glass));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   max-height: calc(100vh - 96px);
   overflow-y: auto;
@@ -135,16 +133,16 @@
 
 .ih-nav-btn.active .ih-nav-count {
   background: var(--accent);
-  color: #FFFFFF;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 /* Sidebar Bottom Storage Card */
 .ih-storage-card {
   margin-top: auto;
   padding: 11px 12px;
-  border-radius: 15px;
-  background: var(--ios-surface-low, var(--bg-tonal));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
+  border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -233,11 +231,9 @@
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 18px;
-  background: var(--ios-surface-glass, var(--bg-glass));
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   flex-wrap: wrap;
 }
@@ -408,9 +404,9 @@
   gap: 14px;
   flex-wrap: wrap;
   padding: 7px 13px;
-  border-radius: 14px;
-  background: var(--ios-surface, var(--bg-card));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
 }
 
@@ -554,9 +550,9 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 11px 14px;
-  border-radius: 15px;
-  background: var(--ios-surface, var(--bg-card));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
   animation: ihSlideDown 160ms var(--ios-ease, ease);
 }
@@ -703,8 +699,8 @@
   gap: 10px;
   flex-wrap: wrap;
   padding: 10px 14px;
-  border-radius: 15px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--ios-surface, var(--bg-card)));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--g-card, var(--bg-card)));
   border: 1px solid var(--accent-border);
   animation: ihSlideDown 160ms var(--ios-ease, ease);
 }
@@ -787,9 +783,9 @@
   align-items: center;
   gap: 7px;
   padding: 16px 11px 12px;
-  border-radius: 18px;
-  background: var(--ios-surface, var(--bg-card));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   text-align: center;
   cursor: pointer;
@@ -827,7 +823,7 @@
 
 .ih-grid.is-compact .ih-card {
   padding: 11px 8px 9px;
-  border-radius: 15px;
+  border-radius: 10px;
   gap: 5px;
 }
 
@@ -893,9 +889,9 @@
 .ih-card-thumb {
   width: 56px;
   height: 56px;
-  border-radius: 15px;
-  background: var(--ios-surface-low, var(--bg-tonal));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
+  border: 1px solid var(--border);
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -1010,9 +1006,9 @@
 .ih-empty-card {
   grid-column: 1 / -1;
   padding: 40px 20px;
-  border-radius: 22px;
-  background: var(--ios-surface, var(--bg-card));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   text-align: center;
 }
@@ -1031,11 +1027,9 @@
   flex-direction: column;
   gap: 14px;
   padding: 14px;
-  border-radius: 22px;
-  background: var(--ios-surface-glass-strong, var(--bg-glass-strong));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-popover, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card-hover);
   max-height: calc(100vh - 96px);
   overflow-y: auto;
@@ -1098,8 +1092,8 @@
 .ih-stage {
   position: relative;
   height: 152px;
-  border-radius: 17px;
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  border: 1px solid var(--border);
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -1108,32 +1102,32 @@
 
 .ih-stage.stage-light {
   background: #FFFFFF;
-  border-color: rgba(15, 23, 42, 0.11);
+  border-color: rgba(20, 48, 34, 0.14);
 }
 
 .ih-stage.stage-dark {
-  background: #11141C;
-  border-color: rgba(255, 255, 255, 0.14);
+  background: #0F1E16;
+  border-color: rgba(182, 224, 198, 0.14);
 }
 
 .ih-stage.stage-checker {
-  background-color: #E8EDF4;
+  background-color: #FAF7F2;
   background-image:
-    linear-gradient(45deg, #CBD5E1 25%, transparent 25%),
-    linear-gradient(-45deg, #CBD5E1 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #CBD5E1 75%),
-    linear-gradient(-45deg, transparent 75%, #CBD5E1 75%);
+    linear-gradient(45deg, #E3DDD0 25%, transparent 25%),
+    linear-gradient(-45deg, #E3DDD0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #E3DDD0 75%),
+    linear-gradient(-45deg, transparent 75%, #E3DDD0 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
 [data-theme="dark"] .ih-stage.stage-checker {
-  background-color: #1A202D;
+  background-color: #12231B;
   background-image:
-    linear-gradient(45deg, #273043 25%, transparent 25%),
-    linear-gradient(-45deg, #273043 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #273043 75%),
-    linear-gradient(-45deg, transparent 75%, #273043 75%);
+    linear-gradient(45deg, #1E392B 25%, transparent 25%),
+    linear-gradient(-45deg, #1E392B 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1E392B 75%),
+    linear-gradient(-45deg, transparent 75%, #1E392B 75%);
 }
 
 .ih-stage-img-wrap {
@@ -1147,14 +1141,14 @@
   width: 72px;
   height: 72px;
   object-fit: contain;
-  border-radius: 12px;
-  filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.14));
+  border-radius: 10px;
+  filter: drop-shadow(0 4px 10px rgba(20, 48, 34, 0.14));
 }
 
 .ih-stage-img-wrap .ih-img-fallback {
   width: 72px;
   height: 72px;
-  border-radius: 16px;
+  border-radius: 12px;
   font-size: 22px;
 }
 
@@ -1173,15 +1167,15 @@
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.72);
-  color: #F8FAFC;
-  backdrop-filter: blur(8px);
+  background: #14241C;
+  color: #FAF7F2;
 }
 
 .ih-stage-pill.is-source {
   font-family: var(--font-sans);
   font-weight: 600;
-  background: rgba(0, 122, 255, 0.86);
+  background: var(--accent);
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 .ih-stage-fav {
@@ -1190,22 +1184,21 @@
   right: 8px;
   width: 30px;
   height: 30px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.82);
-  color: #64748B;
+  border: 1px solid rgba(20, 48, 34, 0.12);
+  border-radius: 8px;
+  background: #FAF7F2;
+  color: #3D5447;
   font-size: 14px;
   display: grid;
   place-items: center;
   cursor: pointer;
-  backdrop-filter: blur(8px);
   transition: transform 120ms ease, color 140ms ease, background-color 140ms ease;
 }
 
 .ih-stage.stage-dark .ih-stage-fav {
-  background: rgba(30, 35, 48, 0.82);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #A1A9BA;
+  background: #172C22;
+  border-color: rgba(182, 224, 198, 0.16);
+  color: #B6C9BE;
 }
 
 .ih-stage-fav.is-fav {
@@ -1430,9 +1423,9 @@
 
 /* Collapsible Editor (<details class="ih-group-editor">) */
 .ih-group-editor {
-  border-radius: 14px;
-  border: 1px solid var(--ios-divider, var(--border));
-  background: var(--ios-surface-low, var(--bg-tonal));
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--g-muted, var(--bg-tonal));
   overflow: hidden;
 }
 
@@ -1725,11 +1718,11 @@
 
 /* Method 2: Multi-file Upload Queue */
 .ih-dropzone {
-  border: 1.5px dashed var(--ios-outline-variant, var(--border-strong));
-  border-radius: 15px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 10px;
   padding: 20px 16px;
   text-align: center;
-  background: var(--ios-surface-low, var(--bg-tonal));
+  background: var(--g-muted, var(--bg-tonal));
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -1846,11 +1839,11 @@
 
 /* Method 4: Paste Image Zone */
 .ih-paste-zone {
-  border: 1.5px dashed var(--ios-outline-variant, var(--border-strong));
-  border-radius: 15px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 10px;
   padding: 24px 16px;
   text-align: center;
-  background: var(--ios-surface-low, var(--bg-tonal));
+  background: var(--g-muted, var(--bg-tonal));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1877,27 +1870,27 @@
 .ih-paste-preview {
   width: 68px;
   height: 68px;
-  border-radius: 14px;
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  border: 1px solid var(--border);
   display: grid;
   place-items: center;
-  background-color: #E8EDF4;
+  background-color: #FAF7F2;
   background-image:
-    linear-gradient(45deg, #CBD5E1 25%, transparent 25%),
-    linear-gradient(-45deg, #CBD5E1 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #CBD5E1 75%),
-    linear-gradient(-45deg, transparent 75%, #CBD5E1 75%);
+    linear-gradient(45deg, #E3DDD0 25%, transparent 25%),
+    linear-gradient(-45deg, #E3DDD0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #E3DDD0 75%),
+    linear-gradient(-45deg, transparent 75%, #E3DDD0 75%);
   background-size: 12px 12px;
   background-position: 0 0, 0 6px, 6px -6px, -6px 0;
 }
 
 [data-theme="dark"] .ih-paste-preview {
-  background-color: #1A202D;
+  background-color: #12231B;
   background-image:
-    linear-gradient(45deg, #273043 25%, transparent 25%),
-    linear-gradient(-45deg, #273043 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #273043 75%),
-    linear-gradient(-45deg, transparent 75%, #273043 75%);
+    linear-gradient(45deg, #1E392B 25%, transparent 25%),
+    linear-gradient(-45deg, #1E392B 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1E392B 75%),
+    linear-gradient(-45deg, transparent 75%, #1E392B 75%);
 }
 
 .ih-paste-preview img {
@@ -1948,7 +1941,6 @@
     position: fixed;
     inset: 0;
     background: var(--scrim-bg);
-    backdrop-filter: blur(4px);
     z-index: 64;
   }
 
@@ -2032,7 +2024,7 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 14px;
-  border-radius: 16px;
+  border-radius: 10px;
   background: var(--danger-dim);
   border: 1px solid var(--danger-border);
   color: var(--danger-text);
@@ -2065,11 +2057,9 @@
   gap: 10px;
   flex-wrap: wrap;
   padding: 10px 14px;
-  border-radius: 16px;
-  background: var(--ios-surface-glass, var(--bg-glass));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: 10px;
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
 }
 
@@ -2092,9 +2082,9 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 14px;
-  border-radius: 18px;
-  background: var(--ios-surface, var(--bg-card));
-  border: 1px solid var(--ios-divider, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
 }
 

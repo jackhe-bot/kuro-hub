@@ -1,6 +1,6 @@
 /* ============================================================================
- * Kuro Hub — 随手记 (Blinko / flomo Apple Liquid Glass Redesign)
- * Dedicated stylesheet · Porcelain Light & Graphite Dark parity
+ * Kuro Hub — 随手记 (T3 Christmas Eve × Gelatin Flat Redesign)
+ * Dedicated stylesheet · Warm Snow Light & Pine Night Dark parity
  * ============================================================================ */
 
 .fn-layout {
@@ -14,7 +14,7 @@
 }
 
 /* ============================================================================
- * 1. Left Rail (flomo-Style Sticky Liquid Glass Panel)
+ * 1. Left Rail (flomo-Style Sticky Gelatin Flat Panel)
  * ============================================================================ */
 .fn-rail {
   position: sticky;
@@ -28,10 +28,8 @@
   flex-direction: column;
   gap: 14px;
   padding: 16px;
-  border-radius: 20px;
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  border-radius: 12px;
+  background: var(--g-card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   max-height: calc(100vh - var(--topbar-h, 64px) - 28px);
@@ -65,13 +63,13 @@
 .fn-rail-icon {
   width: 28px;
   height: 28px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--indigo-dim);
-  color: var(--indigo-text);
-  border: 1px solid var(--indigo-border);
+  background: var(--g-pine-soft);
+  color: var(--g-pine-text);
+  border: 1px solid var(--g-pine-border);
   flex-shrink: 0;
 }
 
@@ -108,8 +106,8 @@
   justify-content: center;
   gap: 2px;
   padding: 9px 6px 8px;
-  border-radius: 13px;
-  background: var(--bg-tonal);
+  border-radius: 9px;
+  background: var(--g-muted);
   border: 1px solid var(--border-subtle);
   min-width: 0;
   transition: border-color 160ms ease, background-color 160ms ease;
@@ -173,8 +171,8 @@
   flex-direction: column;
   gap: 4px;
   padding: 10px 9px 9px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted);
   border: 1px solid var(--border-subtle);
   overflow-x: auto;
 }
@@ -211,7 +209,7 @@
   margin: 0;
   border: 0;
   border-radius: 3px;
-  background: rgba(15, 23, 42, 0.065);
+  background: #ECE8DF;
   cursor: pointer;
   position: relative;
   transition:
@@ -221,41 +219,41 @@
 }
 
 .fn-hm-cell[data-hm-level="1"] {
-  background: #A7F3D0;
+  background: #B6E2C8;
 }
 
 .fn-hm-cell[data-hm-level="2"] {
-  background: #34D399;
+  background: #5EC28E;
 }
 
 .fn-hm-cell[data-hm-level="3"] {
-  background: #10B981;
+  background: #28945F;
 }
 
 .fn-hm-cell[data-hm-level="4"] {
-  background: #047857;
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.35);
+  background: #166640;
+  box-shadow: 0 0 6px rgba(22, 102, 64, 0.30);
 }
 
 [data-theme="dark"] .fn-hm-cell {
-  background: rgba(255, 255, 255, 0.065);
+  background: #172C21;
 }
 
 [data-theme="dark"] .fn-hm-cell[data-hm-level="1"] {
-  background: rgba(48, 209, 88, 0.24);
+  background: #1D4B34;
 }
 
 [data-theme="dark"] .fn-hm-cell[data-hm-level="2"] {
-  background: rgba(48, 209, 88, 0.46);
+  background: #26764E;
 }
 
 [data-theme="dark"] .fn-hm-cell[data-hm-level="3"] {
-  background: rgba(48, 209, 88, 0.72);
+  background: #32A86E;
 }
 
 [data-theme="dark"] .fn-hm-cell[data-hm-level="4"] {
-  background: #30D158;
-  box-shadow: 0 0 8px rgba(48, 209, 88, 0.45);
+  background: #4ADE95;
+  box-shadow: 0 0 8px rgba(74, 222, 149, 0.38);
 }
 
 .fn-hm-cell.is-future {
@@ -274,7 +272,7 @@
 }
 
 .fn-hm-cell.is-selected {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--g-primary);
   outline-offset: 1px;
   transform: scale(1.18);
   z-index: 4;
@@ -301,19 +299,19 @@
   height: 9px;
   border-radius: 2.5px;
   display: inline-block;
-  background: rgba(15, 23, 42, 0.065);
+  background: #ECE8DF;
 }
 
-.fn-hm-legend-dot.l1 { background: #A7F3D0; }
-.fn-hm-legend-dot.l2 { background: #34D399; }
-.fn-hm-legend-dot.l3 { background: #10B981; }
-.fn-hm-legend-dot.l4 { background: #047857; }
+.fn-hm-legend-dot.l1 { background: #B6E2C8; }
+.fn-hm-legend-dot.l2 { background: #5EC28E; }
+.fn-hm-legend-dot.l3 { background: #28945F; }
+.fn-hm-legend-dot.l4 { background: #166640; }
 
-[data-theme="dark"] .fn-hm-legend-dot { background: rgba(255, 255, 255, 0.065); }
-[data-theme="dark"] .fn-hm-legend-dot.l1 { background: rgba(48, 209, 88, 0.24); }
-[data-theme="dark"] .fn-hm-legend-dot.l2 { background: rgba(48, 209, 88, 0.46); }
-[data-theme="dark"] .fn-hm-legend-dot.l3 { background: rgba(48, 209, 88, 0.72); }
-[data-theme="dark"] .fn-hm-legend-dot.l4 { background: #30D158; }
+[data-theme="dark"] .fn-hm-legend-dot { background: #172C21; }
+[data-theme="dark"] .fn-hm-legend-dot.l1 { background: #1D4B34; }
+[data-theme="dark"] .fn-hm-legend-dot.l2 { background: #26764E; }
+[data-theme="dark"] .fn-hm-legend-dot.l3 { background: #32A86E; }
+[data-theme="dark"] .fn-hm-legend-dot.l4 { background: #4ADE95; }
 
 .fn-active-date-pill {
   display: inline-flex;
@@ -518,10 +516,8 @@
   flex-direction: column;
   gap: 8px;
   padding: 14px 16px 12px;
-  border-radius: 20px;
-  background: var(--bg-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  border-radius: 12px;
+  background: var(--g-card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   transition:
@@ -538,7 +534,7 @@
 .fn-composer-card.is-dragover {
   border-color: var(--accent);
   border-style: dashed;
-  background: color-mix(in srgb, var(--bg-glass-strong) 88%, var(--accent-dim));
+  background: color-mix(in srgb, var(--g-card) 88%, var(--accent-dim));
   box-shadow: 0 0 0 4px var(--accent-dim), var(--shadow-card-hover);
 }
 
@@ -624,7 +620,7 @@
   bottom: 4px;
   padding: 1px 5px;
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.72);
+  background: rgba(12, 24, 18, 0.80);
   color: #FFFFFF;
   font-size: 9.5px;
   font-weight: 600;
@@ -638,7 +634,7 @@
   height: 20px;
   border-radius: 999px;
   border: 0;
-  background: rgba(15, 23, 42, 0.72);
+  background: rgba(12, 24, 18, 0.80);
   color: #FFFFFF;
   font-size: 13px;
   line-height: 1;
@@ -738,10 +734,8 @@
   min-width: 200px;
   max-width: 280px;
   padding: 8px;
-  border-radius: 14px;
-  background: var(--bg-glass-strong);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  border-radius: 10px;
+  background: var(--g-popover);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
   display: flex;
@@ -868,10 +862,8 @@
   width: min(290px, 100%);
   height: 34px;
   padding: 0 11px;
-  border-radius: 12px;
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: 10px;
+  background: var(--g-card);
   border: 1px solid var(--border);
   color: var(--text-muted);
   transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
@@ -1033,16 +1025,14 @@
 }
 
 /* ============================================================================
- * 5. Apple Liquid Glass Note Card (.fn-card) & Hover-Reveal Actions
+ * 5. Gelatin Flat Note Card (.fn-card) & Hover-Reveal Actions
  * ============================================================================ */
 .fn-card {
   position: relative;
   min-width: 0;
-  border-radius: 16px;
+  border-radius: 12px;
   padding: 15px 17px;
-  background: var(--bg-card);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  background: var(--g-card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -1118,10 +1108,8 @@
   align-items: center;
   gap: 2px;
   padding: 3px;
-  border-radius: 10px;
-  background: var(--bg-glass-strong);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: 8px;
+  background: var(--g-popover);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
   opacity: 0;
@@ -1218,7 +1206,7 @@
   right: 0;
   bottom: 0;
   height: 68px;
-  background: linear-gradient(180deg, transparent 0%, var(--bg-card) 86%);
+  background: linear-gradient(180deg, transparent 0%, var(--g-card) 86%);
   pointer-events: none;
 }
 
@@ -1262,9 +1250,9 @@
   gap: 2px;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--indigo-border);
-  background: var(--indigo-dim);
-  color: var(--indigo-text);
+  border: 1px solid var(--g-pine-border);
+  background: var(--g-pine-soft);
+  color: var(--g-pine-text);
   font-size: 11.5px;
   font-weight: 560;
   line-height: 1.45;
@@ -1304,9 +1292,7 @@
   padding: 0 22px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
-  background: var(--bg-glass-strong);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  background: var(--g-card);
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;

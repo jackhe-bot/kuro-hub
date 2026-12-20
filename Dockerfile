@@ -1,15 +1,3 @@
-FROM node:24-alpine AS web-builder
-
-WORKDIR /web
-
-ARG NPM_REGISTRY=""
-COPY web/package.json web/package-lock.json* ./
-RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
-    && npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-
-COPY web ./
-RUN npm run check:constraints && npm run build
-
 FROM node:24-alpine
 
 WORKDIR /app
@@ -33,7 +21,7 @@ COPY --chown=node:node extensions ./extensions
 COPY --chown=node:node server ./server
 COPY --chown=node:node public ./public
 COPY --chown=node:node scripts ./scripts
-COPY --from=web-builder --chown=node:node /web/dist ./web/dist
+RUN node scripts/build-assets.mjs && chown -R node:node /app/public/asset-manifest.json
 
 USER node
 

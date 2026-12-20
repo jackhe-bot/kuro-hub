@@ -1,6 +1,6 @@
 /* ============================================================================
  * Feishu-style WYSIWYG Markdown Rich Input Editor
- * Zero-dependency · Light & Dark Theme · Floating Selection Bubble
+ * T3 Christmas Eve × Gelatin Flat · Zero-Blur · Solid Surfaces
  * ============================================================================ */
 
 .fmd-source-hidden {
@@ -15,23 +15,23 @@
   flex: 1 1 auto;
   min-width: 0;
   width: 100%;
-  background: var(--bg-input, #F6F8FC);
-  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.14));
-  border-radius: var(--radius-ctrl, 12px);
+  background: var(--g-field, var(--bg-input, #FFFFFF));
+  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  border-radius: var(--radius-ctrl, 8px);
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
   box-sizing: border-box;
   overflow: hidden;
 }
 
 .fmd-wrap:focus-within {
-  background: var(--bg-input-focus, #FFFFFF);
-  border-color: var(--accent, #007AFF);
-  box-shadow: 0 0 0 3px var(--accent-dim, rgba(0, 122, 255, 0.14));
+  background: var(--g-card, var(--bg-input-focus, #FFFFFF));
+  border-color: var(--g-primary, var(--accent, #C83A36));
+  box-shadow: 0 0 0 3px var(--g-primary-soft, rgba(200, 58, 54, 0.11));
 }
 
 /* Compact variant */
 .fmd-wrap.is-compact {
-  border-radius: var(--radius-xs, 8px);
+  border-radius: var(--radius-xs, 6px);
 }
 
 .fmd-wrap.is-compact .fmd-editor {
@@ -76,8 +76,8 @@
   flex-wrap: wrap;
   gap: 2px;
   padding: 5px 8px;
-  background: var(--bg-tonal, #F1F4F9);
-  border-bottom: 1px solid var(--border, rgba(15, 23, 42, 0.08));
+  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
+  border-bottom: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
   user-select: none;
 }
 
@@ -91,7 +91,7 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-secondary, #475569);
+  color: var(--g-text-secondary, var(--text-secondary, #3D5447));
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
   font-size: 12.5px;
   font-weight: 600;
@@ -101,13 +101,13 @@
 }
 
 .fmd-tool-btn:hover {
-  background: var(--bg-hover, rgba(15, 23, 42, 0.06));
-  color: var(--text-primary, #0F172A);
+  background: var(--bg-hover, rgba(20, 48, 34, 0.05));
+  color: var(--g-foreground, var(--text-primary, #14241C));
 }
 
 .fmd-tool-btn.is-active {
-  background: var(--accent-dim, rgba(0, 122, 255, 0.12));
-  color: var(--accent-text, #0062CC);
+  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
+  color: var(--accent-text, #A82B28);
 }
 
 .fmd-tool-btn[data-cmd="italic"] {
@@ -129,7 +129,7 @@
   width: 1px;
   height: 15px;
   margin: 0 4px;
-  background: var(--border-strong, rgba(15, 23, 42, 0.14));
+  background: var(--g-border-strong, rgba(20, 48, 34, 0.17));
   flex-shrink: 0;
 }
 
@@ -141,7 +141,7 @@
   padding: 10px 12px;
   outline: none;
   overflow-y: auto;
-  color: var(--text-primary, #0F172A);
+  color: var(--g-foreground, var(--text-primary, #14241C));
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
   font-size: 14px;
   line-height: 1.62;
@@ -149,7 +149,12 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   box-sizing: border-box;
-  caret-color: var(--accent, #007AFF);
+  caret-color: var(--g-primary, var(--accent, #C83A36));
+}
+
+.fmd-editor code,
+.fmd-editor pre {
+  caret-color: var(--g-primary, var(--accent, #C83A36));
 }
 
 .fmd-editor:empty::before,
@@ -159,7 +164,7 @@
   left: inherit;
   top: inherit;
   padding: 0;
-  color: var(--text-muted, #94A3B8);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
@@ -209,7 +214,7 @@
   font-size: 15.5px;
   font-weight: 700;
   line-height: 1.4;
-  color: var(--text-primary, #0F172A);
+  color: var(--g-foreground, var(--text-primary, #14241C));
   letter-spacing: -0.01em;
 }
 
@@ -234,16 +239,16 @@
 .fmd-editor strike,
 .fmd-editor del {
   text-decoration: line-through;
-  color: var(--text-muted, #64748B);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
 }
 
 .fmd-editor code {
   padding: 1px 5px;
   margin: 0 1px;
   border-radius: 5px;
-  background: var(--bg-tonal, #EFF3F8);
-  border: 1px solid var(--border, rgba(15, 23, 42, 0.08));
-  color: #D9465F;
+  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
+  border: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
+  color: var(--accent-text, #A82B28);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 0.88em;
 }
@@ -252,8 +257,9 @@
   margin: 6px 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--bg-code, #0F172A);
-  color: var(--text-code, #E2E8F0);
+  background: var(--bg-code, #102018);
+  color: var(--text-code, #EAF2EC);
+  border: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 12.5px;
   line-height: 1.5;
@@ -289,24 +295,24 @@
 }
 
 .fmd-editor li::marker {
-  color: var(--text-muted, #64748B);
+  color: var(--g-primary, var(--accent, #C83A36));
   font-weight: 600;
 }
 
 .fmd-editor blockquote {
   margin: 4px 0 6px 0;
   padding: 3px 10px;
-  border-left: 3px solid var(--accent, #007AFF);
+  border-left: 3px solid var(--g-pine, #1E7A4E);
   border-radius: 0 6px 6px 0;
-  background: var(--accent-dim, rgba(0, 122, 255, 0.06));
-  color: var(--text-secondary, #475569);
+  background: var(--g-pine-soft, rgba(30, 122, 78, 0.11));
+  color: var(--g-text-secondary, var(--text-secondary, #3D5447));
 }
 
 .fmd-editor img {
   display: none !important;
 }
 
-/* ── Floating Selection Bubble Toolbar (划词浮层) ────────────────────────── */
+/* ── Floating Selection Bubble Toolbar (Solid Crisp Gelatin Popover) ──────── */
 .fmd-bubble {
   position: fixed;
   z-index: 99999;
@@ -314,12 +320,10 @@
   align-items: center;
   gap: 2px;
   padding: 4px 6px;
-  border-radius: 10px;
-  background: rgba(20, 24, 33, 0.94);
-  backdrop-filter: saturate(180%) blur(16px);
-  -webkit-backdrop-filter: saturate(180%) blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.2);
+  border-radius: 9px;
+  background: var(--toast-bg, #14241C);
+  border: 1px solid var(--toast-border, rgba(230, 191, 82, 0.26));
+  box-shadow: var(--shadow-popover, 0 6px 20px -4px rgba(20, 48, 34, 0.22));
   opacity: 0;
   pointer-events: none;
   transform: translateY(4px) scale(0.97);
@@ -341,9 +345,9 @@
   bottom: -5px;
   width: 9px;
   height: 9px;
-  background: rgba(20, 24, 33, 0.94);
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--toast-bg, #14241C);
+  border-right: 1px solid var(--toast-border, rgba(230, 191, 82, 0.26));
+  border-bottom: 1px solid var(--toast-border, rgba(230, 191, 82, 0.26));
   transform: translateX(-50%) rotate(45deg);
   pointer-events: none;
 }
@@ -353,41 +357,41 @@
   top: -5px;
   border-right: none;
   border-bottom: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 1px solid var(--toast-border, rgba(230, 191, 82, 0.26));
+  border-top: 1px solid var(--toast-border, rgba(230, 191, 82, 0.26));
 }
 
 .fmd-bubble .fmd-tool-btn {
   min-width: 28px;
   height: 28px;
-  color: rgba(241, 245, 249, 0.88);
-  border-radius: 7px;
+  color: var(--toast-text, #FAF7F2);
+  border-radius: 6px;
 }
 
 .fmd-bubble .fmd-tool-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #FFFFFF;
+  background: rgba(250, 247, 242, 0.12);
+  color: #FFFDF9;
 }
 
 .fmd-bubble .fmd-tool-btn.is-active {
-  background: rgba(56, 189, 248, 0.22);
-  color: #7DD3FC;
+  background: rgba(230, 191, 82, 0.22);
+  color: var(--g-gold, #E6BF52);
 }
 
 .fmd-bubble .fmd-tool-sep {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(250, 247, 242, 0.16);
 }
 
-/* ── Dark Theme Overrides ────────────────────────────────────────────────── */
+/* ── Dark Theme Overrides — T3 Christmas Pine Night ──────────────────────── */
 [data-theme="dark"] .fmd-wrap {
-  background: var(--bg-input, #161820);
-  border-color: var(--border-strong, rgba(255, 255, 255, 0.13));
+  background: var(--g-field, #0F2018);
+  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
 }
 
 [data-theme="dark"] .fmd-wrap:focus-within {
-  background: var(--bg-input-focus, #1C1F2A);
-  border-color: var(--accent, #0A84FF);
-  box-shadow: 0 0 0 3px var(--accent-dim, rgba(10, 132, 255, 0.2));
+  background: var(--bg-input-focus, #152A20);
+  border-color: var(--g-primary, #E0554B);
+  box-shadow: 0 0 0 3px var(--g-primary-soft, rgba(224, 85, 75, 0.18));
 }
 
 [data-theme="dark"] .fmd-wrap.is-chat,
@@ -398,49 +402,49 @@
 }
 
 [data-theme="dark"] .fmd-toolbar {
-  background: var(--bg-tonal, #21242D);
-  border-bottom-color: var(--border, rgba(255, 255, 255, 0.08));
+  background: var(--g-muted, #162B21);
+  border-bottom-color: var(--g-border, rgba(182, 224, 198, 0.11));
 }
 
 [data-theme="dark"] .fmd-tool-btn {
-  color: var(--text-secondary, #94A3B8);
+  color: var(--g-text-secondary, #B6C9BE);
 }
 
 [data-theme="dark"] .fmd-tool-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary, #F8FAFC);
+  background: var(--bg-hover, rgba(182, 224, 198, 0.065));
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] .fmd-tool-btn.is-active {
-  background: var(--accent-dim, rgba(10, 132, 255, 0.2));
-  color: #60A5FA;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  color: var(--accent-text, #FF948C);
 }
 
 [data-theme="dark"] .fmd-editor code {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.1);
-  color: #FB7185;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  color: var(--accent-text, #FF948C);
 }
 
 [data-theme="dark"] .fmd-editor blockquote {
-  background: rgba(10, 132, 255, 0.1);
-  border-left-color: #38BDF8;
-  color: var(--text-secondary, #CBD5E1);
+  background: var(--g-pine-soft, rgba(54, 184, 124, 0.16));
+  border-left-color: var(--g-pine, #36B87C);
+  color: var(--g-text-secondary, #B6C9BE);
 }
 
 [data-theme="dark"] .fmd-bubble {
-  background: rgba(30, 34, 46, 0.96);
-  border-color: rgba(255, 255, 255, 0.15);
-  box-shadow: 0 10px 28px -4px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  background: var(--g-popover, #172C22);
+  border-color: var(--toast-border, rgba(230, 191, 82, 0.30));
+  box-shadow: var(--shadow-popover, 0 8px 24px -4px rgba(0, 0, 0, 0.55));
 }
 
 [data-theme="dark"] .fmd-bubble::after {
-  background: rgba(30, 34, 46, 0.96);
-  border-right-color: rgba(255, 255, 255, 0.15);
-  border-bottom-color: rgba(255, 255, 255, 0.15);
+  background: var(--g-popover, #172C22);
+  border-right-color: var(--toast-border, rgba(230, 191, 82, 0.30));
+  border-bottom-color: var(--toast-border, rgba(230, 191, 82, 0.30));
 }
 
 [data-theme="dark"] .fmd-bubble.is-below::after {
-  border-left-color: rgba(255, 255, 255, 0.15);
-  border-top-color: rgba(255, 255, 255, 0.15);
+  border-left-color: var(--toast-border, rgba(230, 191, 82, 0.30));
+  border-top-color: var(--toast-border, rgba(230, 191, 82, 0.30));
 }

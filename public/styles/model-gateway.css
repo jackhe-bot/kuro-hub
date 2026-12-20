@@ -1,6 +1,6 @@
 /* ============================================================================
- * HomeNet Hub — Dynamic Multi-Provider Model Gateway, 5-Slot Router &
- * Adaptive Quota Dashboard Styles (Apple Liquid Glass · Light & Dark Mode)
+ * Kuro Hub — Dynamic Multi-Provider Model Gateway, 5-Slot Router &
+ * Adaptive Quota Dashboard Styles (T3 Christmas Eve × Gelatin Flat)
  * ============================================================================ */
 
 .codex-settings-content.is-gateway-pane {
@@ -111,11 +111,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
-  border-radius: var(--radius-sub, 16px);
+  border-radius: var(--radius-card, 12px);
   padding: 12px;
   box-shadow: var(--shadow-xs);
 }
@@ -153,7 +151,7 @@
 
 .mg-add-btn:hover {
   background: var(--accent);
-  color: var(--text-inverse);
+  color: var(--g-primary-fg, #FFFDF9);
   border-style: solid;
 }
 
@@ -1122,10 +1120,8 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 14px 18px;
-  border-radius: var(--radius-sub, 16px);
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
 }
@@ -1428,7 +1424,7 @@
 .mg-empty-wall-icon {
   width: 48px;
   height: 48px;
-  border-radius: 15px;
+  border-radius: 12px;
   background: var(--accent-dim);
   color: var(--accent-text);
   display: inline-flex;
@@ -1487,9 +1483,7 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(15, 23, 42, 0.44);
-  backdrop-filter: blur(10px) saturate(140%);
-  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  background: var(--scrim-bg, var(--g-overlay));
   animation: mgFadeIn 160ms var(--ease, ease) both;
 }
 
@@ -1508,12 +1502,10 @@
   max-height: min(88vh, 800px);
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
+  border-radius: var(--radius-card, 12px);
   border: 1px solid var(--border-strong);
-  background: var(--bg-glass-strong, var(--bg-card));
-  backdrop-filter: blur(26px) saturate(180%);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28), 0 1px 0 rgba(255, 255, 255, 0.24) inset;
+  background: var(--g-popover, var(--bg-card));
+  box-shadow: var(--shadow-popover);
   color: var(--text-primary);
   overflow: hidden;
   animation: mgPopIn 180ms var(--spring-snappy, cubic-bezier(0.22, 1, 0.36, 1)) both;
@@ -1738,9 +1730,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 13px;
-  border-radius: 15px;
+  border-radius: 10px;
   border: 1px solid var(--border);
-  background: var(--bg-card);
+  background: var(--g-card, var(--bg-card));
   text-align: left;
   cursor: pointer;
   transition: border-color 150ms ease, background 150ms ease, transform 150ms ease, box-shadow 150ms ease;
@@ -1855,8 +1847,8 @@
   flex-direction: column;
   gap: 10px;
   padding: 13px 14px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
 }
 
@@ -1913,7 +1905,7 @@
   color: var(--text-muted);
   font-size: 13px;
   border: 1px dashed var(--border-strong);
-  border-radius: 14px;
+  border-radius: 10px;
 }
 
 /* ============================================================================
@@ -1932,8 +1924,8 @@
   flex-direction: column;
   gap: 12px;
   padding: 13px 14px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
 }
 
@@ -2100,8 +2092,8 @@
   flex-direction: column;
   gap: 12px;
   padding: 13px 14px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
 }
 
@@ -2277,9 +2269,7 @@
  * Visual Usage Analytics Suite (Daily Trend SVG + Model Bars + Role Donut)
  * ============================================================================ */
 .mg-trend-card {
-  background: var(--bg-glass, var(--bg-card));
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  background: var(--g-card, var(--bg-card));
   box-shadow: var(--shadow-card);
 }
 
@@ -2437,9 +2427,7 @@
 
 /* Analytics Bottom 2-Column Grid */
 .mg-analytics-card {
-  background: var(--bg-glass, var(--bg-card));
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  background: var(--g-card, var(--bg-card));
   box-shadow: var(--shadow-card);
 }
 
@@ -2745,11 +2733,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 9px 14px;
-  border-radius: var(--radius-sub, 15px);
+  border-radius: var(--radius-md, 10px);
   border: 1px solid var(--border);
-  background: var(--bg-glass, var(--bg-card));
-  backdrop-filter: var(--glass-blur-sm);
-  -webkit-backdrop-filter: var(--glass-blur-sm);
+  background: var(--g-card, var(--bg-card));
   box-shadow: var(--shadow-xs);
   font-size: 12px;
 }
@@ -3150,7 +3136,7 @@
 
 .mg-cc-models-pill:hover {
   background: var(--accent);
-  color: var(--text-inverse, #fff);
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 /* Inline Quick-Probe Strip */
@@ -3264,7 +3250,7 @@
 
 .mg-cc-edit-btn:hover {
   background: var(--accent);
-  color: var(--text-inverse, #fff);
+  color: var(--g-primary-fg, #FFFDF9);
   border-color: var(--accent);
 }
 
@@ -3329,7 +3315,7 @@
 
 .mg-cc-add-card:hover .mg-cc-add-plus {
   background: var(--accent);
-  color: var(--text-inverse, #fff);
+  color: var(--g-primary-fg, #FFFDF9);
   border-color: var(--accent);
 }
 
@@ -3358,12 +3344,10 @@
   max-height: 86vh;
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
+  border-radius: var(--radius-card, 12px);
   border: 1px solid var(--border-strong);
-  background: var(--bg-glass-strong, var(--bg-card));
-  backdrop-filter: blur(26px) saturate(180%);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28), 0 1px 0 rgba(255, 255, 255, 0.24) inset;
+  background: var(--g-popover, var(--bg-card));
+  box-shadow: var(--shadow-popover);
   color: var(--text-primary);
   overflow: hidden;
   animation: mgPopIn 180ms var(--spring-snappy, cubic-bezier(0.22, 1, 0.36, 1)) both;
@@ -3633,7 +3617,7 @@
   .mg-edit-modal {
     width: calc(100vw - 16px);
     max-height: 92vh;
-    border-radius: 18px;
+    border-radius: var(--radius-card, 12px);
   }
 
   .mg-oauth-meta-grid {

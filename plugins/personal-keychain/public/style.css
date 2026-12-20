@@ -1,6 +1,6 @@
 /* ============================================================================
  * Kuro Hub Plugin — Personal Keychain (个人钥匙串)
- * Apple Liquid Glass Anti-Peep Visual System · Light & Dark Parity
+ * T3 Christmas Eve × Gelatin Flat Anti-Peep Visual System · Light & Dark Parity
  * ============================================================================ */
 
 /* ---------- 1. Independent Secondary PIN Lock Screen ---------- */
@@ -15,11 +15,9 @@
   width: 100%;
   max-width: 440px;
   padding: 34px 32px 28px;
-  border-radius: 26px;
-  background: var(--ios-surface-glass-strong, var(--bg-glass-strong));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-outline-variant, var(--border));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-popover, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-card-hover);
   display: flex;
   flex-direction: column;
@@ -37,9 +35,9 @@
 .kc-lock-badge {
   width: 56px;
   height: 56px;
-  border-radius: 18px;
-  background: linear-gradient(135deg, var(--accent-dim), var(--indigo-dim));
-  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--g-primary-soft, var(--accent-dim)), var(--g-gold-soft, var(--warn-dim)));
+  border: 1px solid var(--g-primary-border, var(--accent-border));
   color: var(--accent-text);
   display: grid;
   place-items: center;
@@ -69,7 +67,7 @@
 
 .kc-lock-error {
   padding: 10px 13px;
-  border-radius: 13px;
+  border-radius: 10px;
   background: var(--danger-dim);
   border: 1px solid var(--danger-border);
   color: var(--danger-text);
@@ -107,9 +105,9 @@
   width: 100%;
   height: 42px;
   padding: 0 14px;
-  border-radius: 13px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--g-field, var(--bg-input));
+  border: 1px solid var(--g-input, var(--border));
   color: var(--text-primary);
   font-size: 14px;
   transition: border-color 150ms, background-color 150ms, box-shadow 150ms;
@@ -155,12 +153,10 @@
   flex-wrap: wrap;
   gap: 14px;
   padding: 16px 20px;
-  border-radius: var(--radius-card, 24px);
-  background: var(--ios-surface-glass, var(--bg-glass));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-outline-variant, var(--border));
-  box-shadow: var(--ios-glass-chrome-shadow, var(--shadow-card));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
 }
 
 .kc-topbar-brand {
@@ -173,9 +169,9 @@
 .kc-brand-badge {
   width: 44px;
   height: 44px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, var(--accent-dim), var(--indigo-dim));
-  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--g-primary-soft, var(--accent-dim)), var(--g-gold-soft, var(--warn-dim)));
+  border: 1px solid var(--g-primary-border, var(--accent-border));
   color: var(--accent-text);
   display: grid;
   place-items: center;
@@ -254,12 +250,10 @@
 /* ---------- 3. Anti-Peep Hero Search Bar & Category Strip ---------- */
 .kc-hero-panel {
   padding: 22px 22px 18px;
-  border-radius: var(--radius-card, 24px);
-  background: var(--ios-surface-glass-card, var(--bg-glass));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-outline-variant, var(--border));
-  box-shadow: var(--ios-card-elev-shadow, var(--shadow-card));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -286,11 +280,11 @@
 
 .kc-search-input {
   width: 100%;
-  height: 48px;
+  height: 46px;
   padding: 0 76px 0 46px;
-  border-radius: 16px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--g-field, var(--bg-input));
+  border: 1px solid var(--g-input, var(--border));
   color: var(--text-primary);
   font-size: 14.5px;
   box-shadow: var(--shadow-xs);
@@ -413,18 +407,16 @@
 
 .kc-cat-pill.is-active .kc-cat-count {
   background: var(--accent);
-  color: #FFFFFF;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 /* ---------- 4. Results Stage & Credential Cards ---------- */
 .kc-stage-card {
   padding: 20px 22px 22px;
-  border-radius: var(--radius-card, 24px);
-  background: var(--ios-surface-glass-card, var(--bg-glass));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-outline-variant, var(--border));
-  box-shadow: var(--ios-card-elev-shadow, var(--shadow-card));
+  border-radius: var(--radius-card, 12px);
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -495,8 +487,8 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  border-radius: 18px;
-  background: var(--bg-card);
+  border-radius: 12px;
+  background: var(--g-card, var(--bg-card));
   border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
   transition: transform 180ms var(--spring-spatial, ease), box-shadow 180ms, border-color 180ms;
@@ -504,7 +496,7 @@
 }
 
 [data-theme="dark"] .kc-card {
-  background: var(--ios-surface-low, var(--bg-card));
+  background: var(--g-muted, var(--bg-card));
 }
 
 .kc-card:hover {
@@ -728,7 +720,7 @@ a.kc-domain-pill:hover {
 
 .kc-card-btn.is-primary-act:hover:not(:disabled) {
   background: var(--accent);
-  color: #FFFFFF;
+  color: var(--g-primary-fg, #FFFDF9);
 }
 
 .kc-card-btn:disabled {
@@ -743,8 +735,8 @@ a.kc-domain-pill:hover {
   justify-content: center;
   gap: 8px;
   padding: 11px 14px;
-  border-radius: 14px;
-  background: var(--ios-surface-low, var(--bg-tonal));
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px dashed var(--border-strong);
   color: var(--text-muted);
   font-size: 12.5px;
@@ -764,9 +756,9 @@ a.kc-domain-pill:hover {
 .kc-empty-icon {
   width: 60px;
   height: 60px;
-  border-radius: 20px;
-  background: linear-gradient(135deg, var(--accent-dim), var(--indigo-dim));
-  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--g-primary-soft, var(--accent-dim)), var(--g-gold-soft, var(--warn-dim)));
+  border: 1px solid var(--g-primary-border, var(--accent-border));
   color: var(--accent-text);
   display: grid;
   place-items: center;
@@ -913,8 +905,8 @@ a.kc-domain-pill:hover {
   flex-direction: column;
   gap: 8px;
   padding: 11px 12px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
 }
 
@@ -978,8 +970,8 @@ a.kc-domain-pill:hover {
 .kc-pwgen-panel {
   margin-top: 6px;
   padding: 13px 14px;
-  border-radius: 14px;
-  background: var(--bg-card);
+  border-radius: 10px;
+  background: var(--g-popover, var(--bg-card));
   border: 1px solid var(--accent-border);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -1148,8 +1140,8 @@ a.kc-domain-pill:hover {
 
 .kc-proposal-card {
   padding: 14px 15px;
-  border-radius: 16px;
-  background: var(--bg-tonal);
+  border-radius: 12px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -1199,8 +1191,8 @@ a.kc-domain-pill:hover {
   flex-wrap: wrap;
   gap: 10px;
   padding: 13px 15px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px dashed var(--border-strong);
   font-size: 12.5px;
   color: var(--text-secondary);
@@ -1280,8 +1272,8 @@ a.kc-domain-pill:hover {
 }
 
 .kc-migrate-section {
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
   padding: 11px 13px;
   margin-bottom: 12px;
@@ -1362,7 +1354,7 @@ a.kc-domain-pill:hover {
   align-items: center;
   gap: 12px;
   padding: 11px 13px;
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--accent-dim);
   border: 1px solid var(--accent-border);
 }
@@ -1427,11 +1419,9 @@ a.kc-domain-pill:hover {
   flex-wrap: wrap;
   gap: 10px 14px;
   padding: 11px 16px;
-  border-radius: 18px;
-  background: var(--ios-surface-glass-card, var(--bg-glass));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-outline-variant, var(--border));
+  border-radius: 12px;
+  background: var(--g-card, var(--bg-card));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-xs);
 }
 
@@ -1462,8 +1452,8 @@ a.kc-domain-pill:hover {
 
 .kc-bw-status-card {
   padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -1591,8 +1581,8 @@ a.kc-domain-pill:hover {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 14px;
-  background: var(--bg-tonal);
+  border-radius: 10px;
+  background: var(--g-muted, var(--bg-tonal));
   border: 1px solid var(--border);
 }
 
@@ -1627,8 +1617,8 @@ a.kc-domain-pill:hover {
 .kc-icon-picker-panel {
   margin-top: 8px;
   padding: 12px;
-  border-radius: 14px;
-  background: var(--bg-card);
+  border-radius: 10px;
+  background: var(--g-popover, var(--bg-card));
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -1637,7 +1627,7 @@ a.kc-domain-pill:hover {
 }
 
 [data-theme="dark"] .kc-icon-picker-panel {
-  background: var(--ios-surface-low, var(--bg-card));
+  background: var(--g-popover, var(--bg-card));
 }
 
 .kc-icon-picker-panel.is-hidden {

@@ -1,5 +1,6 @@
 /* ============================================================================
  * Feishu-Grade Unified Chat & Markdown Composer Styles (Global)
+ * T3 Christmas Eve × Gelatin Flat Token System
  * Applies consistently to #acComposer, Assistant Drawer #adInput,
  * Inbox #ibxAskInput, BTW #acBtwInput, and all Markdown prompt/rule editors.
  * ============================================================================ */
@@ -20,7 +21,7 @@
   overflow-wrap: anywhere;
   line-height: 1.6;
   cursor: text;
-  caret-color: var(--accent, #2563eb) !important;
+  caret-color: var(--g-primary, var(--accent, #C83A36)) !important;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -28,23 +29,23 @@
 .feishu-composer:empty::before,
 .ac-rich-composer:empty::before {
   content: attr(data-placeholder);
-  color: var(--text-muted, #94a3b8);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
   pointer-events: none;
   user-select: none;
 }
 
-/* Defeat ios-glass.css `pre, code { caret-color: transparent !important; }` inside editors */
+/* Guarantee visible caret inside code/pre blocks in rich editors */
 .feishu-composer code,
 .feishu-composer pre,
 .ac-rich-composer code,
 .ac-rich-composer pre {
-  caret-color: var(--accent, #2563eb) !important;
+  caret-color: var(--g-primary, var(--accent, #C83A36)) !important;
 }
 
 /* Subtle conversion pulse so Markdown activation feels crisp & unmistakable */
 @keyframes fcBlockFlash {
   0% {
-    background-color: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+    background-color: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
     border-radius: 6px;
   }
   100% {
@@ -102,7 +103,7 @@
 
 .feishu-composer ol > li::marker,
 .ac-rich-composer ol > li::marker {
-  color: var(--accent, #2563eb);
+  color: var(--g-primary, var(--accent, #C83A36));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 0.92em;
   font-weight: 650;
@@ -111,7 +112,7 @@
 
 .feishu-composer ul:not(.ac-md-todo-list) > li::marker,
 .ac-rich-composer ul:not(.ac-md-todo-list) > li::marker {
-  color: var(--accent, #2563eb);
+  color: var(--g-primary, var(--accent, #C83A36));
   font-size: 1.08em;
 }
 
@@ -141,8 +142,8 @@
   height: 15px;
   margin-top: 3.5px;
   border-radius: 4px;
-  border: 1.5px solid color-mix(in srgb, var(--accent, #2563eb) 52%, var(--border-strong, rgba(15, 23, 42, 0.24)));
-  background: var(--bg-input-focus, #ffffff);
+  border: 1.5px solid color-mix(in srgb, var(--g-pine, var(--accent, #1E7A4E)) 58%, var(--g-border-strong, rgba(20, 48, 34, 0.17)));
+  background: var(--g-field, var(--bg-input-focus, #FFFFFF));
   flex-shrink: 0;
   cursor: pointer;
   user-select: none;
@@ -151,14 +152,14 @@
 
 .feishu-composer .ac-md-todo-box:hover,
 .ac-rich-composer .ac-md-todo-box:hover {
-  border-color: var(--accent, #2563eb);
-  background: color-mix(in srgb, var(--accent, #2563eb) 8%, var(--bg-input-focus, #ffffff));
+  border-color: var(--g-pine, var(--accent, #1E7A4E));
+  background: var(--g-pine-soft, rgba(30, 122, 78, 0.11));
 }
 
 .feishu-composer li.ac-md-todo.is-done .ac-md-todo-box,
 .ac-rich-composer li.ac-md-todo.is-done .ac-md-todo-box {
-  background: var(--accent, #2563eb);
-  border-color: var(--accent, #2563eb);
+  background: var(--g-pine, var(--accent, #1E7A4E));
+  border-color: var(--g-pine, var(--accent, #1E7A4E));
 }
 
 .feishu-composer li.ac-md-todo.is-done .ac-md-todo-box::after,
@@ -169,7 +170,7 @@
   top: 1.5px;
   width: 4px;
   height: 7.5px;
-  border: solid #ffffff;
+  border: solid var(--g-primary-fg, #FFFDF9);
   border-width: 0 1.8px 1.8px 0;
   transform: rotate(45deg);
 }
@@ -184,9 +185,9 @@
 
 .feishu-composer li.ac-md-todo.is-done .ac-md-todo-text,
 .ac-rich-composer li.ac-md-todo.is-done .ac-md-todo-text {
-  color: var(--text-muted, #94a3b8);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
   text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--text-muted, #94a3b8) 65%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--g-muted-fg, var(--text-muted, #667C70)) 65%, transparent);
 }
 
 /* ── Feishu Blockquote ───────────────────────────────────────────────────── */
@@ -196,10 +197,10 @@
 .ac-rich-composer blockquote.ac-md-quote {
   margin: 5px 0;
   padding: 5px 11px;
-  border-left: 3px solid var(--accent, #2563eb);
+  border-left: 3px solid var(--g-pine, var(--accent, #1E7A4E));
   border-radius: 0 8px 8px 0;
-  background: color-mix(in srgb, var(--accent, #2563eb) 6.5%, transparent);
-  color: var(--text-secondary, #475569);
+  background: var(--g-pine-soft, rgba(30, 122, 78, 0.08));
+  color: var(--g-text-secondary, var(--text-secondary, #3D5447));
   font-size: inherit;
   line-height: 1.6;
 }
@@ -214,7 +215,7 @@
   position: static;
   border: 0;
   padding: 0;
-  color: var(--text-primary, #0f172a);
+  color: var(--g-foreground, var(--text-primary, #14241C));
   letter-spacing: -0.014em;
 }
 
@@ -270,7 +271,7 @@
 .ac-rich-composer del,
 .ac-rich-composer strike {
   text-decoration: line-through;
-  color: var(--text-muted, #64748b);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
 }
 
 .feishu-composer code,
@@ -282,9 +283,9 @@
   padding: 1px 6px;
   margin: 0 1px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--accent, #2563eb) 10%, var(--bg-tonal, #f1f5f9));
-  color: var(--accent-text, #1d4ed8);
-  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 18%, transparent);
+  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
+  color: var(--accent-text, #A82B28);
+  border: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
 }
 
 /* ── Fenced Code Block Card ──────────────────────────────────────────────── */
@@ -295,10 +296,10 @@
   position: relative;
   margin: 5px 0;
   padding: 8px 11px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--bg-tonal, #f1f5f9) 92%, var(--accent, #2563eb) 4%);
-  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.12));
-  color: var(--text-primary, #0f172a);
+  border-radius: 8px;
+  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
+  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  color: var(--g-foreground, var(--text-primary, #14241C));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.55;
@@ -316,7 +317,7 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: lowercase;
-  color: var(--text-muted, #64748b);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
   pointer-events: none;
   user-select: none;
 }
@@ -339,7 +340,7 @@
   width: 1px;
   height: 14px;
   margin: 0 2px;
-  background: var(--border-strong, rgba(15, 23, 42, 0.14));
+  background: var(--g-border-strong, rgba(20, 48, 34, 0.17));
   flex-shrink: 0;
 }
 
@@ -361,20 +362,20 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-muted, #64748b);
+  color: var(--g-muted-fg, var(--text-muted, #667C70));
   cursor: pointer;
   transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
 }
 
 .fc-fmt-btn:hover {
-  background: color-mix(in srgb, var(--accent, #2563eb) 9%, transparent);
-  color: var(--text-primary, #0f172a);
+  background: var(--bg-hover, rgba(20, 48, 34, 0.05));
+  color: var(--g-foreground, var(--text-primary, #14241C));
 }
 
 .fc-fmt-btn.is-active {
-  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent, #2563eb) 32%, transparent);
-  color: var(--accent, #2563eb);
+  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
+  border-color: var(--g-primary-border, rgba(200, 58, 54, 0.28));
+  color: var(--g-primary, var(--accent, #C83A36));
 }
 
 .fc-fmt-badge {
@@ -385,9 +386,9 @@
   margin-left: 3px;
   padding: 0 7px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 28%, transparent);
-  background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
-  color: var(--accent-text, #1d4ed8);
+  border: 1px solid var(--g-primary-border, rgba(200, 58, 54, 0.28));
+  background: var(--g-primary-soft, rgba(200, 58, 54, 0.11));
+  color: var(--accent-text, #A82B28);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -401,8 +402,8 @@
 }
 
 .fc-fmt-badge:hover {
-  background: color-mix(in srgb, var(--accent, #2563eb) 18%, transparent);
-  border-color: color-mix(in srgb, var(--accent, #2563eb) 46%, transparent);
+  background: color-mix(in srgb, var(--g-primary, var(--accent, #C83A36)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--g-primary, var(--accent, #C83A36)) 44%, transparent);
 }
 
 /* ── Drop-in `<textarea>` Wrapper Variants ───────────────────────────────── */
@@ -416,25 +417,25 @@
   box-sizing: border-box;
 }
 
-/* Form / Modal / Rule Markdown Editors (bordered card surface) */
+/* Form / Modal / Rule Markdown Editors (bordered Gelatin surface) */
 .fc-ta-wrap.is-default,
 .fc-ta-wrap.is-compact {
-  background: var(--bg-input, #f6f8fc);
-  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.14));
-  border-radius: var(--radius-ctrl, 12px);
+  background: var(--g-field, var(--bg-input, #FFFFFF));
+  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  border-radius: var(--radius-ctrl, 8px);
   overflow: hidden;
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 .fc-ta-wrap.is-compact {
-  border-radius: var(--radius-xs, 8px);
+  border-radius: var(--radius-xs, 6px);
 }
 
 .fc-ta-wrap.is-default:focus-within,
 .fc-ta-wrap.is-compact:focus-within {
-  background: var(--bg-input-focus, #ffffff);
-  border-color: var(--accent, #2563eb);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  background: var(--g-card, var(--bg-input-focus, #FFFFFF));
+  border-color: var(--g-primary, var(--accent, #C83A36));
+  box-shadow: 0 0 0 3px var(--g-primary-soft, rgba(200, 58, 54, 0.11));
 }
 
 .fc-ta-wrap.is-default .fc-ta-editor {
@@ -443,7 +444,7 @@
   overflow-y: auto;
   padding: 10px 12px;
   font-size: 13.5px;
-  color: var(--text-primary, #0f172a);
+  color: var(--g-foreground, var(--text-primary, #14241C));
 }
 
 .fc-ta-wrap.is-compact .fc-ta-editor {
@@ -452,15 +453,15 @@
   overflow-y: auto;
   padding: 9px 11px;
   font-size: 13.5px;
-  color: var(--text-primary, #0f172a);
+  color: var(--g-foreground, var(--text-primary, #14241C));
 }
 
 .fc-ta-bar {
   display: flex;
   align-items: center;
   padding: 4px 8px;
-  border-top: 1px solid var(--border, rgba(15, 23, 42, 0.08));
-  background: color-mix(in srgb, var(--bg-tonal, #f1f5f9) 65%, transparent);
+  border-top: 1px solid var(--g-border, rgba(20, 48, 34, 0.10));
+  background: var(--g-muted, var(--bg-tonal, #F3EFE7));
 }
 
 /* Seamless Embedded Chat Composer Variants (Drawer / Inbox / BTW) */
@@ -483,7 +484,7 @@
   padding: 7px 6px;
   font-size: 13.5px;
   line-height: 1.55;
-  color: var(--text-primary, #0f172a);
+  color: var(--g-foreground, var(--text-primary, #14241C));
 }
 
 /* Inbox Composer (#ibxAskInput) */
@@ -494,7 +495,7 @@
   padding: 6px 8px 4px;
   font-size: 13.5px;
   line-height: 1.58;
-  color: var(--text-primary, #0f172a);
+  color: var(--g-foreground, var(--text-primary, #14241C));
 }
 
 /* BTW Side-Chat Floating Input (#acBtwInput) */
@@ -505,15 +506,15 @@
   padding: 6px 8px;
   font-size: 13px;
   line-height: 1.55;
-  color: var(--text-primary, #0f172a);
-  background: var(--bg-input, #f6f8fc);
-  border: 1px solid var(--border-strong, rgba(15, 23, 42, 0.14));
-  border-radius: 9px;
+  color: var(--g-foreground, var(--text-primary, #14241C));
+  background: var(--g-field, var(--bg-input, #FFFFFF));
+  border: 1px solid var(--g-border-strong, rgba(20, 48, 34, 0.17));
+  border-radius: var(--radius-ctrl, 8px);
 }
 
 .fc-ta-wrap.is-btw .fc-ta-editor:focus {
-  background: var(--bg-input-focus, #ffffff);
-  border-color: var(--accent, #2563eb) !important;
+  background: var(--g-card, var(--bg-input-focus, #FFFFFF));
+  border-color: var(--g-primary, var(--accent, #C83A36)) !important;
 }
 
 .fc-ta-wrap.is-disabled {
@@ -521,37 +522,37 @@
   pointer-events: none;
 }
 
-/* ── Dark Theme Polish ───────────────────────────────────────────────────── */
+/* ── Dark Theme Polish — T3 Christmas Pine Night ─────────────────────────── */
 [data-theme="dark"] .fc-ta-wrap .fc-ta-editor {
-  color: var(--text-primary, #f1f5f9);
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] .feishu-composer ol > li::marker,
 [data-theme="dark"] .ac-rich-composer ol > li::marker,
 [data-theme="dark"] .feishu-composer ul:not(.ac-md-todo-list) > li::marker,
 [data-theme="dark"] .ac-rich-composer ul:not(.ac-md-todo-list) > li::marker {
-  color: var(--accent, #60a5fa);
+  color: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] .feishu-composer blockquote,
 [data-theme="dark"] .ac-rich-composer blockquote {
-  background: rgba(59, 130, 246, 0.12);
-  border-left-color: var(--accent, #60a5fa);
-  color: var(--text-secondary, #cbd5e1);
+  background: var(--g-pine-soft, rgba(54, 184, 124, 0.16));
+  border-left-color: var(--g-pine, #36B87C);
+  color: var(--g-text-secondary, #B6C9BE);
 }
 
 [data-theme="dark"] .feishu-composer code,
 [data-theme="dark"] .ac-rich-composer code {
-  background: rgba(96, 165, 250, 0.14);
-  border-color: rgba(96, 165, 250, 0.26);
-  color: #93c5fd;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  color: var(--accent-text, #FF948C);
 }
 
 [data-theme="dark"] .feishu-composer pre,
 [data-theme="dark"] .ac-rich-composer pre {
-  background: rgba(15, 23, 42, 0.72);
-  border-color: rgba(148, 163, 184, 0.22);
-  color: #e2e8f0;
+  background: var(--g-stage, #07100B);
+  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  color: var(--text-code, #E5EFE8);
 }
 
 [data-theme="dark"] .feishu-composer pre > code,
@@ -563,43 +564,43 @@
 
 [data-theme="dark"] .feishu-composer .ac-md-todo-box,
 [data-theme="dark"] .ac-rich-composer .ac-md-todo-box {
-  background: rgba(15, 23, 42, 0.75);
-  border-color: rgba(96, 165, 250, 0.55);
+  background: var(--g-field, #0F2018);
+  border-color: var(--g-pine-border, rgba(54, 184, 124, 0.36));
 }
 
 [data-theme="dark"] .fc-ta-wrap.is-default,
 [data-theme="dark"] .fc-ta-wrap.is-compact {
-  background: var(--bg-input, #161820);
-  border-color: var(--border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--g-field, #0F2018);
+  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
 }
 
 [data-theme="dark"] .fc-ta-wrap.is-default:focus-within,
 [data-theme="dark"] .fc-ta-wrap.is-compact:focus-within {
-  background: var(--bg-input-focus, #1c1f2a);
-  border-color: var(--accent, #3b82f6);
+  background: var(--bg-input-focus, #152A20);
+  border-color: var(--g-primary, #E0554B);
 }
 
 [data-theme="dark"] .fc-ta-bar {
-  background: rgba(255, 255, 255, 0.03);
-  border-top-color: rgba(255, 255, 255, 0.08);
+  background: var(--g-muted, #162B21);
+  border-top-color: var(--g-border, rgba(182, 224, 198, 0.11));
 }
 
 [data-theme="dark"] .fc-ta-wrap.is-btw .fc-ta-editor {
-  background: var(--bg-input, #161820);
-  border-color: var(--border-strong, rgba(255, 255, 255, 0.14));
-  color: var(--text-primary, #f1f5f9);
+  background: var(--g-field, #0F2018);
+  border-color: var(--g-border-strong, rgba(182, 224, 198, 0.20));
+  color: var(--g-foreground, #F5F1E8);
 }
 
 [data-theme="dark"] .fc-fmt-btn.is-active {
-  background: rgba(96, 165, 250, 0.18);
-  border-color: rgba(96, 165, 250, 0.38);
-  color: #93c5fd;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  color: var(--accent-text, #FF948C);
 }
 
 [data-theme="dark"] .fc-fmt-badge {
-  background: rgba(96, 165, 250, 0.14);
-  border-color: rgba(96, 165, 250, 0.34);
-  color: #93c5fd;
+  background: var(--g-primary-soft, rgba(224, 85, 75, 0.18));
+  border-color: var(--g-primary-border, rgba(224, 85, 75, 0.40));
+  color: var(--accent-text, #FF948C);
 }
 
 @media (max-width: 640px) {

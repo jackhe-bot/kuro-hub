@@ -9,9 +9,8 @@
   },
   "scripts": {
     "start": "node server/index.mjs",
-    "dev:web": "npm --prefix web run dev",
-    "build:web": "npm --prefix web run build",
-    "check:web": "npm --prefix web run check:constraints && npm --prefix web run typecheck",
+    "build:assets": "node scripts/build-assets.mjs",
+    "check:styles": "node scripts/check-style-redesign.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:python": "python3 scripts/run-python-tests.py"
   },
